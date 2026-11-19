@@ -10,7 +10,7 @@
 use crate::session::Backend;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::path::PathBuf;
 
 /// The format this build writes and the newest it reads.
@@ -110,46 +110,41 @@ pub fn stamp<T: Serialize>(body: &T) -> Result<Value> {
 /// Reads a stamped object as `T`, refusing a version newer than this build. `what` names the input
 /// in the error.
 pub fn read<T: DeserializeOwned>(value: Value, what: &str) -> Result<T> {
-    read_or_refuse(
-        value,
-        what,
-        "run kitchen update so every kitchen binary is current",
-    )
-}
-
-fn read_or_refuse<T: DeserializeOwned>(value: Value, what: &str, recovery: &str) -> Result<T> {
-    let version = match value.get("version") {
-        None => 0,
-        Some(version) => version
-            .as_u64()
-            .with_context(|| format!("{what} has an invalid version: {version}"))?,
-    };
+    let version = version_of(&value, what)?;
     if version > VERSION {
         bail!(
-            "UNSUPPORTED: {what} uses kitchen format version {version}, but this kitchen reads up to version {VERSION}; {recovery}"
+            "UNSUPPORTED: {what} uses kitchen format version {version}, but this kitchen reads up to version {VERSION}; run kitchen update so every kitchen binary is current"
         );
     }
     serde_json::from_value(value).with_context(|| format!("invalid {what}"))
+}
+
+fn version_of(value: &Value, what: &str) -> Result<u64> {
+    match value.get("version") {
+        None => Ok(0),
+        Some(version) => version
+            .as_u64()
+            .with_context(|| format!("{what} has an invalid version: {version}")),
+    }
 }
 
 /// Decodes a request in the supervisor. A newer request means the CLI was updated while this
 /// supervisor kept running the old build, so the refusal says how to restart it; its agents keep
 /// running and the restarted supervisor picks them up.
 pub fn decode_request(line: &str) -> Result<Request> {
-    let pid = std::process::id();
-    let recovery = format!(
-        "this kitchen's supervisor (pid {pid}) runs an older build; restart it with kill {pid}, then kitchen open --resume"
-    );
     let value: Value = serde_json::from_str(line).context("invalid request")?;
-    let version = value.get("version").cloned().unwrap_or(json!(0));
-    let op = value.get("op").cloned().unwrap_or(Value::Null);
-    let request = read_or_refuse(value, "request", &recovery)?;
-    if request == Request::Unknown {
+    let version = version_of(&value, "request")?;
+    if version > VERSION {
+        let pid = std::process::id();
         bail!(
-            "UNSUPPORTED: request op {op} at kitchen format version {version} is unknown to this kitchen, which reads up to version {VERSION}; {recovery}"
+            "UNSUPPORTED: this kitchen's supervisor (pid {pid}) runs an older build and reads up to format version {VERSION}, but the request uses version {version}. Restart it with kill {pid}, then kitchen open --resume."
         );
     }
-    Ok(request)
+    let op = value.get("op").cloned().unwrap_or(Value::Null);
+    match serde_json::from_value(value).context("invalid request")? {
+        Request::Unknown => bail!("UNSUPPORTED: this kitchen doesn't know the request op {op}."),
+        request => Ok(request),
+    }
 }
 
 /// Returns a supervisor response line as JSON, or its error message as an error.
@@ -235,7 +230,7 @@ mod tests {
         assert_eq!(
             format!("{error:#}"),
             format!(
-                "UNSUPPORTED: request uses kitchen format version {next}, but this kitchen reads up to version {VERSION}; this kitchen's supervisor (pid {pid}) runs an older build; restart it with kill {pid}, then kitchen open --resume"
+                "UNSUPPORTED: this kitchen's supervisor (pid {pid}) runs an older build and reads up to format version {VERSION}, but the request uses version {next}. Restart it with kill {pid}, then kitchen open --resume."
             )
         );
         let error = decode_response(&json!({"version":next,"ok":true}).to_string()).unwrap_err();
@@ -280,23 +275,24 @@ mod tests {
     }
 
     #[test]
-    fn unknown_ops_get_the_version_refusal_not_a_serde_error() {
-        let pid = std::process::id();
-        for (line, version) in [
-            (
-                json!({"version":VERSION,"op":"frobnicate","name":"eng"}),
-                VERSION,
-            ),
-            (json!({"op":"frobnicate"}), 0),
+    fn unknown_ops_are_refused_by_name_not_as_a_serde_error() {
+        for line in [
+            json!({"version":VERSION,"op":"frobnicate","name":"eng"}),
+            json!({"op":"frobnicate"}),
         ] {
             let error = decode_request(&line.to_string()).unwrap_err();
             assert_eq!(
                 format!("{error:#}"),
-                format!(
-                    "UNSUPPORTED: request op \"frobnicate\" at kitchen format version {version} is unknown to this kitchen, which reads up to version {VERSION}; this kitchen's supervisor (pid {pid}) runs an older build; restart it with kill {pid}, then kitchen open --resume"
-                )
+                "UNSUPPORTED: this kitchen doesn't know the request op \"frobnicate\"."
             );
         }
+        // A newer request with an op this build lacks gets the restart hint, not this refusal.
+        let error = decode_request(&json!({"version":VERSION + 1,"op":"frobnicate"}).to_string())
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Restart it with kill"),
+            "{error:#}"
+        );
     }
 
     #[test]

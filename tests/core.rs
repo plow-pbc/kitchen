@@ -666,32 +666,23 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
         send(r#"{"op":"wake","version":2,"added_later":1}"#)["ok"],
         true
     );
-    assert!(
-        send(r#"{"op":"frobnicate","version":2}"#)["error"]
-            .as_str()
-            .unwrap()
-            .starts_with(
-                r#"UNSUPPORTED: request op "frobnicate" at kitchen format version 2 is unknown to this kitchen, which reads up to version 2; "#
-            )
+    assert_eq!(
+        send(r#"{"op":"frobnicate","version":2}"#)["error"],
+        r#"UNSUPPORTED: this kitchen doesn't know the request op "frobnicate"."#
     );
     let before = k.call(&["status", "--full"]);
     let refused = send(r#"{"op":"wake","version":3}"#)["error"]
         .as_str()
         .unwrap()
         .to_owned();
-    assert!(
-        refused.starts_with("UNSUPPORTED: request uses kitchen format version 3"),
-        "{refused}"
-    );
-    // Follow the recovery the refusal names: stop the old supervisor, then resume.
-    let (_, recovery) = refused.split_once("restart it with ").unwrap();
+    let pid = &before["supervisor_pid"];
     assert_eq!(
-        recovery,
+        refused,
         format!(
-            "kill {}, then kitchen open --resume",
-            before["supervisor_pid"]
+            "UNSUPPORTED: this kitchen's supervisor (pid {pid}) runs an older build and reads up to format version 2, but the request uses version 3. Restart it with kill {pid}, then kitchen open --resume."
         )
     );
+    // Follow the recovery the refusal names: stop the old supervisor, then resume.
     stop_supervisor(before["supervisor_pid"].as_i64().unwrap());
     k.call(&["open", "--resume", "--detach"]);
     let after = k.call(&["status", "--full"]);
