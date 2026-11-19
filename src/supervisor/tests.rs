@@ -700,6 +700,57 @@ fn startup_attention_captures_once_and_stale_press_never_sends_a_key() {
     assert!(s.state.agents["eng"].startup_deadline.is_none());
 }
 #[test]
+fn peek_and_status_agree_that_a_paused_cook_is_paused() {
+    let (home, mut s) = active();
+    fs::write(
+        s.home.join("project.json"),
+        serde_json::to_vec(&json!({"name":"test","cwd":home.path()})).unwrap(),
+    )
+    .unwrap();
+    s.host = Box::new(ScreenHost {
+        screen: std::rc::Rc::new(std::cell::RefCell::new("Rate limited".into())),
+        reads: std::rc::Rc::new(std::cell::Cell::new(0)),
+        presses: std::rc::Rc::new(std::cell::Cell::new(0)),
+    });
+    let a = s.state.agents.get_mut("eng").unwrap();
+    a.handle = Handle::Hosted("popup".into());
+    a.paused = Some("rate limited".into());
+    let status = s.command(&json!({"op":"status"})).unwrap();
+    let peek = s.command(&json!({"op":"peek","name":"eng"})).unwrap();
+    assert_eq!(status["agents"][0]["state"], "paused", "{status}");
+    assert_eq!(peek["state"], "paused", "{peek}");
+}
+#[test]
+fn peek_reports_an_exited_hosted_cook_without_reading_its_screen() {
+    struct DeadHost;
+    impl Host for DeadHost {
+        fn start(&mut self, _: &crate::session::Launch) -> Result<String> {
+            unreachable!()
+        }
+        fn alive(&mut self, _: &str) -> bool {
+            false
+        }
+        fn stop(&mut self, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn view(&self, _: &str) -> String {
+            String::new()
+        }
+        fn screen(&self, _: &str, _: bool) -> Result<String> {
+            bail!("can't find pane")
+        }
+        fn close(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+    let (_home, mut s) = active();
+    s.host = Box::new(DeadHost);
+    s.state.agents.get_mut("eng").unwrap().handle = Handle::Hosted("gone".into());
+    let peek = s.command(&json!({"op":"peek","name":"eng"})).unwrap();
+    assert_eq!(peek["state"], "exited", "{peek}");
+    assert_eq!(peek["lines"], json!([]), "{peek}");
+}
+#[test]
 fn startup_attention_includes_only_this_cooks_queued_tickets() {
     let (_home, mut s) = active();
     let a = s.state.agents.get_mut("eng").unwrap();
