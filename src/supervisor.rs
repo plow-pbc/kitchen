@@ -586,6 +586,7 @@ impl Supervisor {
                 };
                 let outcome = turn["status"].as_str().unwrap_or("interrupted");
                 let (text, silent) = codex::report(&turn);
+                let silent = silent && outcome == "completed" && turn["error"].is_null();
                 if !self
                     .state
                     .finish_turn(name, Some(id), text.clone(), outcome, silent)
@@ -1704,6 +1705,31 @@ mod tests {
         assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t1"));
     }
     #[test]
+    fn silent_turn_only_acknowledges_successful_completion() {
+        for status in ["failed", "interrupted", "completed"] {
+            for error in [json!({"message":"turn failed"}), Value::Null] {
+                let (_home, mut s) = active();
+                let a = s.state.agents.get_mut("eng").unwrap();
+                a.backend = Backend::Codex;
+                a.handle = Handle::Hosted("unused".into());
+                let turn = json!({"id":"p1","status":status,"error":error,"items":[{"type":"agentMessage","phase":"final_answer","text":"SILENT"}]});
+                s.event("eng", "", None, Lifecycle::TurnFinished(turn));
+                assert_eq!(s.state.reports.len(), 1);
+                let report = &s.state.reports[0];
+                assert_eq!(report.outcome, status);
+                assert_eq!(
+                    report.acknowledged,
+                    status == "completed" && error.is_null(),
+                    "status={status}, error={error}"
+                );
+                if !error.is_null() {
+                    assert!(report.text.contains("Codex error:"));
+                    assert!(report.text.contains("turn failed"));
+                }
+            }
+        }
+    }
+    #[test]
     fn exact_silent_is_saved_as_read_without_notifying_the_sous() {
         for text in ["SILENT", " SILENT", "SILENT\nSTATUS: DONE"] {
             let (_, silent) = codex::report(
@@ -1722,7 +1748,7 @@ mod tests {
             sous.prompt = None;
             sous.ticket_prompt = None;
             s.state.agents.insert("sous".into(), sous);
-            s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":text,"background_tasks":[{"id":"still-running"}]}}));
+            s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":text,"background_tasks":[{"id":"still-running"}]}}), "test-event");
             s.save().unwrap();
             s.tick().unwrap();
             let reports = s.command(&json!({"op":"reports"})).unwrap();
