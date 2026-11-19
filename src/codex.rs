@@ -129,7 +129,9 @@ impl Client {
     }
     pub fn start_thread(&mut self, agent: &Agent, environment: Value) -> Result<String> {
         let mut params = json!({"cwd":agent.cwd,"ephemeral":false,"config":environment});
-        extend(&mut params, thread_access(agent.permissions));
+        for (key, value) in thread_access(agent.permissions) {
+            params[key] = value;
+        }
         let response = self.request("thread/start", params)?;
         Ok(response["thread"]["id"]
             .as_str()
@@ -149,7 +151,9 @@ impl Client {
             "model": agent.model,
             "effort": agent.effort,
         });
-        extend(&mut params, turn_access(agent.permissions, writable));
+        for (key, value) in turn_access(agent.permissions, writable) {
+            params[key] = value;
+        }
         let response = self.request("turn/start", params)?;
         Ok(response["turn"]["id"]
             .as_str()
@@ -164,7 +168,9 @@ impl Client {
         });
         // A thread the server reloads would otherwise take the user's defaults for turns typed
         // in its window.
-        extend(&mut params, thread_access(agent.permissions));
+        for (key, value) in thread_access(agent.permissions) {
+            params[key] = value;
+        }
         self.request("thread/resume", params)?;
         Ok(())
     }
@@ -212,41 +218,38 @@ impl Client {
         Ok(())
     }
 }
-/// Approval and sandbox settings for `thread/start` and `thread/resume`.
-fn thread_access(permissions: Permissions) -> Value {
+/// Approval and sandbox fields for `thread/start` and `thread/resume`.
+fn thread_access(permissions: Permissions) -> Vec<(&'static str, Value)> {
     match permissions {
-        Permissions::Auto => json!({
-            "approvalPolicy": "on-request",
-            "approvalsReviewer": "auto_review",
-            "sandbox": "workspace-write",
-        }),
-        Permissions::Yolo => json!({
-            "approvalPolicy": "never",
-            "sandbox": "danger-full-access",
-        }),
+        Permissions::Auto => vec![
+            ("approvalPolicy", json!("on-request")),
+            ("approvalsReviewer", json!("auto_review")),
+            ("sandbox", json!("workspace-write")),
+        ],
+        Permissions::Yolo => vec![
+            ("approvalPolicy", json!("never")),
+            ("sandbox", json!("danger-full-access")),
+        ],
     }
 }
-/// Approval and sandbox settings for `turn/start`; `writable` only matters inside the sandbox.
-fn turn_access(permissions: Permissions, writable: &[std::path::PathBuf]) -> Value {
+/// Approval and sandbox fields for `turn/start`; `writable` only matters inside the sandbox.
+fn turn_access(
+    permissions: Permissions,
+    writable: &[std::path::PathBuf],
+) -> Vec<(&'static str, Value)> {
     match permissions {
-        Permissions::Auto => json!({
-            "approvalPolicy": "on-request",
-            "approvalsReviewer": "auto_review",
-            "sandboxPolicy": {
-                "type": "workspaceWrite",
-                "networkAccess": false,
-                "writableRoots": writable,
-            },
-        }),
-        Permissions::Yolo => json!({
-            "approvalPolicy": "never",
-            "sandboxPolicy": {"type": "dangerFullAccess"},
-        }),
-    }
-}
-fn extend(params: &mut Value, fields: Value) {
-    if let (Value::Object(params), Value::Object(fields)) = (params, fields) {
-        params.extend(fields);
+        Permissions::Auto => vec![
+            ("approvalPolicy", json!("on-request")),
+            ("approvalsReviewer", json!("auto_review")),
+            (
+                "sandboxPolicy",
+                json!({"type": "workspaceWrite", "networkAccess": false, "writableRoots": writable}),
+            ),
+        ],
+        Permissions::Yolo => vec![
+            ("approvalPolicy", json!("never")),
+            ("sandboxPolicy", json!({"type": "dangerFullAccess"})),
+        ],
     }
 }
 pub fn check_login() -> Result<()> {

@@ -272,7 +272,7 @@ fn hook_ignores_state_from_a_newer_kitchen() {
     // The test host owns a hook whose parent is the handle's process, so this cook owns the hook.
     state["agents"]["worker"]["handle"] = json!({"Hosted": std::process::id().to_string()});
     let execution = state["agents"]["worker"]["execution"].clone();
-    for (version, recorded) in [(1, true), (2, false), (0, false)] {
+    for (version, recorded) in [(1, true), (2, true), (3, false), (0, false)] {
         let home = k.home.path().join(format!("kitchens/v{version}"));
         fs::create_dir_all(home.join("events")).unwrap();
         state["version"] = json!(version);
@@ -640,7 +640,7 @@ fn control_request_can_arrive_after_accept() {
     stream.read_to_string(&mut response).unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&response).unwrap(),
-        json!({"ok":true,"backends":["claude","codex"],"version":1})
+        json!({"ok":true,"backends":["claude","codex"],"version":2})
     );
 }
 
@@ -649,10 +649,10 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     use std::{io::Read, os::unix::net::UnixStream};
     let k = Kitchen::new();
     k.open();
-    assert_eq!(k.call(&["status"])["version"], 1);
+    assert_eq!(k.call(&["status"])["version"], 2);
     let state_path = k.instance().join("state.json");
     let state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
-    assert_eq!(state["version"], 1);
+    assert_eq!(state["version"], 2);
     let send = |line: &str| {
         let mut stream =
             UnixStream::connect(runtime::socket_path(&k.instance(), "control.sock").unwrap())
@@ -663,22 +663,22 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
         serde_json::from_str::<Value>(&response).unwrap()
     };
     assert!(
-        send(r#"{"op":"wake","version":2}"#)["error"]
+        send(r#"{"op":"wake","version":3}"#)["error"]
             .as_str()
             .unwrap()
-            .starts_with("UNSUPPORTED: request uses kitchen format version 2")
+            .starts_with("UNSUPPORTED: request uses kitchen format version 3")
     );
     assert_eq!(send(r#"{"op":"status"}"#)["agents"][0]["name"], "sous");
 
     k.call(&["close"]);
     let mut state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
-    state["version"] = json!(2);
+    state["version"] = json!(3);
     fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let out = k.command().args(["open", "--detach"]).output().unwrap();
     assert!(!out.status.success());
     let log = fs::read_to_string(k.instance().join("supervisor.log")).unwrap();
     assert!(
-        log.contains("UNSUPPORTED: state file") && log.contains("uses kitchen format version 2"),
+        log.contains("UNSUPPORTED: state file") && log.contains("uses kitchen format version 3"),
         "{log}"
     );
 }
@@ -2500,6 +2500,9 @@ fn worktree_kitchens_open_resume_and_close() {
             .unwrap()
             .ends_with(&format!("wiki/{wiki}"))
     );
+    // Settings, like the scripts, come from the source checkout.
+    let settings = main.join(".kitchen/config.toml");
+    fs::write(&settings, "permissions = \"yolo\"\n").unwrap();
     let opened = call(&main, &["open", "gui", "--detach"]);
     assert!(
         opened.get("wiki_created").is_none(),
@@ -2507,6 +2510,13 @@ fn worktree_kitchens_open_resume_and_close() {
     );
     let gui = repo.join("gui");
     assert_eq!(git(&gui, &["branch", "--show-current"]), "gui");
+    let config = call(&gui, &["config"]);
+    assert_eq!(config["permissions"], "yolo");
+    assert_eq!(
+        fs::canonicalize(config["source"].as_str().unwrap()).unwrap(),
+        fs::canonicalize(&settings).unwrap()
+    );
+    assert_eq!(call(&gui, &["status"])["agents"][0]["permissions"], "yolo");
     let names = |s: &Value| -> Vec<String> {
         s["kitchens"]
             .as_array()
@@ -3260,41 +3270,4 @@ fn resume_keeps_the_saved_permissions_and_old_agents_resume_as_auto() {
             assert_eq!(r["params"]["approvalPolicy"], "on-request", "{r}");
         }
     }
-}
-
-#[test]
-fn worktree_kitchen_reads_its_source_checkout_settings() {
-    let k = Kitchen::new();
-    let seed = k.home.path().join("seed");
-    let repo = k.home.path().join("repo");
-    fs::create_dir(&seed).unwrap();
-    git(&seed, &["init", "-q", "-b", "main"]);
-    git(&seed, &["commit", "-q", "--allow-empty", "-m", "seed"]);
-    fs::create_dir(&repo).unwrap();
-    git(
-        &repo,
-        &["clone", "-q", "--bare", seed.to_str().unwrap(), ".bare"],
-    );
-    fs::write(repo.join(".git"), "gitdir: ./.bare\n").unwrap();
-    git(&repo, &["worktree", "add", "-q", "main", "main"]);
-    let main = repo.join("main");
-    let file = main.join(".kitchen/config.toml");
-    fs::create_dir(main.join(".kitchen")).unwrap();
-    fs::write(&file, "permissions = \"yolo\"\n").unwrap();
-    let call = |dir: &Path, args: &[&str]| {
-        let out = k.command().current_dir(dir).args(args).output().unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()
-    };
-    call(&main, &["open", "gui", "--detach"]);
-    let config = call(&repo.join("gui"), &["config"]);
-    assert_eq!(config["permissions"], "yolo");
-    assert_eq!(
-        fs::canonicalize(config["source"].as_str().unwrap()).unwrap(),
-        fs::canonicalize(&file).unwrap()
-    );
 }
