@@ -86,10 +86,13 @@ lists known kitchens.
 
 ## Worktree kitchens
 
-Run inside a Git checkout, `kitchen open gui` opens the kitchen of the worktree in
-the folder `gui` beside the checkout. If that folder doesn’t exist, Kitchen adds
-the worktree there: on branch `gui` if that branch exists, otherwise on a new
-branch `gui` from the current commit. If the folder exists but isn’t a worktree of
+Run inside a Git checkout, `kitchen open gui` opens the kitchen of the worktree
+`gui`. Where the checkouts share a bare repository (e.g. `~/p/app/.bare` with
+`~/p/app/main`), that is the folder `gui` beside the checkout: `~/p/app/gui`. In a
+plain clone `~/src/app`, it is `~/src/app-gui`, beside the clone, whichever of the
+clone’s worktrees you run it from; `--kitchen gui` finds that kitchen the same way.
+If the folder doesn’t exist, Kitchen adds the worktree there: on branch `gui` if
+that branch exists, otherwise on a new branch `gui` from the current commit. If the folder exists but isn’t a worktree of
 the same repository, `open` refuses. `--detach` and `--resume` work as they do
 when you run `kitchen open` in that folder.
 

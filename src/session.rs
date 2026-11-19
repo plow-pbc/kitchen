@@ -1,3 +1,4 @@
+use crate::state::{Agent, Ticket};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -237,7 +238,10 @@ pub fn wait_for_exit(processes: &[(String, crate::platform::Process)]) -> Vec<St
 }
 
 pub enum Lifecycle<'a> {
-    Started,
+    Started {
+        session: &'a str,
+        socket: Option<&'a str>,
+    },
     Prompt {
         prompt: Option<&'a str>,
         tickets: Vec<&'a str>,
@@ -269,7 +273,12 @@ pub enum Lifecycle<'a> {
     Ended,
     Ready(bool),
     TurnStarted(String),
-    TurnFinished(serde_json::Value),
+    TurnFinished {
+        id: String,
+        outcome: String,
+        text: String,
+        silent: bool,
+    },
     RecoveryFailed {
         text: String,
         interrupted: bool,
@@ -280,6 +289,44 @@ pub enum Lifecycle<'a> {
         outcome: &'static str,
     },
     Context(crate::context::Usage),
+    /// Where the backend keeps the conversation it can resume from.
+    Transcript(&'a str),
 }
 
-pub type Events = Vec<(String, Lifecycle<'static>)>;
+pub type Events<'a> = Vec<(String, Lifecycle<'a>)>;
+
+/// One agent backend as core sees it: launch, ticket delivery and backend signals turned into
+/// `Lifecycle` facts. Adapters report what happened; the supervisor decides what it means for
+/// tickets, readiness and state, and only it writes state.
+pub trait Adapter {
+    /// Checks a new agent can start and opens its conversation. Returns the UI launch, or `None`
+    /// when the conversation lives outside the UI: the supervisor then saves the agent and calls
+    /// `bootstrap`, and the UI opens once that first turn finishes.
+    fn hire(
+        &mut self,
+        home: &Path,
+        state: &crate::state::State,
+        agent: &mut Agent,
+    ) -> Result<Option<Launch>>;
+    /// Sends the role as the first turn of a conversation `hire` opened without a UI and
+    /// returns that turn's prompt id.
+    fn bootstrap(&mut self, _home: &Path, _agent: &Agent) -> Result<String> {
+        bail!("invariant: only an agent hired without a UI is bootstrapped")
+    }
+    /// Reattaches a saved conversation. An error means it cannot resume and a fresh one starts.
+    fn reopen(&mut self, home: &Path, state: &crate::state::State, agent: &Agent) -> Result<()>;
+    /// The UI launch for an agent whose conversation already exists.
+    fn launch(&mut self, home: &Path, agent: &Agent, resume: bool) -> Result<Launch>;
+    /// Whether a turn keeps running in the backend after the agent's UI process exits.
+    fn turns_outlive_ui(&self) -> bool;
+    /// Whether a ready agent has a channel a ticket can be sent through yet.
+    fn accepts_tickets(&self, agent: &Agent) -> bool;
+    /// Sends a ticket. Returns the prompt id when the backend assigns one at send time.
+    fn deliver(&mut self, home: &Path, agent: &Agent, ticket: &Ticket) -> Result<Option<String>>;
+    /// The agent's latest context usage, for backends that report it outside their events.
+    fn context(&self, _home: &Path, _agent: &Agent) -> Option<crate::context::Usage> {
+        None
+    }
+    /// Facts the backend reported since the last call.
+    fn poll(&mut self, home: &Path, state: &crate::state::State) -> Result<Events<'static>>;
+}
