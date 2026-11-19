@@ -73,22 +73,27 @@ pub fn open_worktree(root: &Path, cwd: &Path, name: &str) -> Result<(PathBuf, bo
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
         )
     };
-    let parent = source
-        .parent()
-        .context("this work tree has no parent folder")?;
-    let holder = common(&source)
+    let shared = common(&source)
         .and_then(|dir| fs::canonicalize(dir).ok())
-        .and_then(|dir| dir.parent().map(Path::to_path_buf))
         .context("cannot find this work tree's repository")?;
-    // In a container layout the worktrees sit beside each other under the folder holding the
-    // repository; a plain clone's worktrees sit beside the clone, named after it.
-    let target = if fs::canonicalize(parent)? == holder {
-        parent.join(name)
+    // A bare shared repository (the container layout, e.g. `.bare`) keeps its worktrees side by
+    // side as NAME. Otherwise the repository is a clone's `.git`, and every worktree, even one
+    // nested inside the clone, goes beside the clone as CLONE-NAME.
+    let target = if git(&shared, &["rev-parse", "--is-bare-repository"]).as_deref() == Some("true")
+    {
+        source
+            .parent()
+            .context("this work tree has no parent folder")?
+            .join(name)
     } else {
-        let clone = holder
+        let clone = shared
+            .parent()
+            .context("this repository has no clone folder")?;
+        let beside = clone.parent().context("this clone has no parent folder")?;
+        let clone = clone
             .file_name()
-            .context("this repository's folder has no name")?;
-        parent.join(format!("{}-{name}", clone.to_string_lossy()))
+            .context("this clone's folder has no name")?;
+        beside.join(format!("{}-{name}", clone.to_string_lossy()))
     };
     let created = if target.exists() {
         let target = fs::canonicalize(&target)?;
@@ -727,6 +732,16 @@ mod tests {
         let api = opened(&gui.cwd, "api");
         assert_eq!(api.cwd, fs::canonicalize(r.join("src/app-api")).unwrap());
         assert_eq!(opened(&api.cwd, "gui").cwd, gui.cwd);
+
+        // A worktree nested inside the clone is still a plain clone's worktree.
+        sh(
+            &app,
+            &["git", "worktree", "add", "-q", "-b", "inner", "inner"],
+        );
+        let web = opened(&app.join("inner"), "web");
+        assert_eq!(web.cwd, fs::canonicalize(r.join("src/app-web")).unwrap());
+        assert!(!app.join("web").exists());
+        assert_eq!(opened(&app.join("inner"), "gui").cwd, gui.cwd);
     }
 
     #[test]
