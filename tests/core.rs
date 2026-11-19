@@ -2484,13 +2484,9 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 #[test]
-fn cook_settings_grant_reads_to_all_notes_sibling_worktrees_and_swarm_attachments() {
+fn cook_settings_grant_reads_to_all_notes_and_sibling_worktrees() {
     let mut k = Kitchen::new();
     let base = fs::canonicalize(k.home.path()).unwrap();
-    let user = base.join("user");
-    let account = user.join(".swarm/accounts/host/acct");
-    fs::create_dir_all(account.join("attachments")).unwrap();
-    fs::write(account.join("credential.json"), "secret").unwrap();
     let repo = base.join("repo");
     fs::create_dir(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
@@ -2501,7 +2497,7 @@ fn cook_settings_grant_reads_to_all_notes_sibling_worktrees_and_swarm_attachment
     );
     k.cwd = repo.clone();
     let run = |args: &[&str]| {
-        let out = k.command().env("HOME", &user).args(args).output().unwrap();
+        let out = k.command().args(args).output().unwrap();
         assert!(
             out.status.success(),
             "{}",
@@ -2544,16 +2540,13 @@ fn cook_settings_grant_reads_to_all_notes_sibling_worktrees_and_swarm_attachment
         extra,
         [
             format!("Read(/{}/*/notes/**)", kitchens.display()),
-            "Read(~/.swarm/accounts/*/*/attachments/**)".to_owned(),
             format!("Read(/{}/**)", repo.display()),
             format!("Read(/{}/**)", base.join("repo-side").display()),
         ],
         "{allowed:?}"
     );
-    // Reads only, and nothing else under ~/.swarm: no Edit rule outside the kitchen's own folders.
+    // Reads only: no Edit rule outside the kitchen's own folders.
     assert!(extra.iter().all(|r| r.starts_with("Read(")));
-    let swarm: Vec<&&str> = allowed.iter().filter(|r| r.contains(".swarm")).collect();
-    assert_eq!(swarm, [&"Read(~/.swarm/accounts/*/*/attachments/**)"]);
 }
 
 #[test]

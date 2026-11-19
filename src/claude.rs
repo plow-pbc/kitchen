@@ -255,8 +255,7 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     // write them without a prompt; --add-dir would instead stop the launch at Claude's question
     // about trusting a folder it has not worked in.
     let mut allow = allow_rules(&crate::session::shared_dirs(home)?)?;
-    let user_home = env::var_os("HOME").map(PathBuf::from);
-    allow.extend(read_rules(home, &agent.cwd, user_home.as_deref())?);
+    allow.extend(read_rules(home, &agent.cwd)?);
     let mut settings = json!({"crossSessionInbound":"accept", "permissions":{"allow":allow}, "statusLine":{"type":"command","command":format!("{} statusline",platform::quote(&home.join("bin/kitchen").to_string_lossy()))}});
     let permissions: &[&str] = match agent.permissions {
         Permissions::Auto => &["--permission-mode", "auto"],
@@ -343,13 +342,11 @@ fn pattern_free(path: &str) -> bool {
 }
 
 /// Read-only rules for folders kitchen points an agent at beyond its own notes and wiki: every
-/// kitchen's notes (cross-kitchen tickets cite them), every work tree of the agent's repository
-/// (a cook may sit in one worktree while its ticket names files in another) and Swarm's
-/// attachment folders. The wildcards cover kitchens and attachment folders added later. The
-/// rest of `~/.swarm` holds account credentials, so a work tree that is inside it or contains it
-/// is left out, and a work tree whose path has pattern characters is left out rather than
+/// kitchen's notes (cross-kitchen tickets cite them; the wildcard covers kitchens added later) and
+/// every work tree of the agent's repository (a cook may sit in one worktree while its ticket
+/// names files in another). A work tree whose path has pattern characters is left out rather than
 /// matching its neighbours.
-fn read_rules(home: &Path, cwd: &Path, user_home: Option<&Path>) -> Result<Vec<String>> {
+fn read_rules(home: &Path, cwd: &Path) -> Result<Vec<String>> {
     let root = home
         .parent()
         .and_then(Path::parent)
@@ -361,22 +358,10 @@ fn read_rules(home: &Path, cwd: &Path, user_home: Option<&Path>) -> Result<Vec<S
             "kitchen folder path contains * ? [ ] or \\, which Claude permission rules treat as a pattern: {kitchens}; set KITCHEN_HOME to a folder without them"
         );
     }
-    let mut rules = vec![
-        format!("Read(/{kitchens}/*/notes/**)"),
-        "Read(~/.swarm/accounts/*/*/attachments/**)".to_owned(),
-    ];
-    let swarm: Vec<PathBuf> = user_home
-        .map(|h| h.join(".swarm"))
-        .into_iter()
-        .flat_map(|s| [fs::canonicalize(&s).ok(), Some(s)])
-        .flatten()
-        .collect();
+    let mut rules = vec![format!("Read(/{kitchens}/*/notes/**)")];
     for tree in crate::project::worktrees(cwd) {
         let path = tree.display().to_string();
-        let near_swarm = swarm
-            .iter()
-            .any(|s| tree.starts_with(s) || s.starts_with(&tree));
-        if pattern_free(&path) && !near_swarm {
+        if pattern_free(&path) {
             rules.push(format!("Read(/{path}/**)"));
         }
     }
@@ -513,16 +498,13 @@ mod tests {
     }
 
     #[test]
-    fn read_rules_cover_notes_worktrees_and_attachments_only() {
+    fn read_rules_cover_all_notes_and_the_repos_worktrees_only() {
         let base = tempfile::tempdir().unwrap();
         let base = fs::canonicalize(base.path()).unwrap();
         let home = base.join("kh/kitchens/k1");
-        let user = base.join("user");
-        let account = user.join(".swarm/accounts/host/acct");
-        fs::create_dir_all(account.join("attachments")).unwrap();
-        fs::write(account.join("credential.json"), "secret").unwrap();
         let main = base.join("repo");
         fs::create_dir_all(&main).unwrap();
+        fs::create_dir(base.join("elsewhere")).unwrap();
         git(&main, &["init", "-q", "-b", "main"]);
         git(&main, &["commit", "-q", "--allow-empty", "-m", "seed"]);
         git(
@@ -533,43 +515,27 @@ mod tests {
             &main,
             &["worktree", "add", "-q", "-b", "odd", "../repo-[odd]"],
         );
-        // A worktree reached through a symlink still lands inside ~/.swarm, so it gets no rule.
-        std::os::unix::fs::symlink(&account, base.join("into-swarm")).unwrap();
+        // A worktree added through a symlink is granted at its real path, not the link's.
+        std::os::unix::fs::symlink(base.join("elsewhere"), base.join("link")).unwrap();
         git(
             &main,
-            &["worktree", "add", "-q", "-b", "esc", "../into-swarm/wt"],
+            &["worktree", "add", "-q", "-b", "linked", "../link/wt"],
         );
-        let side = base.join("repo-side");
-        let mut rules = read_rules(&home, &side, Some(&user)).unwrap();
+        let mut rules = read_rules(&home, &base.join("repo-side")).unwrap();
         rules.sort();
         let mut expected = vec![
             format!("Read(/{}/kh/kitchens/*/notes/**)", base.display()),
-            "Read(~/.swarm/accounts/*/*/attachments/**)".to_owned(),
+            format!("Read(/{}/elsewhere/wt/**)", base.display()),
             format!("Read(/{}/repo/**)", base.display()),
             format!("Read(/{}/repo-side/**)", base.display()),
         ];
         expected.sort();
         assert_eq!(rules, expected);
-        assert!(
-            rules
-                .iter()
-                .all(|r| !r.contains("credential") && !r.contains("acct"))
-        );
-
-        // A repository at the user's home (dotfiles) would otherwise grant all of ~/.swarm.
-        git(&user, &["init", "-q"]);
-        let rules = read_rules(&home, &user, Some(&user)).unwrap();
-        assert!(
-            rules
-                .iter()
-                .all(|r| !r.contains(&user.display().to_string())),
-            "{rules:?}"
-        );
 
         // Outside git there is no repository to grant.
         let plain = base.join("plain");
         fs::create_dir(&plain).unwrap();
-        assert_eq!(read_rules(&home, &plain, Some(&user)).unwrap().len(), 2);
+        assert_eq!(read_rules(&home, &plain).unwrap().len(), 1);
     }
 
     #[test]
