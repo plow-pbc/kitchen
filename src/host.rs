@@ -69,41 +69,9 @@ impl Host for Multiplexer {
         self.target(handle).ok()?;
         crate::platform::Process::capture(handle.split_once(':')?.1.parse().ok()?).ok()
     }
-    fn prepare(&self, launch: &mut Launch) {
-        launch.env.remove("TMUX");
-        launch.env.remove("TMUX_PANE");
-    }
     fn start(&mut self, launch: &Launch) -> Result<String> {
-        let script = launch
-            .env
-            .get("KITCHEN_EXECUTION")
-            .expect("launch execution");
-        let path = PathBuf::from(
-            launch
-                .env
-                .get("KITCHEN_INSTANCE")
-                .expect("kitchen directory"),
-        )
-        .join("agents")
-        .join(script)
-        .join("launch.sh");
-        let mut shell = String::from("#!/bin/sh\nexec env -i");
-        for (key, value) in &launch.env {
-            if ["TMUX", "TMUX_PANE"].contains(&key.as_str()) {
-                continue;
-            }
-            shell.push(' ');
-            shell.push_str(&quote(&format!("{key}={value}")));
-        }
-        shell.push(' ');
-        shell.push_str(&quote(&launch.program));
-        for arg in &launch.args {
-            shell.push(' ');
-            shell.push_str(&quote(arg));
-        }
-        shell.push('\n');
-        crate::platform::private_write(&path, shell.as_bytes())?;
-        let command = format!("exec /bin/sh {}", quote(&path.to_string_lossy()));
+        let script = format!("unset TMUX TMUX_PANE; {}", launch.shell());
+        let command = format!("exec bash -lc {}", quote(&script));
         let cwd = launch.cwd.to_string_lossy();
         let name = launch
             .env
@@ -237,7 +205,6 @@ mod tests {
             ],
             env: BTreeMap::from([
                 ("KITCHEN_EXECUTION".into(), execution.into()),
-                ("KITCHEN_INSTANCE".into(), home.path().display().to_string()),
                 ("KITCHEN_AGENT".into(), "cook-name".into()),
             ]),
             cwd: home.path().into(),
@@ -296,7 +263,7 @@ mod tests {
             .tempdir_in(root)
             .unwrap();
         fs::create_dir_all(home.path().join("agents/test")).unwrap();
-        let launch=Launch{program:"/bin/sh".into(),args:vec!["-c".into(),"echo OLD_POPUP; read answer; i=0; while [ $i -lt 60 ]; do echo cleared-$i; i=$((i+1)); done; read answer".into()],env:BTreeMap::from([("KITCHEN_EXECUTION".into(),"test".into()),("KITCHEN_HOME".into(),home.path().display().to_string())]),cwd:home.path().into()};
+        let launch=Launch{program:"/bin/sh".into(),args:vec!["-c".into(),"echo OLD_POPUP; read answer; i=0; while [ $i -lt 60 ]; do echo cleared-$i; i=$((i+1)); done; read answer".into()],env:BTreeMap::from([("KITCHEN_EXECUTION".into(),"test".into())]),cwd:home.path().into()};
         let mut host = Multiplexer::new(home.path()).unwrap();
         let h = host.start(&launch).unwrap();
         for _ in 0..100 {

@@ -92,6 +92,11 @@ repository name; unrelated remotes with the same repository name can share a wik
 Without a remote, the key comes from the project path. The wiki persists across
 closes; notes belong to one kitchen and are cleared on close.
 
+A cook may reply with exactly `SILENT` only when its ticket explicitly allows it.
+Kitchen saves that report as acknowledged and shows it in `kitchen status --full`,
+not `kitchen reports`. It does not notify the sous. Whitespace or additional text
+is not an exact `SILENT` reply.
+
 ## Inspect an agent
 
 `kitchen peek eng` returns JSON with the agent state and screen lines.
@@ -132,6 +137,9 @@ use another short, private directory with mode `0700`.
 
 The Claude Code statusline appends kitchen activity to the user’s configured line.
 If the supervisor is unavailable, the user’s line still prints.
+
+Agents launch through a login shell, picking up current shell settings. Kitchen
+applies its session identity and binary path after shell startup.
 
 ```sh
 just test

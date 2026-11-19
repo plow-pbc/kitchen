@@ -36,10 +36,12 @@ pub fn decode<'a>(event: &'a Value, key: &'a str) -> Option<Event<'a>> {
                 .as_str()
                 .unwrap_or("turn finished without a report")
                 .to_owned();
+            let silent = text == "SILENT";
             if let Some(tasks) = p["background_tasks"].as_array().filter(|t| !t.is_empty()) {
                 text.push_str(&format!("\n\nBackground work remains: {}. The turn has finished; these tasks are not awaited.", serde_json::to_string(tasks).unwrap()));
             }
             Lifecycle::Finished {
+                silent,
                 prompt: prompt?,
                 text,
             }

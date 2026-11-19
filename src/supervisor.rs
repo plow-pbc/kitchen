@@ -161,7 +161,7 @@ impl Supervisor {
             agent.busy = true;
         } else {
             claude::check_login()?;
-            let mut launch = claude::launch(
+            let launch = claude::launch(
                 &self.home,
                 name,
                 role,
@@ -170,7 +170,6 @@ impl Supervisor {
                 agent.model.as_deref(),
                 agent.effort.as_deref(),
             )?;
-            self.host.prepare(&mut launch);
             agent.handle = match terminal {
                 Some(pid) => Handle::Terminal(platform::Process::capture(pid)?),
                 None => Handle::Hosted(self.host.start(&launch)?),
@@ -495,9 +494,13 @@ impl Supervisor {
                 }
             }
             Lifecycle::Approval { id, text } => self.state.block(name, id, text),
-            Lifecycle::Finished { prompt, text } => {
+            Lifecycle::Finished {
+                prompt,
+                text,
+                silent,
+            } => {
                 self.state
-                    .finish_turn(name, Some(prompt), text, "completed");
+                    .finish_turn(name, Some(prompt), text, "completed", silent);
             }
             Lifecycle::Failed {
                 key,
@@ -565,8 +568,13 @@ impl Supervisor {
                 if interrupted {
                     let prompt = a.prompt.clone();
                     let bootstrap = matches!(a.handle, Handle::Starting);
-                    self.state
-                        .finish_turn(name, prompt.as_deref(), text.clone(), "interrupted");
+                    self.state.finish_turn(
+                        name,
+                        prompt.as_deref(),
+                        text.clone(),
+                        "interrupted",
+                        false,
+                    );
                     if bootstrap {
                         self.state.untracked(name, key, text, "interrupted");
                     }
@@ -579,10 +587,11 @@ impl Supervisor {
                     return;
                 };
                 let outcome = turn["status"].as_str().unwrap_or("interrupted");
-                let text = codex::report(&turn);
+                let (text, silent) = codex::report(&turn);
+                let silent = silent && outcome == "completed" && turn["error"].is_null();
                 if !self
                     .state
-                    .finish_turn(name, Some(id), text.clone(), outcome)
+                    .finish_turn(name, Some(id), text.clone(), outcome, silent)
                 {
                     return;
                 }
@@ -590,10 +599,9 @@ impl Supervisor {
                 a.last_observed_turn = Some(id.into());
                 if matches!(a.handle, Handle::Starting) {
                     let failure = if outcome == "completed" {
-                        match codex::launch(&self.home, a).and_then(|mut launch| {
-                            self.host.prepare(&mut launch);
-                            self.host.start(&launch)
-                        }) {
+                        match codex::launch(&self.home, a)
+                            .and_then(|launch| self.host.start(&launch))
+                        {
                             Ok(handle) => {
                                 a.handle = Handle::Hosted(handle);
                                 a.ready = false;
@@ -1758,6 +1766,69 @@ mod tests {
             assert!(s.state.agents["eng"].blocked.is_none());
         }
         assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t1"));
+    }
+    #[test]
+    fn silent_turn_only_acknowledges_successful_completion() {
+        for status in ["failed", "interrupted", "completed"] {
+            for error in [json!({"message":"turn failed"}), Value::Null] {
+                let (_home, mut s) = active();
+                let a = s.state.agents.get_mut("eng").unwrap();
+                a.backend = Backend::Codex;
+                a.handle = Handle::Hosted("unused".into());
+                let turn = json!({"id":"p1","status":status,"error":error,"items":[{"type":"agentMessage","phase":"final_answer","text":"SILENT"}]});
+                s.event("eng", "", None, Lifecycle::TurnFinished(turn));
+                assert_eq!(s.state.reports.len(), 1);
+                let report = &s.state.reports[0];
+                assert_eq!(report.outcome, status);
+                assert_eq!(
+                    report.acknowledged,
+                    status == "completed" && error.is_null(),
+                    "status={status}, error={error}"
+                );
+                if !error.is_null() {
+                    assert!(report.text.contains("Codex error:"));
+                    assert!(report.text.contains("turn failed"));
+                }
+            }
+        }
+    }
+    #[test]
+    fn exact_silent_is_saved_as_read_without_notifying_the_sous() {
+        for text in ["SILENT", " SILENT", "SILENT\nSTATUS: DONE"] {
+            let (_, silent) = codex::report(
+                &json!({"items":[{"type":"agentMessage","phase":"final_answer","text":text}]}),
+            );
+            assert_eq!(silent, text == "SILENT");
+            let (home, mut s) = active();
+            let socket = home.path().join("sous.sock");
+            let inbox = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+            inbox.set_nonblocking(true).unwrap();
+            let mut sous = s.state.agents["eng"].clone();
+            sous.name = "sous".into();
+            sous.execution = "sous-execution".into();
+            sous.socket = Some(socket);
+            sous.active = None;
+            sous.prompt = None;
+            sous.ticket_prompt = None;
+            s.state.agents.insert("sous".into(), sous);
+            s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":text,"background_tasks":[{"id":"still-running"}]}}), "test-event");
+            s.save().unwrap();
+            s.tick().unwrap();
+            let reports = s.command(&json!({"op":"reports"})).unwrap();
+            assert_eq!(
+                reports["reports"].as_array().unwrap().len(),
+                usize::from(text != "SILENT")
+            );
+            assert_eq!(s.state.tickets[0].status, "completed");
+            assert_eq!(s.state.reports[0].acknowledged, text == "SILENT");
+            assert_eq!(s.state.reports[0].sent_to.is_none(), text == "SILENT");
+            assert_eq!(inbox.accept().is_err(), text == "SILENT");
+            let saved: State =
+                serde_json::from_slice(&fs::read(home.path().join("state.json")).unwrap()).unwrap();
+            assert_eq!(saved.reports.len(), 1);
+            assert_eq!(saved.reports[0].acknowledged, text == "SILENT");
+            assert!(saved.reports[0].text.contains("Background work remains"));
+        }
     }
     #[test]
     fn unpause_keeps_permission_block_until_native_progress() {

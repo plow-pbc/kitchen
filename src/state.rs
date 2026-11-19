@@ -110,7 +110,9 @@ impl State {
         prompt: Option<&str>,
         text: String,
         outcome: &str,
+        silent: bool,
     ) -> bool {
+        let count = self.reports.len();
         let a = self.agents.get_mut(name).unwrap();
         let tracked = a.ticket_prompt.is_some() && a.ticket_prompt.as_deref() == prompt;
         if !tracked && a.prompt.as_deref() != prompt {
@@ -133,6 +135,9 @@ impl State {
             }
         } else if name != "sous" && !matches!(a.handle, Handle::Starting) {
             self.untracked(name, report_key, text, outcome);
+        }
+        if let Some(report) = self.reports.get_mut(count) {
+            report.acknowledged = silent;
         }
         true
     }
