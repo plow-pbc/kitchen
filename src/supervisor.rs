@@ -490,10 +490,23 @@ impl Supervisor {
         }
     }
     fn drain_events(&mut self) -> Result<()> {
+        let mut filled_context = false;
         for a in self.state.agents.values_mut() {
             if let Some(usage) = crate::context::read(&self.home, &a.execution) {
                 a.context = Some(usage);
+                for report in self
+                    .state
+                    .reports
+                    .iter_mut()
+                    .filter(|r| r.cook == a.name && r.context.is_none())
+                {
+                    report.context = a.context.clone();
+                    filled_context = true;
+                }
             }
+        }
+        if filled_context {
+            self.save()?;
         }
         // Events are durable until the state change has been saved.
         let mut events = Vec::new();
@@ -634,10 +647,13 @@ impl Supervisor {
             {
                 continue;
             }
-            let ctx = r
-                .context
-                .as_ref()
+            let ctx = self
+                .state
+                .agents
+                .get(&r.cook)
+                .and_then(|a| a.context.as_ref())
                 .and_then(|c| c.percent)
+                .or_else(|| r.context.as_ref().and_then(|c| c.percent))
                 .map(|n| format!("{n}%"))
                 .unwrap_or("unknown".into());
             let text = format!(
@@ -1018,6 +1034,37 @@ mod tests {
         assert_eq!(s.state.tickets[0].status, "paused");
         assert!(s.state.agents["eng"].active.is_none());
         assert_eq!(s.state.agents["eng"].prompt.as_deref(), Some("manual"));
+    }
+    #[test]
+    fn notification_uses_current_context_without_rewriting_snapshot() {
+        let (home, mut s) = active();
+        s.state.agents.get_mut("eng").unwrap().context =
+            Some(serde_json::from_value(json!({"percent":10.0})).unwrap());
+        s.state.report("t1", "first report".into(), "completed");
+        s.state.agents.get_mut("eng").unwrap().context =
+            Some(serde_json::from_value(json!({"percent":77.0})).unwrap());
+        let socket = home.path().join("inbox.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let mut sous = s.state.agents["eng"].clone();
+        sous.name = "sous".into();
+        sous.socket = Some(socket);
+        sous.session = Some("sous-session".into());
+        s.state.agents.insert("sous".into(), sous);
+        s.tick().unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).unwrap();
+        let notification: Value = serde_json::from_str(&line).unwrap();
+        assert!(
+            notification["message"]["content"]
+                .as_str()
+                .unwrap()
+                .contains("ctx=77%")
+        );
+        assert_eq!(
+            s.state.reports[0].context.as_ref().unwrap().percent,
+            Some(10.0)
+        );
     }
     #[test]
     fn stopped_agent_message_offers_hiring_only_for_cooks() {

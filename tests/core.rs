@@ -1199,6 +1199,23 @@ fn statusline_context_is_used_for_status_and_report_snapshots() {
     k.open();
     k.call(&["hire", "worker"]);
     let before = k.wait(|s| agent(s, "worker")["ready"] == true);
+    let ticket = k.call(&["ticket", "worker", "first report before statusline"])["ticket"].clone();
+    let first = k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == ticket)
+    });
+    assert!(
+        first["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["ticket"] == ticket)
+            .unwrap()["context"]
+            .is_null()
+    );
     let execution = agent(&before, "worker")["execution"].as_str().unwrap();
     let mut child = k
         .command()
@@ -1229,13 +1246,12 @@ fn statusline_context_is_used_for_status_and_report_snapshots() {
             .unwrap()["ctx_percent"],
         42.5
     );
-    let ticket = k.call(&["ticket", "worker", "snapshot context"])["ticket"].clone();
     let done = k.wait(|s| {
         s["reports"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|r| r["ticket"] == ticket)
+            .any(|r| r["ticket"] == ticket && r["context"]["percent"] == 42.5)
     });
     let report = done["reports"]
         .as_array()
@@ -1244,4 +1260,15 @@ fn statusline_context_is_used_for_status_and_report_snapshots() {
         .find(|r| r["ticket"] == ticket)
         .unwrap();
     assert_eq!(report["context"]["percent"], 42.5);
+    let saved: Value =
+        serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
+    assert_eq!(
+        saved["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["ticket"] == ticket)
+            .unwrap()["context"]["percent"],
+        42.5
+    );
 }
