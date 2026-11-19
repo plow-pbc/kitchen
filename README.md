@@ -160,3 +160,21 @@ scrollback. Keys are a single letter/digit, Enter, Escape, Up, Down, Left, Right
 Tab. The guard refuses stale text; it never marks an agent ready by itself.
 
 Recorded popup validation: [Chunk 4 evidence](docs/spikes/chunk-4.md).
+
+Use global `--pretty` before or after a command to indent its JSON result:
+`kitchen --pretty status` or `kitchen reports --pretty`. Default JSON output is
+compact, including `peek`; errors keep their existing one-line format. Interactive
+launch/attach, the statusline text and silent hooks retain their existing behavior.
+
+A cook may reply with exactly `SILENT` only when its ticket explicitly allows it.
+The report is saved and remains in `kitchen reports` until acknowledged, but is
+never pushed to the sous. Leading whitespace or additional text does not count.
+The comparison uses the final message before supervisor metadata is appended.
+
+Agents launch through `bash -lc`, so shell startup files reload for every hire.
+Kitchen unsets known session-identity variables after the shell starts, exports its
+own variables and prepends its binary directory to the refreshed PATH. Other user
+variables are inherited. No full environment snapshot or launch script is saved,
+and no `env -i` is used. Codex's shared-daemon tool environment still receives
+kitchen identity and the POC-prefixed PATH, now read from a fresh login shell.
+[Follow-up evidence](docs/spikes/output-and-launch.md).

@@ -1,0 +1,28 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.03s
+     Running unittests src/main.rs (target/debug/deps/kitchen-61010724dcef5840)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.00s
+
+     Running tests/core.rs (target/debug/deps/core-c0010cd2f0270947)
+
+running 1 test
+test pretty_is_global_preserves_json_and_leaves_errors_unchanged ... FAILED
+
+failures:
+
+---- pretty_is_global_preserves_json_and_leaves_errors_unchanged stdout ----
+
+thread 'pretty_is_global_preserves_json_and_leaves_errors_unchanged' (8840187) panicked at tests/core.rs:1243:13:
+ERR_USAGE error: unexpected argument '--pretty' found  Usage: kitchen [OPTIONS] <COMMAND>  For more information, try '--help'. 
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    pretty_is_global_preserves_json_and_leaves_errors_unchanged
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.44s
+
+error: test failed, to rerun pass `--test core`

@@ -25,6 +25,7 @@ pub enum Lifecycle<'a> {
         tickets: Vec<&'a str>,
     },
     Finished {
+        silent: bool,
         prompt: &'a str,
         text: String,
     },
@@ -61,10 +62,12 @@ pub fn decode(event: &Value) -> Option<Event<'_>> {
                 .as_str()
                 .unwrap_or("turn finished without a report")
                 .to_owned();
+            let silent = text == "SILENT";
             if let Some(tasks) = p["background_tasks"].as_array().filter(|t| !t.is_empty()) {
                 text.push_str(&format!("\n\nBackground work remains: {}. The turn has finished; these tasks are not awaited.", serde_json::to_string(tasks).unwrap()));
             }
             Lifecycle::Finished {
+                silent,
                 prompt: prompt?,
                 text,
             }

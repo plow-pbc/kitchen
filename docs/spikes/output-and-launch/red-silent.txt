@@ -1,0 +1,24 @@
+   Compiling kitchen v0.1.0 (/Users/plucas/plow-pbc/plow-pbc-kitchen)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.51s
+     Running unittests src/main.rs (target/debug/deps/kitchen-61010724dcef5840)
+
+running 1 test
+test supervisor::tests::exact_silent_is_saved_and_listed_without_notifying_the_sous ... FAILED
+
+failures:
+
+---- supervisor::tests::exact_silent_is_saved_and_listed_without_notifying_the_sous stdout ----
+
+thread 'supervisor::tests::exact_silent_is_saved_and_listed_without_notifying_the_sous' (8839978) panicked at src/supervisor.rs:1193:13:
+assertion `left == right` failed
+  left: false
+ right: true
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    supervisor::tests::exact_silent_is_saved_and_listed_without_notifying_the_sous
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 23 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `--bin kitchen`

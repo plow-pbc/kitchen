@@ -25,6 +25,9 @@ use std::{
 #[derive(Parser)]
 #[command(version, about = "An isolated local kitchen for Claude cooks")]
 struct Cli {
+    /// Indent JSON output; errors are unchanged.
+    #[arg(long, global = true)]
+    pretty: bool,
     /// Select a kitchen by project name or the id printed by status.
     #[arg(long, global = true)]
     kitchen: Option<String>,
@@ -160,16 +163,14 @@ fn ensure_supervisor(home: &std::path::Path) -> Result<()> {
 }
 fn run(cli: Cli) -> Result<()> {
     if matches!(cli.command, Action::Roles) {
-        println!(
-            "{}",
-            json!({"roles":claude::ROLES.iter().map(|(name,_)|name).collect::<Vec<_>>()})
+        return output(
+            &json!({"roles":claude::ROLES.iter().map(|(name,_)|name).collect::<Vec<_>>()}),
+            cli.pretty,
         );
-        return Ok(());
     }
     let root = home()?;
     if matches!(cli.command, Action::Ls) {
-        println!("{}", project::list(&root)?);
-        return Ok(());
+        return output(&project::list(&root)?, cli.pretty);
     }
     if matches!(cli.command, Action::Supervisor) {
         return supervisor::run(&PathBuf::from(env::var("KITCHEN_INSTANCE")?));
@@ -242,20 +243,37 @@ fn run(cli: Cli) -> Result<()> {
         let launch: session::Launch = serde_json::from_value(launch.clone())?;
         return platform::exec(launch.command());
     }
-    // Launch configuration contains the inherited environment; never print it.
+    // Launch configuration is internal; return only the command result.
     let mut response = response;
     if let Value::Object(ref mut obj) = response {
         obj.remove("launch");
     }
-    if response.get("lines").is_some() {
-        println!("{}", serde_json::to_string_pretty(&response)?);
-    } else {
-        println!("{response}");
-    }
+    output(&response, cli.pretty)
+}
+fn output(value: &Value, pretty: bool) -> Result<()> {
+    println!(
+        "{}",
+        if pretty {
+            serde_json::to_string_pretty(value)?
+        } else {
+            serde_json::to_string(value)?
+        }
+    );
     Ok(())
 }
+
 fn main() {
-    match env::args().nth(1).as_deref() {
+    let mut args = env::args().skip(1);
+    let command = loop {
+        match args.next() {
+            Some(arg) if arg == "--pretty" || arg.starts_with("--kitchen=") => continue,
+            Some(arg) if arg == "--kitchen" => {
+                args.next();
+            }
+            command => break command,
+        }
+    };
+    match command.as_deref() {
         Some("statusline-segment") => return,
         Some("statusline") => {
             let _ = statusline::run();
@@ -264,7 +282,7 @@ fn main() {
         _ => {}
     }
     // A global, unmarked hook must be a silent no-op, including malformed input.
-    if env::args().nth(1).as_deref() == Some("hook") {
+    if command.as_deref() == Some("hook") {
         let _ = claude::hook();
         return;
     }

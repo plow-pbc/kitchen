@@ -1,0 +1,49 @@
+[
+  {
+    "acknowledged": false,
+    "context": null,
+    "cook": "claude",
+    "id": "c00fee2d",
+    "outcome": "completed",
+    "prompt": null,
+    "screen": null,
+    "sent_to": null,
+    "silent": true,
+    "text": "SILENT",
+    "ticket": "94dc111d"
+  },
+  {
+    "acknowledged": false,
+    "context": {
+      "input": 18232,
+      "max": 475000,
+      "percent": 3
+    },
+    "cook": "codex",
+    "id": "333fa5c9",
+    "outcome": "completed",
+    "prompt": null,
+    "screen": null,
+    "sent_to": null,
+    "silent": true,
+    "text": "SILENT",
+    "ticket": "e46b4d21"
+  },
+  {
+    "acknowledged": false,
+    "context": {
+      "input": 32754,
+      "max": 1000000,
+      "percent": 3
+    },
+    "cook": "claude",
+    "id": "9c08f53e",
+    "outcome": "completed",
+    "prompt": null,
+    "screen": null,
+    "sent_to": "df8e1e24-3280-4878-9809-17dc5be88f49",
+    "silent": false,
+    "text": "CONTROL-NOTIFY\n\nSTATUS: DONE",
+    "ticket": "a6586159"
+  }
+]

@@ -1343,3 +1343,90 @@ fn codex_reports_manual_turns_completed_entirely_while_supervisor_was_down() {
     assert_eq!(again["reports"].as_array().unwrap().len(), 3);
     k.call(&["close"]);
 }
+
+#[test]
+fn pretty_is_global_preserves_json_and_leaves_errors_unchanged() {
+    let k = Kitchen::new();
+    k.open();
+    for command in ["roles", "ls", "status", "reports"] {
+        let compact = k.command().arg(command).output().unwrap();
+        assert!(compact.status.success());
+        let value: Value = serde_json::from_slice(&compact.stdout).unwrap();
+        for args in [["--pretty", command], [command, "--pretty"]] {
+            let pretty = k.command().args(args).output().unwrap();
+            assert!(
+                pretty.status.success(),
+                "{}",
+                String::from_utf8_lossy(&pretty.stderr)
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&pretty.stdout).unwrap(),
+                value
+            );
+            assert_eq!(
+                String::from_utf8(pretty.stdout).unwrap(),
+                format!("{}\n", serde_json::to_string_pretty(&value).unwrap())
+            );
+        }
+    }
+    let error = k.command().args(["peek", "missing"]).output().unwrap();
+    let pretty = k
+        .command()
+        .args(["--pretty", "peek", "missing"])
+        .output()
+        .unwrap();
+    assert_eq!(error.status.code(), pretty.status.code());
+    assert_eq!(error.stderr, pretty.stderr);
+    assert!(pretty.stdout.is_empty());
+    for args in [["--pretty", "hook"], ["hook", "--pretty"]] {
+        let hook = k.command().args(args).output().unwrap();
+        assert!(hook.status.success());
+        assert!(hook.stdout.is_empty() && hook.stderr.is_empty());
+    }
+}
+
+#[test]
+fn each_launch_reloads_shell_profile_and_still_clears_child_markers() {
+    let k = Kitchen::new();
+    let profile = k.home.path().join("shell-profile");
+    fs::write(
+        &profile,
+        "export PROFILE_SENTINEL=first\nexport CLAUDE_CODE_CHILD_SESSION=1\n",
+    )
+    .unwrap();
+    let out = k
+        .command()
+        .env("BASH_ENV", &profile)
+        .env("PROFILE_SENTINEL", "inherited")
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for (name, expected) in [("sous", "first"), ("worker", "second")] {
+        if name == "worker" {
+            fs::write(
+                &profile,
+                "export PROFILE_SENTINEL=second\nexport CLAUDE_CODE_CHILD_SESSION=1\n",
+            )
+            .unwrap();
+            k.call(&["hire", name]);
+        }
+        let s = k.wait(|s| agent(s, name)["ready"] == true);
+        let vars: Value = serde_json::from_slice(
+            &fs::read(
+                k.instance()
+                    .join("agents")
+                    .join(agent(&s, name)["execution"].as_str().unwrap())
+                    .join("launch-env.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(vars["PROFILE_SENTINEL"], expected);
+        assert!(vars["CLAUDE_CODE_CHILD_SESSION"].is_null());
+    }
+}

@@ -1,0 +1,5 @@
+{
+  "agent": "sous",
+  "execution": "df8e1e24-3280-4878-9809-17dc5be88f49",
+  "view": "'tmux' '-S' '/Users/plucas/.kitchen-poc/outputs/kitchens/9c30ea98eb6239db/host.sock' 'select-window' '-t' '%0' ';' 'attach-session' '-t' '=kitchen'"
+}

@@ -73,6 +73,8 @@ pub struct Report {
     pub sent_to: Option<String>,
     #[serde(default)]
     pub screen: Option<String>,
+    #[serde(default)]
+    pub silent: bool,
 }
 #[derive(Default, Debug, Serialize, Deserialize)]
 pub struct State {
@@ -108,7 +110,9 @@ impl State {
         prompt: Option<&str>,
         text: String,
         outcome: &str,
+        silent: bool,
     ) -> bool {
+        let count = self.reports.len();
         let a = self.agents.get_mut(name).unwrap();
         let tracked = a.ticket_prompt.is_some() && a.ticket_prompt.as_deref() == prompt;
         if !tracked && a.prompt.as_deref() != prompt {
@@ -132,6 +136,9 @@ impl State {
         } else if name != "sous" && !matches!(a.handle, Handle::Starting) {
             self.untracked(name, report_key, text, outcome);
         }
+        if let Some(report) = self.reports.get_mut(count) {
+            report.silent = silent;
+        }
         true
     }
     pub fn untracked(&mut self, cook: &str, prompt: String, text: String, outcome: &str) {
@@ -153,6 +160,7 @@ impl State {
             acknowledged: false,
             sent_to: None,
             screen: None,
+            silent: false,
         });
     }
     pub fn report(&mut self, ticket: &str, text: String, outcome: &str) {
@@ -176,6 +184,7 @@ impl State {
                 acknowledged: false,
                 sent_to: None,
                 screen: None,
+                silent: false,
             });
         }
     }

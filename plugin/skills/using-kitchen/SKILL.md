@@ -42,3 +42,7 @@ single letters/digits and Enter, Escape, arrow keys, Tab. Stale text is refused;
 `peek --full` includes history but press guards only the visible pane. Tickets wait
 for startup check-in and remain active during permission blocks. Native progress
 clears the block. No generic silent-hang detection or automatic key pressing.
+
+`--pretty` is global: it indents the same JSON without changing errors. A ticket
+may explicitly permit an exact `SILENT` final response; those reports are saved
+and listed by `reports`, but do not produce a sous notification.

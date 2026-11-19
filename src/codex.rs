@@ -187,12 +187,24 @@ pub fn check_login() -> Result<()> {
 }
 pub fn environment(home: &Path, agent: &Agent) -> Result<Value> {
     let vars = session::environment(home, &agent.name, &agent.execution)?;
-    let vars: std::collections::BTreeMap<_, _> = vars
+    let mut vars: std::collections::BTreeMap<_, _> = vars
         .into_iter()
-        .filter(|(k, _)| {
-            k.starts_with("KITCHEN_") && !k.starts_with("KITCHEN_TEST_") || k == "PATH"
-        })
+        .filter(|(k, _)| !k.starts_with("KITCHEN_TEST_"))
         .collect();
+    let path = Command::new("bash")
+        .args(["-lc", "printf %s \"$PATH\""])
+        .output()?;
+    if !path.status.success() {
+        bail!("cannot read PATH from the login shell");
+    }
+    vars.insert(
+        "PATH".into(),
+        format!(
+            "{}:{}",
+            home.join("bin").display(),
+            String::from_utf8(path.stdout)?
+        ),
+    );
     Ok(json!({"shell_environment_policy.set":vars}))
 }
 pub fn launch(home: &Path, agent: &Agent) -> Result<session::Launch> {
@@ -210,7 +222,7 @@ pub fn launch(home: &Path, agent: &Agent) -> Result<session::Launch> {
         env: session::environment(home, &agent.name, &agent.execution)?,
     })
 }
-pub fn report(turn: &Value) -> String {
+pub fn report(turn: &Value) -> (String, bool) {
     let items = turn["items"].as_array();
     let text = items
         .and_then(|items| {
@@ -224,11 +236,12 @@ pub fn report(turn: &Value) -> String {
         })
         .and_then(|item| item["text"].as_str())
         .unwrap_or("turn ended without a final report");
-    if turn["error"].is_null() {
+    let report = if turn["error"].is_null() {
         text.into()
     } else {
         format!("{text}\nCodex error: {}", turn["error"])
-    }
+    };
+    (report, text == "SILENT")
 }
 
 #[derive(Default)]
@@ -365,7 +378,7 @@ impl Runtime {
         let prompt = a.prompt.clone();
         let bootstrap = matches!(a.handle, session::Handle::Starting);
         let key = format!("{}:recovery", a.execution);
-        state.finish_turn(name, prompt.as_deref(), text.clone(), "interrupted");
+        state.finish_turn(name, prompt.as_deref(), text.clone(), "interrupted", false);
         if bootstrap {
             state.untracked(name, key, text, "interrupted");
         }
@@ -382,16 +395,15 @@ impl Runtime {
             return Ok(());
         };
         let outcome = turn["status"].as_str().unwrap_or("interrupted");
-        let text = report(turn);
-        if !state.finish_turn(name, Some(id), text.clone(), outcome) {
+        let (text, silent) = report(turn);
+        if !state.finish_turn(name, Some(id), text.clone(), outcome, silent) {
             return Ok(());
         }
         let a = state.agents.get_mut(name).unwrap();
         a.last_observed_turn = Some(id.into());
         if matches!(a.handle, session::Handle::Starting) {
             if outcome == "completed" {
-                let mut launch = launch(home, a)?;
-                host.prepare(&mut launch);
+                let launch = launch(home, a)?;
                 match host.start(&launch) {
                     Ok(handle) => {
                         a.handle = session::Handle::Hosted(handle);

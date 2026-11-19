@@ -118,19 +118,6 @@ impl Drop for Endpoint {
     }
 }
 
-// Launch scripts contain the caller's environment, so keep them owner-readable.
-pub fn private_write(path: &Path, bytes: &[u8]) -> Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    file.write_all(bytes)?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
