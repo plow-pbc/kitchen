@@ -61,9 +61,9 @@ You rarely need these. Each prints JSON; add `--pretty` to indent it.
 ## Worktrees
 
 Each folder has its own kitchen, and in a Git repository each worktree does. Inside a checkout, `kitchen open gui`
-opens a kitchen in the folder `gui` next to that checkout, adding it as a worktree on branch `gui` if it doesn't
-exist yet. So from `~/src/myapp` it uses `~/src/gui`, and from `~/src/myapp/main` it uses `~/src/myapp/gui`; it
-works the same whatever your layout.
+opens a kitchen in a worktree next to that checkout, adding it on branch `gui` if it doesn't exist yet. From a plain
+clone at `~/src/myapp` it uses `~/src/myapp-gui`, and from `~/src/myapp/main`, where worktrees already share a
+folder, it uses `~/src/myapp/gui`. It works the same from any worktree of the repository.
 `kitchen close` removes a worktree it added, unless a cook is still running there or it has files Git isn't tracking
 or hasn't committed. The branch is always kept.
 
