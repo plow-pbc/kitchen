@@ -1153,7 +1153,7 @@ fn hire_relative_cwd_uses_invoking_directory() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(
-        agent(&k.call(&["status"]), "worker")["cwd"],
+        agent(&k.call(&["status", "--full"]), "worker")["cwd"],
         fs::canonicalize(target).unwrap().to_str().unwrap()
     );
 }

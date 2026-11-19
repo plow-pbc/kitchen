@@ -29,6 +29,7 @@ pub enum Lifecycle<'a> {
         text: String,
     },
     Failed {
+        key: &'a str,
         prompt: Option<&'a str>,
         text: String,
         reset: Option<u64>,
@@ -63,6 +64,7 @@ pub fn decode(event: &Value) -> Option<Event<'_>> {
             }
         }
         "StopFailure" => Lifecycle::Failed {
+            key: prompt.or(event["id"].as_str())?,
             prompt,
             text: format!(
                 "{}: {}",
@@ -330,13 +332,14 @@ pub fn hook() -> Result<()> {
     let context = payload["transcript_path"]
         .as_str()
         .and_then(|p| crate::context::read(Path::new(p), max));
-    let event = json!({"owned":true,"recorded_at":crate::pause::now(),"context":context,"execution":execution,"payload":payload,"socket":env::var("CLAUDE_CODE_MESSAGING_SOCKET").ok()});
+    let id = uuid::Uuid::new_v4().to_string();
+    let event = json!({"id":id,"owned":true,"recorded_at":crate::pause::now(),"context":context,"execution":execution,"payload":payload,"socket":env::var("CLAUDE_CODE_MESSAGING_SOCKET").ok()});
     let path = home.join("events").join(format!(
         "{:020}-{}.json",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos(),
-        uuid::Uuid::new_v4()
+        id
     ));
     platform::atomic(&path, &serde_json::to_vec(&event)?)?;
     let _ = platform::request(&home, &json!({"op":"wake"}));

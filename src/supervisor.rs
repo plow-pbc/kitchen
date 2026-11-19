@@ -460,30 +460,30 @@ impl Supervisor {
                 }
             }
             claude::Lifecycle::Failed {
+                key,
                 prompt,
                 text,
                 reset,
             } => {
-                if prompt.is_some() && prompt != a.prompt.as_deref() {
+                let tracked = a.ticket_prompt.is_some()
+                    && a.ticket_prompt.as_deref() == prompt.or(a.prompt.as_deref());
+                if prompt.is_some() && !tracked && prompt != a.prompt.as_deref() {
                     return;
                 }
-                let tracked = a.ticket_prompt.is_some() && a.ticket_prompt == a.prompt;
                 a.pause_until = reset;
                 a.paused = Some(text.clone());
-                a.busy = false;
-                a.prompt = None;
+                if prompt.is_none() || prompt == a.prompt.as_deref() {
+                    a.busy = false;
+                    a.prompt = None;
+                }
                 if tracked {
                     a.ticket_prompt = None;
                     if let Some(id) = a.active.take() {
                         self.state.report(&id, text, "paused");
                     }
                 } else if name != "sous" {
-                    self.state.untracked(
-                        &name,
-                        format!("{session}:{}", prompt.unwrap_or("failed")),
-                        text,
-                        "paused",
-                    );
+                    self.state
+                        .untracked(&name, format!("{session}:{key}"), text, "paused");
                 }
             }
             claude::Lifecycle::Ended => {
@@ -971,6 +971,27 @@ mod tests {
             .insert("eng".into(), serde_json::from_value(value).unwrap());
         s.tick().unwrap();
         assert!(s.state.agents["eng"].paused.is_none());
+    }
+    #[test]
+    fn failure_retires_ticket_after_an_unrelated_prompt() {
+        let (_home, mut s) = active();
+        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"manual","prompt":"unrelated"}}));
+        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"StopFailure","prompt_id":"p1","error":"failed"}}));
+        assert_eq!(s.state.tickets[0].status, "paused");
+        assert!(s.state.agents["eng"].active.is_none());
+        assert_eq!(s.state.agents["eng"].prompt.as_deref(), Some("manual"));
+    }
+    #[test]
+    fn promptless_failures_have_distinct_replay_safe_reports() {
+        let (_home, mut s) = active();
+        let a = s.state.agents.get_mut("eng").unwrap();
+        a.active = None;
+        a.ticket_prompt = None;
+        a.prompt = None;
+        for id in ["failure-one", "failure-one", "failure-two"] {
+            s.event(&json!({"id":id,"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"StopFailure","error":"failed"}}));
+        }
+        assert_eq!(s.state.reports.len(), 2);
     }
     #[test]
     fn failure_pauses_queue_and_preserves_reset_message() {
