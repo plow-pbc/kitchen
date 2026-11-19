@@ -301,14 +301,23 @@ fn run(cli: Cli) -> Result<()> {
                 bail!("--reply-to is for sous-to-sous answers only");
             }
             let origin = if name == "sous" {
-                Some(project::resolve(&root, None, &env::current_dir()?, false)?.0)
+                // An agent sends from its own kitchen. A shell sends from the kitchen of its
+                // folder, or from outside when it has none or it is the target's own.
+                let agent = env::var_os("KITCHEN_INSTANCE").is_some();
+                match project::resolve(&root, None, &env::current_dir()?, false) {
+                    Ok((origin, _)) if origin != home => Some(origin),
+                    Ok(_) if agent => bail!(
+                        "to talk to this sous use kitchen attach sous; use --kitchen NAME to ticket another sous"
+                    ),
+                    Ok(_) => None,
+                    Err(_) if agent => bail!("cannot find this agent's own kitchen"),
+                    Err(_) => None,
+                }
             } else {
                 None
             };
-            if origin.as_ref() == Some(&home) {
-                bail!(
-                    "to talk to this sous use kitchen attach sous; use --kitchen NAME to ticket another sous"
-                );
+            if reply_to.is_some() && origin.is_none() {
+                bail!("--reply-to answers from a kitchen; run it from that kitchen's sous");
             }
             Request::Ticket {
                 name,

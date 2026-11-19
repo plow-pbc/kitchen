@@ -980,6 +980,74 @@ fn peer_acceptance_completes_without_report_and_reply_is_a_ticket() {
 }
 
 #[test]
+fn shell_tickets_the_sous_from_outside_any_kitchen_and_its_own_folder() {
+    let k = Kitchen::new();
+    k.open();
+    let name = k.call(&["status"])["kitchen"]["name"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let elsewhere = k.home.path().join("no kitchen here");
+    fs::create_dir(&elsewhere).unwrap();
+    let ticket = |dir: &Path, text: &str, extra: &[&str], agent: bool| {
+        let mut c = k.command();
+        if agent {
+            c.env("KITCHEN_INSTANCE", k.instance());
+        }
+        c.current_dir(dir)
+            .args(["ticket", "sous", text, "--kitchen", &name])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    for (dir, text) in [(&elsewhere, "OUTSIDE_PLAIN"), (&k.cwd, "OUTSIDE_OWN")] {
+        let out = ticket(dir, text, &[], false);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    // The sous's own agents still can't ticket it, and a reply needs a kitchen to answer from.
+    let own = ticket(&k.cwd, "FROM_ITSELF", &[], true);
+    assert!(String::from_utf8_lossy(&own.stderr).contains("attach sous"));
+    let reply = ticket(&elsewhere, "ORPHAN_REPLY", &["--reply-to", "abc"], false);
+    assert!(String::from_utf8_lossy(&reply.stderr).contains("--reply-to"));
+
+    let state = k.wait(|s| {
+        s["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["status"] == "completed")
+            .count()
+            == 2
+    });
+    assert_eq!(state["tickets"].as_array().unwrap().len(), 2);
+    assert!(
+        state["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["origin"].is_null())
+    );
+    let received = fs::read_to_string(
+        k.instance()
+            .join("agents")
+            .join(agent(&state, "sous")["execution"].as_str().unwrap())
+            .join("received.jsonl"),
+    )
+    .unwrap();
+    for text in ["OUTSIDE_PLAIN", "OUTSIDE_OWN"] {
+        let frame: Value =
+            serde_json::from_str(received.lines().find(|l| l.contains(text)).unwrap()).unwrap();
+        let content = frame["message"]["content"].as_str().unwrap();
+        assert!(content.contains("from-name=\"outside\""), "{content}");
+        assert!(!content.contains("Reply when ready"), "{content}");
+    }
+}
+
+#[test]
 fn outside_agent_resolves_git_projects_and_lists_kitchens() {
     let k = Kitchen::new();
     k.open();
