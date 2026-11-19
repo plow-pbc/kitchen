@@ -467,8 +467,16 @@ impl Supervisor {
                     .agents
                     .get(arg("name")?)
                     .with_context(|| self.unknown_agent(r["name"].as_str().unwrap_or("")))?;
+                let alive = a.handle.alive(&mut *self.host);
+                // A dead pane has no screen to capture; its state already says it exited.
+                let screen = if !alive && matches!(a.handle, Handle::Hosted(_)) {
+                    String::new()
+                } else {
+                    a.handle
+                        .screen(&*self.host, r["full"].as_bool().unwrap_or(false))?
+                };
                 Ok(
-                    json!({"agent":a.name,"state":a.state(a.handle.alive(&mut *self.host)),"lines":a.handle.screen(&*self.host, r["full"].as_bool().unwrap_or(false))?.lines().collect::<Vec<_>>()}),
+                    json!({"agent":a.name,"state":a.state(alive),"lines":screen.lines().collect::<Vec<_>>()}),
                 )
             }
             "press" => {
@@ -1932,6 +1940,36 @@ mod tests {
         let peek = s.command(&json!({"op":"peek","name":"eng"})).unwrap();
         assert_eq!(status["agents"][0]["state"], "paused", "{status}");
         assert_eq!(peek["state"], "paused", "{peek}");
+    }
+    #[test]
+    fn peek_reports_an_exited_hosted_cook_without_reading_its_screen() {
+        struct DeadHost;
+        impl Host for DeadHost {
+            fn start(&mut self, _: &crate::session::Launch) -> Result<String> {
+                unreachable!()
+            }
+            fn alive(&mut self, _: &str) -> bool {
+                false
+            }
+            fn stop(&mut self, _: &str) -> Result<()> {
+                Ok(())
+            }
+            fn view(&self, _: &str) -> String {
+                String::new()
+            }
+            fn screen(&self, _: &str, _: bool) -> Result<String> {
+                bail!("can't find pane")
+            }
+            fn close(&mut self) -> Result<()> {
+                Ok(())
+            }
+        }
+        let (_home, mut s) = active();
+        s.host = Box::new(DeadHost);
+        s.state.agents.get_mut("eng").unwrap().handle = Handle::Hosted("gone".into());
+        let peek = s.command(&json!({"op":"peek","name":"eng"})).unwrap();
+        assert_eq!(peek["state"], "exited", "{peek}");
+        assert_eq!(peek["lines"], json!([]), "{peek}");
     }
     #[test]
     fn startup_attention_includes_only_this_cooks_queued_tickets() {
