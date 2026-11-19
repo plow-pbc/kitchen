@@ -667,11 +667,72 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
         stream.read_to_string(&mut response).unwrap();
         serde_json::from_str::<Value>(&response).unwrap()
     };
+    assert_eq!(
+        send(r#"{"op":"wake","version":2,"added_later":1}"#)["ok"],
+        true
+    );
+    assert_eq!(
+        send(r#"{"op":"frobnicate","version":2}"#)["error"],
+        r#"UNSUPPORTED: this kitchen doesn't know the request op "frobnicate"."#
+    );
+    let before = k.call(&["status", "--full"]);
+    let refused = send(r#"{"op":"wake","version":3}"#)["error"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let pid = &before["supervisor_pid"];
+    let id = before["kitchen_id"].as_str().unwrap();
+    assert_eq!(
+        refused,
+        format!(
+            "UNSUPPORTED: this kitchen's supervisor (pid {pid}) runs an older build and reads up to format version 2, but the request uses version 3. Restart it with kill {pid}, then kitchen --kitchen {id} open --resume."
+        )
+    );
+    // Run the two commands the refusal prints, from a folder that belongs to no kitchen.
+    let (_, steps) = refused.split_once("Restart it with ").unwrap();
+    let (kill, reopen) = steps
+        .strip_suffix('.')
+        .unwrap()
+        .split_once(", then ")
+        .unwrap();
+    let elsewhere = k.home.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
     assert!(
-        send(r#"{"op":"wake","version":3}"#)["error"]
-            .as_str()
+        Command::new("sh")
+            .args(["-c", kill])
+            .status()
             .unwrap()
-            .starts_with("UNSUPPORTED: request uses kitchen format version 3")
+            .success()
+    );
+    wait_for_exit(pid.as_i64().unwrap());
+    let args: Vec<&str> = reopen.split(' ').collect();
+    assert_eq!(args[0], "kitchen");
+    // A command that opens the wrong kitchen runs its sous in the foreground, so bound the wait.
+    let mut reopened = k
+        .command()
+        .args(&args[1..])
+        .current_dir(&elsewhere)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = reopened.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            reopened.kill().unwrap();
+            panic!("{reopen} did not finish");
+        }
+        thread::sleep(Duration::from_millis(30));
+    };
+    assert!(status.success());
+    let after = k.call(&["status", "--full"]);
+    assert_ne!(after["supervisor_pid"], before["supervisor_pid"]);
+    assert_eq!(
+        agent(&after, "sous")["execution"],
+        agent(&before, "sous")["execution"]
     );
     assert_eq!(send(r#"{"op":"status"}"#)["agents"][0]["name"], "sous");
 
@@ -3458,4 +3519,68 @@ fn update_finds_a_supervisor_started_under_another_spelling_of_its_home() {
     assert!(out.status.success());
     let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(answer["restarted"], json!(["plain folder"]), "{answer}");
+}
+
+#[test]
+fn release_state_from_version_1_resumes_its_agents_as_auto() {
+    let k = Kitchen::new();
+    k.open();
+    k.call(&["close"]);
+    let mut state: Value = serde_json::from_str(
+        &fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v1/state.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(state["version"], 1);
+    let mut exited = Command::new("true").spawn().unwrap();
+    exited.wait().unwrap();
+    for (_, a) in state["agents"].as_object_mut().unwrap() {
+        assert!(a.get("permissions").is_none());
+        a["cwd"] = json!(k.cwd);
+        a["handle"] = json!({"Hosted": exited.id().to_string()});
+        let transcript = k
+            .home
+            .path()
+            .join(format!("{}.jsonl", a["session"].as_str().unwrap()));
+        fs::write(&transcript, "").unwrap();
+        a["transcript"] = json!(transcript);
+    }
+    fs::write(
+        k.instance().join("state.json"),
+        serde_json::to_vec(&state).unwrap(),
+    )
+    .unwrap();
+    k.call(&["open", "--resume", "--detach"]);
+    let resumed = k.wait(|s| {
+        ["sous", "worker"].iter().all(|n| {
+            agent(s, n)["ready"] == true
+                && agent(s, n)["execution"] != state["agents"][n]["execution"]
+        })
+    });
+    for name in ["sous", "worker"] {
+        let a = agent(&resumed, name);
+        assert_eq!(a["permissions"], "auto");
+        assert_eq!(a["session"], state["agents"][name]["session"]);
+        let args = launch_args(&k, a);
+        assert!(
+            args.windows(2).any(|w| w == ["--permission-mode", "auto"]),
+            "{name}: {args:?}"
+        );
+    }
+    let saved: Value =
+        serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
+    assert_eq!(saved["version"], 2);
+}
+
+fn wait_for_exit(pid: i64) {
+    let start = Instant::now();
+    while unsafe { libc::kill(pid as i32, 0) } == 0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "supervisor {pid} did not stop"
+        );
+        thread::sleep(Duration::from_millis(30));
+    }
 }
