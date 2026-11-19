@@ -666,6 +666,14 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
         send(r#"{"op":"wake","version":2,"added_later":1}"#)["ok"],
         true
     );
+    assert!(
+        send(r#"{"op":"frobnicate","version":2}"#)["error"]
+            .as_str()
+            .unwrap()
+            .starts_with(
+                r#"UNSUPPORTED: request op "frobnicate" at kitchen format version 2 is unknown to this kitchen, which reads up to version 2; "#
+            )
+    );
     let before = k.call(&["status", "--full"]);
     let refused = send(r#"{"op":"wake","version":3}"#)["error"]
         .as_str()

@@ -514,6 +514,7 @@ impl Supervisor {
                 };
                 Ok(json!({"attach":self.host.attach(h)?}))
             }
+            Request::Unknown => bail!("unknown request op"),
             Request::Peek { name, full } => {
                 let a = self
                     .state

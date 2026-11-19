@@ -131,7 +131,7 @@ Covers the saved state file, socket requests and status JSON.
 - **Bump only for a breaking change:** a field removed, renamed or given a new meaning, or a new field an
   older reader must not ignore. The bump ships with the code that reads the previous version, in the same PR.
 - **Release N reads release N-1's state.** Each released state format has a saved fixture in `tests/`, and
-  `just test` loads every one. Anything older than N-1 is refused, naming its version.
+  `just test` loads every one. Older formats stay readable as long as their fixtures stay in `tests/`.
 - **A supervisor refuses a request with a newer version than its own,** and an unknown `op`, with an error
   naming both versions and how to restart the kitchen. At its own version it ignores unknown fields.
 - **`kitchen update` never depends on the old supervisor's protocol.** It may signal or wait for a process;
@@ -139,4 +139,4 @@ Covers the saved state file, socket requests and status JSON.
   on the old binary until they are restarted, and restarting must not need a socket request.
 
 Worth blocking on: a change that breaks N reading N-1 without a bump and reader; a fixture edited to make a
-test pass; a required new field. Scope creep: reading anything older than N-1; a migration framework.
+test pass; a required new field. Scope creep: a reader for a format with no fixture; a migration framework.
