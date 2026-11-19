@@ -61,15 +61,8 @@ jobs:
           fi
           sudo apt-get update
           sudo apt-get install -y minisign
-          key_dir=$(mktemp -d)
-          trap 'rm -rf "$key_dir"' EXIT
-          key="$key_dir/minisign.key"
-          (umask 077 && printf '%s\n' "${KITCHEN_MINISIGN_SECRET_KEY:?}" > "$key")
-          minisign -R -s "$key" -p "$key_dir/minisign.pub"
-          if [[ "$(tail -n 1 "$key_dir/minisign.pub")" != "$public_key" ]]; then
-            echo 'The 1Password signing key does not match RELEASE_KEY in src/update.rs.' >&2
-            exit 1
-          fi
+          # shellcheck source=scripts/release-key.sh
+          source scripts/release-key.sh
           for file in SHA256SUMS SHA256SUMS.minisig install.sh; do
             aws s3 cp "$RELEASES/releases/$TAG/$file" "$file"
           done
