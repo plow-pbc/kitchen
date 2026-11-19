@@ -1,0 +1,17 @@
+# Repos a reviewer of THIS repo may search and cite, materialized under
+# .siblings/<owner>/<repo>. One per line. Declared explicitly: with no file,
+# the reviewer sees no siblings at all.
+#
+# The Python kitchen this binary replaces. Its tests and commit history record
+# the cases it hardened (tmux pane input, Codex trust and sign-in screens,
+# hook echo loops, socket ownership); a reviewer that cannot see it cannot
+# tell a regression from a deliberate drop.
+srosro/kitchen
+# Swarm installs kitchen with its install.sh and reaches kitchen's agents
+# through its own MCP server. Its Codex harness (app-server `turn/start`), its
+# Claude channel code and its signed `update` are the patterns kitchen copies.
+plow-pbc/swarm
+# latch is the other standalone plow-pbc Rust CLI: crate layout, signed
+# releases and install.sh. Reviews cite it for how a shipped binary is built
+# and updated here.
+plow-pbc/latch-cli
