@@ -112,6 +112,11 @@ pub fn open_worktree(root: &Path, cwd: &Path, name: &str) -> Result<(PathBuf, bo
     let kitchens = root.join("kitchens");
     fs::create_dir_all(&kitchens)?;
     if let Some(home) = saved_home(&kitchens, &target)? {
+        if created {
+            let mut project = read(&home)?;
+            project.created_worktree = true;
+            save(&home, &project)?;
+        }
         return Ok((home, false));
     }
     let home = kitchens.join(key(&target));
@@ -133,8 +138,12 @@ fn add(home: &Path, cwd: PathBuf, source: PathBuf, created_worktree: bool) -> Re
         source: Some(source),
         created_worktree,
     };
-    crate::platform::atomic(&home.join("project.json"), &serde_json::to_vec(&project)?)?;
+    save(home, &project)?;
     Ok(home.to_owned())
+}
+
+fn save(home: &Path, project: &Project) -> Result<()> {
+    crate::platform::atomic(&home.join("project.json"), &serde_json::to_vec(project)?)
 }
 
 fn select(kitchens: &Path, name: &str, cwd: &Path) -> Result<PathBuf> {
@@ -292,26 +301,53 @@ pub fn script(home: &Path, script: &str) -> Option<String> {
     }
 }
 
-/// Removes a worktree kitchen created, unless it holds uncommitted changes. Never touches the branch.
-pub fn remove_worktree(home: &Path) -> Result<Option<serde_json::Value>> {
-    let project = read(home)?;
+/// Removes a worktree kitchen created, unless an agent is still running or it holds work found nowhere else.
+/// Never touches the branch.
+pub fn remove_worktree(home: &Path, stopped: bool) -> Result<Option<serde_json::Value>> {
+    let mut project = read(home)?;
     if !project.created_worktree || !project.cwd.exists() {
         return Ok(None);
     }
-    let cwd = &project.cwd;
+    let cwd = project.cwd.clone();
+    let kept = |reason: String| {
+        Ok(Some(
+            serde_json::json!({"path":cwd,"removed":false,"reason":reason}),
+        ))
+    };
+    if !stopped {
+        return kept(
+            "kept: an agent is still running; stop it, then run git worktree remove".into(),
+        );
+    }
     let status = Command::new("git")
         .arg("-C")
-        .arg(cwd)
+        .arg(&cwd)
         .args(["status", "--porcelain"])
         .stdin(Stdio::null())
         .output()?;
     let changes = String::from_utf8_lossy(&status.stdout).lines().count();
     if !status.status.success() || changes > 0 {
-        return Ok(Some(serde_json::json!({"path":cwd,"removed":false,
-            "reason":format!("kept: {changes} uncommitted change(s); commit or remove them, then run git worktree remove")})));
+        return kept(format!(
+            "kept: {changes} uncommitted change(s); commit or remove them, then run git worktree remove"
+        ));
+    }
+    if git(&cwd, &["symbolic-ref", "-q", "HEAD"]).is_none()
+        && git(
+            &cwd,
+            &[
+                "for-each-ref",
+                "--contains",
+                "HEAD",
+                "refs/heads",
+                "refs/tags",
+            ],
+        )
+        .is_none()
+    {
+        return kept("kept: its detached HEAD is on no branch or tag; create a branch for it, then run git worktree remove".into());
     }
     let common = git(
-        cwd,
+        &cwd,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )
     .context("cannot find the worktree's repository")?;
@@ -319,14 +355,18 @@ pub fn remove_worktree(home: &Path) -> Result<Option<serde_json::Value>> {
         .arg("--git-dir")
         .arg(common)
         .args(["worktree", "remove"])
-        .arg(cwd)
+        .arg(&cwd)
         .stdin(Stdio::null())
         .output()?;
-    Ok(Some(if out.status.success() {
-        serde_json::json!({"path":cwd,"removed":true})
-    } else {
-        serde_json::json!({"path":cwd,"removed":false,"reason":format!("kept: git worktree remove failed: {}", String::from_utf8_lossy(&out.stderr).trim())})
-    }))
+    if !out.status.success() {
+        return kept(format!(
+            "kept: git worktree remove failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    project.created_worktree = false;
+    save(home, &project)?;
+    Ok(Some(serde_json::json!({"path":cwd,"removed":true})))
 }
 
 pub fn list(root: &Path) -> Result<serde_json::Value> {
@@ -581,5 +621,24 @@ mod tests {
             );
         }
         assert!(resolve(&home, Some("gui"), &r.join("notes"), false).is_err());
+    }
+
+    #[test]
+    fn close_keeps_a_created_worktree_while_an_agent_runs() {
+        let root = scratch();
+        let r = root.path();
+        bare(&r.join("proj"), None, &["main"]);
+        let home = r.join("home");
+        let (kitchen, _) = open_worktree(&home, &r.join("proj/main"), "gui").unwrap();
+        assert!(read(&kitchen).unwrap().created_worktree);
+        let kept = remove_worktree(&kitchen, false).unwrap().unwrap();
+        assert_eq!(kept["removed"], false);
+        assert!(kept["reason"].as_str().unwrap().contains("still running"));
+        assert!(r.join("proj/gui").is_dir());
+        assert_eq!(
+            remove_worktree(&kitchen, true).unwrap().unwrap()["removed"],
+            true
+        );
+        assert!(!read(&kitchen).unwrap().created_worktree);
     }
 }

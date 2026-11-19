@@ -15,19 +15,19 @@ logged-in Codex with its shared control socket.
 ```sh
 cargo build
 export PATH="$PWD/target/debug:$PATH"
-export KITCHEN_HOME="$HOME/.kitchen-poc"
-mkdir -p "$KITCHEN_HOME/demo"
-cd "$KITCHEN_HOME/demo"
+mkdir -p ~/kitchen-demo
+cd ~/kitchen-demo
 kitchen open
 ```
 
 Tell the sous: “Hire eng to write hello.txt containing hello, verify it, and report
 back.” The sous queues the ticket, reads the cook’s report, and acknowledges it.
 
-From another terminal with the same PATH and KITCHEN_HOME, enter the same folder:
+Kitchen keeps its state in `~/.kitchen`; set `KITCHEN_HOME` to use another folder.
+From another terminal with the same PATH, enter the same folder:
 
 ```sh
-cd "$KITCHEN_HOME/demo"
+cd ~/kitchen-demo
 kitchen status
 kitchen peek eng
 kitchen reports

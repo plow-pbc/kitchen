@@ -2488,6 +2488,38 @@ fn worktree_kitchens_open_resume_and_close() {
     assert!(scripts().contains(&format!("on-close {id}-gui gui main\n")));
     assert!(scripts().contains(&format!("on-close {id}-feat feat main\n")));
 
+    // After removal, a worktree made by hand at the same path isn't kitchen's to remove.
+    git(&main, &["worktree", "add", "-q", "../feat", "feat"]);
+    call(&main, &["open", "feat", "--detach"]);
+    let closed = call(&main, &["--kitchen", "feat", "close"]);
+    assert!(closed.get("worktree").is_none(), "{closed}");
+    assert!(feat.is_dir());
+    // Only an open that runs git worktree add makes it kitchen's again.
+    git(&main, &["worktree", "remove", "../feat"]);
+    call(&main, &["open", "feat", "--detach"]);
+    assert_eq!(
+        call(&main, &["--kitchen", "feat", "close"])["worktree"]["removed"],
+        true
+    );
+
+    // A detached HEAD that no branch or tag contains is kept.
+    call(&main, &["open", "loose", "--detach"]);
+    let loose = repo.join("loose");
+    git(&loose, &["checkout", "-q", "--detach"]);
+    git(
+        &loose,
+        &["commit", "-q", "--allow-empty", "-m", "only here"],
+    );
+    let closed = call(&main, &["--kitchen", "loose", "close"]);
+    assert_eq!(closed["worktree"]["removed"], false);
+    assert!(
+        closed["worktree"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("detached HEAD")
+    );
+    assert!(loose.is_dir());
+
     // Outside git, open NAME fails and creates nothing.
     let before = fs::read_dir(k.home.path().join("kitchens"))
         .unwrap()

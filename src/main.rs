@@ -285,7 +285,10 @@ fn run(cli: Cli) -> Result<()> {
     };
     let closing = request["op"] == "close";
     let mut response = platform::request(&home, &request)?;
-    if closing && let Some(worktree) = project::remove_worktree(&home)? {
+    if closing
+        && let Some(worktree) =
+            project::remove_worktree(&home, response["stopped"] != Value::Bool(false))?
+    {
         extra.insert("worktree".into(), worktree);
     }
     if !warnings.is_empty() {

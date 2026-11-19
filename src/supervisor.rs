@@ -530,12 +530,15 @@ impl Supervisor {
                     .values()
                     .filter_map(|a| a.handle.process(&*self.host).map(|p| (a.name.clone(), p)))
                     .collect();
+                let mut running = Vec::new();
                 for a in self.state.agents.values() {
                     if let Err(error) = a.handle.stop(&mut *self.host) {
-                        warnings.push(format!("could not stop agent {}: {error}", a.name));
+                        running.push(format!("could not stop agent {}: {error}", a.name));
                     }
                 }
-                warnings.extend(crate::session::wait_for_exit(&processes));
+                running.extend(crate::session::wait_for_exit(&processes));
+                let stopped = running.is_empty();
+                warnings.extend(running);
                 self.host.close()?;
                 self.drain_events()?;
                 if suspend {
@@ -561,7 +564,7 @@ impl Supervisor {
                 Ok(if suspend {
                     json!({"suspended":true,"warnings":warnings})
                 } else {
-                    json!({"closed":true,"warnings":warnings})
+                    json!({"closed":true,"stopped":stopped,"warnings":warnings})
                 })
             }
             _ => bail!("unknown command"),
@@ -1414,6 +1417,9 @@ mod tests {
             let exited = child.try_wait().unwrap().is_some();
             let _ = child.kill();
             child.wait().unwrap();
+            if operation == "close" {
+                assert_eq!(response["stopped"], !slow);
+            }
             if slow {
                 assert!(start.elapsed() < Duration::from_secs(5));
                 assert!(
