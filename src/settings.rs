@@ -7,7 +7,11 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::{fs, io::ErrorKind, path::Path};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 /// Whether agents ask before risky actions (`auto`) or never ask (`yolo`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +26,7 @@ pub enum Permissions {
 #[serde(deny_unknown_fields)]
 struct File {
     permissions: Option<Permissions>,
+    mcp_config: Option<PathBuf>,
 }
 
 /// The settings in effect for one kitchen, with the file each value came from.
@@ -30,6 +35,10 @@ pub struct Effective {
     pub permissions: Permissions,
     /// The settings file that set `permissions`, or `default`.
     pub source: String,
+    /// An MCP config file the sous's Claude loads (`--mcp-config`); cooks never get it. A relative
+    /// path is relative to the folder of the settings file that set it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp_config: Option<PathBuf>,
 }
 
 /// Settings for the project folder `project` under the kitchen root `root`.
@@ -37,6 +46,7 @@ pub fn resolve(root: &Path, project: &Path) -> Result<Effective> {
     let mut effective = Effective {
         permissions: Permissions::default(),
         source: "default".into(),
+        mcp_config: None,
     };
     for path in [
         root.join("config.toml"),
@@ -46,10 +56,11 @@ pub fn resolve(root: &Path, project: &Path) -> Result<Effective> {
             continue;
         };
         if let Some(permissions) = file.permissions {
-            effective = Effective {
-                permissions,
-                source: path.display().to_string(),
-            };
+            effective.permissions = permissions;
+            effective.source = path.display().to_string();
+        }
+        if let Some(mcp_config) = file.mcp_config {
+            effective.mcp_config = Some(path.with_file_name(mcp_config));
         }
     }
     Ok(effective)

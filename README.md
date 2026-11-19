@@ -101,6 +101,9 @@ To turn them off, put `permissions = "yolo"` in `~/.kitchen/config.toml` or in a
 Agents opened or hired after that run with no permission prompts, and Codex without its sandbox. `kitchen config`
 shows which file set it.
 
+To give the sous MCP servers of its own, such as Swarm's, put `mcp_config = "mcp.json"` in either file. The path is
+relative to that file's folder, and the sous's Claude loads it with `--mcp-config`. Cooks don't get it.
+
 ## Build from source
 
 ```sh

@@ -3255,6 +3255,30 @@ fn auto_is_the_default_and_hidden_from_status() {
 }
 
 #[test]
+fn mcp_config_reaches_the_sous_only() {
+    let k = Kitchen::new();
+    let config = k.cwd.join(".kitchen/mcp.json");
+    fs::create_dir(k.cwd.join(".kitchen")).unwrap();
+    fs::write(&config, "{}").unwrap();
+    fs::write(
+        k.cwd.join(".kitchen/config.toml"),
+        "mcp_config = \"mcp.json\"\n",
+    )
+    .unwrap();
+    k.open();
+    k.call(&["hire", "claude"]);
+    let state = k.wait(|s| agent(s, "claude")["ready"] == true);
+    let args = launch_args(&k, agent(&state, "sous"));
+    let at = args.iter().position(|a| a == "--mcp-config").unwrap();
+    assert_eq!(
+        fs::canonicalize(&args[at + 1]).unwrap(),
+        fs::canonicalize(&config).unwrap()
+    );
+    let args = launch_args(&k, agent(&state, "claude"));
+    assert!(!args.contains(&"--mcp-config".into()), "{args:?}");
+}
+
+#[test]
 fn broken_settings_refuse_open_and_hire_naming_the_file() {
     let k = Kitchen::new();
     let project = k.cwd.join(".kitchen/config.toml");

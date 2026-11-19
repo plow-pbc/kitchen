@@ -130,6 +130,7 @@ impl Supervisor {
             model,
             effort,
             permissions,
+            mcp_config,
         } = profile;
         if role != "sous" && !claude::ROLES.iter().any(|(r, _)| *r == role) {
             bail!("unknown role: {role}; choose eng, reviewer, qa or _default (kitchen roles)");
@@ -144,6 +145,7 @@ impl Supervisor {
             model: backend.model(model.as_deref())?,
             effort: backend.effort(effort.as_deref()),
             permissions,
+            mcp_config,
             handle: Handle::Starting,
             socket: None,
             ready: false,
@@ -263,6 +265,7 @@ impl Supervisor {
                 model: old.model.clone(),
                 effort: old.effort.clone(),
                 permissions: old.permissions,
+                mcp_config: old.mcp_config.clone(),
             },
         );
         match fresh {
@@ -304,7 +307,7 @@ impl Supervisor {
                 terminal_pid,
             } => {
                 // A broken settings file refuses the open, even when every agent resumes.
-                let permissions = settings::for_kitchen(&self.home)?.permissions;
+                let settings = settings::for_kitchen(&self.home)?;
                 let mut warnings = Vec::new();
                 if *resume {
                     let names: Vec<_> = self
@@ -368,7 +371,8 @@ impl Supervisor {
                         backend: Backend::Claude,
                         model: model.clone(),
                         effort: effort.clone(),
-                        permissions,
+                        permissions: settings.permissions,
+                        mcp_config: settings.mcp_config,
                     },
                 )?;
                 self.opened(result)
@@ -397,6 +401,7 @@ impl Supervisor {
                         model: model.clone(),
                         effort: effort.clone(),
                         permissions: settings::for_kitchen(&self.home)?.permissions,
+                        mcp_config: None,
                     },
                 )
             }
@@ -1198,6 +1203,7 @@ struct Profile {
     model: Option<String>,
     effort: Option<String>,
     permissions: Permissions,
+    mcp_config: Option<PathBuf>,
 }
 pub fn host(home: &Path) -> Result<Box<dyn Host>> {
     let host: Box<dyn Host> = Box::new(crate::host::Multiplexer::new(home)?);

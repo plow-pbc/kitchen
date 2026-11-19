@@ -15,6 +15,9 @@ pub struct Agent {
     /// Resolved from settings at hire; an agent saved before settings existed resumes as `auto`.
     #[serde(default)]
     pub permissions: crate::settings::Permissions,
+    /// The sous's MCP config, resolved from settings at open; cooks have none.
+    #[serde(default)]
+    pub mcp_config: Option<PathBuf>,
     pub cwd: PathBuf,
     pub execution: String,
     pub handle: Handle,

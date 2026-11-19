@@ -313,6 +313,7 @@ fn spooled_completion_survives_retirement_and_replacement() {
                     model: None,
                     effort: None,
                     permissions: Permissions::Auto,
+                    mcp_config: None,
                 },
             );
         } else {

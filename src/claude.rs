@@ -312,6 +312,11 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     launch
         .args
         .extend(permissions.iter().map(|arg| arg.to_string()));
+    if let Some(config) = &agent.mcp_config {
+        launch
+            .args
+            .extend(["--mcp-config".into(), config.display().to_string()]);
+    }
     for (flag, value) in [("--model", &agent.model), ("--effort", &agent.effort)] {
         if let Some(value) = value {
             launch.args.extend([flag.into(), value.clone()]);
