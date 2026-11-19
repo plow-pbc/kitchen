@@ -2659,6 +2659,32 @@ fn plain_clone_worktree_kitchen_is_named_after_the_clone() {
         )),
         "{error}"
     );
+
+    // A worktree folder that is a symlink still resolves by its short name.
+    let real = k.home.path().join("elsewhere/db");
+    git(
+        &app,
+        &["worktree", "add", "-q", "-b", "db", real.to_str().unwrap()],
+    );
+    std::os::unix::fs::symlink(&real, src.join("app-db")).unwrap();
+    call(&app, &["open", "db", "--detach"]);
+    assert_eq!(
+        call(&src.join("app-api"), &["--kitchen", "db", "status"])["kitchen"]["name"],
+        "backend-db"
+    );
+
+    // NAME is one plain folder name, never a path.
+    let before = fs::read_dir(&src).unwrap().count();
+    for name in ["feat/x", ".", "..", ""] {
+        let out = run(&app, &["open", name, "--detach"]);
+        assert!(!out.status.success(), "{name:?}");
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            error.contains(&format!("worktree name '{name}' must be one folder name")),
+            "{error}"
+        );
+    }
+    assert_eq!(fs::read_dir(&src).unwrap().count(), before);
 }
 
 #[test]

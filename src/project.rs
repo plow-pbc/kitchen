@@ -65,6 +65,12 @@ pub fn resolve(
 
 /// Opens the kitchen of worktree `name` beside the current one, adding the worktree when it is missing.
 pub fn open_worktree(root: &Path, cwd: &Path, name: &str) -> Result<(PathBuf, bool)> {
+    // Anything but one plain folder name would not map back to its NAME.
+    if matches!(name, "" | "." | "..") || name.chars().any(std::path::is_separator) {
+        bail!(
+            "worktree name '{name}' must be one folder name: not empty, '.', '..' or containing a path separator"
+        );
+    }
     let source = git(cwd, &["rev-parse", "--show-toplevel"])
         .map(PathBuf::from)
         .context("kitchen open NAME needs a git work tree; run it inside one")?;
@@ -192,7 +198,8 @@ fn select(kitchens: &Path, name: &str, cwd: &Path) -> Result<PathBuf> {
         }
     }
     // A short name is the NAME that kitchen open NAME would take here.
-    let worktree = worktree_folder(cwd, name);
+    let worktree =
+        worktree_folder(cwd, name).map(|folder| fs::canonicalize(&folder).unwrap_or(folder));
     for rule in 0..3 {
         let mut matches: Vec<_> = all
             .iter()
