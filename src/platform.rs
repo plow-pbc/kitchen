@@ -1,3 +1,4 @@
+use crate::protocol::Request;
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::{
@@ -65,10 +66,10 @@ pub fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     fs::rename(tmp, path)?;
     Ok(())
 }
-pub fn request(home: &Path, request: &Value) -> Result<Value> {
+pub fn request(home: &Path, request: &Request) -> Result<Value> {
     request_timeout(home, request, Duration::from_secs(20))
 }
-pub fn request_timeout(home: &Path, request: &Value, timeout: Duration) -> Result<Value> {
+pub fn request_timeout(home: &Path, request: &Request, timeout: Duration) -> Result<Value> {
     let mut stream = UnixStream::connect(crate::runtime::socket_path(home, "control.sock")?)
         .with_context(|| {
             // --kitchen can target another kitchen, so name the one whose supervisor is down.
@@ -98,15 +99,11 @@ pub fn request_timeout(home: &Path, request: &Value, timeout: Duration) -> Resul
         })?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout.min(Duration::from_secs(5))))?;
-    serde_json::to_writer(&mut stream, request)?;
+    serde_json::to_writer(&mut stream, &crate::protocol::stamp(request)?)?;
     stream.write_all(b"\n")?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line)?;
-    let response: Value = serde_json::from_str(&line)?;
-    if let Some(error) = response.get("error") {
-        bail!("{}", error.as_str().unwrap_or("request failed"));
-    }
-    Ok(response)
+    crate::protocol::decode_response(&line)
 }
 pub fn send(path: &Path, frame: &Value) -> Result<()> {
     crate::runtime::validate(path)?;

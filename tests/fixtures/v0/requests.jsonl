@@ -1,0 +1,4 @@
+{"full":false,"op":"status"}
+{"full":true,"op":"status"}
+{"name":"worker","op":"ticket","origin":null,"reply_to":null,"text":"fixture task"}
+{"name":"nobody","op":"ticket","origin":null,"reply_to":null,"text":"fixture task"}

@@ -5,6 +5,7 @@ mod host;
 mod pause;
 mod platform;
 mod project;
+mod protocol;
 mod runtime;
 mod session;
 mod settings;
@@ -17,6 +18,7 @@ mod update;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use protocol::Request;
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -150,7 +152,7 @@ fn home() -> Result<PathBuf> {
 }
 fn ensure_supervisor(home: &std::path::Path, exe: &std::path::Path) -> Result<()> {
     crate::runtime::socket_path(home, "control.sock")?;
-    if platform::request(home, &json!({"op":"wake"})).is_ok() {
+    if platform::request(home, &Request::Wake).is_ok() {
         return Ok(());
     }
     let log = fs::OpenOptions::new()
@@ -167,7 +169,7 @@ fn ensure_supervisor(home: &std::path::Path, exe: &std::path::Path) -> Result<()
     platform::detach(&mut command);
     let mut child = command.spawn()?;
     for _ in 0..100 {
-        if platform::request(home, &json!({"op":"wake"})).is_ok() {
+        if platform::request(home, &Request::Wake).is_ok() {
             return Ok(());
         }
         if let Some(status) = child.try_wait()? {
@@ -242,13 +244,20 @@ fn run(cli: Cli) -> Result<()> {
             ensure_supervisor(&home, &fs::canonicalize(env::current_exe()?)?)?;
             // From a terminal, a kitchen that is already running shows its sous instead of an answer.
             let attach = !detach && std::io::stdin().is_terminal();
-            json!({"op":"open","resume":resume,"attach":attach,"model":model,"effort":effort,"cwd":project::read(&home)?.cwd,"terminal_pid":if detach{None}else{Some(std::process::id())}})
+            Request::Open {
+                resume,
+                attach,
+                model,
+                effort,
+                cwd: project::read(&home)?.cwd,
+                terminal_pid: (!detach).then(std::process::id),
+            }
         }
         Action::Close => {
             warnings.extend(project::script(&home, "on-close"));
-            json!({"op":"close"})
+            Request::Close
         }
-        Action::Suspend => json!({"op":"suspend"}),
+        Action::Suspend => Request::Suspend,
         Action::Hire {
             backend,
             name,
@@ -258,7 +267,7 @@ fn run(cli: Cli) -> Result<()> {
             effort,
         } => {
             if backend == session::Backend::Codex {
-                let capabilities = platform::request(&home, &json!({"op":"wake"}))?;
+                let capabilities = platform::request(&home, &Request::Wake)?;
                 if !capabilities["backends"]
                     .as_array()
                     .is_some_and(|backends| backends.contains(&json!("codex")))
@@ -268,9 +277,20 @@ fn run(cli: Cli) -> Result<()> {
                     );
                 }
             }
-            json!({"op":"hire","backend":backend,"name":name,"role":role,"cwd":cwd.map(|path| env::current_dir().map(|cwd| cwd.join(path))).transpose()?.unwrap_or(project::read(&home)?.cwd),"model":model,"effort":effort})
+            let cwd = match cwd {
+                Some(path) => env::current_dir()?.join(path),
+                None => project::read(&home)?.cwd,
+            };
+            Request::Hire {
+                backend,
+                name,
+                role,
+                cwd,
+                model,
+                effort,
+            }
         }
-        Action::ClockOut { name } => json!({"op":"clock-out","name":name}),
+        Action::ClockOut { name } => Request::ClockOut { name },
         Action::Ticket {
             name,
             text,
@@ -289,16 +309,19 @@ fn run(cli: Cli) -> Result<()> {
                     "to talk to this sous use kitchen attach sous; use --kitchen NAME to ticket another sous"
                 );
             }
-            json!({"op":"ticket","name":name,"text":text,"origin":origin,"reply_to":reply_to})
+            Request::Ticket {
+                name,
+                text,
+                origin,
+                reply_to,
+            }
         }
-        Action::Reports { ack } => json!({"op":"reports","ack":ack}),
-        Action::Attach { name } => json!({"op":"attach","name":name}),
-        Action::Status { full } => json!({"op":"status","full":full}),
-        Action::Unpause { name } => json!({"op":"unpause","name":name}),
-        Action::Peek { name, full } => json!({"op":"peek","name":name,"full":full}),
-        Action::Press { name, key, expect } => {
-            json!({"op":"press","name":name,"key":key,"expect":expect})
-        }
+        Action::Reports { ack } => Request::Reports { ack },
+        Action::Attach { name } => Request::Attach { name },
+        Action::Status { full } => Request::Status { full },
+        Action::Unpause { name } => Request::Unpause { name },
+        Action::Peek { name, full } => Request::Peek { name, full },
+        Action::Press { name, key, expect } => Request::Press { name, key, expect },
         Action::Hook
         | Action::Supervisor
         | Action::Roles
@@ -308,7 +331,7 @@ fn run(cli: Cli) -> Result<()> {
             unreachable!()
         }
     };
-    let closing = request["op"] == "close";
+    let closing = request == Request::Close;
     let mut response = platform::request(&home, &request)?;
     if closing
         && let Some(worktree) =
