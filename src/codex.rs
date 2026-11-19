@@ -285,8 +285,9 @@ pub fn finished(turn: &Value) -> Option<Lifecycle<'static>> {
 pub struct Runtime {
     client: Option<Client>,
     last_connect: Option<Instant>,
-    /// Facts found while reconnecting, held until the next poll hands them to the supervisor.
-    pending: Events<'static>,
+    /// Facts found while reconnecting, held until the next poll hands them to the supervisor,
+    /// each with the execution it was found for.
+    pending: Vec<(String, (String, Lifecycle<'static>))>,
 }
 impl Runtime {
     #[cfg(test)]
@@ -337,13 +338,24 @@ impl Runtime {
         }
         self.last_connect = Some(Instant::now());
         self.client = Some(Client::connect()?);
+        self.reconcile(home, state)
+    }
+    #[cfg(test)]
+    pub fn reconnect_for_test(&mut self, path: &Path, home: &Path, state: &State) -> Result<()> {
+        self.client = Some(Client::connect_at(path)?);
+        self.reconcile(home, state)
+    }
+    /// Checks each saved Codex conversation against the server after a (re)connect.
+    fn reconcile(&mut self, home: &Path, state: &State) -> Result<()> {
         let mut events = Vec::new();
         for agent in state
             .agents
             .values()
             .filter(|a| a.backend == session::Backend::Codex)
         {
-            let mut emit = |fact| events.push((agent.name.clone(), fact));
+            let mut emit = |fact| {
+                events.push((agent.execution.clone(), (agent.name.clone(), fact)));
+            };
             let thread = agent
                 .session
                 .as_deref()
@@ -418,13 +430,27 @@ impl Runtime {
             interrupted: interrupted.is_ok(),
         }
     }
+    /// Queued reconnect facts for agents still on the execution they were found for. An agent
+    /// hired over a stopped one reuses its name, so a fact about the old conversation is dropped.
+    fn take_pending(&mut self, state: &State) -> Events<'static> {
+        std::mem::take(&mut self.pending)
+            .into_iter()
+            .filter(|(execution, (name, _))| {
+                state
+                    .agents
+                    .get(name)
+                    .is_some_and(|a| a.execution == *execution)
+            })
+            .map(|(_, event)| event)
+            .collect()
+    }
     fn tick(&mut self, home: &Path, state: &State) -> Result<Events<'static>> {
         if !state
             .agents
             .values()
             .any(|a| a.backend == session::Backend::Codex)
         {
-            return Ok(std::mem::take(&mut self.pending));
+            return Ok(self.take_pending(state));
         }
         if self.client.is_none()
             && self
@@ -434,7 +460,7 @@ impl Runtime {
         {
             eprintln!("Codex reconnect: {e:#}");
         }
-        let mut events = std::mem::take(&mut self.pending);
+        let mut events = self.take_pending(state);
         loop {
             let event = match self.client.as_mut().map(Client::poll) {
                 Some(Ok(Some(event))) => event,
