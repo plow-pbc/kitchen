@@ -190,7 +190,10 @@ impl Supervisor {
                     .with_context(|| self.unknown_agent(name))?;
 
                 if !a.handle.alive(&mut *self.host) {
-                    bail!("agent {name} is not running");
+                    if name == "sous" {
+                        bail!("agent {name} is not running");
+                    }
+                    bail!("Cook {name} isn't running. Hire it again with kitchen hire {name}.");
                 }
                 let id = crate::state::short_id();
                 self.state.tickets.push(Ticket {
@@ -1017,16 +1020,24 @@ mod tests {
         assert_eq!(s.state.agents["eng"].prompt.as_deref(), Some("manual"));
     }
     #[test]
-    fn exited_peer_sous_message_does_not_suggest_hiring() {
-        let (_home, mut s) = active();
-        let mut sous = s.state.agents.remove("eng").unwrap();
-        sous.name = "sous".into();
-        sous.handle = Handle::Hosted("missing".into());
-        s.state.agents.insert("sous".into(), sous);
-        let error = s
-            .command(&json!({"op":"ticket","name":"sous","text":"peer request"}))
-            .unwrap_err();
-        assert_eq!(error.to_string(), "agent sous is not running");
+    fn stopped_agent_message_offers_hiring_only_for_cooks() {
+        for (name, expected) in [
+            (
+                "eng",
+                "Cook eng isn't running. Hire it again with kitchen hire eng.",
+            ),
+            ("sous", "agent sous is not running"),
+        ] {
+            let (_home, mut s) = active();
+            let mut agent = s.state.agents.remove("eng").unwrap();
+            agent.name = name.into();
+            agent.handle = Handle::Hosted("missing".into());
+            s.state.agents.insert(name.into(), agent);
+            let error = s
+                .command(&json!({"op":"ticket","name":name,"text":"request"}))
+                .unwrap_err();
+            assert_eq!(error.to_string(), expected);
+        }
     }
     #[test]
     fn promptless_failures_use_spool_identity_across_replay() {
