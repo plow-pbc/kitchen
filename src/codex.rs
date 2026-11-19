@@ -157,10 +157,15 @@ impl Client {
             .into())
     }
     pub fn resume(&mut self, agent: &Agent, home: &Path) -> Result<()> {
-        self.request(
-            "thread/resume",
-            json!({"threadId":agent.session,"excludeTurns":true,"config":environment(home,agent)?}),
-        )?;
+        let mut params = json!({
+            "threadId": agent.session,
+            "excludeTurns": true,
+            "config": environment(home, agent)?,
+        });
+        // A thread the server reloads would otherwise take the user's defaults for turns typed
+        // in its window.
+        extend(&mut params, thread_access(agent.permissions));
+        self.request("thread/resume", params)?;
         Ok(())
     }
     pub fn prepare_ui_resume(&mut self, agent: &Agent) -> Result<()> {
@@ -207,7 +212,7 @@ impl Client {
         Ok(())
     }
 }
-/// Approval and sandbox settings for `thread/start`.
+/// Approval and sandbox settings for `thread/start` and `thread/resume`.
 fn thread_access(permissions: Permissions) -> Value {
     match permissions {
         Permissions::Auto => json!({

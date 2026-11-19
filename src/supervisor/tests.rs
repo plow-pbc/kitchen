@@ -979,3 +979,27 @@ fn reconnect_facts_never_reach_a_replacement_cook() {
         s.state.reports
     );
 }
+#[test]
+fn codex_resume_sends_the_saved_permissions() {
+    let (home, mut s) = active();
+    let path = home.path().join("codex.sock");
+    let mock = codex_mock::Server::start(&path);
+    fs::write(
+        s.home.join("project.json"),
+        serde_json::to_vec(&json!({"name":"test","cwd":home.path()})).unwrap(),
+    )
+    .unwrap();
+    s.codex = codex::Runtime::for_test(&path);
+    let mut eng = s.state.agents["eng"].clone();
+    eng.permissions = Permissions::Yolo;
+    let client = s.codex.client().unwrap();
+    eng.session = Some(client.start_thread(&eng, json!({})).unwrap());
+    client.resume(&eng, &s.home).unwrap();
+    let requests = mock.requests();
+    let resume = requests
+        .iter()
+        .find(|r| r["method"] == "thread/resume")
+        .unwrap();
+    assert_eq!(resume["params"]["approvalPolicy"], "never");
+    assert_eq!(resume["params"]["sandbox"], "danger-full-access");
+}
