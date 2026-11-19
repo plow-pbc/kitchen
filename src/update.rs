@@ -17,7 +17,10 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Write,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    os::unix::{
+        fs::{OpenOptionsExt, PermissionsExt},
+        io::AsRawFd,
+    },
     path::Path,
     process::{Command, Stdio},
     sync::LazyLock,
@@ -155,6 +158,10 @@ fn current_build() -> Option<u64> {
 }
 
 fn update(source: &Source, build: u64, exe: &Path) -> Result<Value> {
+    // Held from the check to the rename, so a concurrent update can't put an
+    // older build over one that just landed.
+    let _lock = lock(exe)?;
+    let build = installed_build(exe).unwrap_or(build);
     let latest = source.signed("latest.json", None)?;
     let latest: Release = serde_json::from_slice(&latest)
         .with_context(|| format!("{}/latest.json is not valid", source.url))?;
@@ -164,6 +171,42 @@ fn update(source: &Source, build: u64, exe: &Path) -> Result<Value> {
     }
     install(source, &latest, exe)?;
     Ok(json!({"updated":true,"from":from,"to":latest.tag}))
+}
+
+/// An exclusive lock on a file beside `exe`, released when dropped. The file
+/// stays: removing it would let two updaters lock different files.
+fn lock(exe: &Path) -> Result<fs::File> {
+    let dir = exe.parent().unwrap_or(Path::new("."));
+    let name = exe.file_name().unwrap_or_default().to_string_lossy();
+    let path = dir.join(format!(".{name}.update.lock"));
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("cannot open {}", path.display()))?;
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        bail!(
+            "cannot lock {}: {}",
+            path.display(),
+            std::io::Error::last_os_error()
+        );
+    }
+    Ok(file)
+}
+
+/// The build number the binary at `exe` reports, which another update may
+/// have replaced since this process started; none for a local build.
+fn installed_build(exe: &Path) -> Option<u64> {
+    let out = Command::new(exe)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let version = String::from_utf8(out.stdout).ok()?;
+    let (_, build) = version.split_whitespace().last()?.rsplit_once('-')?;
+    out.status.success().then(|| build.parse().ok()).flatten()
 }
 
 /// Downloads `release`'s binary for this platform, checks it against the

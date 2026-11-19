@@ -51,11 +51,16 @@ impl World {
 
     fn untouched(&self) {
         assert_eq!(self.installed(), OLD);
-        assert_eq!(
-            fs::read_dir(self.dir.path()).unwrap().count(),
-            1,
-            "only the installed kitchen is left"
-        );
+        assert_eq!(self.others(), Vec::<String>::new(), "no temp file is left");
+    }
+
+    /// Files beside the installed kitchen, other than the update lock.
+    fn others(&self) -> Vec<String> {
+        fs::read_dir(self.dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name != "kitchen" && name != ".kitchen.update.lock")
+            .collect()
     }
 }
 
@@ -107,11 +112,7 @@ fn update_renames_a_newer_build_over_the_executable() {
         before.ino(),
         "renamed over, not written in place"
     );
-    assert_eq!(
-        fs::read_dir(world.dir.path()).unwrap().count(),
-        1,
-        "no temp file is left beside it"
-    );
+    assert_eq!(world.others(), Vec::<String>::new(), "no temp file is left");
 }
 
 #[test]
@@ -207,4 +208,44 @@ fn the_asset_names_match_the_release_names() {
 #[test]
 fn the_compiled_in_release_key_is_a_minisign_public_key() {
     PublicKey::from_base64(RELEASE_KEY).expect("RELEASE_KEY parses");
+}
+
+/// Two updates started from the same old build: the second waits for the
+/// first, then finds the installed kitchen already newer than the release it
+/// read, and leaves it in place.
+#[test]
+fn a_waiting_update_never_installs_an_older_build_over_a_newer_one() {
+    let world = World::new();
+    world.releases.release(42, NEW);
+    let lock = fs::File::create(world.dir.path().join(".kitchen.update.lock")).unwrap();
+    use std::os::unix::io::AsRawFd;
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+    let waiting = std::thread::spawn({
+        let (url, key, exe) = (
+            world.releases.url.clone(),
+            world.releases.key.public(),
+            world.exe(),
+        );
+        move || {
+            let source = Source {
+                url,
+                key: PublicKey::from_base64(&key).unwrap(),
+            };
+            update(&source, 41, &exe).unwrap()
+        }
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(world.installed(), OLD, "the update waits for the lock");
+    let newer = format!("#!/bin/sh\necho kitchen {}-43\n", env!("CARGO_PKG_VERSION"));
+    let tmp = world.dir.path().join("newer");
+    fs::write(&tmp, &newer).unwrap();
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::rename(&tmp, world.exe()).unwrap();
+    drop(lock);
+    let answer = waiting.join().unwrap();
+    assert_eq!(
+        answer,
+        json!({"updated": false, "from": tag_of(43), "to": tag_of(43)})
+    );
+    assert_eq!(world.installed(), newer.as_bytes());
 }
