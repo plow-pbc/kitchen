@@ -40,6 +40,8 @@ pub struct Ticket {
 pub struct Report {
     pub id: String,
     pub cook: String,
+    #[serde(default)]
+    pub execution: Option<String>,
     pub ticket: Option<String>,
     #[serde(default)]
     pub prompt: Option<String>,
@@ -68,6 +70,7 @@ impl State {
         self.reports.push(Report {
             id: uuid::Uuid::new_v4().simple().to_string(),
             cook: cook.into(),
+            execution: self.agents.get(cook).map(|a| a.execution.clone()),
             ticket: None,
             prompt: Some(prompt),
             context: self.agents.get(cook).and_then(|a| a.context.clone()),
@@ -90,6 +93,7 @@ impl State {
             self.reports.push(Report {
                 id: uuid::Uuid::new_v4().simple().to_string(),
                 cook: t.cook.clone(),
+                execution: self.agents.get(&t.cook).map(|a| a.execution.clone()),
                 ticket: Some(t.id.clone()),
                 prompt: None,
                 context: self.agents.get(&t.cook).and_then(|a| a.context.clone()),

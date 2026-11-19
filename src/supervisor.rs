@@ -494,12 +494,11 @@ impl Supervisor {
         for a in self.state.agents.values_mut() {
             if let Some(usage) = crate::context::read(&self.home, &a.execution) {
                 a.context = Some(usage);
-                for report in self
-                    .state
-                    .reports
-                    .iter_mut()
-                    .filter(|r| r.cook == a.name && r.context.is_none())
-                {
+                for report in self.state.reports.iter_mut().filter(|r| {
+                    r.cook == a.name
+                        && r.execution.as_deref() == Some(a.execution.as_str())
+                        && r.context.is_none()
+                }) {
                     report.context = a.context.clone();
                     filled_context = true;
                 }
@@ -1034,6 +1033,47 @@ mod tests {
         assert_eq!(s.state.tickets[0].status, "paused");
         assert!(s.state.agents["eng"].active.is_none());
         assert_eq!(s.state.agents["eng"].prompt.as_deref(), Some("manual"));
+    }
+    #[test]
+    fn context_backfill_requires_the_reports_originating_execution() {
+        for mode in ["replacement", "matching", "legacy"] {
+            let (_home, mut s) = active();
+            s.state.report("t1", "tracked".into(), "completed");
+            s.state
+                .untracked("eng", "manual".into(), "untracked".into(), "completed");
+            s.save().unwrap();
+            let mut saved: Value =
+                serde_json::from_slice(&fs::read(s.home.join("state.json")).unwrap()).unwrap();
+            if mode == "legacy" {
+                for report in saved["reports"].as_array_mut().unwrap() {
+                    report.as_object_mut().unwrap().remove("execution");
+                }
+            }
+            s.state = serde_json::from_value(saved).unwrap();
+            if mode == "replacement" {
+                s.state.agents.get_mut("eng").unwrap().execution = "replacement".into();
+            }
+            let directory = s.home.join("agents").join(&s.state.agents["eng"].execution);
+            fs::create_dir_all(&directory).unwrap();
+            fs::write(directory.join("context.json"), br#"{"percent":42.5}"#).unwrap();
+            s.drain_events().unwrap();
+            for report in &s.state.reports {
+                assert_eq!(
+                    report.context.as_ref().and_then(|c| c.percent),
+                    (mode == "matching").then_some(42.5),
+                    "{mode}"
+                );
+                let saved = serde_json::to_value(report).unwrap();
+                assert_eq!(
+                    saved["execution"],
+                    if mode == "legacy" {
+                        Value::Null
+                    } else {
+                        json!("main-session")
+                    }
+                );
+            }
+        }
     }
     #[test]
     fn notification_uses_current_context_without_rewriting_snapshot() {
