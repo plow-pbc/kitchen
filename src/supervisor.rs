@@ -444,6 +444,7 @@ impl Supervisor {
                 if changed {
                     a.busy = false;
                     a.prompt = None;
+                    a.blocked = None;
                     a.ticket_prompt = None;
                     a.context = None;
                     if let Some(id) = a.active.take() {
@@ -522,6 +523,7 @@ impl Supervisor {
                 if prompt.is_none() || prompt == a.prompt.as_deref() {
                     a.busy = false;
                     a.prompt = None;
+                    a.blocked = None;
                 }
                 if tracked {
                     a.ticket_prompt = None;
@@ -596,9 +598,6 @@ impl Supervisor {
                                 a.handle = Handle::Hosted(handle);
                                 a.ready = false;
                                 a.startup_deadline = Some(crate::pause::now() + 30);
-                                if a.blocked.as_ref().is_some_and(|b| b.id == "startup") {
-                                    a.blocked = None;
-                                }
                                 None
                             }
                             Err(error) => Some(format!(
@@ -1342,9 +1341,15 @@ mod tests {
         s.state.agents.get_mut("eng").unwrap().socket = Some("/tmp/owner.sock".into());
         s.state.agents.get_mut("eng").unwrap().active = None;
         s.state.tickets[0].status = "queued".into();
+        s.state
+            .block("eng", "permission".into(), "waiting for approval".into());
+        s.hook(&json!({"execution":"main-session","socket":"/tmp/owner.sock","payload":{"session_id":"main-session","hook_event_name":"SessionStart"}}), "same-session");
+        assert!(s.state.agents["eng"].blocked.is_some());
         s.hook(&json!({"execution":"main-session","socket":"/tmp/owner.sock","payload":{"session_id":"main-session","hook_event_name":"SessionEnd","reason":"clear"}}), "test-event");
         s.hook(&json!({"execution":"main-session","socket":"/tmp/owner.sock","payload":{"session_id":"new-session","hook_event_name":"SessionStart"}}), "test-event");
         assert!(s.state.agents["eng"].ready);
+        assert!(s.state.agents["eng"].prompt.is_none());
+        assert!(s.state.agents["eng"].blocked.is_none());
         assert_eq!(s.state.tickets[0].status, "queued");
     }
     #[test]
@@ -1466,6 +1471,24 @@ mod tests {
             s.drain_events().unwrap();
             assert_eq!(s.state.reports.len(), 2, "new promptless failure lost");
         }
+    }
+    #[test]
+    fn accepted_promptless_failure_clears_the_prompt_and_block() {
+        let (_home, mut s) = active();
+        s.state
+            .block("eng", "permission".into(), "waiting for approval".into());
+        s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"StopFailure","prompt_id":"stale","error":"failed"}}), "stale-failure");
+        assert!(s.state.agents["eng"].blocked.is_some());
+        let failure = json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"StopFailure","error":"failed"}});
+        s.hook(&failure, "promptless-failure");
+        assert!(s.state.agents["eng"].prompt.is_none());
+        assert!(s.state.agents["eng"].blocked.is_none());
+        assert!(s.state.agents["eng"].paused.is_some());
+        assert_eq!(s.state.reports[0].outcome, "paused");
+        s.state
+            .block("eng", "new-permission".into(), "another approval".into());
+        s.hook(&failure, "promptless-failure");
+        assert!(s.state.agents["eng"].blocked.is_some());
     }
     #[test]
     fn failure_pauses_queue_and_preserves_reset_message() {
