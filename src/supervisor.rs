@@ -289,19 +289,6 @@ impl Supervisor {
                 Ok(json!({"unpaused":name}))
             }
             "status" => {
-                for a in self.state.agents.values_mut() {
-                    if let Some(path) = &a.transcript
-                        && let Some(usage) = crate::context::read(
-                            path,
-                            a.context
-                                .as_ref()
-                                .and_then(|c| c.max)
-                                .or_else(|| crate::context::capacity(&self.home, &a.execution)),
-                        )
-                    {
-                        a.context = Some(usage);
-                    }
-                }
                 if r["full"] != true {
                     let agents:Vec<_>=self.state.agents.values().map(|a| {
                         let alive=a.handle.alive(&mut *self.host);
@@ -435,6 +422,12 @@ impl Supervisor {
         if let Some(usage) = e.context {
             a.context = Some(usage);
         }
+        if e.prompt.is_some()
+            && e.prompt == a.prompt.as_deref()
+            && !matches!(e.kind, claude::Lifecycle::Blocked { .. })
+        {
+            a.blocked = None;
+        }
         match e.kind {
             claude::Lifecycle::Started => {
                 let changed = current != session;
@@ -457,6 +450,7 @@ impl Supervisor {
                 }
             }
             claude::Lifecycle::Prompt { prompt, tickets } => {
+                a.blocked = None;
                 a.busy = true;
                 a.paused = None;
                 a.pause_until = None;
@@ -1170,9 +1164,9 @@ mod tests {
         }
         assert!(s.state.reports.is_empty());
         assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t1"));
-        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"PostToolUse","prompt_id":"old"}}));
+        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Notification","notification_type":"idle_prompt","prompt_id":"old"}}));
         assert!(s.state.agents["eng"].blocked.is_some());
-        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"PostToolUse","prompt_id":"p1"}}));
+        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Notification","notification_type":"idle_prompt","prompt_id":"p1"}}));
         assert!(s.state.agents["eng"].blocked.is_none());
         s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"PermissionRequest","prompt_id":"p1"}}));
         assert!(s.state.reports.is_empty());
@@ -1182,7 +1176,7 @@ mod tests {
         assert_eq!(s.state.reports[0].ticket.as_deref(), Some("t1"));
     }
     #[test]
-    fn exact_silent_is_saved_and_listed_without_notifying_the_sous() {
+    fn exact_silent_is_saved_as_read_without_notifying_the_sous() {
         for text in ["SILENT", " SILENT", "SILENT\nSTATUS: DONE"] {
             let (_, silent) = codex::report(
                 &json!({"items":[{"type":"agentMessage","phase":"final_answer","text":text}]}),
@@ -1204,15 +1198,19 @@ mod tests {
             s.save().unwrap();
             s.tick().unwrap();
             let reports = s.command(&json!({"op":"reports"})).unwrap();
-            assert_eq!(reports["reports"].as_array().unwrap().len(), 1);
+            assert_eq!(
+                reports["reports"].as_array().unwrap().len(),
+                usize::from(text != "SILENT")
+            );
             assert_eq!(s.state.tickets[0].status, "completed");
-            assert!(!s.state.reports[0].acknowledged);
+            assert_eq!(s.state.reports[0].acknowledged, text == "SILENT");
             assert_eq!(s.state.reports[0].sent_to.is_none(), text == "SILENT");
             assert_eq!(inbox.accept().is_err(), text == "SILENT");
             let saved: State =
                 serde_json::from_slice(&fs::read(home.path().join("state.json")).unwrap()).unwrap();
             assert_eq!(saved.reports.len(), 1);
             assert_eq!(saved.reports[0].silent, text == "SILENT");
+            assert_eq!(saved.reports[0].acknowledged, text == "SILENT");
             assert!(saved.reports[0].text.contains("Background work remains"));
         }
     }

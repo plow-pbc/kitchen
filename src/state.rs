@@ -138,6 +138,7 @@ impl State {
         }
         if let Some(report) = self.reports.get_mut(count) {
             report.silent = silent;
+            report.acknowledged = silent;
         }
         true
     }

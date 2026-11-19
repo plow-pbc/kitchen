@@ -59,7 +59,12 @@ while True:
         hook('SessionStart')
         continue
     prompt = str(uuid.uuid4())
-    hook('UserPromptSubmit', prompt_id=prompt, prompt=text)
+    fields = {}
+    if 'CHECK_HOOK_CONTEXT' in text:
+        transcript = root / 'transcript.jsonl'
+        transcript.write_text(json.dumps({'type':'assistant','message':{'usage':{'input_tokens':30}}}) + '\n')
+        fields['transcript_path'] = str(transcript)
+    hook('UserPromptSubmit', prompt_id=prompt, prompt=text, **fields)
     if 'CHECK_ROUTING' in text:
         for cwd in [Path.cwd(), Path.cwd() / 'nested']:
             cwd.mkdir(exist_ok=True)
@@ -71,4 +76,4 @@ while True:
     if name == 'sous' and 'EXERCISE' in text:
         subprocess.run([binary, 'hire', 'worker'], check=True, stdout=subprocess.DEVNULL)
         subprocess.run([binary, 'ticket', 'worker', 'Write the test result'], check=True, stdout=subprocess.DEVNULL)
-    hook('Stop', prompt_id=prompt, last_assistant_message='Completed by ' + name + ': ' + text)
+    hook('Stop', prompt_id=prompt, last_assistant_message='SILENT' if 'CHECK_SILENT' in text else 'Completed by ' + name + ': ' + text, **fields)

@@ -11,6 +11,7 @@ use std::{
 pub struct Event<'a> {
     pub execution: &'a str,
     pub session: &'a str,
+    pub prompt: Option<&'a str>,
     pub owned: bool,
     pub socket: Option<&'a str>,
     pub binary: Option<&'a str>,
@@ -101,11 +102,12 @@ pub fn decode(event: &Value) -> Option<Event<'_>> {
                 ),
             }
         }
-        "PostToolUse" => Lifecycle::Progress { prompt: prompt? },
+        "Notification" => Lifecycle::Progress { prompt: prompt? },
         "SessionEnd" => Lifecycle::Ended,
         _ => return None,
     };
     Some(Event {
+        prompt,
         execution: event["execution"].as_str()?,
         session: p["session_id"].as_str()?,
         owned: event["owned"].as_bool().unwrap_or(false),
@@ -278,10 +280,14 @@ pub fn hook() -> Result<()> {
             .open(path)?;
         writeln!(f, "export PATH={}", platform::quote(&env::var("PATH")?))?;
     }
-    let max = crate::context::capacity(&home, &execution);
-    let context = payload["transcript_path"]
-        .as_str()
-        .and_then(|p| crate::context::read(Path::new(p), max));
+    let context = if payload["hook_event_name"] == "Stop" {
+        let max = crate::context::capacity(&home, &execution);
+        payload["transcript_path"]
+            .as_str()
+            .and_then(|p| crate::context::read(Path::new(p), max))
+    } else {
+        None
+    };
     let event = json!({"owned":true,"recorded_at":crate::pause::now(),"context":context,"execution":execution,"payload":payload,"socket":env::var("CLAUDE_CODE_MESSAGING_SOCKET").ok(),"binary":env::current_exe()?.display().to_string()});
     let path = home.join("events").join(format!(
         "{:020}-{}.json",

@@ -1524,3 +1524,42 @@ fn codex_retire_finishes_local_cleanup_after_remote_failures() {
         }
     }
 }
+
+#[test]
+fn claude_context_is_read_on_stop_only() {
+    let k = Kitchen::new();
+    k.open();
+    k.call(&["hire", "worker"]);
+    k.wait(|s| agent(s, "worker")["ready"] == true);
+    k.call(&["ticket", "worker", "CHECK_HOOK_CONTEXT sleep=0.6"]);
+    let during = k.wait(|s| agent(s, "worker")["transcript"].is_string());
+    assert!(agent(&during, "worker")["context"].is_null());
+    let after = k.wait(|s| !s["reports"].as_array().unwrap().is_empty());
+    assert_eq!(agent(&after, "worker")["context"]["input"], 30);
+}
+
+#[test]
+fn silent_reports_do_not_count_as_unread() {
+    let k = Kitchen::new();
+    k.open();
+    k.call(&["hire", "worker"]);
+    k.call(&["ticket", "worker", "CHECK_SILENT"]);
+    let state = k.wait(|s| !s["reports"].as_array().unwrap().is_empty());
+    assert_eq!(state["reports"][0]["acknowledged"], true);
+    let status = k.call(&["status"]);
+    println!("SILENT status: {status}");
+    assert_eq!(status["unread"], 0);
+    assert!(
+        status["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["unread"] == 0)
+    );
+    assert!(
+        k.call(&["reports"])["reports"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
