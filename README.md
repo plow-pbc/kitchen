@@ -38,10 +38,11 @@ cook, sends the ticket and reads the report.
 | `kitchen suspend` | Stops the kitchen and saves every conversation and queued ticket. `kitchen open --resume` brings it back. |
 | `kitchen close` | Stops the kitchen and forgets its cooks. |
 
-Commands work on the kitchen for the folder you run them in. In a Git repository, that is the kitchen of the
-checkout you're in, from any folder inside it. Outside Git, it is only the current folder's own kitchen. To be
-explicit, or to reach a kitchen from anywhere, add `--kitchen` with the kitchen's name or ID; `kitchen ls` lists
-them. Inside a repository, `--kitchen gui` also finds the worktree kitchen that `kitchen open gui` would open.
+From a shell, commands work on the kitchen for the folder you run them in. In a Git repository, that is the kitchen
+of the checkout you're in, from any folder inside it. Outside Git, it is only the current folder's own kitchen.
+Inside an agent, commands always work on that agent's own kitchen. To be explicit, or to reach a kitchen from
+anywhere, add `--kitchen` with the kitchen's name or ID; `kitchen ls` lists them. Inside a repository,
+`--kitchen gui` also finds the worktree kitchen that `kitchen open gui` would open.
 
 ## Commands your sous runs for you
 
@@ -73,12 +74,12 @@ Each Git worktree gets its own kitchen. Inside a checkout, `kitchen open gui` op
 It works the same from any worktree of the repository. The name must be a single folder name, so a branch such as
 `feat/x` can't be opened this way.
 
-`kitchen close` removes a worktree it added, unless a cook is still running there or it has files Git isn't tracking
-or hasn't committed. The branch is always kept.
+`kitchen close` removes a worktree it added, unless a cook is still running there, it has files Git isn't tracking
+or hasn't committed, or its HEAD is a detached commit that no branch or tag contains. The branch is always kept.
 
-If the checkout has `.kitchen/on-open.sh`, it runs in a new kitchen's folder the first time that kitchen opens, with
-`KITCHEN_NAME` and `KITCHEN_SOURCE` (the checkout it came from) set. `.kitchen/on-close.sh` runs the same way before
-`kitchen close`; use it to delete build output so the worktree can be removed.
+The checkout you run `kitchen open gui` from can hold two scripts in its `.kitchen/` folder. Both run inside the new
+worktree, with `KITCHEN_NAME` and `KITCHEN_SOURCE` (that checkout) set. `on-open.sh` runs the first time the kitchen
+opens. `on-close.sh` runs before `kitchen close`; use it to delete build output so the worktree can be removed.
 
 ## Updating
 
