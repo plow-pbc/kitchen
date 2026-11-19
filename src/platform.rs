@@ -4,7 +4,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Write},
     os::unix::{
-        fs::{MetadataExt, symlink},
+        fs::symlink,
         io::AsRawFd,
         net::{UnixListener, UnixStream},
         process::CommandExt,
@@ -80,7 +80,6 @@ pub fn send(path: &Path, frame: &Value) -> Result<()> {
 pub struct Endpoint {
     pub listener: UnixListener,
     path: PathBuf,
-    identity: (u64, u64, i64, i64),
     _lock: File,
 }
 impl Endpoint {
@@ -100,22 +99,16 @@ impl Endpoint {
         }
         let listener = UnixListener::bind(&path)?;
         listener.set_nonblocking(true)?;
-        let meta = fs::metadata(&path)?;
         Ok(Self {
             listener,
             path,
-            identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
             _lock: lock,
         })
     }
 }
 impl Drop for Endpoint {
     fn drop(&mut self) {
-        if fs::metadata(&self.path)
-            .is_ok_and(|m| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()) == self.identity)
-        {
-            let _ = fs::remove_file(&self.path);
-        }
+        let _ = fs::remove_file(&self.path);
         // A child may inherit the lock descriptor before exec.
         unsafe {
             libc::flock(self._lock.as_raw_fd(), libc::LOCK_UN);
@@ -139,8 +132,9 @@ pub fn private_write(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::MetadataExt;
     #[test]
-    fn endpoint_lock_and_replacement_cleanup() {
+    fn endpoint_lock_and_cleanup() {
         let home = tempfile::tempdir_in(
             std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| std::env::temp_dir().into()),
         )
@@ -157,17 +151,12 @@ mod tests {
                 .ino(),
             identity
         );
-        fs::remove_file(crate::runtime::socket_path(home.path(), "control.sock").unwrap()).unwrap();
-        let replacement =
-            UnixListener::bind(crate::runtime::socket_path(home.path(), "control.sock").unwrap())
-                .unwrap();
         drop(first);
         assert!(
-            crate::runtime::socket_path(home.path(), "control.sock")
+            !crate::runtime::socket_path(home.path(), "control.sock")
                 .unwrap()
                 .exists()
         );
-        drop(replacement);
         let restarted = Endpoint::bind(home.path()).unwrap();
         drop(restarted);
         assert!(

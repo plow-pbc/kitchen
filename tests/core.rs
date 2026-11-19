@@ -440,3 +440,69 @@ fn supervisor_signal_removes_control_socket() {
         socket.display()
     );
 }
+
+#[test]
+fn hire_relative_cwd_uses_invoking_directory() {
+    let k = Kitchen::new();
+    k.open();
+    let caller = k.cwd.join("caller");
+    let target = caller.join("worker");
+    fs::create_dir_all(&target).unwrap();
+    let out = k
+        .command()
+        .current_dir(&caller)
+        .args(["hire", "worker", "--cwd", "worker"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        agent(&k.call(&["status"]), "worker")["cwd"],
+        fs::canonicalize(target).unwrap().to_str().unwrap()
+    );
+}
+
+#[test]
+fn buffered_completion_survives_supervisor_restart() {
+    let k = Kitchen::new();
+    k.open();
+    k.call(&["hire", "worker"]);
+    k.wait(|s| agent(s, "worker")["ready"] == true);
+    let id = k.call(&["ticket", "worker", "sleep=0.8 buffered completion"])["ticket"].clone();
+    let state = k.wait(|s| agent(s, "worker")["prompt"].is_string());
+    unsafe {
+        libc::kill(
+            state["supervisor_pid"].as_i64().unwrap() as i32,
+            libc::SIGKILL,
+        );
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let completed = fs::read_dir(k.home.path().join("events"))
+            .unwrap()
+            .any(|e| {
+                let path = e.unwrap().path();
+                path.extension().is_some_and(|x| x == "json")
+                    && serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap()["payload"]
+                        ["hook_event_name"]
+                        == "Stop"
+            });
+        if completed {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(30));
+    }
+    k.call(&["open", "--detach"]);
+    let state = k.call(&["status"]);
+    let report = state["reports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["ticket"] == id)
+        .unwrap();
+    assert_eq!(report["outcome"], "completed");
+}

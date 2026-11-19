@@ -71,6 +71,7 @@ impl Supervisor {
         {
             bail!("invalid agent name");
         }
+        self.drain_events()?;
         if let Some(a) = self.state.agents.get(name) {
             if a.handle.alive(&mut *self.host) {
                 bail!("agent already running: {name}");
@@ -103,7 +104,6 @@ impl Supervisor {
                 busy: false,
                 prompt: None,
                 active: None,
-                binary: None,
                 paused: None,
                 awaiting_background: false,
             },
@@ -214,6 +214,7 @@ impl Supervisor {
                 if name == "sous" {
                     bail!("use close to stop the sous");
                 }
+                self.drain_events()?;
                 let a = self.state.agents.get(name).context("unknown cook")?;
                 a.handle.stop(&mut *self.host)?;
                 self.interrupt(name, "cook clocked out");
@@ -222,6 +223,7 @@ impl Supervisor {
                 Ok(json!({"clocked_out":name}))
             }
             "close" => {
+                self.drain_events()?;
                 let mut warnings = Vec::new();
                 let processes: Vec<_> = self
                     .state
@@ -270,7 +272,6 @@ impl Supervisor {
             "SessionStart" => {
                 a.ready = true;
                 a.socket = e["socket"].as_str().map(PathBuf::from);
-                a.binary = e["binary"].as_str().map(String::from);
             }
             "UserPromptSubmit" => {
                 a.busy = true;
@@ -347,7 +348,7 @@ impl Supervisor {
             _ => {}
         }
     }
-    fn tick(&mut self) -> Result<()> {
+    fn drain_events(&mut self) -> Result<()> {
         // Events are durable until the state change has been saved.
         let mut events = Vec::new();
         for entry in fs::read_dir(self.home.join("events"))? {
@@ -365,10 +366,18 @@ impl Supervisor {
             self.save()?;
             fs::remove_file(path)?;
         }
+        Ok(())
+    }
+    fn tick(&mut self) -> Result<()> {
+        self.drain_events()?;
         let names: Vec<_> = self.state.agents.keys().cloned().collect();
         for name in &names {
             let a = &self.state.agents[name];
-            if a.ready && !a.handle.alive(&mut *self.host) {
+            let outstanding = self.state.tickets.iter().any(|t| {
+                t.cook == *name
+                    && ["queued", "delivering", "delivered"].contains(&t.status.as_str())
+            });
+            if (a.ready || outstanding) && !a.handle.alive(&mut *self.host) {
                 self.interrupt(name, "agent process exited");
                 let a = self.state.agents.get_mut(name).unwrap();
                 a.ready = false;
@@ -437,6 +446,7 @@ impl Supervisor {
         platform::watch_termination()?;
         let endpoint = platform::Endpoint::bind(&self.home)?;
         claude::install(&self.home, &fs::canonicalize(std::env::current_exe()?)?)?;
+        self.drain_events()?;
         // A persisted delivery has an uncertain outcome after a supervisor crash.
         let active: Vec<_> = self
             .state
@@ -508,7 +518,7 @@ mod tests {
             Box::new(crate::host::Multiplexer::new(home.path()).unwrap()),
         )
         .unwrap();
-        s.state.agents.insert("eng".into(),serde_json::from_value(json!({"name":"eng","role":"eng","cwd":home.path(),"execution":"main-session","handle":{"Terminal":std::process::id()},"socket":null,"ready":true,"busy":true,"prompt":"p1","active":"t1","binary":null})).unwrap());
+        s.state.agents.insert("eng".into(),serde_json::from_value(json!({"name":"eng","role":"eng","cwd":home.path(),"execution":"main-session","handle":{"Terminal":std::process::id()},"socket":null,"ready":true,"busy":true,"prompt":"p1","active":"t1"})).unwrap());
         s.state.tickets.push(Ticket {
             id: "t1".into(),
             cook: "eng".into(),
@@ -516,6 +526,25 @@ mod tests {
             status: "delivered".into(),
         });
         (home, s)
+    }
+    #[test]
+    fn dead_cook_before_checkin_interrupts_accepted_work() {
+        let (_home, mut s) = active();
+        let a = s.state.agents.get_mut("eng").unwrap();
+        a.handle = Handle::Hosted("missing".into());
+        a.ready = false;
+        a.active = None;
+        s.state.tickets[0].status = "queued".into();
+        s.tick().unwrap();
+        assert_eq!(s.state.tickets[0].status, "interrupted");
+    }
+    #[test]
+    fn buffered_completion_survives_clock_out() {
+        let (home, mut s) = active();
+        s.state.agents.get_mut("eng").unwrap().handle = Handle::Hosted("missing".into());
+        fs::write(home.path().join("events/1.json"), serde_json::to_vec(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":"done"}})).unwrap()).unwrap();
+        s.command(&json!({"op":"clock-out","name":"eng"})).unwrap();
+        assert_eq!(s.state.reports[0].outcome, "completed");
     }
     #[test]
     #[ignore = "live host check: requires the installed session host"]

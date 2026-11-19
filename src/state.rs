@@ -14,7 +14,6 @@ pub struct Agent {
     pub busy: bool,
     pub prompt: Option<String>,
     pub active: Option<String>,
-    pub binary: Option<String>,
     #[serde(default)]
     pub paused: Option<String>,
     #[serde(default)]

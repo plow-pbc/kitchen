@@ -172,7 +172,7 @@ pub fn hook() -> Result<()> {
             .open(path)?;
         writeln!(f, "export PATH={}", platform::quote(&env::var("PATH")?))?;
     }
-    let event = json!({"execution":execution,"payload":payload,"socket":env::var("CLAUDE_CODE_MESSAGING_SOCKET").ok(),"binary":env::current_exe()?.display().to_string()});
+    let event = json!({"execution":execution,"payload":payload,"socket":env::var("CLAUDE_CODE_MESSAGING_SOCKET").ok()});
     let path = home.join("events").join(format!(
         "{:020}-{}.json",
         std::time::SystemTime::now()

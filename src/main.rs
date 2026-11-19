@@ -133,7 +133,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Action::Close => json!({"op":"close"}),
         Action::Hire { name, role, cwd } => {
-            json!({"op":"hire","name":name,"role":role,"cwd":cwd.unwrap_or(env::current_dir()?)})
+            json!({"op":"hire","name":name,"role":role,"cwd":env::current_dir()?.join(cwd.unwrap_or_default())})
         }
         Action::ClockOut { name } => json!({"op":"clock-out","name":name}),
         Action::Ticket { name, text } => json!({"op":"ticket","name":name,"text":text}),

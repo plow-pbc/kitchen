@@ -61,16 +61,10 @@ impl Host for Multiplexer {
             .env
             .get("KITCHEN_EXECUTION")
             .expect("launch execution");
-        let path = PathBuf::from(
-            launch
-                .env
-                .get("KITCHEN_INSTANCE")
-                .or_else(|| launch.env.get("KITCHEN_HOME"))
-                .expect("kitchen directory"),
-        )
-        .join("agents")
-        .join(script)
-        .join("launch.sh");
+        let path = PathBuf::from(launch.env.get("KITCHEN_HOME").expect("kitchen directory"))
+            .join("agents")
+            .join(script)
+            .join("launch.sh");
         let mut shell = String::from("#!/bin/sh\nexec env -i");
         for (key, value) in &launch.env {
             if ["TMUX", "TMUX_PANE"].contains(&key.as_str()) {
