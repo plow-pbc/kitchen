@@ -36,7 +36,7 @@ struct Cli {
     /// Indent JSON output; errors are unchanged.
     #[arg(long, global = true)]
     pretty: bool,
-    /// Select a kitchen by name or ID. Inside a repo, a worktree's folder name also works.
+    /// Select a kitchen by name or ID. Inside a repo, the NAME you'd give kitchen open also works.
     #[arg(long, global = true)]
     kitchen: Option<String>,
     #[command(subcommand)]

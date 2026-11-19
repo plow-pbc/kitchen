@@ -26,8 +26,8 @@ terminal unless detached; `attach` takes over the terminal without printing JSON
 - `kitchen clock-out eng`: stop a cook and mark outstanding tickets interrupted.
 
 From a shell, run commands in the project folder, or pass `--kitchen demo` with a
-kitchen name or ID from `kitchen ls`. Inside a repo, a worktree’s folder name also
-works. A foreground sous is already in the user’s terminal.
+kitchen name or ID from `kitchen ls`. Inside a repo, the NAME you would give
+`kitchen open NAME` also works. A foreground sous is already in the user’s terminal.
 
 Peer tickets reach another sous under the same KITCHEN_HOME. Send with
 `kitchen ticket sous --kitchen review "Review the changes in demo."`; acceptance
