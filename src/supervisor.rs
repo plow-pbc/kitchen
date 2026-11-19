@@ -95,6 +95,7 @@ impl Supervisor {
                     "agent already running: {name}; send a ticket or clock it out before rehiring"
                 );
             }
+            self.drain_events()?;
             self.interrupt(name, "agent replaced before completing its tickets");
         }
         let cwd = fs::canonicalize(cwd)
@@ -332,6 +333,7 @@ impl Supervisor {
                     .get(name)
                     .with_context(|| self.unknown_agent(name))?;
                 a.handle.stop(&mut *self.host)?;
+                self.drain_events()?;
                 self.interrupt(name, "cook clocked out");
                 self.state.agents.remove(name);
                 self.save()?;
@@ -341,6 +343,7 @@ impl Supervisor {
                 for a in self.state.agents.values() {
                     a.handle.stop(&mut *self.host)?;
                 }
+                self.drain_events()?;
                 self.host.close()?;
                 let names: Vec<_> = self.state.agents.keys().cloned().collect();
                 for name in names {
@@ -757,6 +760,30 @@ mod tests {
             reply_to: None,
         });
         (home, s)
+    }
+    #[test]
+    fn spooled_completion_survives_retirement_and_replacement() {
+        for operation in ["clock-out", "close", "hire"] {
+            let (home, mut s) = active();
+            s.state.agents.get_mut("eng").unwrap().handle = Handle::Hosted("missing".into());
+            fs::write(home.path().join("events/stop.json"), serde_json::to_vec(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":"completed before retirement"}})).unwrap()).unwrap();
+            if operation == "hire" {
+                let _ = s.add(
+                    "eng",
+                    "eng",
+                    home.path().join("missing-directory"),
+                    None,
+                    None,
+                    None,
+                );
+            } else {
+                s.command(&json!({"op":operation,"name":"eng"})).unwrap();
+            }
+            assert_eq!(s.state.reports.len(), 1, "{operation}");
+            assert_eq!(s.state.reports[0].outcome, "completed", "{operation}");
+            assert_eq!(s.state.reports[0].text, "completed before retirement");
+            assert!(!home.path().join("events/stop.json").exists());
+        }
     }
     #[test]
     fn replay_uses_recorded_reset_time() {
