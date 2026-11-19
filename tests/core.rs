@@ -812,22 +812,9 @@ fn peer_acceptance_completes_without_report_and_reply_is_a_ticket() {
 }
 
 #[test]
-fn outside_agent_walks_up_plain_and_git_projects_and_lists_kitchens() {
+fn outside_agent_resolves_git_projects_and_lists_kitchens() {
     let k = Kitchen::new();
     k.open();
-    let sub = k.cwd.join("nested");
-    fs::create_dir(&sub).unwrap();
-    let out = k
-        .command()
-        .current_dir(&sub)
-        .arg("status")
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
     let listed = k.call(&["ls"]);
     assert_eq!(listed["kitchens"].as_array().unwrap().len(), 1);
     assert!(listed["kitchens"][0]["id"].is_string());
@@ -948,8 +935,6 @@ fn inherited_instance_cannot_override_a_different_kitchen_home() {
     first.open();
     second.open();
     let expected = second.call(&["status", "--full"]);
-    let sub = second.cwd.join("nested");
-    fs::create_dir(&sub).unwrap();
     let alias = second.home.path().join("kitchens/foreign");
     std::os::unix::fs::symlink(first.instance(), &alias).unwrap();
     for inherited in [
@@ -959,7 +944,6 @@ fn inherited_instance_cannot_override_a_different_kitchen_home() {
     ] {
         let output = second
             .command()
-            .current_dir(&sub)
             .env("KITCHEN_INSTANCE", inherited)
             .args(["status", "--full"])
             .output()
@@ -2325,6 +2309,38 @@ fn git(dir: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+#[test]
+fn only_a_git_subfolder_finds_the_kitchen_above_it() {
+    let k = Kitchen::new();
+    let status = |dir: &Path| k.command().current_dir(dir).arg("status").output().unwrap();
+    k.open();
+    let sub = k.cwd.join("sub");
+    fs::create_dir(&sub).unwrap();
+    let out = status(&sub);
+    assert!(!out.status.success());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("no kitchen for this folder"), "{error}");
+
+    let repo = k.home.path().join("repo");
+    fs::create_dir_all(repo.join("sub")).unwrap();
+    git(&repo, &["init", "-q"]);
+    let opened = k
+        .command()
+        .current_dir(&repo)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(opened.status.success());
+    let out = status(&repo.join("sub"));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let found: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(found["kitchen"]["name"], "repo");
 }
 
 #[test]
