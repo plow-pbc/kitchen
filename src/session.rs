@@ -164,3 +164,25 @@ pub enum Backend {
     Claude,
     Codex,
 }
+
+impl Backend {
+    pub fn model(self, model: Option<&str>) -> Result<Option<String>> {
+        match (self, model) {
+            (Self::Codex, Some("astra")) => Ok(Some("gpt-6-astra".into())),
+            (Self::Claude, Some("astra")) | (Self::Codex, Some("fable" | "sonnet" | "opus")) => {
+                bail!("model shorthand belongs to the other backend; select the matching backend")
+            }
+            (_, model) => Ok(model.map(String::from)),
+        }
+    }
+    pub fn effort(self, effort: Option<&str>) -> Option<String> {
+        effort.map(|e| {
+            if self == Self::Claude && e == "ultra" {
+                "max"
+            } else {
+                e
+            }
+            .into()
+        })
+    }
+}

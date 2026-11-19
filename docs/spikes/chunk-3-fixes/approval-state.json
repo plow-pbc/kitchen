@@ -1,0 +1,62 @@
+{
+  "worker": {
+    "active": null,
+    "backend": "codex",
+    "binary": null,
+    "busy": true,
+    "context": {
+      "input": 18875,
+      "max": 475000,
+      "percent": 3
+    },
+    "cwd": "/Users/plucas/.kitchen-poc/k3fix/work",
+    "effort": "low",
+    "execution": "020335dd-93be-4932-a5d6-89c0c8284535",
+    "handle": {
+      "Hosted": "%1:55824"
+    },
+    "model": "gpt-6.2-sol",
+    "name": "worker",
+    "pause_until": null,
+    "paused": "Codex blocked, needs approval: \"item/commandExecution/requestApproval\" (request 0). Details: {\"availableDecisions\":[\"accept\",{\"acceptWithExecpolicyAmendment\":{\"execpolicy_amendment\":[\"/bin/zsh\",\"-lc\",\"printf '%s' 'HUMAN-APPROVAL' > /Users/plucas/.kitchen-poc/k3fix/human.txt\"]}},\"cancel\"],\"command\":\"/bin/zsh -lc \\\"printf '%s' 'HUMAN-APPROVAL' > /Users/plucas/.kitchen-poc/k3fix/human.txt\\\"\",\"commandActions\":[{\"command\":\"printf '%s' 'HUMAN-APPROVAL' > /Users/plucas/.kitchen-poc/k3fix/human.txt\",\"type\":\"unknown\"}],\"cwd\":\"/Users/plucas/.kitchen-poc/k3fix/work\",\"environmentId\":\"local\",\"itemId\":\"exec-c6f807b4-32bd-4f42-b9ac-3f453abe7141\",\"kind\":\"command\",\"proposedExecpolicyAmendment\":[\"/bin/zsh\",\"-lc\",\"printf '%s' 'HUMAN-APPROVAL' > /Users/plucas/.kitchen-poc/k3fix/human.txt\"],\"reason\":\"Allow writing exactly HUMAN-APPROVAL to /Users/plucas/.kitchen-poc/k3fix/human.txt for the native approval UI validation?\",\"startedAtMs\":1795061803739,\"threadId\":\"01a1f203-74b1-7450-96e6-e6dc1e4ac5bc\",\"turnId\":\"01a1f205-5cfd-7772-a12d-e0e3c8616512\"}. Inspect with kitchen attach worker; resolve the request there, then kitchen unpause worker.",
+    "prompt": "01a1f205-5cfd-7772-a12d-e0e3c8616512",
+    "ready": true,
+    "role": "eng",
+    "session": "01a1f203-74b1-7450-96e6-e6dc1e4ac5bc",
+    "socket": null,
+    "ticket_prompt": null,
+    "transcript": null
+  },
+  "reports": [
+    {
+      "acknowledged": true,
+      "context": {
+        "input": 18875,
+        "max": 475000,
+        "percent": 3
+      },
+      "cook": "worker",
+      "id": "a3b3ac12",
+      "outcome": "completed",
+      "prompt": null,
+      "sent_to": "a2dbca98-6b39-41a2-b60a-1026702c12d9",
+      "text": "Wrote and read back [environment.json](/Users/plucas/.kitchen-poc/k3fix/work/environment.json) for ticket `f52c32bf`. It contains the full shell `PATH` and these values:\n\n- `KITCHEN_AGENT` = `worker`\n- `KITCHEN_INSTANCE` = `/Users/plucas/.kitchen-poc/k3fix/kitchens/34c2eb58e729db87`\n- Resolved `kitchen` = `/Users/plucas/.kitchen-poc/k3fix/kitchens/34c2eb58e729db87/bin/kitchen`\n\nSTATUS: DONE",
+      "ticket": "f52c32bf"
+    },
+    {
+      "acknowledged": true,
+      "context": {
+        "input": 18875,
+        "max": 475000,
+        "percent": 3
+      },
+      "cook": "worker",
+      "id": "de512a22",
+      "outcome": "blocked",
+      "prompt": "codex-request:01a1f203-74b1-7450-96e6-e6dc1e4ac5bc:0",
+      "sent_to": "a2dbca98-6b39-41a2-b60a-1026702c12d9",
+      "text": "Codex blocked, needs approval: \"item/commandExecution/requestApproval\" (request 0). Details: {\"availableDecisions\":[\"accept\",{\"acceptWithExecpolicyAmendment\":{\"execpolicy_amendment\":[\"/bin/zsh\",\"-lc\",\"printf '%s' 'HUMAN-APPROVAL' > /Users/plucas/.kitchen-poc/k3fix/human.txt\"]}},\"cancel\"],\"command\":\"/bin/zsh -lc \\\"printf '%s' 'HUMAN-APPROVAL' > /Users/plucas/.kitchen-poc/k3fix/human.txt\\\"\",\"commandActions\":[{\"command\":\"printf '%s' 'HUMAN-APPROVAL' > /Users/plucas/.kitchen-poc/k3fix/human.txt\",\"type\":\"unknown\"}],\"cwd\":\"/Users/plucas/.kitchen-poc/k3fix/work\",\"environmentId\":\"local\",\"itemId\":\"exec-c6f807b4-32bd-4f42-b9ac-3f453abe7141\",\"kind\":\"command\",\"proposedExecpolicyAmendment\":[\"/bin/zsh\",\"-lc\",\"printf '%s' 'HUMAN-APPROVAL' > /Users/plucas/.kitchen-poc/k3fix/human.txt\"],\"reason\":\"Allow writing exactly HUMAN-APPROVAL to /Users/plucas/.kitchen-poc/k3fix/human.txt for the native approval UI validation?\",\"startedAtMs\":1795061803739,\"threadId\":\"01a1f203-74b1-7450-96e6-e6dc1e4ac5bc\",\"turnId\":\"01a1f205-5cfd-7772-a12d-e0e3c8616512\"}. Inspect with kitchen attach worker; resolve the request there, then kitchen unpause worker.",
+      "ticket": null
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "method": "turn/completed",
+  "params": {
+    "threadId": "01a1f204-4224-7c51-a3bf-fc2c3b760e26",
+    "turn": {
+      "id": "01a1f204-5591-76f0-ae3d-572f4e9abf2d",
+      "rootTurnId": "01a1f204-5591-76f0-ae3d-572f4e9abf2d",
+      "items": [
+        {
+          "type": "agentMessage",
+          "moderation": null,
+          "id": "msg_09319e0769b4ffc7016afe77eb483487d1a6e41e8da247aced",
+          "text": "Empty output (0 bytes).",
+          "phase": "final_answer",
+          "memoryCitation": null,
+          "delivery": null,
+          "questions": null,
+          "startedAtMs": 1795061739430,
+          "completedAtMs": 1795061739700
+        }
+      ],
+      "itemsView": "summary",
+      "status": "completed",
+      "error": null,
+      "startedAt": 1795061732,
+      "completedAt": 1795061739,
+      "durationMs": 6963
+    }
+  },
+  "emittedAtMs": 1795061739722
+}

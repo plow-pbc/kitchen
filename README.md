@@ -131,3 +131,16 @@ remain later chunks.
 Live Codex validation: [Chunk 3 evidence](docs/spikes/chunk-3-codex.md).
 The native turn interrupt can leave an already-running shell command alive;
 clock-out is not a guarantee that its subprocesses have stopped.
+
+Codex threads are named `[kitchen/cook]` and archived on clock-out or close.
+A live daemon turn prevents rehiring even if its UI has exited; clock it out first.
+Native server requests produce a blocked report while keeping the turn pending.
+Resolve the request in the attached Codex UI, then `kitchen unpause NAME`.
+Codex cooks are instructed to request escalation when required work is blocked by
+sandbox restrictions. On daemon reconnect kitchen resends its per-thread shell
+environment: native resume alone does not preserve those settings after restart.
+
+Model shorthands match the original kitchen: `astra` expands to `gpt-6-astra` for
+Codex; Claude accepts `fable`, `sonnet` and `opus`. A shorthand for the wrong backend
+is rejected; full model IDs pass through. Claude maps effort `ultra` to `max`;
+Codex passes it through. [Chunk 3 review-fix evidence](docs/spikes/chunk-3-fixes.md).

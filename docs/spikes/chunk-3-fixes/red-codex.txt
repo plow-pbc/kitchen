@@ -1,0 +1,40 @@
+   Compiling kitchen v0.1.0 (/Users/plucas/plow-pbc/plow-pbc-kitchen)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.82s
+     Running tests/core.rs (target/debug/deps/core-c0010cd2f0270947)
+
+running 5 tests
+test codex_names_and_archives_threads_and_expands_model_shorthand ... FAILED
+test codex_threads_queue_and_report_through_control_socket ... ok
+test codex_reconciles_a_turn_completed_while_supervisor_was_down ... ok
+test codex_rehire_refuses_a_live_turn_after_ui_exit ... FAILED
+test codex_human_approval_is_reported_without_finishing_the_ticket ... FAILED
+
+failures:
+
+---- codex_names_and_archives_threads_and_expands_model_shorthand stdout ----
+
+thread 'codex_names_and_archives_threads_and_expands_model_shorthand' (7736982) panicked at tests/core.rs:1169:5:
+assertion failed: requests.iter().any(|r|
+        r["method"] == "thread/name/set" && r["params"]["threadId"] == tid &&
+            r["params"]["name"] == "[plain folder/worker]")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- codex_rehire_refuses_a_live_turn_after_ui_exit stdout ----
+
+thread 'codex_rehire_refuses_a_live_turn_after_ui_exit' (7736984) panicked at tests/core.rs:1135:5:
+rehire lost the live daemon turn
+
+---- codex_human_approval_is_reported_without_finishing_the_ticket stdout ----
+
+thread 'codex_human_approval_is_reported_without_finishing_the_ticket' (7736981) panicked at tests/core.rs:66:13:
+timed out: {"agents":[{"agent":{"active":null,"backend":"claude","binary":"/private/tmp/k2-u3SKKN/kitchens/1d422ae837394660/bin/kitchen","busy":false,"context":null,"cwd":"/private/tmp/k2-u3SKKN/plain folder","effort":null,"execution":"d5e177ca-d054-4b35-9df4-9e9468a93ffe","handle":{"Hosted":"42309"},"model":null,"name":"sous","pause_until":null,"paused":null,"prompt":null,"ready":true,"role":"sous","session":"d5e177ca-d054-4b35-9df4-9e9468a93ffe","socket":"/tmp/ki-v533wkza/inbox.sock","ticket_prompt":null,"transcript":null},"alive":true,"view":"test process 42309"},{"agent":{"active":"d8c9b465","backend":"codex","binary":null,"busy":true,"context":null,"cwd":"/private/tmp/k2-u3SKKN/plain folder","effort":null,"execution":"c2e8c6a4-f2ea-4eee-8142-5176d80cde0d","handle":{"Hosted":"43255"},"model":null,"name":"worker","pause_until":null,"paused":null,"prompt":"thread-1-turn-1","ready":true,"role":"_default","session":"thread-1","socket":null,"ticket_prompt":"thread-1-turn-1","transcript":null},"alive":true,"view":"test process 43255"}],"kitchen":{"cwd":"/private/tmp/k2-u3SKKN/plain folder","name":"plain folder"},"kitchen_id":"1d422ae837394660","notes":"/private/tmp/k2-u3SKKN/kitchens/1d422ae837394660/notes","reports":[],"supervisor_pid":42124,"tickets":[{"cook":"worker","id":"d8c9b465","origin":null,"reply_to":null,"status":"delivered","text":"HUMAN_APPROVAL"}],"wiki":"/private/tmp/k2-u3SKKN/wiki/1d422ae837394660"}
+
+
+failures:
+    codex_human_approval_is_reported_without_finishing_the_ticket
+    codex_names_and_archives_threads_and_expands_model_shorthand
+    codex_rehire_refuses_a_live_turn_after_ui_exit
+
+test result: FAILED. 2 passed; 3 failed; 0 ignored; 0 measured; 19 filtered out; finished in 10.68s
+
+error: test failed, to rerun pass `--test core`

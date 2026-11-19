@@ -1,0 +1,7 @@
+{"status":"restarted","backend":"pid","pid":84362,"managedCodexPath":"/Users/plucas/.kitchen-poc/k3fix/codex/packages/app-server-daemon/current/bin/codex","managedCodexVersion":"0.170.0","socketPath":"/Users/plucas/.kitchen-poc/k3fix/codex/app-server-control/app-server-control.sock","cliVersion":"0.170.0","appServerVersion":"0.170.0"}
+{"timestampMs":1795061732246,"processPid":84148,"event":"shutdown_requested","details":{"pid":31780}}
+{"timestampMs":1795061732676,"processPid":84148,"stage":"process_spawn","outcome":"succeeded","elapsedMs":1,"failure":null}
+{"timestampMs":1795061732676,"processPid":84148,"event":"process_spawned","details":{"pid":84362}}
+{"timestampMs":1795061732678,"processPid":84148,"stage":"process_identity","outcome":"succeeded","elapsedMs":2,"failure":null}
+{"timestampMs":1795061732679,"processPid":84148,"stage":"pid_write","outcome":"succeeded","elapsedMs":0,"failure":null}
+{"timestampMs":1795061732679,"processPid":84148,"stage":"pid_publish","outcome":"succeeded","elapsedMs":0,"failure":null}

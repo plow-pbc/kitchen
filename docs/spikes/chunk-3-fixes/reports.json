@@ -1,0 +1,82 @@
+{
+  "reports": [
+    {
+      "acknowledged": true,
+      "context": {
+        "input": 18875,
+        "max": 475000,
+        "percent": 3
+      },
+      "cook": "worker",
+      "id": "a3b3ac12",
+      "outcome": "completed",
+      "prompt": null,
+      "sent_to": "a2dbca98-6b39-41a2-b60a-1026702c12d9",
+      "text": "Wrote and read back [environment.json](/Users/plucas/.kitchen-poc/k3fix/work/environment.json) for ticket `f52c32bf`. It contains the full shell `PATH` and these values:\n\n- `KITCHEN_AGENT` = `worker`\n- `KITCHEN_INSTANCE` = `/Users/plucas/.kitchen-poc/k3fix/kitchens/34c2eb58e729db87`\n- Resolved `kitchen` = `/Users/plucas/.kitchen-poc/k3fix/kitchens/34c2eb58e729db87/bin/kitchen`\n\nSTATUS: DONE",
+      "ticket": "f52c32bf"
+    },
+    {
+      "acknowledged": true,
+      "context": {
+        "input": 18875,
+        "max": 475000,
+        "percent": 3
+      },
+      "cook": "worker",
+      "id": "de512a22",
+      "outcome": "blocked",
+      "prompt": "codex-request:01a1f203-74b1-7450-96e6-e6dc1e4ac5bc:0",
+      "sent_to": "a2dbca98-6b39-41a2-b60a-1026702c12d9",
+      "text": "Codex blocked, needs approval: \"item/commandExecution/requestApproval\" (request 0). Details: {\"availableDecisions\":[\"accept\",{\"acceptWithExecpolicyAmendment\":{\"execpolicy_amendment\":[\"/bin/zsh\",\"-lc\",\"printf '%s' 'HUMAN-APPROVAL' > /Users/plucas/.kitchen-poc/k3fix/human.txt\"]}},\"cancel\"],\"command\":\"/bin/zsh -lc \\\"printf '%s' 'HUMAN-APPROVAL' > /Users/plucas/.kitchen-poc/k3fix/human.txt\\\"\",\"commandActions\":[{\"command\":\"printf '%s' 'HUMAN-APPROVAL' > /Users/plucas/.kitchen-poc/k3fix/human.txt\",\"type\":\"unknown\"}],\"cwd\":\"/Users/plucas/.kitchen-poc/k3fix/work\",\"environmentId\":\"local\",\"itemId\":\"exec-c6f807b4-32bd-4f42-b9ac-3f453abe7141\",\"kind\":\"command\",\"proposedExecpolicyAmendment\":[\"/bin/zsh\",\"-lc\",\"printf '%s' 'HUMAN-APPROVAL' > /Users/plucas/.kitchen-poc/k3fix/human.txt\"],\"reason\":\"Allow writing exactly HUMAN-APPROVAL to /Users/plucas/.kitchen-poc/k3fix/human.txt for the native approval UI validation?\",\"startedAtMs\":1795061803739,\"threadId\":\"01a1f203-74b1-7450-96e6-e6dc1e4ac5bc\",\"turnId\":\"01a1f205-5cfd-7772-a12d-e0e3c8616512\"}. Inspect with kitchen attach worker; resolve the request there, then kitchen unpause worker.",
+      "ticket": null
+    },
+    {
+      "acknowledged": true,
+      "context": {
+        "input": 20120,
+        "max": 475000,
+        "percent": 4
+      },
+      "cook": "worker",
+      "id": "a80ed464",
+      "outcome": "completed",
+      "prompt": "01a1f203-74b1-7450-96e6-e6dc1e4ac5bc:01a1f205-5cfd-7772-a12d-e0e3c8616512",
+      "sent_to": "a2dbca98-6b39-41a2-b60a-1026702c12d9",
+      "text": "Native shell approval was declined. The write did not run.\n\nSTATUS: BLOCKED",
+      "ticket": null
+    },
+    {
+      "acknowledged": true,
+      "context": {
+        "input": 20120,
+        "max": 475000,
+        "percent": 4
+      },
+      "cook": "worker",
+      "id": "56666bd0",
+      "outcome": "interrupted",
+      "prompt": null,
+      "sent_to": "a2dbca98-6b39-41a2-b60a-1026702c12d9",
+      "text": "cook clocked out",
+      "ticket": "676cc198"
+    }
+  ],
+  "tickets": [
+    {
+      "cook": "worker",
+      "id": "f52c32bf",
+      "origin": null,
+      "reply_to": null,
+      "status": "completed",
+      "text": "Use the shell to write environment.json containing the actual PATH, KITCHEN_AGENT, KITCHEN_INSTANCE and resolved kitchen executable (use Python os.environ and shutil.which). Read it back and report. Do no other work."
+    },
+    {
+      "cook": "worker",
+      "id": "676cc198",
+      "origin": null,
+      "reply_to": null,
+      "status": "interrupted",
+      "text": "Run sleep 30 in the foreground, then report completion. Do not write any files or run any other command."
+    }
+  ]
+}

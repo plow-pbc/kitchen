@@ -66,6 +66,37 @@ pub struct State {
     pub reports: Vec<Report>,
 }
 impl State {
+    pub fn finish_turn(
+        &mut self,
+        name: &str,
+        prompt: Option<&str>,
+        text: String,
+        outcome: &str,
+    ) -> bool {
+        let a = self.agents.get_mut(name).unwrap();
+        let tracked = a.ticket_prompt.is_some() && a.ticket_prompt.as_deref() == prompt;
+        if !tracked && a.prompt.as_deref() != prompt {
+            return false;
+        }
+        if a.prompt.as_deref() == prompt {
+            a.busy = false;
+            a.prompt = None;
+        }
+        let report_key = format!(
+            "{}:{}",
+            a.session.as_deref().unwrap_or(&a.execution),
+            prompt.unwrap_or("failed")
+        );
+        if tracked {
+            a.ticket_prompt = None;
+            if let Some(ticket) = a.active.take() {
+                self.report(&ticket, text, outcome);
+            }
+        } else if name != "sous" && !matches!(a.handle, Handle::Starting) {
+            self.untracked(name, report_key, text, outcome);
+        }
+        true
+    }
     pub fn untracked(&mut self, cook: &str, prompt: String, text: String, outcome: &str) {
         if self
             .reports

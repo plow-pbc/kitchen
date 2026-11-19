@@ -1,0 +1,31 @@
+{
+  "method": "turn/completed",
+  "params": {
+    "threadId": "01a1f204-4224-7c51-a3bf-fc2c3b760e26",
+    "turn": {
+      "id": "01a1f204-422b-7210-99f8-5a2659e52fb1",
+      "rootTurnId": "01a1f204-422b-7210-99f8-5a2659e52fb1",
+      "items": [
+        {
+          "type": "agentMessage",
+          "moderation": null,
+          "id": "msg_03d0a9eca1aeddce016afe77e410f487d1bcff42bad60148f3",
+          "text": "PERSISTED-CHUNK3",
+          "phase": "final_answer",
+          "memoryCitation": null,
+          "delivery": null,
+          "questions": null,
+          "startedAtMs": 1795061732107,
+          "completedAtMs": 1795061732206
+        }
+      ],
+      "itemsView": "summary",
+      "status": "completed",
+      "error": null,
+      "startedAt": 1795061727,
+      "completedAt": 1795061732,
+      "durationMs": 4430
+    }
+  },
+  "emittedAtMs": 1795061732224
+}

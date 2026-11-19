@@ -141,10 +141,21 @@ fn serve(stream: UnixStream, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>) {
                         &mut ws,
                         json!({"method":"turn/completed","params":{"threadId":tid,"turn":turn}}),
                     );
+                } else if text.contains("HUMAN_APPROVAL") {
+                    send(
+                        &mut ws,
+                        json!({"method":"item/autoApprovalReview/completed","params":{"threadId":tid,"turnId":id,"status":"denied"}}),
+                    );
+                    send(
+                        &mut ws,
+                        json!({"id":"approval-1","method":"item/commandExecution/requestApproval","params":{"threadId":tid,"turnId":id,"command":"touch /outside","reason":"auto-review deferred to a person"}}),
+                    );
                 } else {
                     pending.push((
                         Instant::now()
-                            + Duration::from_millis(if text.contains("sleep=0.6") {
+                            + Duration::from_millis(if text.contains("sleep=5") {
+                                5000
+                            } else if text.contains("sleep=0.6") {
                                 600
                             } else {
                                 50
@@ -159,7 +170,7 @@ fn serve(stream: UnixStream, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>) {
             "thread/turns/list" => {
                 json!({"data":state.threads[p["threadId"].as_str().unwrap()],"nextCursor":null})
             }
-            "turn/interrupt" => json!({}),
+            "turn/interrupt" | "thread/name/set" | "thread/archive" => json!({}),
             _ => panic!("unexpected method: {method}"),
         };
         send(&mut ws, json!({"id":request["id"],"result":result}));

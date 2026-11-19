@@ -60,10 +60,10 @@ enum Action {
         /// Working folder; defaults to the selected project.
         #[arg(long)]
         cwd: Option<PathBuf>,
-        /// Select the cook's model (sent on each Codex turn).
+        /// Model ID or shorthand: astra (Codex), fable/sonnet/opus (Claude).
         #[arg(long)]
         model: Option<String>,
-        /// Select the cook's effort (sent on each Codex turn).
+        /// Reasoning effort; Claude maps ultra to max.
         #[arg(long)]
         effort: Option<String>,
     },

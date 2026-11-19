@@ -1,0 +1,31 @@
+{
+  "method": "turn/completed",
+  "params": {
+    "threadId": "01a1f203-74b1-7450-96e6-e6dc1e4ac5bc",
+    "turn": {
+      "id": "01a1f205-5cfd-7772-a12d-e0e3c8616512",
+      "rootTurnId": "01a1f205-5cfd-7772-a12d-e0e3c8616512",
+      "items": [
+        {
+          "type": "agentMessage",
+          "moderation": null,
+          "id": "msg_06c34f080e3cf583016afe782efdd887d1a4d277a67b785ce6",
+          "text": "Native shell approval was declined. The write did not run.\n\nSTATUS: BLOCKED",
+          "phase": "final_answer",
+          "memoryCitation": null,
+          "delivery": null,
+          "questions": null,
+          "startedAtMs": 1795061807034,
+          "completedAtMs": 1795061807330
+        }
+      ],
+      "itemsView": "summary",
+      "status": "completed",
+      "error": null,
+      "startedAt": 1795061800,
+      "completedAt": 1795061807,
+      "durationMs": 7154
+    }
+  },
+  "emittedAtMs": 1795061807349
+}

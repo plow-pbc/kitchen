@@ -1,0 +1,4 @@
+{
+  "exit": 1,
+  "stderr": "ERR_KITCHEN agent already running: worker; send a ticket or clock it out before rehiring. Run kitchen --help for commands and options.\n"
+}

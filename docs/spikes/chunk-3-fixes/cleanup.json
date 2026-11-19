@@ -1,0 +1,16 @@
+{
+  "global_settings_unchanged": true,
+  "host_socket_removed": true,
+  "scratch_codex_socket_removed": true,
+  "user_codex_socket_present": true,
+  "human_write_absent": true,
+  "exited_pids": {
+    "51336": true,
+    "31780": true,
+    "84362": true,
+    "58473": true,
+    "51508": true,
+    "31839": true
+  },
+  "temporary_auth_removed": true
+}

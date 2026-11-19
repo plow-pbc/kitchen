@@ -18,8 +18,7 @@ pub struct Supervisor {
     host: Box<dyn Host>,
     closing: bool,
     last_liveness: Option<std::time::Instant>,
-    codex: Option<codex::Client>,
-    last_codex_connect: Option<std::time::Instant>,
+    codex: codex::Runtime,
 }
 impl Supervisor {
     pub fn new(home: PathBuf, host: Box<dyn Host>) -> Result<Self> {
@@ -38,8 +37,7 @@ impl Supervisor {
             host,
             closing: false,
             last_liveness: None,
-            codex: None,
-            last_codex_connect: None,
+            codex: codex::Runtime::default(),
         })
     }
     fn unknown_agent(&self, name: &str) -> String {
@@ -93,7 +91,9 @@ impl Supervisor {
             bail!("invalid agent name; use letters, digits, underscore or hyphen");
         }
         if let Some(a) = self.state.agents.get(name) {
-            if (matches!(a.handle, Handle::Starting) && a.busy) || a.handle.alive(&mut *self.host) {
+            if (a.backend == Backend::Codex && a.prompt.is_some())
+                || a.handle.alive(&mut *self.host)
+            {
                 bail!(
                     "agent already running: {name}; send a ticket or clock it out before rehiring"
                 );
@@ -121,8 +121,8 @@ impl Supervisor {
             cwd: cwd.clone(),
             execution: execution.clone(),
             backend,
-            model: request["model"].as_str().map(String::from),
-            effort: request["effort"].as_str().map(String::from),
+            model: backend.model(request["model"].as_str())?,
+            effort: backend.effort(request["effort"].as_str()),
             handle: Handle::Starting,
             socket: None,
             ready: false,
@@ -140,17 +140,20 @@ impl Supervisor {
         let mut foreground = None;
         if backend == Backend::Codex {
             codex::check_login()?;
-            self.connect_codex()?;
+            self.codex
+                .connect(&self.home, &mut self.state, &mut *self.host)?;
             agent.session = Some(
                 self.codex
-                    .as_mut()
-                    .unwrap()
+                    .client()?
                     .start_thread(&cwd, codex::environment(&self.home, &agent)?)?,
             );
             self.state.agents.insert(name.into(), agent.clone());
             self.save()?;
-            let role = fs::read_to_string(self.home.join(format!("plugin/roles/{role}.md")))?;
-            let turn = self.codex.as_mut().unwrap().start_turn(&agent,&format!("{role}\nAcknowledge these standing instructions briefly, then wait for your first ticket. Do no work yet."))?;
+            self.codex.client()?.request("thread/name/set", json!({"threadId":agent.session,"name":format!("[{}/{}]",crate::project::read(&self.home)?.name,name)}))?;
+            let turn = self
+                .codex
+                .client()?
+                .start_turn(&agent, &codex::role(&self.home, role)?)?;
             agent.prompt = Some(turn);
             agent.busy = true;
         } else {
@@ -355,12 +358,7 @@ impl Supervisor {
                     .agents
                     .get(name)
                     .with_context(|| self.unknown_agent(name))?;
-                if a.backend == Backend::Codex && a.prompt.is_some() {
-                    self.codex
-                        .as_mut()
-                        .context("Codex control socket unavailable; try again after reconnect")?
-                        .interrupt(a)?;
-                }
+                self.codex.retire(a)?;
                 a.handle.stop(&mut *self.host)?;
                 self.drain_events()?;
                 self.interrupt(name, "cook clocked out");
@@ -370,12 +368,7 @@ impl Supervisor {
             }
             "close" => {
                 for a in self.state.agents.values() {
-                    if a.backend == Backend::Codex && a.prompt.is_some() {
-                        self.codex
-                            .as_mut()
-                            .context("Codex control socket unavailable; try again after reconnect")?
-                            .interrupt(a)?;
-                    }
+                    self.codex.retire(a)?;
                     a.handle.stop(&mut *self.host)?;
                 }
                 self.drain_events()?;
@@ -464,23 +457,8 @@ impl Supervisor {
                 }
             }
             claude::Lifecycle::Finished { prompt, text } => {
-                let tracked = a.ticket_prompt.as_deref() == Some(prompt);
-                if !tracked && a.prompt.as_deref() != Some(prompt) {
-                    return;
-                }
-                if a.prompt.as_deref() == Some(prompt) {
-                    a.busy = false;
-                    a.prompt = None;
-                }
-                if tracked {
-                    a.ticket_prompt = None;
-                    if let Some(id) = a.active.take() {
-                        self.state.report(&id, text, "completed");
-                    }
-                } else if name != "sous" {
-                    self.state
-                        .untracked(&name, format!("{session}:{prompt}"), text, "completed");
-                }
+                self.state
+                    .finish_turn(&name, Some(prompt), text, "completed");
             }
             claude::Lifecycle::Failed {
                 prompt,
@@ -490,219 +468,16 @@ impl Supervisor {
                 if prompt.is_some() && prompt != a.prompt.as_deref() {
                     return;
                 }
-                let tracked = a.ticket_prompt.is_some() && a.ticket_prompt == a.prompt;
                 a.pause_until = reset;
                 a.paused = Some(text.clone());
-                a.busy = false;
-                a.prompt = None;
-                if tracked {
-                    a.ticket_prompt = None;
-                    if let Some(id) = a.active.take() {
-                        self.state.report(&id, text, "paused");
-                    }
-                } else if name != "sous" {
-                    self.state.untracked(
-                        &name,
-                        format!("{session}:{}", prompt.unwrap_or("failed")),
-                        text,
-                        "paused",
-                    );
-                }
+                let prompt = a.prompt.clone();
+                self.state
+                    .finish_turn(&name, prompt.as_deref(), text, "paused");
             }
             claude::Lifecycle::Ended => {
                 a.ready = false;
             }
         }
-    }
-    fn connect_codex(&mut self) -> Result<()> {
-        if self.codex.is_some() {
-            return Ok(());
-        }
-        self.last_codex_connect = Some(std::time::Instant::now());
-        self.codex = Some(codex::Client::connect()?);
-        let agents: Vec<_> = self
-            .state
-            .agents
-            .values()
-            .filter(|a| a.backend == Backend::Codex)
-            .cloned()
-            .collect();
-        for agent in agents {
-            let result = self.codex.as_mut().unwrap().resume(&agent, &self.home);
-            if let Err(error) = result {
-                self.codex_failed(
-                    &agent.name,
-                    format!("cannot reconcile Codex thread: {error:#}"),
-                );
-                continue;
-            }
-            if !matches!(agent.handle, Handle::Starting) {
-                self.state.agents.get_mut(&agent.name).unwrap().ready = true;
-            }
-            if matches!(agent.handle, Handle::Starting) && agent.prompt.is_none() {
-                self.codex_failed(
-                    &agent.name,
-                    "Codex role start was interrupted before its turn id was saved".into(),
-                );
-            }
-            if let Some(id) = &agent.prompt {
-                match self
-                    .codex
-                    .as_mut()
-                    .unwrap()
-                    .turn(agent.session.as_deref().unwrap(), id)
-                {
-                    Ok(turn) if turn["status"] != "inProgress" => {
-                        self.codex_finished(&agent.name, &turn)?
-                    }
-                    Ok(_) => {}
-                    Err(error) => self.codex_failed(
-                        &agent.name,
-                        format!("Codex turn outcome could not be confirmed: {error:#}"),
-                    ),
-                }
-            }
-        }
-        self.save()
-    }
-    fn codex_failed(&mut self, name: &str, text: String) {
-        let text =
-            format!("{text}\nClock out and rehire {name} to continue; the turn was not resent.");
-        let a = self.state.agents.get_mut(name).unwrap();
-        let prompt = format!("{}:recovery", a.execution);
-        a.ready = false;
-        a.busy = false;
-        a.prompt = None;
-        a.ticket_prompt = None;
-        a.paused = Some(text.clone());
-        if let Some(id) = a.active.take() {
-            self.state.report(&id, text, "interrupted");
-        } else {
-            self.state.untracked(name, prompt, text, "interrupted");
-        }
-    }
-    fn codex_finished(&mut self, name: &str, turn: &Value) -> Result<()> {
-        let Some(id) = turn["id"].as_str() else {
-            return Ok(());
-        };
-        let a = self.state.agents.get_mut(name).unwrap();
-        let tracked = a.ticket_prompt.as_deref() == Some(id);
-        if !tracked && a.prompt.as_deref() != Some(id) {
-            return Ok(());
-        }
-        if a.prompt.as_deref() == Some(id) {
-            a.busy = false;
-            a.prompt = None;
-        }
-        let text = codex::report(turn);
-        let outcome = turn["status"].as_str().unwrap_or("interrupted");
-        if matches!(a.handle, Handle::Starting) {
-            if outcome == "completed" {
-                let mut launch = codex::launch(&self.home, a)?;
-                self.host.prepare(&mut launch);
-                match self.host.start(&launch) {
-                    Ok(handle) => {
-                        a.handle = Handle::Hosted(handle);
-                        a.ready = true;
-                    }
-                    Err(error) => self.codex_failed(
-                        name,
-                        format!("Codex role finished but UI launch failed: {error:#}"),
-                    ),
-                }
-            } else {
-                self.codex_failed(name, format!("Codex role bootstrap {outcome}: {text}"));
-            }
-        } else {
-            if outcome == "failed" {
-                a.paused = Some(text.clone());
-            }
-            if tracked {
-                a.ticket_prompt = None;
-                if let Some(ticket) = a.active.take() {
-                    self.state.report(&ticket, text, outcome);
-                }
-            } else {
-                self.state.untracked(name, id.into(), text, outcome);
-            }
-        }
-        self.save()
-    }
-    fn tick_codex(&mut self) -> Result<()> {
-        if !self
-            .state
-            .agents
-            .values()
-            .any(|a| a.backend == Backend::Codex)
-        {
-            return Ok(());
-        }
-        if self.codex.is_none()
-            && self
-                .last_codex_connect
-                .is_none_or(|t| t.elapsed() >= Duration::from_secs(3))
-            && let Err(e) = self.connect_codex()
-        {
-            eprintln!("Codex reconnect: {e:#}");
-        }
-        loop {
-            let event = match self.codex.as_mut().map(codex::Client::poll) {
-                Some(Ok(Some(event))) => event,
-                Some(Err(error)) => {
-                    eprintln!("Codex disconnected: {error:#}");
-                    self.codex = None;
-                    for a in self
-                        .state
-                        .agents
-                        .values_mut()
-                        .filter(|a| a.backend == Backend::Codex)
-                    {
-                        a.ready = false;
-                    }
-                    self.save()?;
-                    break;
-                }
-                _ => break,
-            };
-            let p = &event["params"];
-            let Some(name) = self
-                .state
-                .agents
-                .values()
-                .find(|a| {
-                    a.backend == Backend::Codex && a.session.as_deref() == p["threadId"].as_str()
-                })
-                .map(|a| a.name.clone())
-            else {
-                continue;
-            };
-            match event["method"].as_str().unwrap_or("") {
-                "turn/started" => {
-                    let a = self.state.agents.get_mut(&name).unwrap();
-                    a.busy = true;
-                    a.prompt = p["turn"]["id"].as_str().map(String::from);
-                    self.save()?;
-                }
-                "turn/completed" => self.codex_finished(&name, &p["turn"])?,
-                "thread/tokenUsage/updated" => {
-                    let usage = &p["tokenUsage"];
-                    if let Some(input) = usage["last"]["inputTokens"].as_u64() {
-                        let max = usage["modelContextWindow"].as_u64();
-                        self.state.agents.get_mut(&name).unwrap().context =
-                            Some(crate::context::Usage {
-                                input,
-                                max,
-                                percent: max
-                                    .filter(|m| *m > 0)
-                                    .map(|m| input.saturating_mul(100) / m),
-                            });
-                        self.save()?;
-                    }
-                }
-                _ => {}
-            }
-        }
-        Ok(())
     }
     fn drain_events(&mut self) -> Result<()> {
         // Events are durable until the state change has been saved.
@@ -726,7 +501,12 @@ impl Supervisor {
     }
     fn tick(&mut self) -> Result<()> {
         self.drain_events()?;
-        self.tick_codex()?;
+        if self
+            .codex
+            .tick(&self.home, &mut self.state, &mut *self.host)?
+        {
+            self.save()?;
+        }
         let mut changed = false;
         for a in self.state.agents.values_mut() {
             if a.pause_until
@@ -821,8 +601,7 @@ impl Supervisor {
             );
             let delivered = if a.backend == Backend::Codex {
                 self.codex
-                    .as_mut()
-                    .context("Codex control socket unavailable")
+                    .client()
                     .and_then(|client| {
                         client.start_turn(&a, &format!("Kitchen ticket {}\n{}", t.id, t.text))
                     })
@@ -900,13 +679,10 @@ impl Supervisor {
         // Hooks may confirm a send or finish a turn while the supervisor is down.
         self.drain_events()?;
         if self
-            .state
-            .agents
-            .values()
-            .any(|a| a.backend == Backend::Codex)
-            && let Err(e) = self.connect_codex()
+            .codex
+            .tick(&self.home, &mut self.state, &mut *self.host)?
         {
-            eprintln!("Codex reconnect: {e:#}");
+            self.save()?;
         }
         // Only a send without a confirmed prompt has an uncertain outcome.
         let active: Vec<_> = self
@@ -1013,8 +789,7 @@ mod tests {
                     "eng",
                     home.path().join("missing-directory"),
                     None,
-                    None,
-                    None,
+                    &json!({}),
                 );
             } else {
                 s.command(&json!({"op":operation,"name":"eng"})).unwrap();

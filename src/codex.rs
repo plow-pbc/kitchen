@@ -208,3 +208,262 @@ pub fn report(turn: &Value) -> String {
         format!("{text}\nCodex error: {}", turn["error"])
     }
 }
+
+#[derive(Default)]
+pub struct Runtime {
+    client: Option<Client>,
+    last_connect: Option<Instant>,
+}
+impl Runtime {
+    pub fn client(&mut self) -> Result<&mut Client> {
+        self.client
+            .as_mut()
+            .context("Codex control socket unavailable; try again after reconnect")
+    }
+    pub fn retire(&mut self, agent: &Agent) -> Result<()> {
+        if agent.backend == session::Backend::Codex {
+            self.client()?.interrupt(agent)?;
+            self.client()?
+                .request("thread/archive", json!({"threadId":agent.session}))?;
+        }
+        Ok(())
+    }
+    pub fn connect(
+        &mut self,
+        home: &Path,
+        state: &mut crate::state::State,
+        host: &mut dyn session::Host,
+    ) -> Result<()> {
+        if self.client.is_some() {
+            return Ok(());
+        }
+        self.last_connect = Some(Instant::now());
+        self.client = Some(Client::connect()?);
+        let agents: Vec<_> = state
+            .agents
+            .values()
+            .filter(|a| a.backend == session::Backend::Codex)
+            .cloned()
+            .collect();
+        for agent in agents {
+            if let Err(error) = self.client()?.resume(&agent, home) {
+                self.failed(
+                    state,
+                    &agent.name,
+                    format!("cannot reconcile Codex thread: {error:#}"),
+                );
+                continue;
+            }
+            if !matches!(agent.handle, session::Handle::Starting) {
+                state.agents.get_mut(&agent.name).unwrap().ready = true;
+            }
+            if let Some(id) = &agent.prompt {
+                match self.client()?.turn(agent.session.as_deref().unwrap(), id) {
+                    Ok(turn) if turn["status"] != "inProgress" => {
+                        self.finished(home, state, host, &agent.name, &turn)?
+                    }
+                    Ok(_) => {}
+                    Err(error) => self.failed(
+                        state,
+                        &agent.name,
+                        format!("Codex turn outcome could not be confirmed: {error:#}"),
+                    ),
+                }
+            } else if matches!(agent.handle, session::Handle::Starting) {
+                self.failed(
+                    state,
+                    &agent.name,
+                    "Codex role start was interrupted before its turn id was saved".into(),
+                );
+            }
+        }
+        Ok(())
+    }
+    fn failed(&mut self, state: &mut crate::state::State, name: &str, text: String) {
+        let a = &state.agents[name];
+        let interrupted = self.client().and_then(|c| c.interrupt(a));
+        let text = match &interrupted {
+            Ok(()) => text,
+            Err(error) => format!(
+                "{text}\nTurn interrupt failed: {error:#}. The saved turn is retained for clock-out."
+            ),
+        };
+        let text =
+            format!("{text}\nClock out and rehire {name} to continue; the turn was not resent.");
+        let a = state.agents.get_mut(name).unwrap();
+        a.ready = false;
+        a.paused = Some(text.clone());
+        // Do not lose the only address of a turn we could not interrupt.
+        if interrupted.is_err() {
+            let key = format!("{}:recovery", a.execution);
+            state.untracked(name, key, text, "blocked");
+            return;
+        }
+        let prompt = a.prompt.clone();
+        let bootstrap = matches!(a.handle, session::Handle::Starting);
+        let key = format!("{}:recovery", a.execution);
+        state.finish_turn(name, prompt.as_deref(), text.clone(), "interrupted");
+        if bootstrap {
+            state.untracked(name, key, text, "interrupted");
+        }
+    }
+    fn finished(
+        &mut self,
+        home: &Path,
+        state: &mut crate::state::State,
+        host: &mut dyn session::Host,
+        name: &str,
+        turn: &Value,
+    ) -> Result<()> {
+        let Some(id) = turn["id"].as_str() else {
+            return Ok(());
+        };
+        let outcome = turn["status"].as_str().unwrap_or("interrupted");
+        let text = report(turn);
+        if !state.finish_turn(name, Some(id), text.clone(), outcome) {
+            return Ok(());
+        }
+        let a = state.agents.get_mut(name).unwrap();
+        if matches!(a.handle, session::Handle::Starting) {
+            if outcome == "completed" {
+                let mut launch = launch(home, a)?;
+                host.prepare(&mut launch);
+                match host.start(&launch) {
+                    Ok(handle) => {
+                        a.handle = session::Handle::Hosted(handle);
+                        a.ready = true;
+                    }
+                    Err(error) => self.failed(
+                        state,
+                        name,
+                        format!("Codex role finished but UI launch failed: {error:#}"),
+                    ),
+                }
+            } else {
+                self.failed(
+                    state,
+                    name,
+                    format!("Codex role bootstrap {outcome}: {text}"),
+                );
+            }
+        } else if outcome == "failed" {
+            a.paused = Some(text);
+        }
+        Ok(())
+    }
+    pub fn tick(
+        &mut self,
+        home: &Path,
+        state: &mut crate::state::State,
+        host: &mut dyn session::Host,
+    ) -> Result<bool> {
+        if !state
+            .agents
+            .values()
+            .any(|a| a.backend == session::Backend::Codex)
+        {
+            return Ok(false);
+        }
+        let mut changed = false;
+        if self.client.is_none()
+            && self
+                .last_connect
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(3))
+        {
+            changed = true;
+            if let Err(e) = self.connect(home, state, host) {
+                eprintln!("Codex reconnect: {e:#}");
+            }
+        }
+        loop {
+            let event = match self.client.as_mut().map(Client::poll) {
+                Some(Ok(Some(event))) => event,
+                Some(Err(error)) => {
+                    eprintln!("Codex disconnected: {error:#}");
+                    self.client = None;
+                    for a in state
+                        .agents
+                        .values_mut()
+                        .filter(|a| a.backend == session::Backend::Codex)
+                    {
+                        a.ready = false;
+                    }
+                    changed = true;
+                    break;
+                }
+                _ => break,
+            };
+            let p = &event["params"];
+            let thread = p["threadId"].as_str().or(p["conversationId"].as_str());
+            let name = state
+                .agents
+                .values()
+                .find(|a| a.backend == session::Backend::Codex && a.session.as_deref() == thread)
+                .map(|a| a.name.clone());
+            // Server requests are not notifications. Keep the turn pending and tell the sous
+            // where a person must respond; never fabricate approval on their behalf.
+            if event.get("id").is_some() && event["method"].is_string() {
+                let cook = name.as_deref().unwrap_or("sous");
+                let text = format!(
+                    "Codex blocked, needs approval: {} (request {}). Details: {}. Inspect with kitchen attach {cook}; resolve the request there, then kitchen unpause {cook}.",
+                    event["method"], event["id"], p
+                );
+                if let Some(name) = &name {
+                    state.agents.get_mut(name).unwrap().paused = Some(text.clone());
+                }
+                state.untracked(
+                    cook,
+                    format!(
+                        "codex-request:{}:{}:{}",
+                        thread.unwrap_or("server"),
+                        p["turnId"],
+                        event["id"]
+                    ),
+                    text,
+                    "blocked",
+                );
+                changed = true;
+                continue;
+            }
+            let Some(name) = name else {
+                continue;
+            };
+            match event["method"].as_str().unwrap_or("") {
+                "turn/started" => {
+                    changed = true;
+                    let a = state.agents.get_mut(&name).unwrap();
+                    a.busy = true;
+                    a.prompt = p["turn"]["id"].as_str().map(String::from);
+                }
+                "turn/completed" => {
+                    self.finished(home, state, host, &name, &p["turn"])?;
+                    changed = true;
+                }
+                "thread/tokenUsage/updated" => {
+                    changed = true;
+                    let usage = &p["tokenUsage"];
+                    if let Some(input) = usage["last"]["inputTokens"].as_u64() {
+                        let max = usage["modelContextWindow"].as_u64();
+                        state.agents.get_mut(&name).unwrap().context =
+                            Some(crate::context::Usage {
+                                input,
+                                max,
+                                percent: max
+                                    .filter(|m| *m > 0)
+                                    .map(|m| input.saturating_mul(100) / m),
+                            });
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(changed)
+    }
+}
+
+pub fn role(home: &Path, role: &str) -> Result<String> {
+    let role = std::fs::read_to_string(home.join(format!("plugin/roles/{role}.md")))?;
+    Ok(format!(
+        "{role}\nWhen a sandbox restriction blocks work required by your ticket (network or writing outside the folder), request the native permission escalation with a concrete justification; do not report failure without requesting it. Acknowledge these standing instructions briefly, then wait for your first ticket. Do no work yet."
+    ))
+}

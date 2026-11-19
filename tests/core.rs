@@ -1178,6 +1178,12 @@ fn codex_reconciles_a_turn_completed_while_supervisor_was_down() {
         .find(|r| r["ticket"] == missing)
         .unwrap();
     assert_eq!(report["outcome"], "interrupted");
+    assert!(
+        mock.requests()
+            .iter()
+            .any(|r| r["method"] == "turn/interrupt"
+                && r["params"]["turnId"] == agent(&active, "worker")["prompt"])
+    );
     assert!(!agent(&state, "worker")["busy"].as_bool().unwrap());
     assert_eq!(
         mock.requests()
@@ -1187,4 +1193,110 @@ fn codex_reconciles_a_turn_completed_while_supervisor_was_down() {
         3
     );
     drop(k);
+}
+
+#[test]
+fn codex_rehire_refuses_a_live_turn_after_ui_exit() {
+    let k = Kitchen::new();
+    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    k.open();
+    k.call(&["hire", "worker", "--backend", "codex"]);
+    k.wait(|s| agent(s, "worker")["ready"] == true);
+    k.call(&["ticket", "worker", "LONG sleep=5"]);
+    let s = k.wait(|s| agent(s, "worker")["ticket_prompt"].is_string());
+    let a = agent(&s, "worker");
+    let pid: i32 = a["handle"]["Hosted"].as_str().unwrap().parse().unwrap();
+    unsafe {
+        libc::kill(pid, libc::SIGKILL);
+    }
+    k.wait(|s| agent(s, "worker")["ready"] == false);
+    let out = k
+        .command()
+        .args(["hire", "worker", "--backend", "codex"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "rehire lost the live daemon turn");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("clock"));
+    k.call(&["clock-out", "worker"]);
+    let requests = mock.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|r| r["method"] == "turn/interrupt" && r["params"]["turnId"] == a["prompt"])
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|r| r["method"] == "thread/archive" && r["params"]["threadId"] == a["session"])
+    );
+    drop(k);
+}
+
+#[test]
+fn codex_human_approval_is_reported_without_finishing_the_ticket() {
+    let k = Kitchen::new();
+    let _mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    k.open();
+    k.call(&["hire", "worker", "--backend", "codex"]);
+    k.call(&["ticket", "worker", "HUMAN_APPROVAL"]);
+    let s = k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["outcome"] == "blocked")
+    });
+    assert_eq!(agent(&s, "worker")["busy"], true);
+    assert!(agent(&s, "worker")["active"].is_string());
+    assert!(
+        s["reports"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("needs approval")
+    );
+    k.wait(|s| s["reports"][0]["sent_to"].is_string());
+    drop(k);
+}
+
+#[test]
+fn codex_names_and_archives_threads_and_expands_model_shorthand() {
+    let k = Kitchen::new();
+    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    k.open();
+    k.call(&["hire", "worker", "--backend", "codex", "--model", "astra"]);
+    let s = k.wait(|s| agent(s, "worker")["ready"] == true);
+    let tid = agent(&s, "worker")["session"].clone();
+    k.call(&["close"]);
+    let requests = mock.requests();
+    assert!(requests.iter().any(|r| r["method"] == "thread/name/set"
+        && r["params"]["threadId"] == tid
+        && r["params"]["name"] == "[plain folder/worker]"));
+    assert!(
+        requests
+            .iter()
+            .any(|r| r["method"] == "thread/archive" && r["params"]["threadId"] == tid)
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|r| r["method"] == "turn/start" && r["params"]["model"] == "gpt-6-astra")
+    );
+    drop(k);
+}
+
+#[test]
+fn claude_ultra_effort_maps_to_max() {
+    let k = Kitchen::new();
+    k.open();
+    k.call(&["hire", "worker", "--effort", "ultra"]);
+    let s = k.wait(|s| agent(s, "worker")["ready"] == true);
+    let args = fs::read_to_string(
+        k.instance()
+            .join("agents")
+            .join(agent(&s, "worker")["execution"].as_str().unwrap())
+            .join("launch-args.json"),
+    )
+    .unwrap();
+    let args: Vec<String> = serde_json::from_str(&args).unwrap();
+    assert!(args.windows(2).any(|w| w == ["--effort", "max"]));
 }
