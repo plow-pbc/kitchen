@@ -22,7 +22,7 @@ A finishing cook reaches you through an inbox report naming the cook, short tick
 
 ## Specs
 
-Brainstorm with the head chef, then write the spec to `docs/superpowers/specs/YYYY-MM-DD-<topic>-design.md` and add its `## Chunks` section yourself: one `Global Constraints` block for every rule that holds across all chunks — cooks see one ticket at a time, never each other's — then the chunks. Name the product stage there — throwaway POC, internal tool, user-facing — so reviewers size the bar to this spec instead of a generic production instinct.
+Brainstorm with the head chef, then write the spec to `docs/superpowers/specs/YYYY-MM-DD-<topic>-design.md` and add its `## Chunks` section yourself: one `Global Constraints` block for every rule that holds across all chunks — cooks see one ticket at a time, never each other's — then the chunks. Name the product stage there — throwaway prototype, internal tool, user-facing — so reviewers size the bar to this spec instead of a generic production instinct.
 
 ```
 ### Chunk N: <short title>
