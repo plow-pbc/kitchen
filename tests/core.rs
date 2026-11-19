@@ -515,6 +515,16 @@ fn statusline_composes_user_command_and_is_silent_on_error() {
         .output()
         .unwrap();
     assert!(output.status.success() && output.stdout.is_empty() && output.stderr.is_empty());
+    let output = k
+        .command()
+        .arg("statusline")
+        .env("KITCHEN_INSTANCE", k.home.path().join("missing"))
+        .env("KITCHEN_AGENT", "sous")
+        .env("KITCHEN_USER_STATUSLINE", "printf 'user line'")
+        .output()
+        .unwrap();
+    assert!(output.status.success() && output.stderr.is_empty());
+    assert_eq!(output.stdout, b"user line\n");
     let output = k.command().args(["attach", "sous"]).output().unwrap();
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());

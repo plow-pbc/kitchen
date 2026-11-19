@@ -503,14 +503,7 @@ impl Supervisor {
             .state
             .tickets
             .iter()
-            .filter(|t| {
-                t.status == "delivering"
-                    && self
-                        .state
-                        .agents
-                        .get(&t.cook)
-                        .is_none_or(|a| a.ticket_prompt.is_none())
-            })
+            .filter(|t| t.status == "delivering")
             .map(|t| t.id.clone())
             .collect();
         for id in active {
