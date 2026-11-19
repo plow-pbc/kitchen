@@ -14,14 +14,23 @@ use std::{
     time::Duration,
 };
 
+// kill reads 0 as our own process group and negative values as other groups or every process,
+// so only a positive pid names a single process.
+fn signal_target(pid: u32) -> Option<libc::pid_t> {
+    libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 0)
+}
 pub fn alive(pid: u32) -> bool {
-    // SAFETY: kill takes plain integers and touches no memory; signal 0 only checks the pid.
-    unsafe { libc::kill(pid as i32, 0) == 0 }
+    signal_target(pid).is_some_and(|pid| {
+        // SAFETY: kill takes plain integers and touches no memory; signal 0 only checks the pid.
+        unsafe { libc::kill(pid, 0) == 0 }
+    })
 }
 pub fn stop(pid: u32) {
-    // SAFETY: kill takes plain integers and touches no memory; failure is reported by its return.
-    unsafe {
-        libc::kill(pid as i32, libc::SIGTERM);
+    if let Some(pid) = signal_target(pid) {
+        // SAFETY: kill takes plain integers and touches no memory; failure is only returned.
+        unsafe {
+            libc::kill(pid, libc::SIGTERM);
+        }
     }
 }
 pub fn exec(mut command: Command) -> Result<()> {
@@ -176,6 +185,17 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
+    }
+    #[test]
+    fn pids_that_name_a_group_or_every_process_are_never_signalled() {
+        // kill(0, _) targets our own group and kill(-1, _) every process we may signal, so both
+        // would report alive here if they reached kill.
+        for pid in [0, 1 << 31, u32::MAX] {
+            assert!(!alive(pid), "{pid}");
+            assert_eq!(signal_target(pid), None, "{pid}");
+        }
+        assert_eq!(signal_target(1), Some(1));
+        assert_eq!(signal_target(i32::MAX as u32), Some(i32::MAX));
     }
     #[test]
     fn mismatched_process_start_cannot_signal_live_pid() {
