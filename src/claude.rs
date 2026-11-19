@@ -73,7 +73,7 @@ pub fn launch(
     }
     let dir = home.join("agents").join(execution);
     fs::create_dir_all(&dir)?;
-    let settings = json!({"crossSessionInbound":"accept", "statusLine":{"type":"command","command":format!("{} hook",platform::quote(&home.join("bin/kitchen").to_string_lossy()))}});
+    let settings = json!({"crossSessionInbound":"accept", "statusLine":{"type":"command","command":format!("{} statusline",platform::quote(&home.join("bin/kitchen").to_string_lossy()))}});
     fs::write(
         dir.join("settings.json"),
         serde_json::to_vec_pretty(&settings)?,
@@ -101,7 +101,14 @@ pub fn launch(
             env::var("PATH").unwrap_or_default()
         ),
     );
-    vars.insert("KITCHEN_HOME".into(), home.display().to_string());
+    vars.insert("KITCHEN_INSTANCE".into(), home.display().to_string());
+    let project = crate::project::read(home)?;
+    vars.insert("KITCHEN_NAME".into(), project.name.clone());
+    if let Some(command) = crate::statusline::user_command() {
+        vars.insert("KITCHEN_USER_STATUSLINE".into(), command);
+    } else {
+        vars.remove("KITCHEN_USER_STATUSLINE");
+    }
     vars.insert("KITCHEN_EXECUTION".into(), execution.into());
     vars.insert("KITCHEN_AGENT".into(), name.into());
     vars.insert("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into());
@@ -123,6 +130,7 @@ pub fn launch(
             "AskUserQuestion".into(),
             "--session-id".into(),
             execution.into(),
+            format!("--remote-control={}/{name}", project.name),
             "--name".into(),
             name.into(),
             "--settings".into(),
@@ -154,7 +162,7 @@ pub fn hook() -> Result<()> {
         return Ok(());
     }
     let execution = env::var("KITCHEN_EXECUTION")?;
-    let home = PathBuf::from(env::var("KITCHEN_HOME")?);
+    let home = PathBuf::from(env::var("KITCHEN_INSTANCE")?);
     let mut text = String::new();
     std::io::stdin().read_to_string(&mut text)?;
     let payload: Value = serde_json::from_str(&text)?;

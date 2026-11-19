@@ -1,0 +1,38 @@
+Captured from a real PTY running kitchen --kitchen alpha attach eng.
+ANSI controls and trailing padding removed; repeated frames retained.
+
+
+  /remote-control is active · Continue here, on your phone, or at
+  https://claude.ai/code/session_016fmbWrvUcDbmJ4AkrYnxE8
+
+⏺ Bash(printf 'restart-ok' > recovery.txt && cat recovery.txt && echo && pwd)     ⎿  restart-ok
+     /Users/plucas/.kitchen-poc/k2fix/alpha
+
+⏺ recovery.txt is created in /Users/plucas/.kitchen-poc/k2fix/alpha. I read it    back with cat and it contains exactly restart-ok, with no trailing newline.
+  STATUS: DONE
+
+✻ Cogitated for 3s · done 6:36 PM
+
+────────────────────────────────────────────────────────────────────────── eng ─❯
+────────────────────────────────────────────────────────────────────────────────  ██░░░░░░░░░░ 4%  claude-sonnet-5-5 | alpha/eng | eng | idle              /rc    ⏵⏵ auto mode on (shift+tab to cycle)
+
+
+
+ kitchen  sous   eng
+  /remote-control is active · Continue here, on your phone, or at
+  https://claude.ai/code/session_016fmbWrvUcDbmJ4AkrYnxE8
+
+⏺ Bash(printf 'restart-ok' > recovery.txt && cat recovery.txt && echo && pwd)     ⎿  restart-ok
+     /Users/plucas/.kitchen-poc/k2fix/alpha
+
+⏺ recovery.txt is created in /Users/plucas/.kitchen-poc/k2fix/alpha. I read it    back with cat and it contains exactly restart-ok, with no trailing newline.
+  STATUS: DONE
+
+✻ Cogitated for 3s · done 6:36 PM
+
+────────────────────────────────────────────────────────────────────────── eng ─❯
+────────────────────────────────────────────────────────────────────────────────  ██░░░░░░░░░░ 4%  claude-sonnet-5-5 | alpha/eng | eng | idle              /rc    ⏵⏵ auto mode on (shift+tab to cycle)
+
+
+
+ kitchen  sous   eng

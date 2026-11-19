@@ -4,7 +4,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Write},
     os::unix::{
-        fs::{MetadataExt, symlink},
+        fs::symlink,
         io::AsRawFd,
         net::{UnixListener, UnixStream},
         process::CommandExt,
@@ -79,7 +79,6 @@ pub fn send(path: &Path, frame: &Value) -> Result<()> {
 pub struct Endpoint {
     pub listener: UnixListener,
     path: PathBuf,
-    identity: (u64, u64, i64, i64),
     _lock: File,
 }
 impl Endpoint {
@@ -99,22 +98,16 @@ impl Endpoint {
         }
         let listener = UnixListener::bind(&path)?;
         listener.set_nonblocking(true)?;
-        let meta = fs::metadata(&path)?;
         Ok(Self {
             listener,
             path,
-            identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
             _lock: lock,
         })
     }
 }
 impl Drop for Endpoint {
     fn drop(&mut self) {
-        if fs::metadata(&self.path)
-            .is_ok_and(|m| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()) == self.identity)
-        {
-            let _ = fs::remove_file(&self.path);
-        }
+        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -135,26 +128,80 @@ pub fn private_write(path: &Path, bytes: &[u8]) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
-    fn endpoint_lock_and_replacement_cleanup() {
+    fn endpoint_lock_and_stale_cleanup() {
         let home = tempfile::tempdir_in("/tmp").unwrap();
         let first = Endpoint::bind(home.path()).unwrap();
-        let identity = fs::metadata(home.path().join("control.sock"))
-            .unwrap()
-            .ino();
         assert!(Endpoint::bind(home.path()).is_err());
-        assert_eq!(
-            fs::metadata(home.path().join("control.sock"))
-                .unwrap()
-                .ino(),
-            identity
-        );
-        fs::remove_file(home.path().join("control.sock")).unwrap();
-        let replacement = UnixListener::bind(home.path().join("control.sock")).unwrap();
+        assert!(UnixStream::connect(home.path().join("control.sock")).is_ok());
         drop(first);
-        assert!(home.path().join("control.sock").exists());
-        drop(replacement);
+        assert!(!home.path().join("control.sock").exists());
+        let stale = UnixListener::bind(home.path().join("control.sock")).unwrap();
+        drop(stale);
         let restarted = Endpoint::bind(home.path()).unwrap();
         drop(restarted);
         assert!(!home.path().join("control.sock").exists());
     }
+    #[test]
+    fn mismatched_process_start_cannot_signal_live_pid() {
+        let current = Process::capture(std::process::id()).unwrap();
+        assert!(current.alive());
+        let wrong = Process {
+            pid: current.pid,
+            started: current.started + 1,
+        };
+        assert!(!wrong.alive());
+        wrong.stop();
+        assert!(current.alive());
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Process {
+    pub pid: u32,
+    pub started: u64,
+}
+impl Process {
+    pub fn capture(pid: u32) -> Result<Self> {
+        Ok(Self {
+            pid,
+            started: process_start(pid).context("process start time unavailable")?,
+        })
+    }
+    pub fn alive(&self) -> bool {
+        process_start(self.pid) == Some(self.started) && alive(self.pid)
+    }
+    pub fn stop(&self) {
+        if self.alive() {
+            stop(self.pid);
+        }
+    }
+}
+#[cfg(target_os = "macos")]
+fn process_start(pid: u32) -> Option<u64> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid as i32,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if read != size {
+        return None;
+    }
+    let info = unsafe { info.assume_init() };
+    Some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+}
+#[cfg(target_os = "linux")]
+fn process_start(pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
 }

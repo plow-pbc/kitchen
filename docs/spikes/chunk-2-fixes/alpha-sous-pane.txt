@@ -1,0 +1,122 @@
+❯ Use the using-kitchen skill. Hire eng here with --model sonnet --effort low.
+  Give it one ticket to create recovery.txt containing restart-ok, verify it,
+  and report the exact contents. Wait for its report and acknowledge it. Do not
+  poll screens. A test observer will restart only the supervisor while the
+  cook works.
+
+⏺ Skill(kitchen-poc:using-kitchen)
+  ⎿  Loaded skill
+
+⏺ Bash(kitchen hire eng --model sonnet --effort low --cwd
+      /Users/plucas/.kitchen-poc/k2fix/alpha && kitchen ticket eng "Create
+      recovery.txt in your working directory c…)
+  ⎿  {
+       "agent": "eng",
+       "execution": "0f3f6fa2-5ea4-4480-93a7-0b5812f5921c",
+     … +8 lines (ctrl+o to expand)
+  ⎿  Allowed by auto mode
+
+⏺ Bash(for i in $(seq 1 120); do out=$(kitchen reports 2>&1); if echo "$out" |
+      grep -q '"id"'; then echo "$out"; exit 0; fi; sleep 5; done; echo
+      "TIMEOUT"; echo "$out")
+  ⎿  Running in the background (↓ to manage)
+  ⎿  Allowed by auto mode
+
+⏺ I hired eng and gave it one ticket. I'm waiting for its report and will
+  acknowledge it when it arrives.
+
+✻ Crunched for 8s · done 6:36 PM
+
+› Message from @kitchen-supervisor: Cook eng · ticket
+  ce66e812-f3b7-4cf0-98df-e2e25846e585 (ctrl+o to expand)
+
+⏺ Bash(kitchen reports --ack a7aaec24-101c-43ed-8896-8f0c2e1bf2bb; od -c
+      /Users/plucas/.kitchen-poc/k2fix/alpha/recovery.txt)
+  ⎿  {
+       "acknowledged": "a7aaec24-101c-43ed-8896-8f0c2e1bf2bb"
+     }
+     … +3 lines (ctrl+o to expand)
+  ⎿  Allowed by auto mode
+
+⏺ The ticket succeeded and I acknowledged the report.
+
+  - Cook and ticket: eng (sonnet, low effort), ticket
+    ce66e812-f3b7-4cf0-98df-e2e25846e585.
+  - Report: a7aaec24-101c-43ed-8896-8f0c2e1bf2bb, status completed. It came from
+    the supervisor session, and I acknowledged it.
+  - Exact contents: /Users/plucas/.kitchen-poc/k2fix/alpha/recovery.txt holds
+    restart-ok with no trailing newline (10 bytes). I checked the bytes myself
+    and they match the report.
+
+  I didn't look at any screens. The report came in normally, so the supervisor
+  restart didn't stop it from arriving. A background check I started for
+  unacknowledged reports may keep running for up to 10 minutes and then stop by
+  itself.
+
+✻ Churned for 6s · done 6:37 PM
+
+› Message from @kitchen-supervisor: Cook eng · ticket
+  8380f79c-9ecc-485f-9b28-8d449a95174c (ctrl+o to expand)
+
+⏺ Bash(kitchen status)
+  ⎿  {
+       "agents": [
+         {
+     … +108 lines (ctrl+o to expand)
+  ⎿  Allowed by auto mode
+
+⏺ Background command "Wait for cook report to arrive" completed (exit code 0)
+
+⏺ Bash(kitchen reports --ack 5405851f-430d-49f4-8574-a5d6b2b127b1)
+  ⎿  {
+       "acknowledged": "5405851f-430d-49f4-8574-a5d6b2b127b1"
+     }
+  ⎿  Allowed by auto mode
+
+⏺ eng sent a second report, and I acknowledged it. It's for a ticket I didn't
+  queue, and the kitchen now shows a third ticket I didn't queue either. My
+  guess is the test observer added both.
+
+  - Second report (ticket 8380f79c…, report 5405851f…, completed): eng started
+    sleep 60 in the background and, as the ticket asked, ended its turn without
+    waiting for it. The report says that sleep was still running when the turn
+    ended. It should finish by itself after 60 seconds.
+  - Third ticket (f527dd32…): "Create next.txt containing queue-released and
+    verify the contents." eng has received it and is working on it. I haven't
+    done anything with it.
+
+  My own ticket, recovery.txt containing restart-ok, is still done and
+  acknowledged.
+
+  Should I wait for the next.txt report and acknowledge it the same way, or stop
+  at this point?
+
+✻ Brewed for 8s · done 6:38 PM
+
+› Message from @kitchen-supervisor: Cook eng · ticket
+  f527dd32-6e52-478a-b70a-e8bf801ad4aa (ctrl+o to expand)
+
+⏺ Bash(kitchen reports --ack ae5cee15-e904-4341-b3a8-36267b3e8ec5; od -c
+      /Users/plucas/.kitchen-poc/k2fix/alpha/next.txt)
+  ⎿  {
+       "acknowledged": "ae5cee15-e904-4341-b3a8-36267b3e8ec5"
+     }
+     … +3 lines (ctrl+o to expand)
+  ⎿  Allowed by auto mode
+
+⏺ The third ticket, next.txt, is done and I acknowledged its report (ae5cee15…).
+  The file /Users/plucas/.kitchen-poc/k2fix/alpha/next.txt contains exactly
+  queue-released with no trailing newline. I checked the bytes myself and they
+  match the report.
+
+  The report says eng's background sleep 60 was still running when it finished;
+  it should end by itself within a minute. All three reports are now
+  acknowledged, and nothing is left in the queue.
+
+✻ Baked for 4s · done 6:38 PM
+
+───────────────────────────────────────────────────────────────────────── sous ─
+❯ 
+────────────────────────────────────────────────────────────────────────────────
+  █░░░░░░░░░ 5%  claude-opus-5-5 | alpha | cooks 0/1 | unread 0            /rc
+  ⏵⏵ auto mode on (shift+tab to cycle)

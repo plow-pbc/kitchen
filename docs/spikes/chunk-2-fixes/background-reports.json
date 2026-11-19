@@ -1,0 +1,120 @@
+{
+  "agents": [
+    {
+      "agent": {
+        "active": null,
+        "binary": "/Users/plucas/.kitchen-poc/k2fix/kitchens/c749fc595ca764c9/plugin/kitchen",
+        "busy": false,
+        "cwd": "/Users/plucas/.kitchen-poc/k2fix/alpha",
+        "execution": "0f3f6fa2-5ea4-4480-93a7-0b5812f5921c",
+        "handle": {
+          "Hosted": "%1:88889"
+        },
+        "name": "eng",
+        "paused": null,
+        "prompt": null,
+        "ready": true,
+        "role": "eng",
+        "socket": "/tmp/cc-socks/88889.sock",
+        "ticket_prompt": null
+      },
+      "alive": true,
+      "view": "'tmux' '-S' '/Users/plucas/.kitchen-poc/k2fix/kitchens/c749fc595ca764c9/host.sock' 'select-window' '-t' '%1' ';' 'attach-session' '-t' '=kitchen'"
+    },
+    {
+      "agent": {
+        "active": null,
+        "binary": "/Users/plucas/.kitchen-poc/k2fix/kitchens/c749fc595ca764c9/plugin/kitchen",
+        "busy": true,
+        "cwd": "/Users/plucas/.kitchen-poc/k2fix/alpha",
+        "execution": "6cbd695e-3226-40c8-a282-64a5d4071475",
+        "handle": {
+          "Hosted": "%0:42895"
+        },
+        "name": "sous",
+        "paused": null,
+        "prompt": "0d602100-746e-475a-83bb-76fdeb7c179b",
+        "ready": true,
+        "role": "sous",
+        "socket": "/tmp/cc-socks/42895.sock",
+        "ticket_prompt": null
+      },
+      "alive": true,
+      "view": "'tmux' '-S' '/Users/plucas/.kitchen-poc/k2fix/kitchens/c749fc595ca764c9/host.sock' 'select-window' '-t' '%0' ';' 'attach-session' '-t' '=kitchen'"
+    }
+  ],
+  "kitchen": {
+    "cwd": "/Users/plucas/.kitchen-poc/k2fix/alpha",
+    "name": "alpha"
+  },
+  "kitchen_id": {
+    "Unix": [
+      99,
+      55,
+      52,
+      57,
+      102,
+      99,
+      53,
+      57,
+      53,
+      99,
+      97,
+      55,
+      54,
+      52,
+      99,
+      57
+    ]
+  },
+  "reports": [
+    {
+      "acknowledged": true,
+      "cook": "eng",
+      "id": "a7aaec24-101c-43ed-8896-8f0c2e1bf2bb",
+      "outcome": "completed",
+      "sent_to": "6cbd695e-3226-40c8-a282-64a5d4071475",
+      "text": "`recovery.txt` is created in `/Users/plucas/.kitchen-poc/k2fix/alpha`. I read it back with `cat` and it contains exactly `restart-ok`, with no trailing newline.\n\nSTATUS: DONE",
+      "ticket": "ce66e812-f3b7-4cf0-98df-e2e25846e585"
+    },
+    {
+      "acknowledged": false,
+      "cook": "eng",
+      "id": "5405851f-430d-49f4-8574-a5d6b2b127b1",
+      "outcome": "completed",
+      "sent_to": "6cbd695e-3226-40c8-a282-64a5d4071475",
+      "text": "I launched `sleep 60` in the background with ID `bvm3z76ao`. I'm not waiting on it or polling it, as the ticket said.\n\nSTATUS: DONE\n\nBackground work remains: [{\"command\":\"sleep 60\",\"description\":\"Run sleep in background\",\"id\":\"bvm3z76ao\",\"status\":\"running\",\"type\":\"shell\"}]. The turn has finished; these tasks are not awaited.",
+      "ticket": "8380f79c-9ecc-485f-9b28-8d449a95174c"
+    },
+    {
+      "acknowledged": false,
+      "cook": "eng",
+      "id": "ae5cee15-e904-4341-b3a8-36267b3e8ec5",
+      "outcome": "completed",
+      "sent_to": "6cbd695e-3226-40c8-a282-64a5d4071475",
+      "text": "`next.txt` is created in `/Users/plucas/.kitchen-poc/k2fix/alpha`. I read it back with `cat` and it contains exactly `queue-released`, with no trailing newline.\n\nSTATUS: DONE\n\nBackground work remains: [{\"command\":\"sleep 60\",\"description\":\"Run sleep in background\",\"id\":\"bvm3z76ao\",\"status\":\"running\",\"type\":\"shell\"}]. The turn has finished; these tasks are not awaited.",
+      "ticket": "f527dd32-6e52-478a-b70a-e8bf801ad4aa"
+    }
+  ],
+  "supervisor_pid": 89870,
+  "tickets": [
+    {
+      "cook": "eng",
+      "id": "ce66e812-f3b7-4cf0-98df-e2e25846e585",
+      "status": "completed",
+      "text": "Create recovery.txt in your working directory containing exactly: restart-ok . Verify it by reading the file back, then report the exact file contents."
+    },
+    {
+      "cook": "eng",
+      "id": "8380f79c-9ecc-485f-9b28-8d449a95174c",
+      "status": "completed",
+      "text": "Start a background Bash command `sleep 60` using run_in_background=true, then report that it launched. Do not wait for it or poll it: this ticket only requests launching background work. End your turn after launch."
+    },
+    {
+      "cook": "eng",
+      "id": "f527dd32-6e52-478a-b70a-e8bf801ad4aa",
+      "status": "completed",
+      "text": "Create next.txt containing queue-released and verify the contents. Report the result."
+    }
+  ]
+}

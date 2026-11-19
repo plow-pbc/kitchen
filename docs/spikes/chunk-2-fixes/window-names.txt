@@ -1,0 +1,2 @@
+@0 name=sous automatic-rename=0 pane=%0
+@1 name=eng automatic-rename=0 pane=%1

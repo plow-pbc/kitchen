@@ -1,0 +1,33 @@
+{
+  "agents": [
+    {
+      "agent": {
+        "active": null,
+        "binary": "/Users/plucas/.kitchen-poc/k2fix/kitchens/6a0bcce1ab15c865/plugin/kitchen",
+        "busy": false,
+        "cwd": "/Users/plucas/.kitchen-poc/k2fix/beta",
+        "execution": "32c369d8-ffc6-4c74-a41f-bec681b4dd78",
+        "handle": {
+          "Hosted": "%0:47852"
+        },
+        "name": "sous",
+        "paused": null,
+        "prompt": null,
+        "ready": true,
+        "role": "sous",
+        "socket": "/tmp/cc-socks/47852.sock",
+        "ticket_prompt": null
+      },
+      "alive": true,
+      "view": "'tmux' '-S' '/Users/plucas/.kitchen-poc/k2fix/kitchens/6a0bcce1ab15c865/host.sock' 'select-window' '-t' '%0' ';' 'attach-session' '-t' '=kitchen'"
+    }
+  ],
+  "kitchen": {
+    "cwd": "/Users/plucas/.kitchen-poc/k2fix/beta",
+    "name": "beta"
+  },
+  "kitchen_id": "6a0bcce1ab15c865",
+  "reports": [],
+  "supervisor_pid": 15189,
+  "tickets": []
+}

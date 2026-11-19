@@ -1,0 +1,80 @@
+{
+  "agents": [
+    {
+      "agent": {
+        "active": "ce66e812-f3b7-4cf0-98df-e2e25846e585",
+        "binary": "/Users/plucas/.kitchen-poc/k2fix/kitchens/c749fc595ca764c9/plugin/kitchen",
+        "busy": true,
+        "cwd": "/Users/plucas/.kitchen-poc/k2fix/alpha",
+        "execution": "0f3f6fa2-5ea4-4480-93a7-0b5812f5921c",
+        "handle": {
+          "Hosted": "%1:88889"
+        },
+        "name": "eng",
+        "paused": null,
+        "prompt": "bc5ba27a-f5bc-4b23-ac8a-b4aa596ea28a",
+        "ready": true,
+        "role": "eng",
+        "socket": "/tmp/cc-socks/88889.sock",
+        "ticket_prompt": "bc5ba27a-f5bc-4b23-ac8a-b4aa596ea28a"
+      },
+      "alive": true,
+      "view": "'tmux' '-S' '/Users/plucas/.kitchen-poc/k2fix/kitchens/c749fc595ca764c9/host.sock' 'select-window' '-t' '%1' ';' 'attach-session' '-t' '=kitchen'"
+    },
+    {
+      "agent": {
+        "active": null,
+        "binary": "/Users/plucas/.kitchen-poc/k2fix/kitchens/c749fc595ca764c9/plugin/kitchen",
+        "busy": true,
+        "cwd": "/Users/plucas/.kitchen-poc/k2fix/alpha",
+        "execution": "6cbd695e-3226-40c8-a282-64a5d4071475",
+        "handle": {
+          "Hosted": "%0:42895"
+        },
+        "name": "sous",
+        "paused": null,
+        "prompt": "cb0cfd1e-baa3-4374-b72a-a692a55be958",
+        "ready": true,
+        "role": "sous",
+        "socket": "/tmp/cc-socks/42895.sock",
+        "ticket_prompt": null
+      },
+      "alive": true,
+      "view": "'tmux' '-S' '/Users/plucas/.kitchen-poc/k2fix/kitchens/c749fc595ca764c9/host.sock' 'select-window' '-t' '%0' ';' 'attach-session' '-t' '=kitchen'"
+    }
+  ],
+  "kitchen": {
+    "cwd": "/Users/plucas/.kitchen-poc/k2fix/alpha",
+    "name": "alpha"
+  },
+  "kitchen_id": {
+    "Unix": [
+      99,
+      55,
+      52,
+      57,
+      102,
+      99,
+      53,
+      57,
+      53,
+      99,
+      97,
+      55,
+      54,
+      52,
+      99,
+      57
+    ]
+  },
+  "reports": [],
+  "supervisor_pid": 42612,
+  "tickets": [
+    {
+      "cook": "eng",
+      "id": "ce66e812-f3b7-4cf0-98df-e2e25846e585",
+      "status": "delivered",
+      "text": "Create recovery.txt in your working directory containing exactly: restart-ok . Verify it by reading the file back, then report the exact file contents."
+    }
+  ]
+}

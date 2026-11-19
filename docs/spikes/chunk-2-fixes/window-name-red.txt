@@ -1,0 +1,34 @@
+
+running 1 test
+test host::tests::handles_windows_and_socket_cleanup ... FAILED
+
+failures:
+
+---- host::tests::handles_windows_and_socket_cleanup stdout ----
+
+thread 'host::tests::handles_windows_and_socket_cleanup' (4123303) panicked at src/host.rs:239:9:
+assertion `left == right` failed
+  left: "tmux"
+ right: "cook-name"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    host::tests::handles_windows_and_socket_cleanup
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.20s
+
+   Compiling kitchen v0.1.0 (/Users/plucas/plow-pbc/plow-pbc-kitchen)
+warning: unused variable: `name`
+   --> src/host.rs:102:13
+    |
+102 |         let name = launch
+    |             ^^^^ help: if this is intentional, prefix it with an underscore: `_name`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `kitchen` (bin "kitchen" test) generated 1 warning (run `cargo fix --bin "kitchen" -p kitchen --tests` to apply 1 suggestion)
+warning: `kitchen` (bin "kitchen") generated 1 warning (1 duplicate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.36s
+     Running unittests src/main.rs (target/debug/deps/kitchen-2ecade5fe503ab93)
+error: test failed, to rerun pass `--bin kitchen`

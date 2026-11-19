@@ -10,11 +10,16 @@ import sys
 import time
 import uuid
 
-home = Path(os.environ['KITCHEN_HOME'])
+home = Path(os.environ['KITCHEN_INSTANCE'])
 execution = os.environ['KITCHEN_EXECUTION']
 name = os.environ['KITCHEN_AGENT']
 root = home / 'agents' / execution
-address = root / 'inbox.sock'
+(root / 'launch-args.json').write_text(json.dumps(sys.argv[1:]))
+import tempfile
+import signal
+socket_dir = tempfile.TemporaryDirectory(prefix='ki-', dir='/tmp')
+address = Path(socket_dir.name) / 'inbox.sock'
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 server = socket.socket(socket.AF_UNIX)
 server.bind(str(address))
 server.listen()

@@ -1,0 +1,5 @@
+{
+  "busy_cook": "\u001b[0;32m\u2588\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591 5%\u001b[0m  \u001b[2mclaude-sonnet-5-5\u001b[0m | alpha/eng | eng | 8380f79c\n",
+  "busy_sous": "\u001b[0;32m\u2588\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591 5%\u001b[0m  \u001b[2mclaude-sonnet-5-5\u001b[0m | alpha | cooks 1/1 | unread 0\n",
+  "unread_sous": "\u001b[0;32m\u2588\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591 5%\u001b[0m  \u001b[2mclaude-sonnet-5-5\u001b[0m | alpha | cooks 0/1 | unread 2\n"
+}

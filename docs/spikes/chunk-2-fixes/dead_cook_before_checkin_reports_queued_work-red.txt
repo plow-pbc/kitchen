@@ -1,0 +1,31 @@
+
+running 1 test
+test supervisor::tests::dead_cook_before_checkin_reports_queued_work ... FAILED
+
+failures:
+
+---- supervisor::tests::dead_cook_before_checkin_reports_queued_work stdout ----
+
+thread 'supervisor::tests::dead_cook_before_checkin_reports_queued_work' (4121511) panicked at src/supervisor.rs:600:35:
+index out of bounds: the len is 0 but the index is 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    supervisor::tests::dead_cook_before_checkin_reports_queued_work
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+   Compiling kitchen v0.1.0 (/Users/plucas/plow-pbc/plow-pbc-kitchen)
+warning: unused variable: `outstanding`
+   --> src/supervisor.rs:411:21
+    |
+411 |                 let outstanding = self.state.tickets.iter().any(|t| {
+    |                     ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_outstanding`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `kitchen` (bin "kitchen" test) generated 1 warning (run `cargo fix --bin "kitchen" -p kitchen --tests` to apply 1 suggestion)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.31s
+     Running unittests src/main.rs (target/debug/deps/kitchen-2ecade5fe503ab93)
+error: test failed, to rerun pass `--bin kitchen`

@@ -1,0 +1,42 @@
+{
+  "eng": [
+    "claude",
+    "--permission-mode",
+    "auto",
+    "--disallowedTools",
+    "AskUserQuestion",
+    "--session-id",
+    "0f3f6fa2-5ea4-4480-93a7-0b5812f5921c",
+    "--remote-control=alpha/eng",
+    "--name",
+    "eng",
+    "--settings",
+    "/Users/plucas/.kitchen-poc/k2fix/kitchens/c749fc595ca764c9/agents/0f3f6fa2-5ea4-4480-93a7-0b5812f5921c/settings.json",
+    "--plugin-dir",
+    "/Users/plucas/.kitchen-poc/k2fix/kitchens/c749fc595ca764c9/plugin",
+    "--append-system-prompt-file",
+    "/Users/plucas/.kitchen-poc/k2fix/kitchens/c749fc595ca764c9/plugin/roles/eng.md",
+    "--model",
+    "sonnet",
+    "--effort",
+    "low"
+  ],
+  "sous": [
+    "claude",
+    "--permission-mode",
+    "auto",
+    "--disallowedTools",
+    "AskUserQuestion",
+    "--session-id",
+    "6cbd695e-3226-40c8-a282-64a5d4071475",
+    "--remote-control=alpha/sous",
+    "--name",
+    "sous",
+    "--settings",
+    "/Users/plucas/.kitchen-poc/k2fix/kitchens/c749fc595ca764c9/agents/6cbd695e-3226-40c8-a282-64a5d4071475/settings.json",
+    "--plugin-dir",
+    "/Users/plucas/.kitchen-poc/k2fix/kitchens/c749fc595ca764c9/plugin",
+    "--append-system-prompt-file",
+    "/Users/plucas/.kitchen-poc/k2fix/kitchens/c749fc595ca764c9/plugin/roles/sous.md"
+  ]
+}
