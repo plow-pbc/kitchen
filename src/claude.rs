@@ -67,6 +67,8 @@ pub fn launch(
     role: &str,
     execution: &str,
     cwd: PathBuf,
+    model: Option<&str>,
+    effort: Option<&str>,
 ) -> Result<Launch> {
     if !["sous", "eng", "review"].contains(&role) {
         bail!("unknown role: {role}");
@@ -119,7 +121,7 @@ pub fn launch(
     let program = String::from("claude");
     #[cfg(feature = "test-host")]
     let program = env::var("KITCHEN_TEST_AGENT").unwrap_or(program);
-    Ok(Launch {
+    let mut launch = Launch {
         program,
         cwd,
         env: vars,
@@ -142,7 +144,13 @@ pub fn launch(
                 .display()
                 .to_string(),
         ],
-    })
+    };
+    for (flag, value) in [("--model", model), ("--effort", effort)] {
+        if let Some(value) = value {
+            launch.args.extend([flag.into(), value.into()]);
+        }
+    }
+    Ok(launch)
 }
 
 // Display the sender without a reply route: the Stop hook is the reporting channel.

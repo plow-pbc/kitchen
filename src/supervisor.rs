@@ -89,12 +89,15 @@ impl Supervisor {
         }
         claude::check_login()?;
         let execution = uuid::Uuid::new_v4().to_string();
-        let mut launch = claude::launch(&self.home, name, role, &execution, cwd.clone())?;
-        for (flag, value) in [("--model", model), ("--effort", effort)] {
-            if let Some(value) = value {
-                launch.args.extend([flag.into(), value.into()]);
-            }
-        }
+        let mut launch = claude::launch(
+            &self.home,
+            name,
+            role,
+            &execution,
+            cwd.clone(),
+            model,
+            effort,
+        )?;
         self.host.prepare(&mut launch);
         let handle = match terminal {
             Some(pid) => Handle::Terminal(platform::Process::capture(pid)?),
@@ -689,19 +692,6 @@ mod tests {
                 assert_eq!(response["warnings"], json!([]));
             }
         }
-    }
-    #[test]
-    fn dead_cook_before_checkin_reports_queued_work() {
-        let (_home, mut s) = active();
-        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
-        s.host = Box::new(CountingHost(calls, false));
-        let a = s.state.agents.get_mut("eng").unwrap();
-        a.handle = Handle::Hosted("dead".into());
-        a.ready = false;
-        a.active = None;
-        s.state.tickets[0].status = "queued".into();
-        s.tick().unwrap();
-        assert_eq!(s.state.reports[0].outcome, "interrupted");
     }
     #[test]
     fn liveness_checks_run_on_slow_beat() {

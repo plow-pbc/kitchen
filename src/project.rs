@@ -36,6 +36,9 @@ pub fn resolve(root: &Path, name: Option<&str>, cwd: &Path, create: bool) -> Res
             _ => bail!("ambiguous kitchen name: {name}; use the kitchen id from status"),
         };
     }
+    if let Some(instance) = std::env::var_os("KITCHEN_INSTANCE") {
+        return Ok(PathBuf::from(instance));
+    }
     let cwd = fs::canonicalize(cwd)?;
     if let Some(home) = saved_home(&kitchens, &cwd)? {
         return Ok(home);

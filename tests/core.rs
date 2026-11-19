@@ -300,70 +300,91 @@ fn report_while_sous_is_down_replays_on_reopen() {
 }
 
 #[test]
-fn confirmed_delivery_survives_restart_and_reopen_works_via_agent_path() {
-    let k = Kitchen::new();
-    k.open();
-    k.call(&["hire", "worker"]);
-    k.wait(|s| agent(s, "worker")["ready"] == true);
-    let id = k.call(&["ticket", "worker", "sleep=0.8 crash test"])["ticket"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let state = k.wait(|s| agent(s, "worker")["prompt"].is_string());
-    let worker = agent(&state, "worker")["execution"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    unsafe {
-        libc::kill(
-            state["supervisor_pid"].as_i64().unwrap() as i32,
-            libc::SIGKILL,
-        );
-    }
-    thread::sleep(Duration::from_millis(50));
-    let output = Command::new(k.instance().join("bin/kitchen"))
-        .args(["open", "--detach"])
-        .env("KITCHEN_RUNTIME_DIR", runtime::test_runtime())
-        .env("KITCHEN_HOME", k.home.path())
-        .env(
-            "KITCHEN_TEST_AGENT",
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/agent.py"),
-        )
-        .current_dir(&k.cwd)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        fs::canonicalize(k.instance().join("bin/kitchen")).is_ok(),
-        "reopen must not create a self-referential binary link"
-    );
-    let state = k.wait(|s| {
-        s["reports"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r["ticket"] == id)
-    });
-    assert_eq!(state["reports"][0]["outcome"], "completed");
-    assert!(
-        state["reports"][0]["text"]
+fn confirmed_delivery_survives_restart() {
+    for buffered in [false, true] {
+        let k = Kitchen::new();
+        k.open();
+        k.call(&["hire", "worker"]);
+        k.wait(|s| agent(s, "worker")["ready"] == true);
+        let id = k.call(&["ticket", "worker", "sleep=0.8 crash test"])["ticket"]
             .as_str()
             .unwrap()
-            .contains("Completed by worker")
-    );
-    thread::sleep(Duration::from_millis(900));
-    let received = fs::read_to_string(
-        k.instance()
-            .join("agents")
-            .join(worker)
-            .join("received.jsonl"),
-    )
-    .unwrap();
-    assert_eq!(received.lines().filter(|l| l.contains(&id)).count(), 1);
+            .to_owned();
+        let state = k.wait(|s| agent(s, "worker")["prompt"].is_string());
+        let worker = agent(&state, "worker")["execution"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        unsafe {
+            libc::kill(
+                state["supervisor_pid"].as_i64().unwrap() as i32,
+                libc::SIGKILL,
+            );
+        }
+        if buffered {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let completed =
+            fs::read_dir(k.instance().join("events")).unwrap().any(|e| {
+                let path = e.unwrap().path();
+                path.extension().is_some_and(|x| x == "json")
+                    && serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap()["payload"]
+                        ["hook_event_name"]
+                        == "Stop"
+            });
+                if completed {
+                    break;
+                }
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(30));
+            }
+        } else {
+            thread::sleep(Duration::from_millis(50));
+        }
+        let output = Command::new(k.instance().join("bin/kitchen"))
+            .args(["open", "--detach"])
+            .env("KITCHEN_RUNTIME_DIR", runtime::test_runtime())
+            .env("KITCHEN_HOME", k.home.path())
+            .env(
+                "KITCHEN_TEST_AGENT",
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/agent.py"),
+            )
+            .current_dir(&k.cwd)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            fs::canonicalize(k.instance().join("bin/kitchen")).is_ok(),
+            "reopen must not create a self-referential binary link"
+        );
+        let state = k.wait(|s| {
+            s["reports"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["ticket"] == id)
+        });
+        assert_eq!(state["reports"][0]["outcome"], "completed");
+        assert!(
+            state["reports"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Completed by worker")
+        );
+        thread::sleep(Duration::from_millis(900));
+        let received = fs::read_to_string(
+            k.instance()
+                .join("agents")
+                .join(worker)
+                .join("received.jsonl"),
+        )
+        .unwrap();
+        assert_eq!(received.lines().filter(|l| l.contains(&id)).count(), 1);
+    }
 }
 
 #[test]
@@ -426,43 +447,6 @@ fn one_home_hosts_two_project_folders() {
     assert_eq!(
         k.call(&["status"])["supervisor_pid"],
         first["supervisor_pid"]
-    );
-}
-
-#[test]
-fn durable_stop_is_replayed_before_recovery() {
-    let k = Kitchen::new();
-    k.open();
-    k.call(&["hire", "worker"]);
-    k.wait(|s| agent(s, "worker")["ready"] == true);
-    let id = k.call(&["ticket", "worker", "sleep=0.4 durable final report"])["ticket"].clone();
-    let state = k.wait(|s| agent(s, "worker")["ticket_prompt"].is_string());
-    unsafe {
-        libc::kill(
-            state["supervisor_pid"].as_i64().unwrap() as i32,
-            libc::SIGKILL,
-        );
-    }
-    thread::sleep(Duration::from_millis(700));
-    assert!(fs::read_dir(k.instance().join("events")).unwrap().any(|e| {
-        fs::read_to_string(e.unwrap().path())
-            .unwrap()
-            .contains("durable final report")
-    }));
-    k.call(&["open", "--detach"]);
-    let state = k.wait(|s| {
-        s["reports"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r["ticket"] == id)
-    });
-    assert_eq!(state["reports"][0]["outcome"], "completed");
-    assert!(
-        state["reports"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("Completed by worker")
     );
 }
 
@@ -701,42 +685,28 @@ fn hire_relative_cwd_uses_invoking_directory() {
 }
 
 #[test]
-fn buffered_completion_survives_supervisor_restart() {
+fn inherited_instance_routes_before_caller_directory() {
     let k = Kitchen::new();
     k.open();
     k.call(&["hire", "worker"]);
-    k.wait(|s| agent(s, "worker")["ready"] == true);
-    let id = k.call(&["ticket", "worker", "sleep=0.8 buffered completion"])["ticket"].clone();
-    let state = k.wait(|s| agent(s, "worker")["prompt"].is_string());
-    unsafe {
-        libc::kill(
-            state["supervisor_pid"].as_i64().unwrap() as i32,
-            libc::SIGKILL,
+    let other = k.home.path().join("foreign");
+    fs::create_dir(&other).unwrap();
+    for (args, expected) in [
+        (vec!["ticket", "worker", "inherited route"], true),
+        (vec!["--kitchen", "missing", "status"], false),
+    ] {
+        let out = k
+            .command()
+            .current_dir(&other)
+            .env("KITCHEN_INSTANCE", k.instance())
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.success(),
+            expected,
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
         );
     }
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let completed =
-            fs::read_dir(k.instance().join("events")).unwrap().any(|e| {
-                let path = e.unwrap().path();
-                path.extension().is_some_and(|x| x == "json")
-                    && serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap()["payload"]
-                        ["hook_event_name"]
-                        == "Stop"
-            });
-        if completed {
-            break;
-        }
-        assert!(Instant::now() < deadline);
-        thread::sleep(Duration::from_millis(30));
-    }
-    k.call(&["open", "--detach"]);
-    let state = k.call(&["status"]);
-    let report = state["reports"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["ticket"] == id)
-        .unwrap();
-    assert_eq!(report["outcome"], "completed");
 }

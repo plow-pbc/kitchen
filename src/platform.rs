@@ -132,7 +132,6 @@ pub fn private_write(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::MetadataExt;
     #[test]
     fn endpoint_lock_and_stale_cleanup() {
         let home = tempfile::tempdir_in(
