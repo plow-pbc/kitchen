@@ -65,11 +65,8 @@ pub fn resolve(
 
 /// Opens the kitchen of worktree `name` beside the current one, adding the worktree when it is missing.
 pub fn open_worktree(root: &Path, cwd: &Path, name: &str) -> Result<(PathBuf, bool)> {
-    // Anything but one plain folder name would not map back to its NAME.
-    if matches!(name, "" | "." | "..") || name.chars().any(std::path::is_separator) {
-        bail!(
-            "worktree name '{name}' must be one folder name: not empty, '.', '..' or containing a path separator"
-        );
+    if matches!(name, "" | "." | "..") || name.contains('/') {
+        bail!("worktree name '{name}' must be one folder name");
     }
     let source = git(cwd, &["rev-parse", "--show-toplevel"])
         .map(PathBuf::from)
@@ -128,41 +125,26 @@ pub fn open_worktree(root: &Path, cwd: &Path, name: &str) -> Result<(PathBuf, bo
     Ok((add(&home, target, source, created)?, true))
 }
 
-/// Where `kitchen open NAME` keeps the worktrees of the repo `dir` is in: the folder holding them,
-/// and their folder-name prefix. A bare shared repository (the container layout, e.g. `.bare`)
-/// keeps them beside the checkout as NAME. A clone's `.git` keeps them beside the clone as
-/// CLONE-NAME, even when `dir` is a worktree nested inside the clone.
-fn layout(dir: &Path) -> Option<(PathBuf, String)> {
-    let top = fs::canonicalize(git(dir, &["rev-parse", "--show-toplevel"])?).ok()?;
-    let shared = fs::canonicalize(git(
-        &top,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?)
-    .ok()?;
-    if git(&shared, &["rev-parse", "--is-bare-repository"]).as_deref() == Some("true") {
-        return Some((top.parent()?.to_owned(), String::new()));
-    }
-    let clone = shared.parent()?;
-    let prefix = format!("{}-", clone.file_name()?.to_string_lossy());
-    Some((clone.parent()?.to_owned(), prefix))
-}
-
-/// The worktree folder that `kitchen open NAME` maps NAME to when run in `dir`.
+/// The folder `kitchen open NAME` run in `dir` uses: NAME beside the checkout when the shared repo
+/// is bare (e.g. `.bare`), else CLONE-NAME beside the clone.
 fn worktree_folder(dir: &Path, name: &str) -> Option<PathBuf> {
-    let (beside, prefix) = layout(dir)?;
-    Some(beside.join(format!("{prefix}{name}")))
+    let shared = git(
+        dir,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    if git(Path::new(&shared), &["rev-parse", "--is-bare-repository"])? == "true" {
+        let top = git(dir, &["rev-parse", "--show-toplevel"])?;
+        return Some(Path::new(&top).parent()?.join(name));
+    }
+    let clone = Path::new(&shared).parent()?;
+    Some(clone.with_file_name(format!("{}-{name}", clone.file_name()?.to_string_lossy())))
 }
 
-/// The NAME that `kitchen open NAME`, run in `source`, maps to the worktree `folder`.
+/// The NAME that `kitchen open NAME` run in `source` maps to `folder`: what follows the folder of
+/// an empty NAME.
 pub fn worktree_name(source: &Path, folder: &Path) -> Option<String> {
-    let (beside, prefix) = layout(source)?;
-    if folder.parent()? != beside {
-        return None;
-    }
-    let name = folder
-        .file_name()?
-        .to_str()?
-        .strip_prefix(prefix.as_str())?;
+    let stem = worktree_folder(source, "")?;
+    let name = folder.to_str()?.strip_prefix(stem.to_str()?)?;
     Some(name.to_owned())
 }
 
@@ -197,22 +179,14 @@ fn select(kitchens: &Path, name: &str, cwd: &Path) -> Result<PathBuf> {
             all.push((read(&path)?, path));
         }
     }
-    // A short name is a worktree's NAME, as kitchen open NAME maps it here, or its folder name.
-    let worktrees: Vec<_> = layout(cwd)
-        .map(|(beside, prefix)| {
-            [format!("{prefix}{name}"), name.to_owned()].map(|f| beside.join(f))
-        })
-        .into_iter()
-        .flatten()
-        .map(|folder| fs::canonicalize(&folder).unwrap_or(folder))
-        .collect();
+    let worktree = worktree_folder(cwd, name);
     for rule in 0..3 {
         let mut matches: Vec<_> = all
             .iter()
             .filter(|(project, path)| match rule {
                 0 => project.name == name,
                 1 => path.file_name().is_some_and(|id| id == name),
-                _ => worktrees.contains(&project.cwd),
+                _ => worktree.as_ref() == Some(&project.cwd),
             })
             .collect();
         match matches.len() {

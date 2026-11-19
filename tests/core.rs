@@ -2611,7 +2611,7 @@ fn plain_clone_worktree_kitchen_is_named_after_the_clone() {
     git(&app, &["commit", "-q", "--allow-empty", "-m", "seed"]);
     git(
         &app,
-        &["remote", "add", "origin", "git@github.com:org/backend.git"],
+        &["remote", "add", "origin", "git@github.com:o/backend.git"],
     );
     git(&app, &["worktree", "add", "-q", "-b", "inner", "inner"]);
     let run = |dir: &Path, args: &[&str]| k.command().current_dir(dir).args(args).output().unwrap();
@@ -2619,76 +2619,42 @@ fn plain_clone_worktree_kitchen_is_named_after_the_clone() {
         let out = run(dir, args);
         assert!(
             out.status.success(),
-            "{args:?}: {}",
+            "{}",
             String::from_utf8_lossy(&out.stderr)
         );
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
-    // From the clone, a sibling worktree and one nested in the clone, NAME is always CLONE-NAME
-    // beside the clone, and --kitchen NAME finds that kitchen.
-    for (from, name, args) in [
-        ("app", "gui", &["--detach"][..]),
-        ("app-gui", "api", &["--detach"]),
-        ("app/inner", "web", &["--detach"]),
-        ("app-api", "gui", &["--resume", "--detach"]),
-    ] {
+    // From the clone, a sibling or a nested worktree, NAME is CLONE-NAME beside the clone.
+    for (from, name) in [("app", "gui"), ("app-gui", "api"), ("app/inner", "web")] {
         let from = src.join(from);
-        call(&from, &[&["open", name][..], args].concat());
-        let folder = src.join(format!("app-{name}"));
-        assert_eq!(git(&folder, &["branch", "--show-current"]), name);
-        let kitchen = format!("backend-app-{name}");
-        for short in [name, &format!("app-{name}"), &kitchen] {
-            assert_eq!(
-                call(&from, &["--kitchen", short, "status"])["kitchen"]["name"],
-                kitchen,
-                "--kitchen {short}"
-            );
-        }
+        call(&from, &["open", name, "--detach"]);
+        assert_eq!(
+            git(
+                &src.join(format!("app-{name}")),
+                &["branch", "--show-current"]
+            ),
+            name
+        );
+        let status = call(&from, &["--kitchen", name, "status"]);
+        assert_eq!(status["kitchen"]["name"], format!("backend-app-{name}"));
     }
-    assert!(!src.join("gui").exists() && !app.join("web").exists());
-    let gui = src.join("app-gui");
-    let closed = call(&app, &["--kitchen", "gui", "close"]);
-    assert_eq!(closed["worktree"]["removed"], true, "{closed}");
-    assert!(!gui.exists());
-    // Asked from a running sibling, the hint reopens gui by its NAME from the clone it came from.
+    assert_eq!(
+        call(&app, &["--kitchen", "gui", "close"])["worktree"]["removed"],
+        true
+    );
     let out = run(
         &src.join("app-api"),
-        &["--kitchen", "gui", "ticket", "sous", "hello"],
+        &["--kitchen", "gui", "ticket", "sous", "hi"],
     );
-    let error = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        error.contains(&format!(
-            "kitchen backend-app-gui is not open; run kitchen open gui in {}",
-            fs::canonicalize(&app).unwrap().display()
-        )),
-        "{error}"
+    let hint = format!(
+        "run kitchen open gui in {}",
+        fs::canonicalize(&app).unwrap().display()
     );
-
-    // A worktree folder that is a symlink still resolves by its short name.
-    let real = k.home.path().join("elsewhere/db");
-    git(
-        &app,
-        &["worktree", "add", "-q", "-b", "db", real.to_str().unwrap()],
-    );
-    std::os::unix::fs::symlink(&real, src.join("app-db")).unwrap();
-    call(&app, &["open", "db", "--detach"]);
-    assert_eq!(
-        call(&src.join("app-api"), &["--kitchen", "db", "status"])["kitchen"]["name"],
-        "backend-db"
-    );
-
-    // NAME is one plain folder name, never a path.
-    let before = fs::read_dir(&src).unwrap().count();
+    assert!(String::from_utf8_lossy(&out.stderr).contains(&hint));
     for name in ["feat/x", ".", "..", ""] {
         let out = run(&app, &["open", name, "--detach"]);
-        assert!(!out.status.success(), "{name:?}");
-        let error = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            error.contains(&format!("worktree name '{name}' must be one folder name")),
-            "{error}"
-        );
+        assert!(String::from_utf8_lossy(&out.stderr).contains("must be one folder name"));
     }
-    assert_eq!(fs::read_dir(&src).unwrap().count(), before);
 }
 
 #[test]

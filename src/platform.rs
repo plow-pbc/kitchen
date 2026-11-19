@@ -59,29 +59,24 @@ pub fn request_timeout(home: &Path, request: &Value, timeout: Duration) -> Resul
     let mut stream = UnixStream::connect(crate::runtime::socket_path(home, "control.sock")?)
         .with_context(|| {
             // --kitchen can target another kitchen, so name the one whose supervisor is down.
-            match crate::project::read(home) {
-                Ok(project) => {
-                    // A removed worktree is reopened by its NAME from the tree it came from.
-                    let reopen = project
-                        .source
-                        .as_deref()
-                        .filter(|_| !project.cwd.exists())
-                        .and_then(|source| {
-                            Some((crate::project::worktree_name(source, &project.cwd)?, source))
-                        });
-                    match reopen {
-                        Some((name, source)) => format!(
-                            "supervisor unavailable: kitchen {} is not open; run kitchen open {name} in {}",
-                            project.name,
-                            source.display()
-                        ),
-                        None => format!(
-                            "supervisor unavailable: kitchen {} is not open; run kitchen open in {}",
-                            project.name,
-                            project.cwd.display()
-                        ),
-                    }
+            match &crate::project::read(home) {
+                // A removed worktree is reopened by its NAME from the tree it came from.
+                Ok(project)
+                    if !project.cwd.exists()
+                        && let Some(source) = &project.source
+                        && let Some(name) = crate::project::worktree_name(source, &project.cwd) =>
+                {
+                    format!(
+                        "supervisor unavailable: kitchen {} is not open; run kitchen open {name} in {}",
+                        project.name,
+                        source.display()
+                    )
                 }
+                Ok(project) => format!(
+                    "supervisor unavailable: kitchen {} is not open; run kitchen open in {}",
+                    project.name,
+                    project.cwd.display()
+                ),
                 Err(_) => format!(
                     "supervisor unavailable: kitchen {} is not open; run kitchen open",
                     home.display()
