@@ -2982,3 +2982,223 @@ fn open_points_to_the_terminal_already_running_the_sous() {
         );
     }
 }
+
+fn launch_args(k: &Kitchen, a: &Value) -> Vec<String> {
+    let path = k
+        .instance()
+        .join("agents")
+        .join(a["execution"].as_str().unwrap())
+        .join("launch-args.json");
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+#[test]
+fn yolo_reaches_the_sous_and_every_cook() {
+    let k = Kitchen::new();
+    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    let global = k.home.path().join("config.toml");
+    fs::write(&global, "permissions = \"yolo\"\n").unwrap();
+    let config = k.call(&["open", "--detach"]);
+    assert!(config.get("permissions").is_none(), "{config}");
+    k.wait(|s| agent(s, "sous")["ready"] == true);
+    let config = k.call(&["config"]);
+    assert_eq!(config["permissions"], "yolo");
+    assert_eq!(
+        fs::canonicalize(config["source"].as_str().unwrap()).unwrap(),
+        fs::canonicalize(&global).unwrap()
+    );
+    k.call(&["hire", "claude"]);
+    k.call(&["hire", "codex", "--backend", "codex"]);
+    let ticket = k.call(&["ticket", "codex", "WORK"])["ticket"].clone();
+    let state = k.wait(|s| {
+        agent(s, "claude")["ready"] == true
+            && s["reports"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["ticket"] == ticket)
+    });
+    for name in ["sous", "claude"] {
+        let a = agent(&state, name);
+        assert_eq!(a["permissions"], "yolo");
+        let args = launch_args(&k, a);
+        assert!(
+            args.contains(&"--dangerously-skip-permissions".into()),
+            "{args:?}"
+        );
+        assert!(!args.contains(&"--permission-mode".into()), "{args:?}");
+        let settings: Value = serde_json::from_slice(
+            &fs::read(
+                k.instance()
+                    .join("agents")
+                    .join(a["execution"].as_str().unwrap())
+                    .join("settings.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(settings["skipDangerousModePermissionPrompt"], true);
+    }
+    let requests = mock.requests();
+    let thread = requests
+        .iter()
+        .find(|r| r["method"] == "thread/start")
+        .unwrap();
+    assert_eq!(thread["params"]["approvalPolicy"], "never");
+    assert_eq!(thread["params"]["sandbox"], "danger-full-access");
+    let turns: Vec<_> = requests
+        .iter()
+        .filter(|r| r["method"] == "turn/start")
+        .collect();
+    assert_eq!(turns.len(), 2); // role, ticket
+    for turn in turns {
+        assert_eq!(turn["params"]["approvalPolicy"], "never");
+        assert_eq!(
+            turn["params"]["sandboxPolicy"],
+            json!({"type":"dangerFullAccess"})
+        );
+    }
+    let compact = k.call(&["status"]);
+    for row in compact["agents"].as_array().unwrap() {
+        assert_eq!(row["permissions"], "yolo", "{row}");
+    }
+}
+
+#[test]
+fn auto_is_the_default_and_hidden_from_status() {
+    let k = Kitchen::new();
+    k.open();
+    assert_eq!(
+        k.call(&["config"]),
+        json!({"permissions":"auto","source":"default"})
+    );
+    k.call(&["hire", "claude"]);
+    let state = k.wait(|s| agent(s, "claude")["ready"] == true);
+    let args = launch_args(&k, agent(&state, "claude"));
+    assert!(args.windows(2).any(|w| w == ["--permission-mode", "auto"]));
+    assert!(!args.contains(&"--dangerously-skip-permissions".into()));
+    let compact = k.call(&["status"]);
+    for row in compact["agents"].as_array().unwrap() {
+        assert!(row.get("permissions").is_none(), "{row}");
+    }
+}
+
+#[test]
+fn broken_settings_refuse_open_and_hire_naming_the_file() {
+    let k = Kitchen::new();
+    let project = k.cwd.join(".kitchen/config.toml");
+    fs::create_dir(k.cwd.join(".kitchen")).unwrap();
+    let fails = |args: &[&str], key: &str| {
+        let out = k.command().args(args).output().unwrap();
+        assert!(!out.status.success(), "{args:?} succeeded");
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains("config.toml"), "{error}");
+        assert!(error.contains(key), "{error}");
+    };
+    fs::write(&project, "permissions = \"full\"\n").unwrap();
+    fails(&["open", "--detach"], "permissions");
+    fs::remove_file(&project).unwrap();
+    k.open();
+    fs::write(&project, "models = \"opus\"\n").unwrap();
+    fails(&["hire", "claude"], "models");
+    fails(&["config"], "models");
+}
+
+#[test]
+fn resume_keeps_the_saved_permissions_and_old_agents_resume_as_auto() {
+    let k = Kitchen::new();
+    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    k.open();
+    k.call(&["hire", "claude"]);
+    k.call(&["hire", "codex", "--backend", "codex"]);
+    let before =
+        k.wait(|s| agent(s, "claude")["ready"] == true && agent(s, "codex")["ready"] == true);
+    k.call(&["suspend"]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while runtime::socket_path(&k.instance(), "control.sock")
+        .unwrap()
+        .exists()
+    {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(20));
+    }
+    // Agents saved before settings existed have no permissions field.
+    let path = k.instance().join("state.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for a in state["agents"].as_object_mut().unwrap().values_mut() {
+        a.as_object_mut().unwrap().remove("permissions").unwrap();
+    }
+    fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    // A settings file edited after the hire never changes an existing agent.
+    fs::write(
+        k.home.path().join("config.toml"),
+        "permissions = \"yolo\"\n",
+    )
+    .unwrap();
+    k.call(&["open", "--resume", "--detach"]);
+    let after = k.wait(|s| {
+        ["sous", "claude", "codex"].iter().all(|n| {
+            agent(s, n)["ready"] == true
+                && agent(s, n)["execution"] != agent(&before, n)["execution"]
+        })
+    });
+    for name in ["sous", "claude"] {
+        let a = agent(&after, name);
+        assert_eq!(a["permissions"], "auto");
+        let args = launch_args(&k, a);
+        assert!(
+            args.windows(2).any(|w| w == ["--permission-mode", "auto"]),
+            "{args:?}"
+        );
+    }
+    let ticket = k.call(&["ticket", "codex", "AFTER"])["ticket"].clone();
+    k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == ticket)
+    });
+    for r in mock.requests() {
+        if r["method"] == "turn/start" {
+            assert_eq!(r["params"]["approvalPolicy"], "on-request", "{r}");
+        }
+    }
+}
+
+#[test]
+fn worktree_kitchen_reads_its_source_checkout_settings() {
+    let k = Kitchen::new();
+    let seed = k.home.path().join("seed");
+    let repo = k.home.path().join("repo");
+    fs::create_dir(&seed).unwrap();
+    git(&seed, &["init", "-q", "-b", "main"]);
+    git(&seed, &["commit", "-q", "--allow-empty", "-m", "seed"]);
+    fs::create_dir(&repo).unwrap();
+    git(
+        &repo,
+        &["clone", "-q", "--bare", seed.to_str().unwrap(), ".bare"],
+    );
+    fs::write(repo.join(".git"), "gitdir: ./.bare\n").unwrap();
+    git(&repo, &["worktree", "add", "-q", "main", "main"]);
+    let main = repo.join("main");
+    let file = main.join(".kitchen/config.toml");
+    fs::create_dir(main.join(".kitchen")).unwrap();
+    fs::write(&file, "permissions = \"yolo\"\n").unwrap();
+    let call = |dir: &Path, args: &[&str]| {
+        let out = k.command().current_dir(dir).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    call(&main, &["open", "gui", "--detach"]);
+    let config = call(&repo.join("gui"), &["config"]);
+    assert_eq!(config["permissions"], "yolo");
+    assert_eq!(
+        fs::canonicalize(config["source"].as_str().unwrap()).unwrap(),
+        fs::canonicalize(&file).unwrap()
+    );
+}

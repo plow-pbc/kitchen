@@ -1,6 +1,7 @@
 use crate::{
     claude, codex, platform,
     session::{Adapter, Backend, Handle, Host, Lifecycle},
+    settings::{self, Permissions},
     state::{Agent, State, Ticket},
 };
 use anyhow::{Context, Result, bail};
@@ -94,6 +95,7 @@ impl Supervisor {
         role: &str,
         cwd: PathBuf,
         terminal: Option<u32>,
+        permissions: Permissions,
         request: &Value,
     ) -> Result<Value> {
         if name.is_empty()
@@ -132,6 +134,7 @@ impl Supervisor {
             backend,
             model: backend.model(request["model"].as_str())?,
             effort: backend.effort(request["effort"].as_str()),
+            permissions,
             handle: Handle::Starting,
             socket: None,
             ready: false,
@@ -246,6 +249,7 @@ impl Supervisor {
             &old.role,
             old.cwd.clone(),
             terminal,
+            old.permissions,
             &json!({"backend":old.backend,"model":old.model,"effort":old.effort}),
         );
         match fresh {
@@ -280,6 +284,8 @@ impl Supervisor {
         match arg("op")? {
             "wake" => Ok(json!({"ok":true,"backends":["claude","codex"]})),
             "open" => {
+                // A broken settings file refuses the open, even when every agent resumes.
+                let permissions = settings::for_kitchen(&self.home)?.permissions;
                 let mut warnings = Vec::new();
                 if r["resume"] == true {
                     let names: Vec<_> = self
@@ -342,6 +348,7 @@ impl Supervisor {
                     "sous",
                     PathBuf::from(arg("cwd")?),
                     r["terminal_pid"].as_u64().map(|p| p as u32),
+                    permissions,
                     r,
                 )?;
                 self.opened(result)
@@ -354,7 +361,15 @@ impl Supervisor {
                 if !self.state.agents.contains_key("sous") {
                     bail!("open the kitchen first");
                 }
-                self.add(name, arg("role")?, PathBuf::from(arg("cwd")?), None, r)
+                let permissions = settings::for_kitchen(&self.home)?.permissions;
+                self.add(
+                    name,
+                    arg("role")?,
+                    PathBuf::from(arg("cwd")?),
+                    None,
+                    permissions,
+                    r,
+                )
             }
             "ticket" => {
                 let name = arg("name")?;
@@ -440,7 +455,11 @@ impl Supervisor {
                 if r["full"] != true {
                     let agents:Vec<_>=self.state.agents.values().map(|a| {
                         let alive=a.handle.alive(&mut *self.host);
-                        json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":a.state(alive),"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"pause_until":a.pause_until,"blocked":a.blocked})
+                        let mut row = json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":a.state(alive),"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"pause_until":a.pause_until,"blocked":a.blocked});
+                        if a.permissions != Permissions::Auto {
+                            row["permissions"] = json!(a.permissions);
+                        }
+                        row
                     }).collect();
                     return Ok(
                         json!({"kitchen":crate::project::read(&self.home)?,"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"agents":agents,"unread":self.state.reports.iter().filter(|r|!r.acknowledged).count()}),

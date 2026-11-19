@@ -7,6 +7,7 @@ mod platform;
 mod project;
 mod runtime;
 mod session;
+mod settings;
 mod state;
 mod statusline;
 mod supervisor;
@@ -109,6 +110,8 @@ enum Action {
     },
     /// List cook roles.
     Roles,
+    /// Show this kitchen's permissions setting and the file it came from.
+    Config,
     /// List known kitchens and running supervisors.
     Ls,
     /// Clear a cook’s pause and release queued tickets.
@@ -213,6 +216,12 @@ fn run(cli: Cli) -> Result<()> {
             matches!(command, Action::Open { .. }),
         )?,
     };
+    if matches!(cli.command, Action::Config) {
+        return output(
+            &serde_json::to_value(settings::for_kitchen(&home)?)?,
+            cli.pretty,
+        );
+    }
     let mut warnings = Vec::new();
     let mut extra = serde_json::Map::new();
     let request = match cli.command {
@@ -290,7 +299,12 @@ fn run(cli: Cli) -> Result<()> {
         Action::Press { name, key, expect } => {
             json!({"op":"press","name":name,"key":key,"expect":expect})
         }
-        Action::Hook | Action::Supervisor | Action::Roles | Action::Ls | Action::Update => {
+        Action::Hook
+        | Action::Supervisor
+        | Action::Roles
+        | Action::Ls
+        | Action::Update
+        | Action::Config => {
             unreachable!()
         }
     };

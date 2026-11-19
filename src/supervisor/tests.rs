@@ -96,11 +96,12 @@ fn clock_out_stops_the_ui_created_by_buffered_bootstrap() {
     )
     .unwrap();
     s.codex = codex::Runtime::for_test(&path);
+    let eng = s.state.agents["eng"].clone();
     let thread = s
         .codex
         .client()
         .unwrap()
-        .start_thread(home.path(), json!({}))
+        .start_thread(&eng, json!({}))
         .unwrap();
     let a = s.state.agents.get_mut("eng").unwrap();
     a.backend = Backend::Codex;
@@ -302,6 +303,7 @@ fn spooled_completion_survives_retirement_and_replacement() {
                 "eng",
                 home.path().join("missing-directory"),
                 None,
+                Permissions::Auto,
                 &json!({}),
             );
         } else {

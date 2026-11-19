@@ -1,6 +1,7 @@
 use crate::{
     platform,
     session::{self, Adapter, Events, Launch, Lifecycle},
+    settings::Permissions,
     state::{Agent, State, Ticket},
 };
 use anyhow::{Context, Result, bail};
@@ -126,8 +127,10 @@ impl Client {
         }
         self.receive()
     }
-    pub fn start_thread(&mut self, cwd: &Path, environment: Value) -> Result<String> {
-        let response = self.request("thread/start",json!({"cwd":cwd,"ephemeral":false,"approvalPolicy":"on-request","approvalsReviewer":"auto_review","sandbox":"workspace-write","config":environment}))?;
+    pub fn start_thread(&mut self, agent: &Agent, environment: Value) -> Result<String> {
+        let mut params = json!({"cwd":agent.cwd,"ephemeral":false,"config":environment});
+        extend(&mut params, thread_access(agent.permissions));
+        let response = self.request("thread/start", params)?;
         Ok(response["thread"]["id"]
             .as_str()
             .context("Codex returned no thread id")?
@@ -140,7 +143,14 @@ impl Client {
         text: &str,
         writable: &[std::path::PathBuf],
     ) -> Result<String> {
-        let response = self.request("turn/start",json!({"threadId":agent.session,"input":[{"type":"text","text":text}],"approvalPolicy":"on-request","approvalsReviewer":"auto_review","sandboxPolicy":{"type":"workspaceWrite","networkAccess":false,"writableRoots":writable},"model":agent.model,"effort":agent.effort}))?;
+        let mut params = json!({
+            "threadId": agent.session,
+            "input": [{"type": "text", "text": text}],
+            "model": agent.model,
+            "effort": agent.effort,
+        });
+        extend(&mut params, turn_access(agent.permissions, writable));
+        let response = self.request("turn/start", params)?;
         Ok(response["turn"]["id"]
             .as_str()
             .context("Codex returned no turn id")?
@@ -195,6 +205,43 @@ impl Client {
             )?;
         }
         Ok(())
+    }
+}
+/// Approval and sandbox settings for `thread/start`.
+fn thread_access(permissions: Permissions) -> Value {
+    match permissions {
+        Permissions::Auto => json!({
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "auto_review",
+            "sandbox": "workspace-write",
+        }),
+        Permissions::Yolo => json!({
+            "approvalPolicy": "never",
+            "sandbox": "danger-full-access",
+        }),
+    }
+}
+/// Approval and sandbox settings for `turn/start`; `writable` only matters inside the sandbox.
+fn turn_access(permissions: Permissions, writable: &[std::path::PathBuf]) -> Value {
+    match permissions {
+        Permissions::Auto => json!({
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "auto_review",
+            "sandboxPolicy": {
+                "type": "workspaceWrite",
+                "networkAccess": false,
+                "writableRoots": writable,
+            },
+        }),
+        Permissions::Yolo => json!({
+            "approvalPolicy": "never",
+            "sandboxPolicy": {"type": "dangerFullAccess"},
+        }),
+    }
+}
+fn extend(params: &mut Value, fields: Value) {
+    if let (Value::Object(params), Value::Object(fields)) = (params, fields) {
+        params.extend(fields);
     }
 }
 pub fn check_login() -> Result<()> {
@@ -569,7 +616,7 @@ impl Adapter for Runtime {
         check_login()?;
         self.connect(home, state)?;
         let environment = environment(home, agent)?;
-        agent.session = Some(self.client()?.start_thread(&agent.cwd, environment)?);
+        agent.session = Some(self.client()?.start_thread(agent, environment)?);
         Ok(None)
     }
     fn bootstrap(&mut self, home: &Path, agent: &Agent) -> Result<String> {

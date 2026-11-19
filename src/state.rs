@@ -12,6 +12,9 @@ pub struct Agent {
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+    /// Resolved from settings at hire; an agent saved before settings existed resumes as `auto`.
+    #[serde(default)]
+    pub permissions: crate::settings::Permissions,
     pub cwd: PathBuf,
     pub execution: String,
     pub handle: Handle,
