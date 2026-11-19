@@ -45,6 +45,9 @@ enum Action {
         /// Start the sous in tmux; view it with kitchen attach sous.
         #[arg(long)]
         detach: bool,
+        /// Restore saved conversations and restart stopped agents.
+        #[arg(long)]
+        resume: bool,
         /// Model name passed to Claude Code.
         #[arg(long)]
         model: Option<String>,
@@ -54,6 +57,8 @@ enum Action {
     },
     /// Stop the kitchen, forget its agents, and clear its notes while keeping its wiki.
     Close,
+    /// Stop the kitchen and save its agents’ conversations, queued tickets, and notes for `kitchen open --resume`.
+    Suspend,
     /// Launch a cook; use kitchen roles to list roles.
     Hire {
         /// Agent runtime; the sous uses Claude Code.
@@ -190,13 +195,15 @@ fn run(cli: Cli) -> Result<()> {
     let request = match cli.command {
         Action::Open {
             detach,
+            resume,
             model,
             effort,
         } => {
             ensure_supervisor(&home)?;
-            json!({"op":"open","model":model,"effort":effort,"cwd":project::read(&home)?.cwd,"terminal_pid":if detach{None}else{Some(std::process::id())}})
+            json!({"op":"open","resume":resume,"model":model,"effort":effort,"cwd":project::read(&home)?.cwd,"terminal_pid":if detach{None}else{Some(std::process::id())}})
         }
         Action::Close => json!({"op":"close"}),
+        Action::Suspend => json!({"op":"suspend"}),
         Action::Hire {
             backend,
             name,

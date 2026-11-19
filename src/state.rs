@@ -73,6 +73,8 @@ pub struct Report {
 }
 #[derive(Default, Debug, Serialize, Deserialize)]
 pub struct State {
+    #[serde(default)]
+    pub suspended: bool,
     pub agents: BTreeMap<String, Agent>,
     pub tickets: Vec<Ticket>,
     pub reports: Vec<Report>,

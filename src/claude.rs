@@ -150,6 +150,7 @@ pub fn launch(
     cwd: PathBuf,
     model: Option<&str>,
     effort: Option<&str>,
+    resume: Option<&str>,
 ) -> Result<Launch> {
     let project = crate::project::read(home)?;
     let dir = home.join("agents").join(execution);
@@ -182,8 +183,13 @@ pub fn launch(
             "auto".into(),
             "--disallowedTools".into(),
             "AskUserQuestion".into(),
-            "--session-id".into(),
-            execution.into(),
+            if resume.is_some() {
+                "--resume"
+            } else {
+                "--session-id"
+            }
+            .into(),
+            resume.unwrap_or(execution).into(),
             format!("--remote-control={}/{name}", project.name),
             "--name".into(),
             name.into(),
@@ -287,6 +293,10 @@ pub const ROLES: &[(&str, &str)] = &[
     ("qa", include_str!("../plugin/roles/qa.md")),
     ("_default", include_str!("../plugin/roles/_default.md")),
 ];
+
+pub fn can_resume(agent: &crate::state::Agent) -> bool {
+    agent.session.is_some() && agent.transcript.as_ref().is_some_and(|path| path.is_file())
+}
 
 #[cfg(test)]
 mod tests {
