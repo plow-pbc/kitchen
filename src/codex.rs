@@ -48,6 +48,22 @@ impl Client {
         Self::connect_at(&path)
     }
     fn connect_at(path: &Path) -> Result<Self> {
+        loop {
+            match Self::connect_once(path) {
+                Err(error)
+                    if error.chain().any(|cause| {
+                        cause
+                            .downcast_ref::<std::io::Error>()
+                            .is_some_and(|e| e.kind() == ErrorKind::Interrupted)
+                    }) =>
+                {
+                    continue;
+                }
+                result => return result,
+            }
+        }
+    }
+    fn connect_once(path: &Path) -> Result<Self> {
         let mut client = Self {
             socket: platform::codex_socket(path)?,
             sequence: 0,
@@ -96,7 +112,11 @@ impl Client {
             Ok(Message::Text(text)) => Ok(Some(serde_json::from_str(&text)?)),
             Ok(Message::Close(_)) => bail!("Codex control socket closed"),
             Ok(_) => Ok(None),
-            Err(Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => Ok(None),
+            Err(Error::Io(e))
+                if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
+            {
+                Ok(None)
+            }
             Err(e) => Err(e.into()),
         }
     }

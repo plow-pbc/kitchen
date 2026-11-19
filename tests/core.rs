@@ -577,7 +577,7 @@ fn control_request_can_arrive_after_accept() {
     stream.read_to_string(&mut response).unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&response).unwrap(),
-        json!({"ok":true})
+        json!({"ok":true,"backends":["claude","codex"]})
     );
 }
 
@@ -1559,6 +1559,66 @@ fn codex_fetches_full_turn_when_completion_items_are_empty() {
             .iter()
             .any(|r| r["method"] == "thread/turns/list")
     );
+}
+
+#[test]
+fn codex_hire_requires_running_supervisor_capability() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixListener;
+    for backends in [
+        None,
+        Some(json!(["claude"])),
+        Some(json!(["claude", "codex"])),
+    ] {
+        let k = Kitchen::new();
+        let home = k.home.path().join("kitchens/test");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(
+            home.join("project.json"),
+            serde_json::to_vec(&json!({"name":"test","cwd":k.cwd})).unwrap(),
+        )
+        .unwrap();
+        let path = runtime::socket_path(&home, "control.sock").unwrap();
+        let listener = UnixListener::bind(&path).unwrap();
+        let supported = backends
+            .as_ref()
+            .is_some_and(|v| v.as_array().unwrap().contains(&json!("codex")));
+        let server = thread::spawn(move || {
+            let mut operations = Vec::new();
+            loop {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let op = request["op"].as_str().unwrap().to_owned();
+                operations.push(op.clone());
+                writeln!(stream, "{}", json!({"ok":true,"backends":backends})).unwrap();
+                if op != "wake" || !supported {
+                    break;
+                }
+            }
+            operations
+        });
+        let output = k
+            .command()
+            .args(["--kitchen", "test", "hire", "eng", "--backend", "codex"])
+            .output()
+            .unwrap();
+        let operations = server.join().unwrap();
+        fs::remove_file(path).unwrap();
+        assert_eq!(output.status.success(), supported);
+        if supported {
+            assert_eq!(operations, ["wake", "hire"]);
+        } else {
+            assert_eq!(operations, ["wake"]);
+            assert!(
+                String::from_utf8_lossy(&output.stderr)
+                    .contains("running supervisor does not support codex")
+            );
+        }
+    }
 }
 
 #[test]

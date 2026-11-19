@@ -204,6 +204,17 @@ fn run(cli: Cli) -> Result<()> {
             model,
             effort,
         } => {
+            if backend == session::Backend::Codex {
+                let capabilities = platform::request(&home, &json!({"op":"wake"}))?;
+                if !capabilities["backends"]
+                    .as_array()
+                    .is_some_and(|backends| backends.contains(&json!("codex")))
+                {
+                    bail!(
+                        "running supervisor does not support codex; restart it with this kitchen binary"
+                    );
+                }
+            }
             json!({"op":"hire","backend":backend,"name":name,"role":role,"cwd":cwd.map(|path| env::current_dir().map(|cwd| cwd.join(path))).transpose()?.unwrap_or(project::read(&home)?.cwd),"model":model,"effort":effort})
         }
         Action::ClockOut { name } => json!({"op":"clock-out","name":name}),

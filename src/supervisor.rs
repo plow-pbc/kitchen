@@ -185,7 +185,7 @@ impl Supervisor {
     pub fn command(&mut self, r: &Value) -> Result<Value> {
         let arg = |key: &str| r[key].as_str().with_context(|| format!("missing {key}"));
         match arg("op")? {
-            "wake" => Ok(json!({"ok":true})),
+            "wake" => Ok(json!({"ok":true,"backends":["claude","codex"]})),
             "open" => {
                 if let Some(a) = self.state.agents.get("sous")
                     && a.handle.alive(&mut *self.host)
@@ -381,6 +381,7 @@ impl Supervisor {
                 }
                 warnings.extend(crate::session::wait_for_exit(&processes));
                 self.host.close()?;
+                self.drain_events()?;
                 let names: Vec<_> = self.state.agents.keys().cloned().collect();
                 for name in names {
                     self.interrupt(&name, "kitchen closed");
@@ -473,7 +474,12 @@ impl Supervisor {
                 text,
                 reset,
             } => {
-                if self.state.reports.iter().any(|r| r.cook == name && r.prompt.as_deref() == Some(key)) {
+                if self
+                    .state
+                    .reports
+                    .iter()
+                    .any(|r| r.cook == name && r.prompt.as_deref() == Some(key))
+                {
                     return;
                 }
                 let tracked = a.ticket_prompt.is_some()
@@ -491,13 +497,17 @@ impl Supervisor {
                     a.ticket_prompt = None;
                     if let Some(id) = a.active.take() {
                         self.state.report(&id, text, "paused");
-                        if let Some(report) = self.state.reports.iter_mut().find(|r| r.ticket.as_deref() == Some(&id)) {
+                        if let Some(report) = self
+                            .state
+                            .reports
+                            .iter_mut()
+                            .find(|r| r.ticket.as_deref() == Some(&id))
+                        {
                             report.prompt = Some(key.into());
                         }
                     }
                 } else if name != "sous" {
-                    self.state
-                        .untracked(name, key.into(), text, "paused");
+                    self.state.untracked(name, key.into(), text, "paused");
                 }
             }
             Lifecycle::Ready(true) => a.ready = !matches!(a.handle, Handle::Starting),
@@ -574,7 +584,12 @@ impl Supervisor {
     }
     fn drain_events(&mut self) -> Result<()> {
         let mut filled_context = false;
-        for a in self.state.agents.values_mut().filter(|a| a.backend == Backend::Claude) {
+        for a in self
+            .state
+            .agents
+            .values_mut()
+            .filter(|a| a.backend == Backend::Claude)
+        {
             if let Some(usage) = crate::context::read(&self.home, &a.execution) {
                 a.context = Some(usage);
                 for report in self
@@ -604,7 +619,13 @@ impl Supervisor {
         // Files may be enumerated out of order. Hooks carry their submission order in the spool name.
         events.sort_by(|(a, _), (b, _)| a.cmp(b));
         for (path, e) in events {
-            self.hook(&e, path.file_name().unwrap().to_str().context("invalid event filename")?);
+            self.hook(
+                &e,
+                path.file_name()
+                    .unwrap()
+                    .to_str()
+                    .context("invalid event filename")?,
+            );
             self.save()?;
             fs::remove_file(path)?;
         }
@@ -927,7 +948,7 @@ mod tests {
         let path = home.path().join("codex.sock");
         let _mock = codex_mock::Server::start(&path);
         fs::write(
-            home.path().join("project.json"),
+            s.home.join("project.json"),
             serde_json::to_vec(&json!({"name":"test","cwd":home.path()})).unwrap(),
         )
         .unwrap();
@@ -1059,6 +1080,41 @@ mod tests {
                 assert_eq!(response["warnings"], json!([]));
             }
         }
+    }
+    #[test]
+    fn close_drains_completion_written_during_stop() {
+        struct CompletingHost(PathBuf);
+        impl Host for CompletingHost {
+            fn start(&mut self, _: &crate::session::Launch) -> Result<String> {
+                unreachable!()
+            }
+            fn alive(&mut self, _: &str) -> bool {
+                true
+            }
+            fn view(&self, _: &str) -> String {
+                String::new()
+            }
+            fn close(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn stop(&mut self, _: &str) -> Result<()> {
+                fs::write(
+                    self.0.join("events/stop.json"),
+                    serde_json::to_vec(
+                        &json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":"completed during stop"}}),
+                    )?,
+                )?;
+                Ok(())
+            }
+        }
+        let (home, mut s) = active();
+        s.host = Box::new(CompletingHost(home.path().into()));
+        s.state.agents.get_mut("eng").unwrap().handle = Handle::Hosted("eng".into());
+        s.command(&json!({"op":"close"})).unwrap();
+        assert_eq!(s.state.reports.len(), 1);
+        assert_eq!(s.state.reports[0].outcome, "completed");
+        assert_eq!(s.state.reports[0].text, "completed during stop");
+        assert!(!home.path().join("events/stop.json").exists());
     }
     #[test]
     fn spooled_completion_survives_retirement_and_replacement() {

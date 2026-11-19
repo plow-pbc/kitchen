@@ -343,6 +343,10 @@ pub fn codex_socket(path: &Path) -> Result<CodexSocket> {
         .context("Codex control socket unavailable; check codex app-server daemon start")?;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-    let (socket, _) = tungstenite::client("ws://localhost/", stream)?;
+    let (socket, _) =
+        tungstenite::client("ws://localhost/", stream).map_err(|error| match error {
+            tungstenite::HandshakeError::Failure(error) => anyhow::Error::new(error),
+            error => anyhow::Error::new(error),
+        })?;
     Ok(socket)
 }
