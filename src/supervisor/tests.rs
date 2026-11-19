@@ -868,7 +868,7 @@ fn silent_turn_only_acknowledges_successful_completion() {
             a.backend = Backend::Codex;
             a.handle = Handle::Hosted("unused".into());
             let turn = json!({"id":"p1","status":status,"error":error,"items":[{"type":"agentMessage","phase":"final_answer","text":"SILENT"}]});
-            s.event("eng", "", None, Lifecycle::TurnFinished(turn));
+            s.event("eng", codex::finished(&turn).unwrap());
             assert_eq!(s.state.reports.len(), 1);
             let report = &s.state.reports[0];
             assert_eq!(report.outcome, status);

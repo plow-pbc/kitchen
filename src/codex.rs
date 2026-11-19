@@ -1,7 +1,7 @@
 use crate::{
     platform,
-    session::{self, Events, Lifecycle},
-    state::{Agent, State},
+    session::{self, Adapter, Events, Launch, Lifecycle},
+    state::{Agent, State, Ticket},
 };
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -233,12 +233,12 @@ pub fn environment(home: &Path, agent: &Agent) -> Result<Value> {
     );
     Ok(json!({"shell_environment_policy.set":vars}))
 }
-pub fn launch(home: &Path, agent: &Agent) -> Result<session::Launch> {
+fn launch(home: &Path, agent: &Agent) -> Result<Launch> {
     std::fs::create_dir_all(home.join("agents").join(&agent.execution))?;
     let program = String::from("codex");
     #[cfg(feature = "test-host")]
     let program = env::var("KITCHEN_TEST_AGENT").unwrap_or(program);
-    Ok(session::Launch {
+    Ok(Launch {
         program,
         args: vec![
             "resume".into(),
@@ -269,11 +269,24 @@ pub fn report(turn: &Value) -> (String, bool) {
     };
     (report, text == "SILENT")
 }
+/// The kitchen fact for a finished Codex turn; only a clean completion can be silent.
+pub fn finished(turn: &Value) -> Option<Lifecycle<'static>> {
+    let outcome = turn["status"].as_str().unwrap_or("interrupted");
+    let (text, silent) = report(turn);
+    Some(Lifecycle::TurnFinished {
+        id: turn["id"].as_str()?.into(),
+        outcome: outcome.into(),
+        silent: silent && outcome == "completed" && turn["error"].is_null(),
+        text,
+    })
+}
 
 #[derive(Default)]
 pub struct Runtime {
     client: Option<Client>,
     last_connect: Option<Instant>,
+    /// Facts found while reconnecting, held until the next poll hands them to the supervisor.
+    pending: Events<'static>,
 }
 impl Runtime {
     #[cfg(test)]
@@ -281,6 +294,7 @@ impl Runtime {
         Self {
             client: Some(Client::connect_at(path).unwrap()),
             last_connect: None,
+            pending: Vec::new(),
         }
     }
 
@@ -317,9 +331,9 @@ impl Runtime {
         }
         warnings
     }
-    pub fn connect(&mut self, home: &Path, state: &State) -> Result<Events> {
+    fn connect(&mut self, home: &Path, state: &State) -> Result<()> {
         if self.client.is_some() {
-            return Ok(vec![]);
+            return Ok(());
         }
         self.last_connect = Some(Instant::now());
         self.client = Some(Client::connect()?);
@@ -342,7 +356,9 @@ impl Runtime {
             if let Some(id) = &agent.prompt {
                 match self.client()?.turn(thread, id) {
                     Ok(turn) if turn["status"] != "inProgress" => {
-                        emit(Lifecycle::TurnFinished(turn))
+                        if let Some(fact) = finished(&turn) {
+                            emit(fact);
+                        }
                     }
                     Ok(_) => {}
                     Err(error) => emit(self.failed(
@@ -369,8 +385,10 @@ impl Runtime {
                             continue;
                         }
                         emit(Lifecycle::TurnStarted(id.into()));
-                        if turn["status"] != "inProgress" {
-                            emit(Lifecycle::TurnFinished(turn));
+                        if turn["status"] != "inProgress"
+                            && let Some(fact) = finished(&turn)
+                        {
+                            emit(fact);
                         }
                     }
                 }
@@ -381,7 +399,8 @@ impl Runtime {
                 }),
             }
         }
-        Ok(events)
+        self.pending.extend(events);
+        Ok(())
     }
     pub fn failed(&mut self, agent: &Agent, text: String) -> Lifecycle<'static> {
         let interrupted = self.client().and_then(|c| c.interrupt(agent));
@@ -399,25 +418,23 @@ impl Runtime {
             interrupted: interrupted.is_ok(),
         }
     }
-    pub fn tick(&mut self, home: &Path, state: &State) -> Result<Events> {
-        let mut events = Vec::new();
+    fn tick(&mut self, home: &Path, state: &State) -> Result<Events<'static>> {
         if !state
             .agents
             .values()
             .any(|a| a.backend == session::Backend::Codex)
         {
-            return Ok(events);
+            return Ok(std::mem::take(&mut self.pending));
         }
         if self.client.is_none()
             && self
                 .last_connect
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(3))
+            && let Err(e) = self.connect(home, state)
         {
-            match self.connect(home, state) {
-                Ok(recovered) => events.extend(recovered),
-                Err(e) => eprintln!("Codex reconnect: {e:#}"),
-            }
+            eprintln!("Codex reconnect: {e:#}");
         }
+        let mut events = std::mem::take(&mut self.pending);
         loop {
             let event = match self.client.as_mut().map(Client::poll) {
                 Some(Ok(Some(event))) => event,
@@ -491,7 +508,10 @@ impl Runtime {
                                 .context("Codex completion has no turn id")?,
                         )?;
                     }
-                    Lifecycle::TurnFinished(turn)
+                    let Some(fact) = finished(&turn) else {
+                        continue;
+                    };
+                    fact
                 }
                 "thread/tokenUsage/updated" => {
                     let usage = &p["tokenUsage"];
@@ -515,7 +535,54 @@ impl Runtime {
     }
 }
 
-pub fn role(home: &Path, role: &str) -> Result<String> {
+impl Adapter for Runtime {
+    fn hire(&mut self, home: &Path, state: &State, agent: &mut Agent) -> Result<Option<Launch>> {
+        if agent.name == "sous" {
+            bail!("the sous must use Claude");
+        }
+        check_login()?;
+        self.connect(home, state)?;
+        let environment = environment(home, agent)?;
+        agent.session = Some(self.client()?.start_thread(&agent.cwd, environment)?);
+        Ok(None)
+    }
+    fn bootstrap(&mut self, home: &Path, agent: &Agent) -> Result<String> {
+        let name = format!("[{}/{}]", crate::project::read(home)?.name, agent.name);
+        self.client()?.request(
+            "thread/name/set",
+            json!({"threadId": agent.session, "name": name}),
+        )?;
+        let role = role(home, &agent.role)?;
+        let dirs = session::shared_dirs(home)?;
+        self.client()?.start_turn(agent, &role, &dirs)
+    }
+    fn reopen(&mut self, home: &Path, state: &State, agent: &Agent) -> Result<()> {
+        self.connect(home, state)?;
+        self.client()?.resume(agent, home)
+    }
+    fn launch(&mut self, home: &Path, agent: &Agent, resume: bool) -> Result<Launch> {
+        if resume {
+            self.client()?.prepare_ui_resume(agent)?;
+        }
+        launch(home, agent)
+    }
+    fn turns_outlive_ui(&self) -> bool {
+        true
+    }
+    fn accepts_tickets(&self, _: &Agent) -> bool {
+        true
+    }
+    fn deliver(&mut self, home: &Path, agent: &Agent, t: &Ticket) -> Result<Option<String>> {
+        let dirs = session::shared_dirs(home)?;
+        let text = format!("Kitchen ticket {}\n{}", t.id, t.text);
+        self.client()?.start_turn(agent, &text, &dirs).map(Some)
+    }
+    fn poll(&mut self, home: &Path, state: &State) -> Result<Events<'static>> {
+        self.tick(home, state)
+    }
+}
+
+fn role(home: &Path, role: &str) -> Result<String> {
     let role = std::fs::read_to_string(home.join(format!("plugin/roles/{role}.md")))?;
     Ok(format!(
         "{role}\nWhen a sandbox restriction blocks work required by your ticket (network or writing outside the folder), request the native permission escalation with a concrete justification; do not report failure without requesting it. Acknowledge these standing instructions briefly, then wait for your first ticket. Do no work yet."

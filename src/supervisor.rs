@@ -1,6 +1,6 @@
 use crate::{
     claude, codex, platform,
-    session::{Backend, Handle, Host, Lifecycle},
+    session::{Adapter, Backend, Handle, Host, Lifecycle},
     state::{Agent, State, Ticket},
 };
 use anyhow::{Context, Result, bail};
@@ -18,7 +18,19 @@ pub struct Supervisor {
     host: Box<dyn Host>,
     closing: bool,
     last_liveness: Option<std::time::Instant>,
+    claude: claude::Claude,
     codex: codex::Runtime,
+}
+/// The one place core picks a backend.
+fn adapter<'a>(
+    claude: &'a mut claude::Claude,
+    codex: &'a mut codex::Runtime,
+    backend: Backend,
+) -> &'a mut dyn Adapter {
+    match backend {
+        Backend::Claude => claude,
+        Backend::Codex => codex,
+    }
 }
 impl Supervisor {
     pub fn new(home: PathBuf, host: Box<dyn Host>) -> Result<Self> {
@@ -37,6 +49,7 @@ impl Supervisor {
             host,
             closing: false,
             last_liveness: None,
+            claude: claude::Claude,
             codex: codex::Runtime::default(),
         })
     }
@@ -92,9 +105,8 @@ impl Supervisor {
         }
         self.drain_events()?;
         if let Some(a) = self.state.agents.get(name) {
-            if (a.backend == Backend::Codex && a.prompt.is_some())
-                || a.handle.alive(&mut *self.host)
-            {
+            let outlives = adapter(&mut self.claude, &mut self.codex, a.backend).turns_outlive_ui();
+            if (outlives && a.prompt.is_some()) || a.handle.alive(&mut *self.host) {
                 bail!(
                     "agent already running: {name}; send a ticket or clock it out before rehiring"
                 );
@@ -110,9 +122,6 @@ impl Supervisor {
             serde_json::from_value(request.get("backend").cloned().unwrap_or(json!("claude")))?;
         if role != "sous" && !claude::ROLES.iter().any(|(r, _)| *r == role) {
             bail!("unknown role: {role}; choose eng, reviewer, qa or _default (kitchen roles)");
-        }
-        if name == "sous" && backend != Backend::Claude {
-            bail!("the sous must use Claude");
         }
         let execution = uuid::Uuid::new_v4().to_string();
         let mut agent = Agent {
@@ -140,30 +149,12 @@ impl Supervisor {
             transcript: None,
         };
         let mut foreground = None;
-        if backend == Backend::Codex {
-            codex::check_login()?;
-            for (name, fact) in self.codex.connect(&self.home, &self.state)? {
-                self.event(&name, "", None, fact);
-            }
-            agent.session = Some(
-                self.codex
-                    .client()?
-                    .start_thread(&cwd, codex::environment(&self.home, &agent)?)?,
-            );
-            self.state.agents.insert(name.into(), agent.clone());
-            self.save()?;
-            self.codex.client()?.request("thread/name/set", json!({"threadId":agent.session,"name":format!("[{}/{}]",crate::project::read(&self.home)?.name,name)}))?;
-            let turn = self.codex.client()?.start_turn(
-                &agent,
-                &codex::role(&self.home, role)?,
-                &crate::session::shared_dirs(&self.home)?,
-            )?;
-            agent.last_observed_turn = Some(turn.clone());
-            agent.prompt = Some(turn);
-            agent.busy = true;
-        } else {
-            claude::check_login()?;
-            let launch = claude::launch(&self.home, &agent, None)?;
+        let hired = adapter(&mut self.claude, &mut self.codex, backend).hire(
+            &self.home,
+            &self.state,
+            &mut agent,
+        )?;
+        if let Some(launch) = hired {
             agent.handle = match terminal {
                 Some(pid) => Handle::Terminal(platform::Process::capture(pid)?),
                 None => Handle::Hosted(self.host.start(&launch)?),
@@ -171,6 +162,15 @@ impl Supervisor {
             if terminal.is_some() {
                 foreground = Some(launch);
             }
+        } else {
+            // The conversation already exists outside kitchen, so save it before its first turn.
+            self.state.agents.insert(name.into(), agent.clone());
+            self.save()?;
+            let turn = adapter(&mut self.claude, &mut self.codex, backend)
+                .bootstrap(&self.home, &agent)?;
+            agent.last_observed_turn = Some(turn.clone());
+            agent.prompt = Some(turn);
+            agent.busy = true;
         }
         let view = agent.handle.view(&*self.host);
         self.state.agents.insert(name.into(), agent);
@@ -179,41 +179,27 @@ impl Supervisor {
     }
     fn resume_agent(&mut self, name: &str, terminal: Option<u32>) -> Result<Value> {
         self.drain_events()?;
-        let mut a = self.state.agents[name].clone();
-        if a.backend == Backend::Claude {
-            if !claude::can_resume(&a) {
-                return self.fresh_after_resume_failure(
-                    name,
-                    terminal,
-                    "saved transcript file is missing",
-                );
-            }
-        } else {
-            let attempt = self
-                .codex
-                .connect(&self.home, &self.state)
-                .and_then(|events| {
-                    for (name, fact) in events {
-                        self.event(&name, "", None, fact);
-                    }
-                    self.codex.client()?.resume(&a, &self.home)
-                });
-            if let Err(error) = attempt {
-                return self.fresh_after_resume_failure(name, terminal, &format!("{error:#}"));
-            }
-            self.codex.client()?.prepare_ui_resume(&a)?;
-            // Reconciliation may have completed the saved turn.
-            a = self.state.agents[name].clone();
+        let saved = &self.state.agents[name];
+        let backend = saved.backend;
+        let reopened = adapter(&mut self.claude, &mut self.codex, backend).reopen(
+            &self.home,
+            &self.state,
+            saved,
+        );
+        if let Err(error) = reopened {
+            return self.fresh_after_resume_failure(name, terminal, &format!("{error:#}"));
         }
+        // Reconnecting may have reconciled the saved turn.
+        self.drain_events()?;
+        let mut a = self.state.agents[name].clone();
         a.execution = uuid::Uuid::new_v4().to_string();
         a.socket = None;
         a.ready = false;
         a.blocked = None;
         a.startup_deadline = Some(crate::pause::now() + 30);
-        let launch = if a.backend == Backend::Codex {
-            codex::launch(&self.home, &a)?
-        } else {
-            claude::check_login()?;
+        let adapter = adapter(&mut self.claude, &mut self.codex, backend);
+        let launch = adapter.launch(&self.home, &a, true)?;
+        if !adapter.turns_outlive_ui() {
             if let Some(ticket) = &a.active {
                 self.state.report(
                     ticket,
@@ -225,8 +211,7 @@ impl Supervisor {
             a.ticket_prompt = None;
             a.active = None;
             a.busy = false;
-            claude::launch(&self.home, &a, a.session.as_deref())?
-        };
+        }
         a.handle = match terminal {
             Some(pid) => Handle::Terminal(platform::Process::capture(pid)?),
             None => Handle::Hosted(self.host.start(&launch)?),
@@ -597,47 +582,16 @@ impl Supervisor {
         }
     }
     fn hook(&mut self, e: &Value, key: &str) {
-        let Some(e) = claude::decode(e, key) else {
-            return;
-        };
-        let exec = e.execution;
-        let session = e.session;
-        let started = matches!(e.kind, Lifecycle::Started);
-        let Some(name) = self
-            .state
-            .agents
-            .values()
-            .find(|a| a.execution == exec)
-            .map(|a| a.name.clone())
-        else {
-            return;
-        };
-        let a = self.state.agents.get_mut(&name).unwrap();
-        let same_socket = a.socket.as_ref().is_some_and(|s| e.socket == s.to_str());
-        let current = a.session.as_deref().unwrap_or(exec);
-        if (started && !e.owned && !same_socket && session != current)
-            || (!started && session != current)
-            || (!started && a.socket.is_some() && !same_socket)
-        {
-            return;
+        for (name, fact) in claude::signals(&mut self.state, e, key) {
+            self.event(&name, fact);
         }
-        if let Some(path) = e.transcript {
-            a.transcript = Some(path.into());
-        }
-        if e.prompt.is_some()
-            && e.prompt == a.prompt.as_deref()
-            && !matches!(e.kind, Lifecycle::Blocked { .. })
-        {
-            a.blocked = None;
-        }
-        self.event(&name, session, e.socket, e.kind);
     }
-    fn event(&mut self, name: &str, session: &str, socket: Option<&str>, kind: Lifecycle<'_>) {
+    fn event(&mut self, name: &str, kind: Lifecycle<'_>) {
         let Some(a) = self.state.agents.get_mut(name) else {
             return;
         };
         match kind {
-            Lifecycle::Started => {
+            Lifecycle::Started { session, socket } => {
                 let changed = a.session.as_deref().unwrap_or(&a.execution) != session;
                 a.session = Some(session.into());
                 a.socket = socket.map(PathBuf::from);
@@ -783,24 +737,24 @@ impl Supervisor {
                     self.state.untracked(name, key, text, "blocked");
                 }
             }
-            Lifecycle::TurnFinished(turn) => {
-                let Some(id) = turn["id"].as_str() else {
-                    return;
-                };
-                let outcome = turn["status"].as_str().unwrap_or("interrupted");
-                let (text, silent) = codex::report(&turn);
-                let silent = silent && outcome == "completed" && turn["error"].is_null();
+            Lifecycle::TurnFinished {
+                id,
+                outcome,
+                text,
+                silent,
+            } => {
                 if !self
                     .state
-                    .finish_turn(name, Some(id), text.clone(), outcome, silent)
+                    .finish_turn(name, Some(&id), text.clone(), &outcome, silent)
                 {
                     return;
                 }
                 let a = self.state.agents.get_mut(name).unwrap();
-                a.last_observed_turn = Some(id.into());
+                a.last_observed_turn = Some(id);
                 if matches!(a.handle, Handle::Starting) {
                     let failure = if outcome == "completed" {
-                        match codex::launch(&self.home, a)
+                        match adapter(&mut self.claude, &mut self.codex, a.backend)
+                            .launch(&self.home, a, false)
                             .and_then(|launch| self.host.start(&launch))
                         {
                             Ok(handle) => {
@@ -818,7 +772,7 @@ impl Supervisor {
                     };
                     if let Some(text) = failure {
                         let fact = self.codex.failed(a, text);
-                        self.event(name, session, None, fact);
+                        self.event(name, fact);
                     }
                 } else if outcome == "failed" {
                     a.paused = Some(text);
@@ -828,13 +782,9 @@ impl Supervisor {
     }
     fn drain_events(&mut self) -> Result<()> {
         let mut filled_context = false;
-        for a in self
-            .state
-            .agents
-            .values_mut()
-            .filter(|a| a.backend == Backend::Claude)
-        {
-            if let Some(usage) = crate::context::read(&self.home, &a.execution) {
+        for a in self.state.agents.values_mut() {
+            let adapter = adapter(&mut self.claude, &mut self.codex, a.backend);
+            if let Some(usage) = adapter.context(&self.home, a) {
                 a.context = Some(usage);
                 for report in self.state.reports.iter_mut().filter(|r| {
                     r.cook == a.name
@@ -872,12 +822,15 @@ impl Supervisor {
             self.save()?;
             fs::remove_file(path)?;
         }
-        let events = self.codex.tick(&self.home, &self.state)?;
-        if !events.is_empty() {
-            for (name, fact) in events {
-                self.event(&name, "", None, fact);
+        for &backend in <Backend as clap::ValueEnum>::value_variants() {
+            let events = adapter(&mut self.claude, &mut self.codex, backend)
+                .poll(&self.home, &self.state)?;
+            if !events.is_empty() {
+                for (name, fact) in events {
+                    self.event(&name, fact);
+                }
+                self.save()?;
             }
-            self.save()?;
         }
         Ok(())
     }
@@ -995,7 +948,8 @@ impl Supervisor {
                 if (a.ready || outstanding || a.startup_deadline.is_some())
                     && !a.handle.alive(&mut *self.host)
                 {
-                    if a.backend == Backend::Codex {
+                    // The turn keeps running in the backend; only its UI is gone.
+                    if adapter(&mut self.claude, &mut self.codex, a.backend).turns_outlive_ui() {
                         let a = self.state.agents.get_mut(name).unwrap();
                         a.ready = false;
                         a.startup_deadline = None;
@@ -1031,7 +985,7 @@ impl Supervisor {
             {
                 continue;
             }
-            if a.backend == Backend::Claude && a.socket.is_none() {
+            if !adapter(&mut self.claude, &mut self.codex, a.backend).accepts_tickets(&a) {
                 continue;
             }
             let Some(index) = self
@@ -1047,53 +1001,17 @@ impl Supervisor {
             self.state.agents.get_mut(&name).unwrap().active = Some(t.id.clone());
             self.state.agents.get_mut(&name).unwrap().busy = true;
             self.save()?;
-            let sender = t.origin.as_ref().and_then(|p| crate::project::read(p).ok());
-            let selector = t
-                .origin
-                .as_ref()
-                .and_then(|p| p.file_name())
-                .map(|id| id.to_string_lossy());
-            let reply = match (&t.reply_to, &selector) {
-                (Some(id), _) => format!(
-                    "\nAnswer to your ticket {id}. This is not a new work ticket; do not answer it."
-                ),
-                (None, Some(p)) => format!(
-                    "\nReply when ready: kitchen ticket sous --kitchen {} --reply-to {} \"your answer\"",
-                    platform::quote(p),
-                    t.id
-                ),
-                _ => String::new(),
-            };
-            let sender = sender
-                .map(|p| format!("{}/sous", p.name))
-                .unwrap_or_else(|| "sous".into());
-            let frame = claude::frame(
-                &sender,
-                &format!(
-                    "Kitchen ticket {}{reply}\n{}",
-                    crate::state::short(&t.id),
-                    t.text
-                ),
-            );
-            let delivered = if a.backend == Backend::Codex {
-                crate::session::shared_dirs(&self.home)
-                    .and_then(|dirs| {
-                        self.codex.client()?.start_turn(
-                            &a,
-                            &format!("Kitchen ticket {}\n{}", t.id, t.text),
-                            &dirs,
-                        )
-                    })
-                    .map(|turn| {
+            let delivered =
+                adapter(&mut self.claude, &mut self.codex, a.backend).deliver(&self.home, &a, &t);
+            match delivered {
+                Ok(prompt) => {
+                    if let Some(turn) = prompt {
                         let a = self.state.agents.get_mut(&name).unwrap();
                         a.prompt = Some(turn.clone());
                         a.ticket_prompt = Some(turn);
-                    })
-            } else {
-                platform::send(a.socket.as_ref().unwrap(), &frame)
-            };
-            match delivered {
-                Ok(()) => self.state.tickets[index].status = "delivered".into(),
+                    }
+                    self.state.tickets[index].status = "delivered".into();
+                }
                 Err(e) => {
                     self.state
                         .report(&t.id, format!("delivery interrupted: {e}"), "interrupted");
