@@ -567,6 +567,13 @@ fn launch_preserves_remote_name_model_and_effort() {
         assert!(args.contains(&format!("--remote-control=plain folder/{name}")));
         assert!(args.windows(2).any(|pair| pair == ["--model", "sonnet"]));
         assert!(args.windows(2).any(|pair| pair == ["--effort", expected]));
+        for dir in [&state["notes"], &state["wiki"]] {
+            let dir = dir.as_str().unwrap().to_owned();
+            assert!(
+                args.windows(2).any(|pair| pair == ["--add-dir", &dir]),
+                "{args:?}"
+            );
+        }
     }
 }
 
@@ -1110,6 +1117,10 @@ fn codex_threads_queue_and_report_through_control_socket() {
         assert_eq!(p["approvalsReviewer"], "auto_review");
         assert_eq!(p["sandboxPolicy"]["type"], "workspaceWrite");
         assert_eq!(p["sandboxPolicy"]["networkAccess"], false);
+        assert_eq!(
+            p["sandboxPolicy"]["writableRoots"],
+            json!([state["notes"], state["wiki"]])
+        );
         let name = if p["threadId"] == agent(&state, "a")["session"] {
             "a"
         } else {
@@ -2493,6 +2504,17 @@ fn worktree_kitchens_open_resume_and_close() {
     assert!(git(&main, &["branch", "--list", "feat"]).contains("feat"));
     assert!(scripts().contains(&format!("on-close {id}-gui gui main\n")));
     assert!(scripts().contains(&format!("on-close {id}-feat feat main\n")));
+    // With feat's folder gone, the hint reopens it from the folder it was opened from.
+    let out = run(&main, &["--kitchen", "feat", "ticket", "sous", "hello"]);
+    assert!(!out.status.success());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        error.contains(&format!(
+            "kitchen {id}-feat is not open; run kitchen open feat in {}",
+            fs::canonicalize(&main).unwrap().display()
+        )),
+        "{error}"
+    );
 
     // After removal, a worktree made by hand at the same path isn't kitchen's to remove.
     git(&main, &["worktree", "add", "-q", "../feat", "feat"]);
@@ -2708,4 +2730,40 @@ fn update_refuses_a_local_build_before_downloading() {
     );
     assert_eq!(*releases.requests.lock().unwrap(), 0);
     assert_eq!(fs::read(&exe).unwrap(), original);
+}
+
+#[test]
+fn ticket_to_a_closed_kitchen_names_that_kitchen() {
+    let k = Kitchen::new();
+    let other = k.home.path().join("other folder");
+    fs::create_dir(&other).unwrap();
+    let opened = k
+        .command()
+        .current_dir(&other)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(opened.status.success());
+    let closed = k
+        .command()
+        .current_dir(&other)
+        .arg("close")
+        .output()
+        .unwrap();
+    assert!(closed.status.success());
+    k.open();
+    let out = k
+        .command()
+        .args(["ticket", "sous", "hello", "--kitchen", "other folder"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        error.contains(&format!(
+            "kitchen other folder is not open; run kitchen open in {}",
+            fs::canonicalize(&other).unwrap().display()
+        )),
+        "{error}"
+    );
 }
