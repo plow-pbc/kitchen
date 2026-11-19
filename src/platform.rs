@@ -183,23 +183,35 @@ pub fn supervisor_running(home: &Path) -> bool {
 /// KITCHEN_INSTANCE is `home`, as kitchen starts every supervisor. Nothing in the lock file or the
 /// list of processes holding it open is trusted, since either can name an unrelated process.
 pub fn supervisor_pids(home: &Path) -> Vec<u32> {
-    let mut instances = vec![format!("KITCHEN_INSTANCE={}", home.display())];
-    if let Ok(canonical) = fs::canonicalize(home) {
-        instances.push(format!("KITCHEN_INSTANCE={}", canonical.display()));
-    }
+    let Ok(home) = fs::canonicalize(home) else {
+        return Vec::new();
+    };
     processes()
         .into_iter()
         .filter(|(pid, argv, env)| {
-            // Variables are separated by ENV_SEPARATOR; padding the ends lets one test match all.
-            let env = format!("{ENV_SEPARATOR}{env}{ENV_SEPARATOR}");
             *pid != std::process::id()
                 && is_supervisor_command(argv)
-                && instances
-                    .iter()
-                    .any(|var| env.contains(&format!("{ENV_SEPARATOR}{var}{ENV_SEPARATOR}")))
+                && instances(env).any(|instance| instance == home)
         })
         .map(|(pid, _, _)| pid)
         .collect()
+}
+/// The canonical KITCHEN_INSTANCE folders in `env`, whose variables are separated by
+/// ENV_SEPARATOR. Where that is a space a value may contain it too, so the value is the longest
+/// text up to a separator that names an existing folder.
+fn instances(env: &str) -> impl Iterator<Item = PathBuf> + '_ {
+    const NAME: &str = "KITCHEN_INSTANCE=";
+    env.match_indices(NAME)
+        .filter(move |(at, _)| *at == 0 || env[..*at].ends_with(ENV_SEPARATOR))
+        .filter_map(move |(at, _)| {
+            let rest = &env[at + NAME.len()..];
+            let ends = rest.match_indices(ENV_SEPARATOR).map(|(end, _)| end);
+            ends.chain(std::iter::once(rest.len()))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .find_map(|end| fs::canonicalize(&rest[..end]).ok())
+        })
 }
 fn is_supervisor_command(argv: &[String]) -> bool {
     matches!(argv, [program, command] if command == "supervisor"
@@ -276,6 +288,21 @@ impl Drop for Endpoint {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn instance_values_are_whole_canonical_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let short = root.path().join("foo");
+        let spaced = root.path().join("foo bar");
+        fs::create_dir(&short).unwrap();
+        fs::create_dir(&spaced).unwrap();
+        let canonical = |p: &Path| fs::canonicalize(p).unwrap();
+        let sep = ENV_SEPARATOR;
+        let env = format!("A=1{sep}KITCHEN_INSTANCE={}{sep}B=2", spaced.display());
+        assert_eq!(instances(&env).collect::<Vec<_>>(), [canonical(&spaced)]);
+        let env = format!("KITCHEN_INSTANCE={}", short.display());
+        assert_eq!(instances(&env).collect::<Vec<_>>(), [canonical(&short)]);
+        assert_eq!(instances("XKITCHEN_INSTANCE=/").count(), 0);
+    }
     #[test]
     fn only_a_kitchen_supervisor_command_counts() {
         let argv = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();

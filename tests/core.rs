@@ -21,11 +21,16 @@ struct Kitchen {
 }
 impl Kitchen {
     fn new() -> Self {
+        Self::new_in(
+            &std::env::var_os("KITCHEN_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir),
+        )
+    }
+    fn new_in(base: &Path) -> Self {
         let home = tempfile::Builder::new()
             .prefix("k2-")
-            .tempdir_in(
-                std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| std::env::temp_dir().into()),
-            )
+            .tempdir_in(base)
             .unwrap();
         let cwd = home.path().join("plain folder");
         fs::create_dir(&cwd).unwrap();
@@ -3432,4 +3437,32 @@ fn update_does_not_kill_a_process_that_stops_looking_like_the_supervisor() {
     assert!(warning.contains("was not killed"), "{warning}");
     let mut changed = changed;
     assert!(changed.0.try_wait().unwrap().is_none(), "it was killed");
+}
+
+/// On macOS /tmp is a link to /private/tmp, so a supervisor started with the /tmp spelling must
+/// still be found from the kitchen's canonical path.
+#[test]
+fn update_finds_a_supervisor_started_under_another_spelling_of_its_home() {
+    use std::os::unix::fs::PermissionsExt;
+    let k = Kitchen::new_in(Path::new("/tmp"));
+    let bin = k.home.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let exe = bin.join("kitchen");
+    fs::copy(env!("CARGO_BIN_EXE_kitchen"), &exe).unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    let out = k
+        .command_with(&exe)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    k.wait(|s| agent(s, "sous")["ready"] == true);
+    assert!(k.instance().starts_with("/tmp"));
+    let _old = replace_supervisor(&k, r#"{"version":1,"error":"UNSUPPORTED"}"#, None);
+    let releases = release::Releases::new();
+    releases.release(42, &fs::read(&exe).unwrap());
+    let out = update(&k, &exe, &releases, Some(41));
+    assert!(out.status.success());
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["restarted"], json!(["plain folder"]), "{answer}");
 }
