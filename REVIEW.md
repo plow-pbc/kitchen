@@ -105,7 +105,6 @@ input sent to the wrong place can act on a person's machine.
 |---|---|
 | A retry, timeout or fallback for a failure nobody has hit. | A ticket or report that can be lost, delivered twice, or reach the wrong agent without its state saying so; an event from a replaced execution completing a newer ticket. |
 | Timing-based screen reading or automatic key presses on the Claude or Codex ticket path, however small. | Input that can land in a sign-in, trust, permission or settings screen instead of the agent's prompt. |
-| Reading formats older than the previous release, or a migration framework. Version N+1 reads N's state and socket lines, because running kitchens keep using the binary another kitchen's update switched; anything older is refused by its version field. | A format change that breaks N+1 reading N's state or socket lines, or that lacks the version bump that makes an older reader refuse it. |
 | A second source of truth for state the kitchen state already holds. | A write to a user's global agent config, or per-agent config or inherited env (`CLAUDE_CODE_*` and the like) leaking into another agent's launch. |
 | Using tmux's own features from core because tmux happens to have them. | tmux, or a target derived from an agent's name, outside the tmux host module; a host call that silently does nothing instead of returning "unsupported". |
 | An MCP channel back to the sous. | A hook path that can feed an agent's own output back to it (an echo loop). |
@@ -122,3 +121,22 @@ nobody has hit; drop it?"
 **Update cadence:** edit this file when the operating point moves (Swarm's
 installer ships kitchen, outside users arrive) or a limit above is resolved.
 Product and design changes belong in the README.
+
+## Compatibility
+
+Covers the saved state file, socket requests and status JSON.
+
+- **Adding a field never bumps the version.** New fields are optional and take a serde default when absent;
+  readers ignore fields they don't know. No struct on these formats uses `deny_unknown_fields`.
+- **Bump only for a breaking change:** a field removed, renamed or given a new meaning, or a new field an
+  older reader must not ignore. The bump ships with the code that reads the previous version, in the same PR.
+- **Release N reads release N-1's state.** Each released state format has a saved fixture in `tests/`, and
+  `just test` loads every one. Anything older than N-1 is refused, naming its version.
+- **A supervisor accepts requests up to one version newer than its own,** ignoring unknown fields, because
+  an update can switch the binary under a running kitchen. A request two or more versions newer, or an
+  unknown `op`, is refused with an error naming it.
+- **`kitchen update` never depends on the old supervisor's protocol.** It may signal or wait for a process;
+  it does not need an old supervisor to understand a new request.
+
+Worth blocking on: a change that breaks N reading N-1 without a bump and reader; a fixture edited to make a
+test pass; a required new field. Scope creep: reading anything older than N-1; a migration framework.

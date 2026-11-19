@@ -3271,3 +3271,65 @@ fn resume_keeps_the_saved_permissions_and_old_agents_resume_as_auto() {
         }
     }
 }
+
+#[test]
+fn release_state_from_version_1_resumes_its_agents_as_auto() {
+    let k = Kitchen::new();
+    k.open();
+    k.call(&["close"]);
+    let mut state: Value = serde_json::from_str(
+        &fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v1/state.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(state["version"], 1);
+    let mut exited = Command::new("true").spawn().unwrap();
+    exited.wait().unwrap();
+    for (_, a) in state["agents"].as_object_mut().unwrap() {
+        assert!(a.get("permissions").is_none());
+        a["cwd"] = json!(k.cwd);
+        a["handle"] = json!({"Hosted": exited.id().to_string()});
+        let transcript = k
+            .home
+            .path()
+            .join(format!("{}.jsonl", a["session"].as_str().unwrap()));
+        fs::write(&transcript, "").unwrap();
+        a["transcript"] = json!(transcript);
+    }
+    fs::write(
+        k.instance().join("state.json"),
+        serde_json::to_vec(&state).unwrap(),
+    )
+    .unwrap();
+    k.call(&["open", "--resume", "--detach"]);
+    let resumed = k.wait(|s| {
+        ["sous", "worker"].iter().all(|n| {
+            agent(s, n)["ready"] == true
+                && agent(s, n)["execution"] != state["agents"][n]["execution"]
+        })
+    });
+    for name in ["sous", "worker"] {
+        let a = agent(&resumed, name);
+        assert_eq!(a["permissions"], "auto");
+        assert_eq!(a["session"], state["agents"][name]["session"]);
+        let args: Vec<String> = serde_json::from_slice(
+            &fs::read(
+                k.instance()
+                    .join("agents")
+                    .join(a["execution"].as_str().unwrap())
+                    .join("launch-args.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            args.windows(2).any(|w| w == ["--permission-mode", "auto"]),
+            "{name}: {args:?}"
+        );
+    }
+    let saved: Value =
+        serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
+    assert_eq!(saved["version"], 2);
+}
