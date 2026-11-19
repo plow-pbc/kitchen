@@ -51,6 +51,11 @@ impl Server {
             worker: Some(worker),
         }
     }
+    pub fn saved_manual_turn(&self, thread: &str, text: &str) {
+        let mut state = self.state.lock().unwrap();
+        let turns = state.threads.get_mut(thread).unwrap();
+        turns.push(json!({"id":format!("{thread}-manual-{}", turns.len()),"status":"completed","items":[{"type":"agentMessage","phase":"final_answer","text":text}]}));
+    }
     pub fn forget(&self, thread: &str, turn: &str) {
         self.state
             .lock()
@@ -168,7 +173,16 @@ fn serve(stream: UnixStream, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>) {
             }
             "thread/resume" => json!({"thread":{"id":p["threadId"]}}),
             "thread/turns/list" => {
-                json!({"data":state.threads[p["threadId"].as_str().unwrap()],"nextCursor":null})
+                let mut turns = state.threads[p["threadId"].as_str().unwrap()].clone();
+                if p["sortDirection"] != "asc" {
+                    turns.reverse();
+                }
+                let start = p["cursor"]
+                    .as_str()
+                    .and_then(|c| c.parse::<usize>().ok())
+                    .unwrap_or(0);
+                let end = (start + 2).min(turns.len());
+                json!({"data":turns[start..end],"nextCursor":if end < turns.len() { Some(end.to_string()) } else { None }})
             }
             "turn/interrupt" | "thread/name/set" | "thread/archive" => json!({}),
             _ => panic!("unexpected method: {method}"),

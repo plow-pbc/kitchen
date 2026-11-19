@@ -1315,3 +1315,46 @@ fn claude_ultra_effort_maps_to_max() {
     let args: Vec<String> = serde_json::from_str(&args).unwrap();
     assert!(args.windows(2).any(|w| w == ["--effort", "max"]));
 }
+
+#[test]
+fn codex_reports_manual_turns_completed_entirely_while_supervisor_was_down() {
+    let k = Kitchen::new();
+    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    k.open();
+    k.call(&["hire", "worker", "--backend", "codex"]);
+    let before = k.wait(|s| agent(s, "worker")["ready"] == true);
+    unsafe {
+        libc::kill(
+            before["supervisor_pid"].as_i64().unwrap() as i32,
+            libc::SIGKILL,
+        );
+    }
+    thread::sleep(Duration::from_millis(100));
+    let tid = agent(&before, "worker")["session"].as_str().unwrap();
+    for text in ["manual one", "manual two", "manual three"] {
+        mock.saved_manual_turn(tid, text);
+    }
+    let _ = k.command().args(["open", "--detach"]).output().unwrap();
+    let after = k.call(&["status", "--full"]);
+    let reports = after["reports"].as_array().unwrap();
+    assert_eq!(reports.len(), 3, "{after}");
+    for (report, text) in reports
+        .iter()
+        .zip(["manual one", "manual two", "manual three"])
+    {
+        assert_eq!(report["text"], text);
+        assert!(report["ticket"].is_null());
+        assert_eq!(report["outcome"], "completed");
+    }
+    unsafe {
+        libc::kill(
+            after["supervisor_pid"].as_i64().unwrap() as i32,
+            libc::SIGKILL,
+        );
+    }
+    thread::sleep(Duration::from_millis(100));
+    let _ = k.command().args(["open", "--detach"]).output().unwrap();
+    let again = k.call(&["status", "--full"]);
+    assert_eq!(again["reports"].as_array().unwrap().len(), 3);
+    k.call(&["close"]);
+}

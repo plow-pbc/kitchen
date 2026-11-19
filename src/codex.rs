@@ -139,6 +139,28 @@ impl Client {
             }
         }
     }
+    pub fn turns_since(&mut self, thread: &str, marker: Option<&str>) -> Result<Vec<Value>> {
+        let mut cursor = Value::Null;
+        let mut turns = Vec::new();
+        loop {
+            let page = self.request("thread/turns/list", json!({"threadId":thread,"cursor":cursor,"itemsView":"full","sortDirection":"desc","limit":50}))?;
+            for turn in page["data"].as_array().context("Codex returned no turns")? {
+                if turn["id"].as_str() == marker {
+                    turns.reverse();
+                    return Ok(turns);
+                }
+                turns.push(turn.clone());
+            }
+            cursor = page["nextCursor"].clone();
+            if cursor.is_null() {
+                if let Some(marker) = marker {
+                    bail!("Codex no longer has observed turn {marker}");
+                }
+                turns.reverse();
+                return Ok(turns);
+            }
+        }
+    }
     pub fn interrupt(&mut self, agent: &Agent) -> Result<()> {
         if let Some(turn) = &agent.prompt {
             self.request(
@@ -276,6 +298,47 @@ impl Runtime {
                     "Codex role start was interrupted before its turn id was saved".into(),
                 );
             }
+            let marker = agent
+                .last_observed_turn
+                .as_deref()
+                .or(agent.prompt.as_deref());
+            match self
+                .client()?
+                .turns_since(agent.session.as_deref().unwrap(), marker)
+            {
+                Ok(turns) => {
+                    for turn in turns {
+                        let Some(id) = turn["id"].as_str() else {
+                            continue;
+                        };
+                        if Some(id) == agent.prompt.as_deref() {
+                            continue;
+                        }
+                        // Older state has no observation boundary; establish one without replaying its history.
+                        if marker.is_none() {
+                            state
+                                .agents
+                                .get_mut(&agent.name)
+                                .unwrap()
+                                .last_observed_turn = Some(id.into());
+                            continue;
+                        }
+                        let a = state.agents.get_mut(&agent.name).unwrap();
+                        a.prompt = Some(id.into());
+                        a.last_observed_turn = Some(id.into());
+                        a.busy = true;
+                        if turn["status"] != "inProgress" {
+                            self.finished(home, state, host, &agent.name, &turn)?;
+                        }
+                    }
+                }
+                Err(error) => state.untracked(
+                    &agent.name,
+                    format!("{}:turn-history", agent.execution),
+                    format!("Could not reconcile later Codex turns: {error:#}"),
+                    "warning",
+                ),
+            }
         }
         Ok(())
     }
@@ -324,6 +387,7 @@ impl Runtime {
             return Ok(());
         }
         let a = state.agents.get_mut(name).unwrap();
+        a.last_observed_turn = Some(id.into());
         if matches!(a.handle, session::Handle::Starting) {
             if outcome == "completed" {
                 let mut launch = launch(home, a)?;
@@ -434,6 +498,7 @@ impl Runtime {
                     let a = state.agents.get_mut(&name).unwrap();
                     a.busy = true;
                     a.prompt = p["turn"]["id"].as_str().map(String::from);
+                    a.last_observed_turn = a.prompt.clone();
                 }
                 "turn/completed" => {
                     self.finished(home, state, host, &name, &p["turn"])?;

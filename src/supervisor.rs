@@ -133,6 +133,7 @@ impl Supervisor {
             paused: None,
             ticket_prompt: None,
             session: Some(execution.clone()),
+            last_observed_turn: None,
             pause_until: None,
             context: None,
             transcript: None,
@@ -154,6 +155,7 @@ impl Supervisor {
                 .codex
                 .client()?
                 .start_turn(&agent, &codex::role(&self.home, role)?)?;
+            agent.last_observed_turn = Some(turn.clone());
             agent.prompt = Some(turn);
             agent.busy = true;
         } else {

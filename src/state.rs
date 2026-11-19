@@ -28,6 +28,8 @@ pub struct Agent {
     #[serde(default)]
     pub session: Option<String>,
     #[serde(default)]
+    pub last_observed_turn: Option<String>,
+    #[serde(default)]
     pub pause_until: Option<u64>,
     #[serde(default)]
     pub context: Option<crate::context::Usage>,
