@@ -303,10 +303,19 @@ fn restart_supervisors(root: &Path, exe: &Path) -> (Vec<String>, Vec<String>) {
             ));
             continue;
         };
-        crate::platform::stop(pid);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while crate::platform::supervisor_running(&home) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(50));
+        // Ask it to exit, then kill it if it is still holding the lock.
+        for (signal, wait) in [
+            (crate::platform::stop as fn(u32), 5),
+            (crate::platform::kill, 2),
+        ] {
+            signal(pid);
+            let deadline = Instant::now() + Duration::from_secs(wait);
+            while crate::platform::supervisor_running(&home) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if !crate::platform::supervisor_running(&home) {
+                break;
+            }
         }
         if crate::platform::supervisor_running(&home) {
             warnings.push(format!("{name}: supervisor did not stop"));

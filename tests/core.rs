@@ -3275,7 +3275,9 @@ fn resume_keeps_the_saved_permissions_and_old_agents_resume_as_auto() {
 /// Stands in for a supervisor from another kitchen release: it holds the lock without writing
 /// its pid, as releases before the pid record did, and answers every request with `REPLY`.
 const OTHER_RELEASE_SUPERVISOR: &str = r#"
-import fcntl, os, socket, sys
+import fcntl, os, signal, socket, sys
+if os.environ.get('IGNORE_TERM'):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 lock = open(sys.argv[1], 'a')
 fcntl.flock(lock, fcntl.LOCK_EX)
 if os.path.exists(sys.argv[2]):
@@ -3300,7 +3302,7 @@ impl Drop for StandIn {
 }
 
 /// Stops `k`'s supervisor and runs a stand-in from another release in its place.
-fn replace_supervisor(k: &Kitchen, reply: &str) -> StandIn {
+fn replace_supervisor(k: &Kitchen, reply: &str, ignore_term: bool) -> StandIn {
     let pid = k.call(&["status", "--full"])["supervisor_pid"]
         .as_i64()
         .unwrap() as i32;
@@ -3322,6 +3324,7 @@ fn replace_supervisor(k: &Kitchen, reply: &str) -> StandIn {
         .arg(&socket)
         .arg("supervisor")
         .env("REPLY", reply)
+        .env("IGNORE_TERM", if ignore_term { "1" } else { "" })
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -3338,7 +3341,7 @@ fn replace_supervisor(k: &Kitchen, reply: &str) -> StandIn {
 }
 
 #[test]
-fn update_restarts_an_older_supervisor_that_refuses_newer_requests() {
+fn update_kills_an_older_supervisor_that_refuses_requests_and_ignores_sigterm() {
     let (k, exe) = installed_kitchen();
     let out = k
         .command_with(&exe)
@@ -3355,6 +3358,7 @@ fn update_restarts_an_older_supervisor_that_refuses_newer_requests() {
     let mut old = replace_supervisor(
         &k,
         r#"{"version":1,"error":"UNSUPPORTED: request uses kitchen format version 2, but this kitchen reads up to version 1"}"#,
+        true,
     );
     let refused = k.command().arg("status").output().unwrap();
     assert!(String::from_utf8_lossy(&refused.stderr).contains("UNSUPPORTED"));
@@ -3391,7 +3395,7 @@ fn update_restarts_an_older_supervisor_that_refuses_newer_requests() {
 fn open_finds_a_newer_supervisor_running_instead_of_starting_another() {
     let k = Kitchen::new();
     k.open();
-    let newer = replace_supervisor(&k, r#"{"version":99,"ok":true}"#);
+    let newer = replace_supervisor(&k, r#"{"version":99,"ok":true}"#, false);
     let out = k.command().args(["open", "--detach"]).output().unwrap();
     drop(newer);
     let error = String::from_utf8_lossy(&out.stderr);

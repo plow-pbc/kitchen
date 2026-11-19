@@ -34,6 +34,14 @@ pub fn stop(pid: u32) {
         }
     }
 }
+pub fn kill(pid: u32) {
+    if let Some(pid) = signal_target(pid) {
+        // SAFETY: kill takes plain integers and touches no memory; failure is only returned.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+    }
+}
 pub fn exec(mut command: Command) -> Result<()> {
     Err(command.exec().into())
 }
