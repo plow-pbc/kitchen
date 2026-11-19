@@ -636,10 +636,17 @@ fn launch_preserves_remote_name_model_and_effort() {
 fn claude_cooks_skip_project_mcp_servers_the_sous_keeps() {
     let k = Kitchen::new();
     // Claude reads .mcp.json from the working folder and every folder above it, with or
-    // without a byte order mark.
+    // without a byte order mark. The project's own settings approve its servers, as a user's
+    // approval does, which a cook's disabled list must outrank.
     fs::write(
         k.cwd.join(".mcp.json"),
-        r#"{"mcpServers":{"account":{"command":"true"},"tracker":{"type":"http","url":"http://localhost:1"}}}"#,
+        "\u{feff}{\"mcpServers\":{\"account\":{\"command\":\"true\"},\"tracker\":{\"type\":\"http\",\"url\":\"http://localhost:1\"}}}",
+    )
+    .unwrap();
+    fs::create_dir(k.cwd.join(".claude")).unwrap();
+    fs::write(
+        k.cwd.join(".claude/settings.local.json"),
+        r#"{"enableAllProjectMcpServers":true,"enabledMcpjsonServers":["account","tracker"]}"#,
     )
     .unwrap();
     fs::write(
