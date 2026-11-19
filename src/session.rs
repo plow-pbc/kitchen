@@ -135,17 +135,18 @@ pub fn environment(home: &Path, name: &str, execution: &str) -> Result<BTreeMap<
     vars.insert("KITCHEN_INSTANCE".into(), home.display().to_string());
     let project = crate::project::read(home)?;
     vars.insert("KITCHEN_NAME".into(), project.name.clone());
-    vars.insert(
-        "KITCHEN_WIKI".into(),
-        crate::project::wiki(home)?.0.display().to_string(),
-    );
-    vars.insert(
-        "KITCHEN_NOTES".into(),
-        home.join("notes").display().to_string(),
-    );
+    let [notes, wiki] = shared_dirs(home)?;
+    vars.insert("KITCHEN_WIKI".into(), wiki.display().to_string());
+    vars.insert("KITCHEN_NOTES".into(), notes.display().to_string());
     vars.insert("KITCHEN_EXECUTION".into(), execution.into());
     vars.insert("KITCHEN_AGENT".into(), name.into());
     Ok(vars)
+}
+
+/// The kitchen's notes and wiki folders. They sit outside every project folder, so agents
+/// must be granted them explicitly to read and write handoffs without a permission prompt.
+pub fn shared_dirs(home: &Path) -> Result<[PathBuf; 2]> {
+    Ok([home.join("notes"), crate::project::wiki(home)?.0])
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
