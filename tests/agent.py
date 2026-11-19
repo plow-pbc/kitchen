@@ -68,12 +68,7 @@ while True:
         hook('SessionStart')
         continue
     prompt = str(uuid.uuid4())
-    fields = {}
-    if 'CHECK_HOOK_CONTEXT' in text:
-        transcript = root / 'transcript.jsonl'
-        transcript.write_text(json.dumps({'type':'assistant','message':{'usage':{'input_tokens':30}}}) + '\n')
-        fields['transcript_path'] = str(transcript)
-    hook('UserPromptSubmit', prompt_id=prompt, prompt=text, **fields)
+    hook('UserPromptSubmit', prompt_id=prompt, prompt=text)
     if 'CHECK_PERMISSION_PROGRESS' in text:
         def wait_agent(check):
             deadline = time.monotonic() + 6
@@ -107,4 +102,4 @@ while True:
     if name == 'sous' and 'EXERCISE' in text:
         subprocess.run([binary, 'hire', 'worker'], check=True, stdout=subprocess.DEVNULL)
         subprocess.run([binary, 'ticket', 'worker', 'Write the test result'], check=True, stdout=subprocess.DEVNULL)
-    hook('Stop', prompt_id=prompt, last_assistant_message='Completed by ' + name + ': ' + text, **fields)
+    hook('Stop', prompt_id=prompt, last_assistant_message='Completed by ' + name + ': ' + text)

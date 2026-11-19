@@ -57,13 +57,6 @@ impl Supervisor {
             &serde_json::to_vec_pretty(&self.state)?,
         )
     }
-    fn retirement_warnings(&mut self, name: &str, warnings: &[String]) {
-        if !warnings.is_empty() {
-            let key = format!("{}:retire", self.state.agents[name].execution);
-            self.state
-                .untracked(name, key, warnings.join("\n"), "warning");
-        }
-    }
     fn interrupt(&mut self, name: &str, reason: &str) {
         let ids: Vec<_> = self
             .state
@@ -290,7 +283,6 @@ impl Supervisor {
                 let a = self.state.agents.get_mut(name).context(error)?;
                 a.paused = None;
                 a.pause_until = None;
-                a.blocked = None;
                 self.save()?;
                 Ok(json!({"unpaused":name}))
             }
@@ -366,7 +358,6 @@ impl Supervisor {
                 let warnings = self.codex.retire(a);
                 self.drain_events()?;
                 self.state.agents[name].handle.stop(&mut *self.host)?;
-                self.retirement_warnings(name, &warnings);
                 self.interrupt(name, "cook clocked out");
                 self.state.agents.remove(name);
                 self.save()?;
@@ -449,12 +440,7 @@ impl Supervisor {
             Lifecycle::Started => {
                 let changed = a.session.as_deref().unwrap_or(&a.execution) != session;
                 a.session = Some(session.into());
-                a.ready = true;
                 a.socket = socket.map(PathBuf::from);
-                a.startup_deadline = None;
-                if a.blocked.as_ref().is_some_and(|b| b.id == "startup") {
-                    a.blocked = None;
-                }
                 if changed {
                     a.busy = false;
                     a.prompt = None;
@@ -464,6 +450,7 @@ impl Supervisor {
                         self.state.report(&id,"conversation switched before the ticket finished; send a new ticket if needed".into(),"interrupted");
                     }
                 }
+                self.state.check_in(name);
             }
             Lifecycle::Prompt { prompt, tickets } => {
                 a.blocked = None;
@@ -1708,5 +1695,20 @@ mod tests {
             assert!(s.state.agents["eng"].blocked.is_none());
         }
         assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t1"));
+    }
+    #[test]
+    fn unpause_keeps_permission_block_until_native_progress() {
+        let (_home, mut s) = active();
+        s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"PermissionRequest","prompt_id":"p1"}}), "test-event");
+        s.state.agents.get_mut("eng").unwrap().paused = Some("rate limited".into());
+        s.state.agents.get_mut("eng").unwrap().pause_until = Some(u64::MAX);
+        s.command(&json!({"op":"unpause","name":"eng"})).unwrap();
+        let a = &s.state.agents["eng"];
+        assert!(a.paused.is_none());
+        assert!(a.pause_until.is_none());
+        assert!(a.blocked.is_some());
+        assert_eq!(a.active.as_deref(), Some("t1"));
+        s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"PostToolUse","prompt_id":"p1"}}), "test-event");
+        assert!(s.state.agents["eng"].blocked.is_none());
     }
 }
