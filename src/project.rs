@@ -193,15 +193,7 @@ pub fn repo(cwd: &Path) -> Option<Repo> {
     {
         return None;
     }
-    git(cwd, &["config", "--get", "remote.origin.url"])
-        .and_then(|url| {
-            url.trim_end_matches('/')
-                .trim_end_matches(".git")
-                .rsplit(['/', ':'])
-                .next()
-                .map(str::to_owned)
-        })
-        .filter(|name| !name.is_empty() && name != "." && name != "..")
+    origin(cwd)
         .map(|name| Repo {
             prefix: name.clone(),
             wiki: name,
@@ -213,6 +205,18 @@ pub fn repo(cwd: &Path) -> Option<Repo> {
                 prefix,
             })
         })
+}
+
+fn origin(cwd: &Path) -> Option<String> {
+    git(cwd, &["config", "--get", "remote.origin.url"])
+        .and_then(|url| {
+            url.trim_end_matches('/')
+                .trim_end_matches(".git")
+                .rsplit(['/', ':'])
+                .next()
+                .map(str::to_owned)
+        })
+        .filter(|name| !name.is_empty() && name != "." && name != "..")
 }
 
 fn name(folder: &str, repo: Option<&str>) -> String {
@@ -257,11 +261,20 @@ fn git(cwd: &Path, args: &[&str]) -> Option<String> {
 
 /// The kitchen's wiki folder, and whether this call created it.
 pub fn wiki(home: &Path) -> Result<(PathBuf, bool)> {
-    let project = read(home)?;
-    let id = project
-        .wiki
-        .or_else(|| repo(&project.cwd).map(|r| r.wiki))
-        .unwrap_or_else(|| key(&project.cwd));
+    let mut project = read(home)?;
+    let id = match &project.wiki {
+        Some(id) => id.clone(),
+        None => {
+            // Kitchens saved before wiki names were stored keep the name they always had.
+            let cwd = &project.cwd;
+            let id = origin(cwd).unwrap_or_else(|| {
+                key(git(cwd, &["rev-parse", "--show-toplevel"]).map_or(cwd.clone(), PathBuf::from))
+            });
+            project.wiki = Some(id.clone());
+            save(home, &project)?;
+            id
+        }
+    };
     let path = home
         .parent()
         .and_then(Path::parent)
@@ -650,5 +663,35 @@ mod tests {
             true
         );
         assert!(!read(&kitchen).unwrap().created_worktree);
+    }
+
+    #[test]
+    fn saved_kitchen_without_a_wiki_name_keeps_its_old_wiki() {
+        let root = scratch();
+        let r = root.path();
+        bare(&r.join("proj"), None, &["main", "gui"]);
+        let gui = fs::canonicalize(r.join("proj/gui")).unwrap();
+        let home = r.join("home/kitchens/old");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(
+            home.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({"name":"gui","cwd":gui})).unwrap(),
+        )
+        .unwrap();
+        let (path, _) = wiki(&home).unwrap();
+        assert_eq!(path, r.join("home/wiki").join(key(&gui)));
+        assert_eq!(read(&home).unwrap().wiki, Some(key(&gui)));
+        bare(
+            &r.join("named"),
+            Some("git@github.com:o/named.git"),
+            &["main"],
+        );
+        let main = fs::canonicalize(r.join("named/main")).unwrap();
+        fs::write(
+            home.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({"name":"main","cwd":main})).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(wiki(&home).unwrap().0, r.join("home/wiki/named"));
     }
 }
