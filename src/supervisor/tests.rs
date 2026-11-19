@@ -868,7 +868,7 @@ fn silent_turn_only_acknowledges_successful_completion() {
             a.backend = Backend::Codex;
             a.handle = Handle::Hosted("unused".into());
             let turn = json!({"id":"p1","status":status,"error":error,"items":[{"type":"agentMessage","phase":"final_answer","text":"SILENT"}]});
-            s.event("eng", "", None, Lifecycle::TurnFinished(turn));
+            s.event("eng", codex::finished(&turn).unwrap());
             assert_eq!(s.state.reports.len(), 1);
             let report = &s.state.reports[0];
             assert_eq!(report.outcome, status);
@@ -936,4 +936,44 @@ fn unpause_keeps_permission_block_until_native_progress() {
     assert_eq!(a.active.as_deref(), Some("t1"));
     s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"PostToolUse","prompt_id":"p1"}}), "test-event");
     assert!(s.state.agents["eng"].blocked.is_none());
+}
+#[test]
+fn reconnect_facts_never_reach_a_replacement_cook() {
+    let (home, mut s) = active();
+    let path = home.path().join("codex.sock");
+    let mock = codex_mock::Server::start(&path);
+    fs::write(
+        s.home.join("project.json"),
+        serde_json::to_vec(&json!({"name":"test","cwd":home.path()})).unwrap(),
+    )
+    .unwrap();
+    s.codex = codex::Runtime::for_test(&path);
+    let old = s.state.agents.get_mut("eng").unwrap();
+    old.backend = Backend::Codex;
+    old.session = Some("old-thread".into());
+    // Hiring over a stopped cook reconnects while the old conversation is still saved.
+    mock.reject(&["thread/resume"]);
+    s.codex
+        .reconnect_for_test(&path, home.path(), &s.state)
+        .unwrap();
+    let new = s.state.agents.get_mut("eng").unwrap();
+    new.execution = "replacement".into();
+    new.handle = Handle::Starting;
+    new.session = Some("new-thread".into());
+    new.prompt = Some("bootstrap".into());
+    new.active = None;
+    new.ticket_prompt = None;
+    new.busy = true;
+    s.drain_events().unwrap();
+    let eng = &s.state.agents["eng"];
+    assert_eq!(eng.prompt.as_deref(), Some("bootstrap"));
+    assert!(eng.paused.is_none(), "{:?}", eng.paused);
+    assert!(
+        s.state
+            .reports
+            .iter()
+            .all(|r| r.outcome != "interrupted" && r.outcome != "blocked"),
+        "{:?}",
+        s.state.reports
+    );
 }

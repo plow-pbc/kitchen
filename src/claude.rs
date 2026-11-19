@@ -1,4 +1,5 @@
-use crate::session::Lifecycle;
+use crate::session::{Adapter, Events, Lifecycle};
+use crate::state::{Agent, State, Ticket};
 use crate::{platform, session::Launch};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -21,8 +22,10 @@ pub struct Event<'a> {
 pub fn decode<'a>(event: &'a Value, key: &'a str) -> Option<Event<'a>> {
     let p = &event["payload"];
     let prompt = p["prompt_id"].as_str();
+    let session = p["session_id"].as_str()?;
+    let socket = event["socket"].as_str();
     let kind = match p["hook_event_name"].as_str()? {
-        "SessionStart" => Lifecycle::Started,
+        "SessionStart" => Lifecycle::Started { session, socket },
         "UserPromptSubmit" => Lifecycle::Prompt {
             prompt,
             tickets: p["prompt"]
@@ -84,12 +87,109 @@ pub fn decode<'a>(event: &'a Value, key: &'a str) -> Option<Event<'a>> {
     Some(Event {
         prompt,
         execution: event["execution"].as_str()?,
-        session: p["session_id"].as_str()?,
+        session,
         owned: event["owned"].as_bool().unwrap_or(false),
-        socket: event["socket"].as_str(),
+        socket,
         transcript: p["transcript_path"].as_str(),
         kind,
     })
+}
+
+/// Turns one spooled hook into facts about the agent whose execution sent it. Hooks from a
+/// replaced execution, a nested session or another inbox are dropped.
+pub fn signals<'a>(state: &State, event: &'a Value, key: &'a str) -> Events<'a> {
+    let Some(e) = decode(event, key) else {
+        return vec![];
+    };
+    let Some(a) = state.agents.values().find(|a| a.execution == e.execution) else {
+        return vec![];
+    };
+    let started = matches!(e.kind, Lifecycle::Started { .. });
+    let same_socket = a.socket.as_ref().is_some_and(|s| e.socket == s.to_str());
+    let current = a.session.as_deref().unwrap_or(e.execution);
+    if (started && !e.owned && !same_socket && e.session != current)
+        || (!started && e.session != current)
+        || (!started && a.socket.is_some() && !same_socket)
+    {
+        return vec![];
+    }
+    let mut facts = Vec::new();
+    if let Some(path) = e.transcript {
+        facts.push((a.name.clone(), Lifecycle::Transcript(path)));
+    }
+    // Any other hook for the current prompt shows the agent moved past a permission prompt.
+    if let Some(prompt) = e.prompt
+        && !matches!(
+            e.kind,
+            Lifecycle::Blocked { .. } | Lifecycle::Progress { .. }
+        )
+    {
+        facts.push((a.name.clone(), Lifecycle::Progress { prompt }));
+    }
+    facts.push((a.name.clone(), e.kind));
+    facts
+}
+
+pub struct Claude;
+impl Adapter for Claude {
+    fn hire(&mut self, home: &Path, _: &State, agent: &mut Agent) -> Result<Option<Launch>> {
+        self.launch(home, agent, false).map(Some)
+    }
+    fn reopen(&mut self, _: &Path, _: &State, agent: &Agent) -> Result<()> {
+        if !can_resume(agent) {
+            bail!("saved transcript file is missing");
+        }
+        Ok(())
+    }
+    fn launch(&mut self, home: &Path, agent: &Agent, resume: bool) -> Result<Launch> {
+        check_login()?;
+        launch(home, agent, agent.session.as_deref().filter(|_| resume))
+    }
+    fn turns_outlive_ui(&self) -> bool {
+        false
+    }
+    fn accepts_tickets(&self, agent: &Agent) -> bool {
+        agent.socket.is_some()
+    }
+    fn deliver(&mut self, _: &Path, agent: &Agent, t: &Ticket) -> Result<Option<String>> {
+        let sender = t.origin.as_ref().and_then(|p| crate::project::read(p).ok());
+        let selector = t
+            .origin
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|id| id.to_string_lossy());
+        let reply = match (&t.reply_to, &selector) {
+            (Some(id), _) => format!(
+                "\nAnswer to your ticket {id}. This is not a new work ticket; do not answer it."
+            ),
+            (None, Some(p)) => format!(
+                "\nReply when ready: kitchen ticket sous --kitchen {} --reply-to {} \"your answer\"",
+                platform::quote(p),
+                t.id
+            ),
+            _ => String::new(),
+        };
+        let sender = sender
+            .map(|p| format!("{}/sous", p.name))
+            .unwrap_or_else(|| "sous".into());
+        let body = format!(
+            "Kitchen ticket {}{reply}\n{}",
+            crate::state::short(&t.id),
+            t.text
+        );
+        let socket = agent
+            .socket
+            .as_ref()
+            .context("invariant: delivery waits for the agent's inbox")?;
+        platform::send(socket, &frame(&sender, &body))?;
+        Ok(None)
+    }
+    fn context(&self, home: &Path, agent: &Agent) -> Option<crate::context::Usage> {
+        crate::context::read(home, &agent.execution)
+    }
+    fn poll(&mut self, _: &Path, _: &State) -> Result<Events<'static>> {
+        Ok(vec![])
+    }
 }
 
 pub fn install(home: &Path, binary: &Path) -> Result<()> {
