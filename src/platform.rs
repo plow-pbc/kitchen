@@ -132,24 +132,17 @@ pub fn private_write(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::MetadataExt;
     #[test]
-    fn endpoint_lock_and_cleanup() {
+    fn endpoint_lock_and_stale_cleanup() {
         let home = tempfile::tempdir_in(
             std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| std::env::temp_dir().into()),
         )
         .unwrap();
         let first = Endpoint::bind(home.path()).unwrap();
-        let identity =
-            fs::metadata(crate::runtime::socket_path(home.path(), "control.sock").unwrap())
-                .unwrap()
-                .ino();
         assert!(Endpoint::bind(home.path()).is_err());
-        assert_eq!(
-            fs::metadata(crate::runtime::socket_path(home.path(), "control.sock").unwrap())
-                .unwrap()
-                .ino(),
-            identity
+        assert!(
+            UnixStream::connect(crate::runtime::socket_path(home.path(), "control.sock").unwrap())
+                .is_ok()
         );
         drop(first);
         assert!(
@@ -157,6 +150,10 @@ mod tests {
                 .unwrap()
                 .exists()
         );
+        let stale =
+            UnixListener::bind(crate::runtime::socket_path(home.path(), "control.sock").unwrap())
+                .unwrap();
+        drop(stale);
         let restarted = Endpoint::bind(home.path()).unwrap();
         drop(restarted);
         assert!(
@@ -164,6 +161,18 @@ mod tests {
                 .unwrap()
                 .exists()
         );
+    }
+    #[test]
+    fn mismatched_process_start_cannot_signal_live_pid() {
+        let current = Process::capture(std::process::id()).unwrap();
+        assert!(current.alive());
+        let wrong = Process {
+            pid: current.pid,
+            started: current.started + 1,
+        };
+        assert!(!wrong.alive());
+        wrong.stop();
+        assert!(current.alive());
     }
 }
 
@@ -181,6 +190,11 @@ impl Process {
     }
     pub fn alive(&self) -> bool {
         process_start(self.pid) == Some(self.started) && alive(self.pid)
+    }
+    pub fn stop(&self) {
+        if self.alive() {
+            stop(self.pid);
+        }
     }
 }
 #[cfg(target_os = "macos")]

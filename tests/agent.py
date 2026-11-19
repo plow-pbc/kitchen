@@ -11,7 +11,7 @@ import time
 import threading
 import uuid
 
-home = Path(os.environ['KITCHEN_HOME'])
+home = Path(os.environ['KITCHEN_INSTANCE'])
 # The fixture owns these processes even if its supervisor dies before teardown.
 fixture = Path(os.environ['KITCHEN_HOME'])
 def watch_fixture():
@@ -23,9 +23,12 @@ threading.Thread(target=watch_fixture, daemon=True).start()
 execution = os.environ['KITCHEN_EXECUTION']
 name = os.environ['KITCHEN_AGENT']
 root = home / 'agents' / execution
+(root / 'launch-args.json').write_text(json.dumps(sys.argv[1:]))
 import tempfile
+import signal
 socket_dir = tempfile.TemporaryDirectory(prefix='ki-', dir=os.environ.get('KITCHEN_RUNTIME_DIR', tempfile.gettempdir()))
 address = Path(socket_dir.name) / 'inbox.sock'
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 server = socket.socket(socket.AF_UNIX)
 server.bind(str(address))
 server.listen()
