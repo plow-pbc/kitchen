@@ -33,7 +33,7 @@ From another terminal in the same folder:
 - `kitchen suspend` stops the kitchen and saves every conversation and queued ticket.
 - `kitchen open --resume` brings the kitchen back where it stopped.
 
-If the kitchen is already running, `kitchen open` takes you back to the sous.
+If you started the kitchen with `kitchen open --detach`, running `kitchen open` again takes you back to the sous.
 
 ## Everyday commands
 
@@ -43,6 +43,7 @@ The sous runs most of these for you. Each prints JSON; add `--pretty` to indent 
 | --- | --- |
 | `kitchen open --detach` | Starts the kitchen in the background. |
 | `kitchen attach sous` | Watches the sous, or any cook by name. |
+| `kitchen attach` | Watches the whole kitchen, with a list of every cook to switch between. |
 | `kitchen status` | Shows every cook, what it's doing and its unread reports. |
 | `kitchen hire eng` | Adds a cook named eng. `kitchen roles` lists the roles it can take. |
 | `kitchen hire reviewer --backend codex` | Adds a Codex cook. |
