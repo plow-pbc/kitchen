@@ -29,7 +29,12 @@ pub fn socket_path(home: &Path, name: &str) -> Result<PathBuf> {
         .mode(0o700)
         .create(&root)
         .with_context(|| format!("cannot create socket runtime directory: {}", root.display()))?;
-    let metadata = fs::symlink_metadata(&root)?;
+    let metadata = fs::symlink_metadata(&root).with_context(|| {
+        format!(
+            "cannot inspect socket runtime directory: {}",
+            root.display()
+        )
+    })?;
     if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
         bail!(
             "socket runtime directory must be owned by the current user with mode 0700: {}",
