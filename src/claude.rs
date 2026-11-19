@@ -1,0 +1,204 @@
+use crate::{platform, session::Launch};
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    io::Read,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+pub fn install(home: &Path, binary: &Path) -> Result<()> {
+    let root = home.join("plugin");
+    for (path, content) in [
+        (
+            ".claude-plugin/plugin.json",
+            include_str!("../plugin/.claude-plugin/plugin.json"),
+        ),
+        (
+            "hooks/hooks.json",
+            include_str!("../plugin/hooks/hooks.json"),
+        ),
+        ("roles/cook.md", include_str!("../plugin/roles/cook.md")),
+        ("roles/sous.md", include_str!("../plugin/roles/sous.md")),
+        (
+            "skills/using-kitchen/SKILL.md",
+            include_str!("../plugin/skills/using-kitchen/SKILL.md"),
+        ),
+    ] {
+        let p = root.join(path);
+        fs::create_dir_all(p.parent().unwrap())?;
+        fs::write(p, content)?;
+    }
+    for (role, extra) in [
+        ("eng", include_str!("../plugin/roles/eng.md")),
+        ("review", include_str!("../plugin/roles/review.md")),
+    ] {
+        fs::write(
+            root.join(format!("roles/{role}.md")),
+            format!("{}\n{}", include_str!("../plugin/roles/cook.md"), extra),
+        )?;
+    }
+    fs::create_dir_all(home.join("bin"))?;
+    platform::link(binary, &home.join("bin/kitchen"))?;
+    platform::link(binary, &root.join("kitchen"))?;
+    Ok(())
+}
+pub fn check_login() -> Result<()> {
+    #[cfg(feature = "test-host")]
+    if env::var_os("KITCHEN_TEST_AGENT").is_some() {
+        return Ok(());
+    }
+    let out = Command::new("claude")
+        .args(["auth", "status"])
+        .output()
+        .context("Claude is not installed")?;
+    let v: Value =
+        serde_json::from_slice(&out.stdout).context("cannot read Claude login status")?;
+    if !out.status.success() || v["loggedIn"] != true {
+        bail!("Claude is not logged in; sign in before opening a kitchen");
+    }
+    Ok(())
+}
+pub fn launch(
+    home: &Path,
+    name: &str,
+    role: &str,
+    execution: &str,
+    cwd: PathBuf,
+) -> Result<Launch> {
+    if !["sous", "eng", "review"].contains(&role) {
+        bail!("unknown role: {role}");
+    }
+    let dir = home.join("agents").join(execution);
+    fs::create_dir_all(&dir)?;
+    let settings = json!({"crossSessionInbound":"accept", "statusLine":{"type":"command","command":format!("{} hook",platform::quote(&home.join("bin/kitchen").to_string_lossy()))}});
+    fs::write(
+        dir.join("settings.json"),
+        serde_json::to_vec_pretty(&settings)?,
+    )?;
+    let mut vars: BTreeMap<String, String> = env::vars().collect();
+    for k in [
+        "CLAUDECODE",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_CODE_MESSAGING_SOCKET",
+        "CLAUDE_CODE_MESSAGING_TOKEN",
+        "AGENT_NAME",
+        "AGENT_KITCHEN",
+        "STATUS_DIR",
+        "CODEX_SESSION_ID",
+        "CODEX_THREAD_ID",
+        "CODEX_TOOL_CALL_ID",
+    ] {
+        vars.remove(k);
+    }
+    vars.insert(
+        "PATH".into(),
+        format!(
+            "{}:{}",
+            home.join("bin").display(),
+            env::var("PATH").unwrap_or_default()
+        ),
+    );
+    vars.insert("KITCHEN_HOME".into(), home.display().to_string());
+    vars.insert("KITCHEN_EXECUTION".into(), execution.into());
+    vars.insert("KITCHEN_AGENT".into(), name.into());
+    vars.insert("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into());
+    vars.insert(
+        "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION".into(),
+        "false".into(),
+    );
+    let program = String::from("claude");
+    #[cfg(feature = "test-host")]
+    let program = env::var("KITCHEN_TEST_AGENT").unwrap_or(program);
+    Ok(Launch {
+        program,
+        cwd,
+        env: vars,
+        args: vec![
+            "--permission-mode".into(),
+            "auto".into(),
+            "--disallowedTools".into(),
+            "AskUserQuestion".into(),
+            "--session-id".into(),
+            execution.into(),
+            "--name".into(),
+            name.into(),
+            "--settings".into(),
+            dir.join("settings.json").display().to_string(),
+            "--plugin-dir".into(),
+            home.join("plugin").display().to_string(),
+            "--append-system-prompt-file".into(),
+            home.join(format!("plugin/roles/{role}.md"))
+                .display()
+                .to_string(),
+        ],
+    })
+}
+
+// Display the sender without a reply route: the Stop hook is the reporting channel.
+pub fn frame(name: &str, body: &str) -> Value {
+    let name = name.replace(['"', '<', '>'], "");
+    let body = body
+        .replace("<cross-session-message", "<\\cross-session-message")
+        .replace("</cross-session-message", "<\\/cross-session-message");
+    let content = format!(
+        "<cross-session-message from-name=\"{name}\" from-mode=\"prompting\">\n{body}\n</cross-session-message>"
+    );
+    json!({"msgV":1,"msg_id":uuid::Uuid::new_v4().to_string(),"type":"user","message":{"role":"user","content":content},"priority":"later"})
+}
+
+pub fn hook() -> Result<()> {
+    if !env::args().any(|a| a == "--marker") {
+        return Ok(());
+    }
+    let execution = env::var("KITCHEN_EXECUTION")?;
+    let home = PathBuf::from(env::var("KITCHEN_HOME")?);
+    let mut text = String::new();
+    std::io::stdin().read_to_string(&mut text)?;
+    let payload: Value = serde_json::from_str(&text)?;
+    // Child sessions inherit the environment but have their own conversation IDs.
+    if payload["session_id"].as_str() != Some(&execution) {
+        return Ok(());
+    }
+    if payload["hook_event_name"] == "SessionStart"
+        && let Ok(path) = env::var("CLAUDE_ENV_FILE")
+    {
+        use std::io::Write;
+        let mut f = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)?;
+        writeln!(f, "export PATH={}", platform::quote(&env::var("PATH")?))?;
+    }
+    let event = json!({"execution":execution,"payload":payload,"socket":env::var("CLAUDE_CODE_MESSAGING_SOCKET").ok()});
+    let path = home.join("events").join(format!(
+        "{:020}-{}.json",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos(),
+        uuid::Uuid::new_v4()
+    ));
+    platform::atomic(&path, &serde_json::to_vec(&event)?)?;
+    let _ = platform::request(&home, &json!({"op":"wake"}));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn named_ticket_has_no_reply_route_and_waits_for_idle() {
+        let frame = frame("sous", "Kitchen ticket abc\nDo the work");
+        assert_eq!(frame["priority"], "later");
+        assert_eq!(frame["msgV"], 1);
+        assert!(frame["msg_id"].is_string());
+        assert!(frame.get("from").is_none());
+        let content = frame["message"]["content"].as_str().unwrap();
+        assert!(!content.contains("from="));
+        assert!(content.contains("from-name=\"sous\""));
+        assert_eq!(content.lines().nth(1), Some("Kitchen ticket abc"));
+    }
+}
