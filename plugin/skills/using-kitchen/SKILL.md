@@ -25,8 +25,8 @@ terminal unless detached; `attach` takes over the terminal without printing JSON
 - `kitchen reports`: list unacknowledged reports. Acknowledge a report after reading it with `kitchen reports --ack a1b2c3d4`, using its unique displayed ID prefix.
 - `kitchen clock-out eng`: stop a cook and mark outstanding tickets interrupted.
 
-From a shell, select the project folder or use `--kitchen demo` with a project
-folder name or kitchen ID. A foreground sous is already in the user’s terminal.
+From a shell, select the project folder or use `--kitchen demo` with a kitchen
+name or ID from `kitchen ls`. Inside a repo, a worktree folder name also works. A foreground sous is already in the user’s terminal.
 
 Peer tickets reach another sous under the same KITCHEN_HOME. Send with
 `kitchen ticket sous --kitchen review "Review the changes in demo."`; acceptance
@@ -40,6 +40,11 @@ persists; `$KITCHEN_NOTES` is cleared on close. Unknown context use stays unknow
 
 Use `kitchen hire reviewer --backend codex --role reviewer` for a Codex cook.
 Tickets can queue while its role is bootstrapping.
+
+To give a cook its own checkout, add a worktree with
+`git worktree add ../eng-work -b eng-work`, then hire into it with
+`kitchen hire eng --role eng --cwd ../eng-work`. Claude asks once whether to trust a
+new folder; answer it with `kitchen press` when the startup alert shows that screen.
 
 Startup and permission alerts show the visible screen when available. For a hosted
 pane, use `kitchen press eng Enter --expect "text shown in the prompt"` with current

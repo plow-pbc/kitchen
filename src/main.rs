@@ -32,7 +32,7 @@ struct Cli {
     /// Indent JSON output; errors are unchanged.
     #[arg(long, global = true)]
     pretty: bool,
-    /// Select a project folder name or kitchen ID.
+    /// Select a kitchen by name or ID; inside a repo, a worktree folder name also works.
     #[arg(long, global = true)]
     kitchen: Option<String>,
     #[command(subcommand)]
@@ -42,6 +42,8 @@ struct Cli {
 enum Action {
     /// Start this folder's sous.
     Open {
+        /// Open the worktree NAME beside this one, adding it on branch NAME if needed, and start its own kitchen.
+        name: Option<String>,
         /// Start the sous in tmux; view it with kitchen attach sous.
         #[arg(long)]
         detach: bool,
@@ -55,7 +57,7 @@ enum Action {
         #[arg(long)]
         effort: Option<String>,
     },
-    /// Stop the kitchen, forget its agents, and clear its notes while keeping its wiki.
+    /// Stop the kitchen, forget its agents, and clear its notes while keeping its wiki. Removes a worktree that kitchen open NAME added, if it has no uncommitted changes.
     Close,
     /// Stop the kitchen and save its agents’ conversations, queued tickets, and notes for `kitchen open --resume`.
     Suspend,
@@ -131,9 +133,9 @@ enum Action {
     Supervisor,
 }
 fn home() -> Result<PathBuf> {
-    let p = env::var_os("KITCHEN_HOME").map(PathBuf::from).unwrap_or(
-        PathBuf::from(env::var_os("HOME").context("HOME is not set")?).join(".kitchen-poc"),
-    );
+    let p = env::var_os("KITCHEN_HOME")
+        .map(PathBuf::from)
+        .unwrap_or(PathBuf::from(env::var_os("HOME").context("HOME is not set")?).join(".kitchen"));
     fs::create_dir_all(&p)?;
     Ok(fs::canonicalize(p)?)
 }
@@ -186,23 +188,46 @@ fn run(cli: Cli) -> Result<()> {
     if matches!(cli.command, Action::Supervisor) {
         return supervisor::run(&PathBuf::from(env::var("KITCHEN_INSTANCE")?));
     }
-    let home = project::resolve(
-        &root,
-        cli.kitchen.as_deref(),
-        &env::current_dir()?,
-        matches!(cli.command, Action::Open { .. }),
-    )?;
+    let (home, created) = match &cli.command {
+        Action::Open {
+            name: Some(name), ..
+        } => {
+            if cli.kitchen.is_some() {
+                bail!("kitchen open NAME selects its own kitchen; drop --kitchen");
+            }
+            project::open_worktree(&root, &env::current_dir()?, name)?
+        }
+        command => project::resolve(
+            &root,
+            cli.kitchen.as_deref(),
+            &env::current_dir()?,
+            matches!(command, Action::Open { .. }),
+        )?,
+    };
+    let mut warnings = Vec::new();
+    let mut extra = serde_json::Map::new();
     let request = match cli.command {
         Action::Open {
+            name: _,
             detach,
             resume,
             model,
             effort,
         } => {
+            if created {
+                warnings.extend(project::script(&home, "on-open"));
+            }
+            let (wiki, new) = project::wiki(&home)?;
+            if new {
+                extra.insert("wiki_created".into(), json!(wiki));
+            }
             ensure_supervisor(&home)?;
             json!({"op":"open","resume":resume,"model":model,"effort":effort,"cwd":project::read(&home)?.cwd,"terminal_pid":if detach{None}else{Some(std::process::id())}})
         }
-        Action::Close => json!({"op":"close"}),
+        Action::Close => {
+            warnings.extend(project::script(&home, "on-close"));
+            json!({"op":"close"})
+        }
         Action::Suspend => json!({"op":"suspend"}),
         Action::Hire {
             backend,
@@ -235,7 +260,7 @@ fn run(cli: Cli) -> Result<()> {
                 bail!("--reply-to is for sous-to-sous answers only");
             }
             let origin = if name == "sous" {
-                Some(project::resolve(&root, None, &env::current_dir()?, false)?)
+                Some(project::resolve(&root, None, &env::current_dir()?, false)?.0)
             } else {
                 None
             };
@@ -256,7 +281,24 @@ fn run(cli: Cli) -> Result<()> {
         }
         Action::Hook | Action::Supervisor | Action::Roles | Action::Ls => unreachable!(),
     };
-    let response = platform::request(&home, &request)?;
+    let closing = request["op"] == "close";
+    let mut response = platform::request(&home, &request)?;
+    if closing && let Some(worktree) = project::remove_worktree(&home)? {
+        extra.insert("worktree".into(), worktree);
+    }
+    if !warnings.is_empty() {
+        extra.insert("warnings".into(), json!(warnings));
+    }
+    if let Value::Object(ref mut obj) = response {
+        for (key, value) in extra.clone() {
+            match (obj.get_mut(&key), value) {
+                (Some(Value::Array(existing)), Value::Array(more)) => existing.extend(more),
+                (_, value) => {
+                    obj.insert(key, value);
+                }
+            }
+        }
+    }
     if let Some(args) = response.get("attach") {
         let args: Vec<String> = serde_json::from_value(args.clone())?;
         let mut command = Command::new(&args[0]);
@@ -265,10 +307,12 @@ fn run(cli: Cli) -> Result<()> {
     }
     if let Some(launch) = response.get("launch").filter(|x| !x.is_null()) {
         let launch: session::Launch = serde_json::from_value(launch.clone())?;
+        if !extra.is_empty() {
+            output(&Value::Object(extra), cli.pretty)?;
+        }
         return platform::exec(launch.command());
     }
     // Launch configuration is internal; return only the command result.
-    let mut response = response;
     if let Value::Object(ref mut obj) = response {
         obj.remove("launch");
     }
