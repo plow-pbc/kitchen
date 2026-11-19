@@ -67,15 +67,28 @@ pub fn open_worktree(root: &Path, cwd: &Path, name: &str) -> Result<(PathBuf, bo
     let source = git(cwd, &["rev-parse", "--show-toplevel"])
         .map(PathBuf::from)
         .context("kitchen open NAME needs a git work tree; run it inside one")?;
-    let target = source
-        .parent()
-        .context("this work tree has no parent folder")?
-        .join(name);
     let common = |dir: &Path| {
         git(
             dir,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
         )
+    };
+    let parent = source
+        .parent()
+        .context("this work tree has no parent folder")?;
+    let holder = common(&source)
+        .and_then(|dir| fs::canonicalize(dir).ok())
+        .and_then(|dir| dir.parent().map(Path::to_path_buf))
+        .context("cannot find this work tree's repository")?;
+    // In a container layout the worktrees sit beside each other under the folder holding the
+    // repository; a plain clone's worktrees sit beside the clone, named after it.
+    let target = if fs::canonicalize(parent)? == holder {
+        parent.join(name)
+    } else {
+        let clone = holder
+            .file_name()
+            .context("this repository's folder has no name")?;
+        parent.join(format!("{}-{name}", clone.to_string_lossy()))
     };
     let created = if target.exists() {
         let target = fs::canonicalize(&target)?;
@@ -663,6 +676,57 @@ mod tests {
             true
         );
         assert!(!read(&kitchen).unwrap().created_worktree);
+    }
+
+    #[test]
+    fn worktree_folder_follows_the_layout() {
+        let root = scratch();
+        let r = root.path();
+        let home = r.join("home");
+        let opened = |cwd: &Path, name: &str| {
+            let (kitchen, _) = open_worktree(&home, cwd, name).unwrap();
+            read(&kitchen).unwrap()
+        };
+        let branch = |dir: &Path| git(dir, &["branch", "--show-current"]).unwrap();
+
+        bare(&r.join("proj"), None, &["main"]);
+        let gui = opened(&r.join("proj/main"), "gui");
+        assert_eq!(gui.cwd, fs::canonicalize(r.join("proj/gui")).unwrap());
+        assert_eq!(
+            (gui.name.as_str(), branch(&gui.cwd).as_str()),
+            ("proj-gui", "gui")
+        );
+
+        let app = r.join("src/app");
+        plain_repo(&app, None);
+        sh(
+            &app,
+            &[
+                "git",
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "seed",
+            ],
+        );
+        let gui = opened(&app, "gui");
+        assert_eq!(gui.cwd, fs::canonicalize(r.join("src/app-gui")).unwrap());
+        assert_eq!(
+            (gui.name.as_str(), branch(&gui.cwd).as_str()),
+            ("app-gui", "gui")
+        );
+        assert!(gui.created_worktree);
+        assert!(!r.join("src/gui").exists());
+        // Reopening, from the clone or from a sibling worktree, finds the same folder.
+        assert_eq!(opened(&app, "gui").cwd, gui.cwd);
+        let api = opened(&gui.cwd, "api");
+        assert_eq!(api.cwd, fs::canonicalize(r.join("src/app-api")).unwrap());
+        assert_eq!(opened(&api.cwd, "gui").cwd, gui.cwd);
     }
 
     #[test]

@@ -2562,3 +2562,36 @@ fn worktree_kitchens_open_resume_and_close() {
         before
     );
 }
+
+#[test]
+fn plain_clone_worktree_kitchen_is_named_after_the_clone() {
+    let k = Kitchen::new();
+    let app = k.home.path().join("src/app");
+    fs::create_dir_all(&app).unwrap();
+    git(&app, &["init", "-q", "-b", "main"]);
+    git(&app, &["commit", "-q", "--allow-empty", "-m", "seed"]);
+    let call = |dir: &Path, args: &[&str]| {
+        let out = k.command().current_dir(dir).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    call(&app, &["open", "gui", "--detach"]);
+    let gui = k.home.path().join("src/app-gui");
+    assert_eq!(git(&gui, &["branch", "--show-current"]), "gui");
+    assert!(!k.home.path().join("src/gui").exists());
+    assert_eq!(
+        call(&app, &["--kitchen", "gui", "status"])["kitchen"]["name"],
+        "app-gui"
+    );
+    assert_eq!(
+        call(&gui, &["open", "--resume", "--detach"])["already_running"],
+        true
+    );
+    let closed = call(&app, &["--kitchen", "gui", "close"]);
+    assert_eq!(closed["worktree"]["removed"], true, "{closed}");
+    assert!(!gui.exists());
+}
