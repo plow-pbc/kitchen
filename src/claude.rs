@@ -2,7 +2,6 @@ use crate::{platform, session::Launch};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
     env, fs,
     io::Read,
     path::{Path, PathBuf},
@@ -152,9 +151,7 @@ pub fn launch(
     model: Option<&str>,
     effort: Option<&str>,
 ) -> Result<Launch> {
-    if role != "sous" && !ROLES.iter().any(|(name, _)| *name == role) {
-        bail!("unknown role: {role}; choose eng, reviewer, qa or _default (kitchen roles)");
-    }
+    let project = crate::project::read(home)?;
     let dir = home.join("agents").join(execution);
     fs::create_dir_all(&dir)?;
     let settings = json!({"crossSessionInbound":"accept", "statusLine":{"type":"command","command":format!("{} statusline",platform::quote(&home.join("bin/kitchen").to_string_lossy()))}});
@@ -162,74 +159,12 @@ pub fn launch(
         dir.join("settings.json"),
         serde_json::to_vec_pretty(&settings)?,
     )?;
-    let mut vars: BTreeMap<String, String> = env::vars().collect();
-    for k in [
-        "CLAUDECODE",
-        "CLAUDE_CODE_CHILD_SESSION",
-        "CLAUDE_CODE_CHILD_NOTES_DIR",
-        "CLAUDE_CODE_PARENT_SESSION_ID",
-        "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS",
-        "CLAUDE_CODE_SESSION_LOG",
-        "CLAUDE_CODE_SESSION_NAME",
-        "CLAUDE_CODE_SESSION_KIND",
-        "CLAUDE_CODE_SESSION_ORIGIN",
-        "CLAUDE_CODE_SESSION_CREATED_AT_MS",
-        "CLAUDE_CODE_SESSION_BEGAN_AS_COPY",
-        "CLAUDE_CODE_SESSION_ATTENDED",
-        "CLAUDE_CODE_SESSION_ACCESS_TOKEN",
-        "CLAUDE_CODE_RESUME_FROM_SESSION",
-        "CLAUDE_CODE_REMOTE_SESSION_ID",
-        "CLAUDE_CODE_REMOTE_SESSION_UUID",
-        "CLAUDE_CODE_REMOTE_SESSION_ORIGIN",
-        "CLAUDE_CODE_HOST_SESSION_ID",
-        "CLAUDE_CODE_BRIDGE_SESSION_ID",
-        "CLAUDE_CODE_SESSION_ID",
-        "CLAUDE_CODE_MESSAGING_SOCKET",
-        "CLAUDE_CODE_MESSAGING_TOKEN",
-        "AGENT_NAME",
-        "AGENT_KITCHEN",
-        "STATUS_DIR",
-        "CODEX_SESSION_ID",
-        "CODEX_THREAD_ID",
-        "CODEX_TOOL_CALL_ID",
-    ] {
-        vars.remove(k);
-    }
-    vars.insert(
-        "PATH".into(),
-        format!(
-            "{}:{}",
-            home.join("bin").display(),
-            env::var("PATH").unwrap_or_default()
-        ),
-    );
-    vars.insert(
-        "KITCHEN_HOME".into(),
-        fs::canonicalize(home)?
-            .parent()
-            .and_then(Path::parent)
-            .context("invalid kitchen instance path")?
-            .display()
-            .to_string(),
-    );
-    vars.insert("KITCHEN_INSTANCE".into(), home.display().to_string());
-    let project = crate::project::read(home)?;
-    vars.insert("KITCHEN_NAME".into(), project.name.clone());
-    vars.insert(
-        "KITCHEN_WIKI".into(),
-        crate::project::wiki(home)?.display().to_string(),
-    );
-    vars.insert(
-        "KITCHEN_NOTES".into(),
-        home.join("notes").display().to_string(),
-    );
+    let mut vars = crate::session::environment(home, name, execution)?;
     if let Some(command) = crate::statusline::user_command() {
         vars.insert("KITCHEN_USER_STATUSLINE".into(), command);
     } else {
         vars.remove("KITCHEN_USER_STATUSLINE");
     }
-    vars.insert("KITCHEN_EXECUTION".into(), execution.into());
-    vars.insert("KITCHEN_AGENT".into(), name.into());
     vars.insert("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into());
     vars.insert(
         "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION".into(),
