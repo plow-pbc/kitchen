@@ -1921,9 +1921,23 @@ fn rejected_codex_resume_starts_fresh_and_reports_the_loss() {
     mock.complete_on_interrupt();
     kill_hosted_agents(&before, &["sous", "worker"]);
     mock.reject(&["thread/resume"]);
+    fs::write(
+        k.home.path().join("config.toml"),
+        "permissions = \"yolo\"\n",
+    )
+    .unwrap();
+    let resumed = mock.requests().len();
     k.call(&["open", "--resume", "--detach"]);
     let after =
         k.wait(|s| agent(s, "sous")["ready"] == true && agent(s, "worker")["ready"] == true);
+    // The fresh conversation also takes the permissions in effect now.
+    assert_eq!(agent(&after, "worker")["permissions"], "yolo");
+    let fresh = mock.requests().split_off(resumed);
+    let thread = fresh
+        .iter()
+        .find(|r| r["method"] == "thread/start")
+        .unwrap();
+    assert_eq!(thread["params"]["approvalPolicy"], "never");
     assert_ne!(
         agent(&after, "worker")["session"],
         agent(&before, "worker")["session"]
@@ -3285,65 +3299,113 @@ fn broken_settings_refuse_open_and_hire_naming_the_file() {
     fails(&["config"], "models");
 }
 
+/// The mode a Codex request asks for.
+fn codex_mode(request: &Value) -> &'static str {
+    match request["params"]["approvalPolicy"].as_str() {
+        Some("never") => "yolo",
+        Some("on-request") => "auto",
+        other => panic!("no approval policy {other:?} in {request}"),
+    }
+}
+
+/// Asserts that every Codex `method` request in `requests` asks for `mode`, and that there is one.
+fn assert_codex_mode(requests: &[Value], method: &str, mode: &str) {
+    let sent: Vec<_> = requests.iter().filter(|r| r["method"] == method).collect();
+    assert!(!sent.is_empty(), "no {method}");
+    for r in sent {
+        assert_eq!(codex_mode(r), mode, "{r}");
+    }
+}
+
 #[test]
-fn resume_keeps_the_saved_permissions_and_old_agents_resume_as_auto() {
-    let k = Kitchen::new();
-    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
-    k.open();
-    k.call(&["hire", "claude"]);
-    k.call(&["hire", "codex", "--backend", "codex"]);
-    let before =
-        k.wait(|s| agent(s, "claude")["ready"] == true && agent(s, "codex")["ready"] == true);
-    k.call(&["suspend"]);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while runtime::socket_path(&k.instance(), "control.sock")
-        .unwrap()
-        .exists()
-    {
-        assert!(Instant::now() < deadline);
-        thread::sleep(Duration::from_millis(20));
-    }
-    // Agents saved before settings existed have no permissions field.
-    let path = k.instance().join("state.json");
-    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    for a in state["agents"].as_object_mut().unwrap().values_mut() {
-        a.as_object_mut().unwrap().remove("permissions").unwrap();
-    }
-    fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
-    // A settings file edited after the hire never changes an existing agent.
-    fs::write(
-        k.home.path().join("config.toml"),
-        "permissions = \"yolo\"\n",
-    )
-    .unwrap();
-    k.call(&["open", "--resume", "--detach"]);
-    let after = k.wait(|s| {
-        ["sous", "claude", "codex"].iter().all(|n| {
-            agent(s, n)["ready"] == true
-                && agent(s, n)["execution"] != agent(&before, n)["execution"]
-        })
-    });
-    for name in ["sous", "claude"] {
-        let a = agent(&after, name);
-        assert_eq!(a["permissions"], "auto");
-        let args = launch_args(&k, a);
-        assert!(
-            args.windows(2).any(|w| w == ["--permission-mode", "auto"]),
-            "{args:?}"
-        );
-    }
-    let ticket = k.call(&["ticket", "codex", "AFTER"])["ticket"].clone();
-    k.wait(|s| {
-        s["reports"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r["ticket"] == ticket)
-    });
-    for r in mock.requests() {
-        if r["method"] == "turn/start" {
-            assert_eq!(r["params"]["approvalPolicy"], "on-request", "{r}");
+fn resume_restarts_stopped_agents_in_the_current_mode_and_running_ones_keep_theirs() {
+    for (from, to) in [("auto", "yolo"), ("yolo", "auto")] {
+        let k = Kitchen::new();
+        let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+        let global = k.home.path().join("config.toml");
+        fs::write(&global, format!("permissions = \"{from}\"\n")).unwrap();
+        k.open();
+        k.call(&["hire", "claude"]);
+        k.call(&["hire", "codex", "--backend", "codex"]);
+        let before =
+            k.wait(|s| agent(s, "claude")["ready"] == true && agent(s, "codex")["ready"] == true);
+        for name in ["sous", "claude", "codex"] {
+            assert_eq!(agent(&before, name)["permissions"], from);
         }
+        k.call(&["suspend"]);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while runtime::socket_path(&k.instance(), "control.sock")
+            .unwrap()
+            .exists()
+        {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(20));
+        }
+        fs::write(&global, format!("permissions = \"{to}\"\n")).unwrap();
+        let suspended = mock.requests().len();
+        k.call(&["open", "--resume", "--detach"]);
+        let after = k.wait(|s| {
+            ["sous", "claude", "codex"].iter().all(|n| {
+                agent(s, n)["ready"] == true
+                    && agent(s, n)["execution"] != agent(&before, n)["execution"]
+            })
+        });
+        let saved: Value =
+            serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
+        for name in ["sous", "claude", "codex"] {
+            assert_eq!(agent(&after, name)["permissions"], to, "{name}");
+            assert_eq!(saved["agents"][name]["permissions"], to, "{name}");
+        }
+        for name in ["sous", "claude"] {
+            let args = launch_args(&k, agent(&after, name));
+            let yolo = args.contains(&"--dangerously-skip-permissions".into());
+            let auto = args.windows(2).any(|w| w == ["--permission-mode", "auto"]);
+            assert_eq!(
+                (yolo, auto),
+                (to == "yolo", to == "auto"),
+                "{name}: {args:?}"
+            );
+        }
+        let ticket = k.call(&["ticket", "codex", "AFTER"])["ticket"].clone();
+        k.wait(|s| {
+            s["reports"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["ticket"] == ticket)
+        });
+        // Every resume of the stopped cook's thread, the first included, asks for the new mode.
+        let resumed = mock.requests().split_off(suspended);
+        assert_codex_mode(&resumed, "thread/resume", to);
+        assert_codex_mode(&resumed, "turn/start", to);
+        let compact = k.call(&["status"]);
+        for row in compact["agents"].as_array().unwrap() {
+            assert_eq!(
+                row["permissions"].as_str(),
+                (to == "yolo").then_some("yolo")
+            );
+        }
+
+        // A restarted supervisor reconciles a running cook in the mode it started with.
+        fs::write(&global, format!("permissions = \"{from}\"\n")).unwrap();
+        let pid = k.call(&["status", "--full"])["supervisor_pid"]
+            .as_i64()
+            .unwrap();
+        unsafe {
+            libc::kill(pid as i32, libc::SIGTERM);
+        }
+        wait_for_exit(pid);
+        let restarted = mock.requests().len();
+        k.call(&["open", "--resume", "--detach"]);
+        let running = k.call(&["status", "--full"]);
+        for name in ["sous", "claude", "codex"] {
+            assert_eq!(
+                agent(&running, name)["execution"],
+                agent(&after, name)["execution"]
+            );
+            assert_eq!(agent(&running, name)["permissions"], to, "{name}");
+        }
+        assert_codex_mode(&mock.requests().split_off(restarted), "thread/resume", to);
     }
 }
 
