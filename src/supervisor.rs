@@ -975,11 +975,24 @@ impl Supervisor {
                         self.save()?;
                         continue;
                     }
-                    self.interrupt(name, "agent process exited");
+                    if !a.ready && a.session.is_some() {
+                        if let Some(ticket) = a.active.clone() {
+                            self.state.report(
+                                &ticket,
+                                "agent process exited".into(),
+                                "interrupted",
+                            );
+                        }
+                    } else {
+                        self.interrupt(name, "agent process exited");
+                    }
                     let a = self.state.agents.get_mut(name).unwrap();
                     a.ready = false;
                     a.startup_deadline = None;
                     a.busy = false;
+                    a.active = None;
+                    a.prompt = None;
+                    a.ticket_prompt = None;
                     a.socket = None;
                     self.save()?;
                 }
@@ -1315,6 +1328,29 @@ mod tests {
         s.state.tickets[0].status = "queued".into();
         s.tick().unwrap();
         assert_eq!(s.state.tickets[0].status, "interrupted");
+    }
+    #[test]
+    fn dead_resumed_claude_preserves_queue_before_checkin() {
+        let (_home, mut s) = active();
+        let a = s.state.agents.get_mut("eng").unwrap();
+        a.handle = Handle::Hosted("missing".into());
+        a.ready = false;
+        a.session = Some("saved-conversation".into());
+        a.startup_deadline = Some(crate::pause::now() + 30);
+        let mut queued = s.state.tickets[0].clone();
+        queued.id = "queued".into();
+        queued.status = "queued".into();
+        s.state.tickets.push(queued);
+        for _ in 0..2 {
+            s.last_liveness = None;
+            s.tick().unwrap();
+            assert_eq!(s.state.tickets[0].status, "interrupted");
+            assert_eq!(s.state.tickets[1].status, "queued");
+            let a = &s.state.agents["eng"];
+            assert!(!a.ready && !a.busy);
+            assert!(a.active.is_none() && a.prompt.is_none() && a.ticket_prompt.is_none());
+        }
+        assert_eq!(s.state.reports.len(), 1);
     }
     #[test]
     fn buffered_completion_survives_clock_out() {
