@@ -2,11 +2,10 @@
 //! with the persisted `state.json`.
 //!
 //! Every socket line and the state file carry `version`. A line or file without one is version 0,
-//! the format written before the stamp existed, and reads exactly like the current version. A state
-//! file or response from a newer version is refused rather than half-understood, because a field
-//! this build does not know may change what it means. A request may be one version newer, because
-//! `kitchen update` can replace the CLI while an older supervisor keeps running; its unknown fields
-//! are ignored. This module only encodes and decodes; it never acts on a request.
+//! the format written before the stamp existed, and reads exactly like the current version. Input
+//! from a newer version is refused rather than half-understood, because a field this build does not
+//! know may change what the request or state means. This module only encodes and decodes; it never
+//! acts on a request.
 
 use crate::session::Backend;
 use anyhow::{Context, Result, bail};
@@ -108,29 +107,39 @@ pub fn stamp<T: Serialize>(body: &T) -> Result<Value> {
 /// Reads a stamped object as `T`, refusing a version newer than this build. `what` names the input
 /// in the error.
 pub fn read<T: DeserializeOwned>(value: Value, what: &str) -> Result<T> {
-    read_up_to(value, what, VERSION)
+    read_or_refuse(
+        value,
+        what,
+        "run kitchen update so every kitchen binary is current",
+    )
 }
 
-fn read_up_to<T: DeserializeOwned>(value: Value, what: &str, newest: u64) -> Result<T> {
+fn read_or_refuse<T: DeserializeOwned>(value: Value, what: &str, recovery: &str) -> Result<T> {
     let version = match value.get("version") {
         None => 0,
         Some(version) => version
             .as_u64()
             .with_context(|| format!("{what} has an invalid version: {version}"))?,
     };
-    if version > newest {
+    if version > VERSION {
         bail!(
-            "UNSUPPORTED: {what} uses kitchen format version {version}, but this kitchen reads up to version {newest}; run kitchen update so every kitchen binary is current"
+            "UNSUPPORTED: {what} uses kitchen format version {version}, but this kitchen reads up to version {VERSION}; {recovery}"
         );
     }
     serde_json::from_value(value).with_context(|| format!("invalid {what}"))
 }
 
+/// Decodes a request in the supervisor. A newer request means the CLI was updated while this
+/// supervisor kept running the old build, so the refusal says how to restart it; its agents keep
+/// running and the restarted supervisor picks them up.
 pub fn decode_request(line: &str) -> Result<Request> {
-    read_up_to(
+    let pid = std::process::id();
+    read_or_refuse(
         serde_json::from_str(line).context("invalid request")?,
         "request",
-        VERSION + 1,
+        &format!(
+            "this kitchen's supervisor (pid {pid}) runs an older build; restart it with kill {pid}, then kitchen open --resume"
+        ),
     )
 }
 
@@ -211,17 +220,15 @@ mod tests {
 
     #[test]
     fn newer_versions_are_refused_by_name() {
-        let too_new = VERSION + 2;
-        let error =
-            decode_request(&json!({"version":too_new,"op":"wake"}).to_string()).unwrap_err();
-        assert!(
-            format!("{error:#}").starts_with(&format!(
-                "UNSUPPORTED: request uses kitchen format version {too_new}, but this kitchen reads up to version {}",
-                VERSION + 1
-            )),
-            "{error:#}"
-        );
         let next = VERSION + 1;
+        let error = decode_request(&json!({"version":next,"op":"wake"}).to_string()).unwrap_err();
+        let pid = std::process::id();
+        assert_eq!(
+            format!("{error:#}"),
+            format!(
+                "UNSUPPORTED: request uses kitchen format version {next}, but this kitchen reads up to version {VERSION}; this kitchen's supervisor (pid {pid}) runs an older build; restart it with kill {pid}, then kitchen open --resume"
+            )
+        );
         let error = decode_response(&json!({"version":next,"ok":true}).to_string()).unwrap_err();
         assert!(format!("{error:#}").contains(&format!(
             "supervisor response uses kitchen format version {next}"
@@ -232,15 +239,6 @@ mod tests {
                 .contains(&format!("state file uses kitchen format version {next}"))
         );
         assert!(decode_request(r#"{"version":"1","op":"wake"}"#).is_err());
-    }
-
-    #[test]
-    fn requests_one_version_newer_are_read_ignoring_unknown_fields() {
-        let line = json!({"version":VERSION + 1,"op":"status","full":true,"added_later":1});
-        assert_eq!(
-            decode_request(&line.to_string()).unwrap(),
-            Request::Status { full: true }
-        );
     }
 
     #[test]

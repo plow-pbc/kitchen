@@ -662,15 +662,35 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
         stream.read_to_string(&mut response).unwrap();
         serde_json::from_str::<Value>(&response).unwrap()
     };
-    assert!(
-        send(r#"{"op":"wake","version":4}"#)["error"]
-            .as_str()
-            .unwrap()
-            .starts_with("UNSUPPORTED: request uses kitchen format version 4")
-    );
     assert_eq!(
-        send(r#"{"op":"wake","version":3,"added_later":1}"#)["ok"],
+        send(r#"{"op":"wake","version":2,"added_later":1}"#)["ok"],
         true
+    );
+    let before = k.call(&["status", "--full"]);
+    let refused = send(r#"{"op":"wake","version":3}"#)["error"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        refused.starts_with("UNSUPPORTED: request uses kitchen format version 3"),
+        "{refused}"
+    );
+    // Follow the recovery the refusal names: stop the old supervisor, then resume.
+    let (_, recovery) = refused.split_once("restart it with ").unwrap();
+    assert_eq!(
+        recovery,
+        format!(
+            "kill {}, then kitchen open --resume",
+            before["supervisor_pid"]
+        )
+    );
+    stop_supervisor(before["supervisor_pid"].as_i64().unwrap());
+    k.call(&["open", "--resume", "--detach"]);
+    let after = k.call(&["status", "--full"]);
+    assert_ne!(after["supervisor_pid"], before["supervisor_pid"]);
+    assert_eq!(
+        agent(&after, "sous")["execution"],
+        agent(&before, "sous")["execution"]
     );
     assert_eq!(send(r#"{"op":"status"}"#)["agents"][0]["name"], "sous");
 
@@ -3336,4 +3356,17 @@ fn release_state_from_version_1_resumes_its_agents_as_auto() {
     let saved: Value =
         serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
     assert_eq!(saved["version"], 2);
+}
+
+/// Sends `kill`'s default signal, as a person following a refusal would, and waits for the exit.
+fn stop_supervisor(pid: i64) {
+    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGTERM) }, 0);
+    let start = Instant::now();
+    while unsafe { libc::kill(pid as i32, 0) } == 0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "supervisor {pid} did not stop"
+        );
+        thread::sleep(Duration::from_millis(30));
+    }
 }
