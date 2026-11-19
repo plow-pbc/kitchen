@@ -15,9 +15,11 @@ use std::{
 };
 
 pub fn alive(pid: u32) -> bool {
+    // SAFETY: kill takes plain integers and touches no memory; signal 0 only checks the pid.
     unsafe { libc::kill(pid as i32, 0) == 0 }
 }
 pub fn stop(pid: u32) {
+    // SAFETY: kill takes plain integers and touches no memory; failure is reported by its return.
     unsafe {
         libc::kill(pid as i32, libc::SIGTERM);
     }
@@ -27,6 +29,8 @@ pub fn exec(mut command: Command) -> Result<()> {
 }
 pub fn detach(command: &mut Command) {
     // The supervisor must outlive the shell that opened the kitchen.
+    // SAFETY: the hook runs in the forked child before exec, so it may only make
+    // async-signal-safe calls. setsid and reading errno are; nothing allocates or takes a lock.
     unsafe {
         command.pre_exec(|| {
             if libc::setsid() < 0 {
@@ -93,6 +97,7 @@ impl Endpoint {
             .read(true)
             .write(true)
             .open(home.join("supervisor.lock"))?;
+        // SAFETY: the descriptor belongs to `lock`, which stays open for the whole call.
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             bail!("supervisor already running");
         }
@@ -113,6 +118,7 @@ impl Drop for Endpoint {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
         // A concurrently spawning child can hold an inherited descriptor until exec.
+        // SAFETY: the descriptor belongs to `self._lock`, which is not closed until after drop.
         unsafe {
             libc::flock(self._lock.as_raw_fd(), libc::LOCK_UN);
         }
@@ -210,6 +216,7 @@ impl Process {
 fn process_info(pid: u32) -> Option<libc::proc_bsdinfo> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    // SAFETY: `info` provides exactly `size` writable bytes, and the kernel writes at most `size`.
     let read = unsafe {
         libc::proc_pidinfo(
             pid as i32,
@@ -222,6 +229,8 @@ fn process_info(pid: u32) -> Option<libc::proc_bsdinfo> {
     if read != size {
         return None;
     }
+    // SAFETY: the kernel reported writing all `size` bytes, and every bit pattern is valid for
+    // proc_bsdinfo's integer and byte-array fields.
     Some(unsafe { info.assume_init() })
 }
 #[cfg(target_os = "macos")]
@@ -252,6 +261,8 @@ extern "C" fn request_termination(_: libc::c_int) {
 
 pub fn watch_termination() -> Result<()> {
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        // SAFETY: the handler is an `extern "C" fn(c_int)` that only stores to an atomic, which
+        // is async-signal-safe.
         if unsafe {
             libc::signal(
                 signal,
@@ -270,6 +281,7 @@ pub fn termination_requested() -> bool {
 }
 
 pub fn parent_pid() -> u32 {
+    // SAFETY: getppid takes no arguments, touches no memory we own, and cannot fail.
     unsafe { libc::getppid() as u32 }
 }
 
@@ -295,6 +307,8 @@ pub fn owned_hook(mut parent: u32, owner: u32) -> bool {
 #[cfg(target_os = "macos")]
 fn process_path(pid: u32) -> Option<PathBuf> {
     let mut bytes = vec![0u8; 4096];
+    // SAFETY: the pointer and length describe `bytes`, which outlives the call; the kernel writes
+    // at most that many bytes.
     let n =
         unsafe { libc::proc_pidpath(pid as i32, bytes.as_mut_ptr().cast(), bytes.len() as u32) };
     if n <= 0 {
