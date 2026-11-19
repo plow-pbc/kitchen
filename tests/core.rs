@@ -1377,6 +1377,86 @@ fn codex_completion_buffered_during_retire_is_saved() {
 }
 
 #[test]
+fn close_finishes_when_codex_retire_fails() {
+    let k = Kitchen::new();
+    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    k.open();
+    k.call(&["hire", "worker", "--backend", "codex"]);
+    k.wait(|s| agent(s, "worker")["ready"] == true);
+    k.call(&["ticket", "worker", "HUMAN_APPROVAL"]);
+    let before = k.wait(|s| agent(s, "worker")["ticket_prompt"].is_string());
+    drop(mock);
+    let result = k.call(&["close"]);
+    assert!(!result["warnings"].as_array().unwrap().is_empty());
+    let saved: Value =
+        serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
+    assert!(saved["agents"].as_object().unwrap().is_empty());
+    assert!(
+        saved["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["outcome"] != "warning")
+    );
+    for name in ["sous", "worker"] {
+        let pid = agent(&before, name)["handle"]["Hosted"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let start = Instant::now();
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "{name} still alive"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+#[test]
+fn post_tool_use_only_writes_when_blocked_and_never_reads_context() {
+    let k = Kitchen::new();
+    k.open();
+    k.call(&["hire", "worker"]);
+    let before = k.wait(|s| agent(s, "worker")["ready"] == true);
+    let hooks: Value =
+        serde_json::from_slice(&fs::read(k.instance().join("plugin/hooks/hooks.json")).unwrap())
+            .unwrap();
+    assert!(hooks["hooks"]["PostToolUse"].is_array());
+    k.call(&["ticket", "worker", "CHECK_PERMISSION_PROGRESS"]);
+    let after = k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["outcome"] == "completed")
+    });
+    assert_eq!(
+        after["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["outcome"] == "blocked")
+            .count(),
+        2
+    );
+    let checks: Value = serde_json::from_slice(
+        &fs::read(
+            k.instance()
+                .join("agents")
+                .join(agent(&before, "worker")["execution"].as_str().unwrap())
+                .join("progress-check.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(checks["unblocked_no_write"], true);
+    assert!(checks["context"].is_null());
+}
+
+#[test]
 fn fixture_cleanup_stops_agents_when_supervisor_is_unavailable() {
     let k = Kitchen::new();
     k.open();

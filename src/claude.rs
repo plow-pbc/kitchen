@@ -12,6 +12,7 @@ use std::{
 pub struct Event<'a> {
     pub execution: &'a str,
     pub session: &'a str,
+    pub prompt: Option<&'a str>,
     pub owned: bool,
     pub socket: Option<&'a str>,
     pub kind: Lifecycle<'a>,
@@ -61,10 +62,24 @@ pub fn decode<'a>(event: &'a Value, key: &'a str) -> Option<Event<'a>> {
                     .unwrap_or_else(crate::pause::now),
             ),
         },
+        "PermissionRequest" | "Notification"
+            if p["hook_event_name"] == "PermissionRequest"
+                || p["notification_type"] == "permission_prompt" =>
+        {
+            Lifecycle::Blocked {
+                prompt: prompt?,
+                text: format!(
+                    "Claude blocked, needs approval: {}",
+                    p["message"].as_str().unwrap_or("PermissionRequest")
+                ),
+            }
+        }
+        "Notification" | "PostToolUse" => Lifecycle::Progress { prompt: prompt? },
         "SessionEnd" => Lifecycle::Ended,
         _ => return None,
     };
     Some(Event {
+        prompt,
         execution: event["execution"].as_str()?,
         session: p["session_id"].as_str()?,
         owned: event["owned"].as_bool().unwrap_or(false),
@@ -215,6 +230,15 @@ pub fn hook() -> Result<()> {
         let state = fs::read(home.join("state.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<crate::state::State>(&bytes).ok());
+        if payload["hook_event_name"] == "PostToolUse"
+            && !state.as_ref().is_some_and(|s| {
+                s.agents
+                    .values()
+                    .any(|a| a.execution == execution && a.blocked.is_some())
+            })
+        {
+            return Ok(());
+        }
         if let Some(agent) = state
             .as_ref()
             .and_then(|s| s.agents.values().find(|a| a.execution == execution))

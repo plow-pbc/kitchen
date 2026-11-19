@@ -256,13 +256,29 @@ impl Runtime {
             .as_mut()
             .context("Codex control socket unavailable; try again after reconnect")
     }
-    pub fn retire(&mut self, agent: &Agent) -> Result<()> {
+    pub fn retire(&mut self, agent: &Agent) -> Vec<String> {
+        let mut warnings = Vec::new();
         if agent.backend == session::Backend::Codex {
-            self.client()?.interrupt(agent)?;
-            self.client()?
-                .request("thread/archive", json!({"threadId":agent.session}))?;
+            if let Some(turn) = &agent.prompt
+                && let Err(error) = self.client().and_then(|c| c.interrupt(agent))
+            {
+                warnings.push(format!(
+                        "{}: turn/interrupt failed for thread {} turn {turn}: {error:#}. Remote turn may still be running.",
+                        agent.name, agent.session.as_deref().unwrap_or("unknown")
+                    ));
+            }
+            if let Err(error) = self
+                .client()
+                .and_then(|c| c.request("thread/archive", json!({"threadId":agent.session})))
+            {
+                warnings.push(format!(
+                    "{}: thread/archive failed for thread {}: {error:#}",
+                    agent.name,
+                    agent.session.as_deref().unwrap_or("unknown")
+                ));
+            }
         }
-        Ok(())
+        warnings
     }
     pub fn connect(&mut self, home: &Path, state: &State) -> Result<Events> {
         if self.client.is_some() {
@@ -391,30 +407,34 @@ impl Runtime {
                 .map(|a| a.name.clone());
             // Server requests are not notifications; a person must answer in the native UI.
             if event.get("id").is_some() && event["method"].is_string() {
-                let cook = name.unwrap_or_else(|| "sous".into());
+                let cook = name.as_deref().unwrap_or("sous");
                 let text = format!(
-                    "Codex blocked, needs approval: {} (request {}). Inspect with kitchen attach {cook}; resolve the request there, then kitchen unpause {cook}.",
+                    "Codex blocked, needs approval: {} (request {}). Inspect with kitchen attach {cook}; resolve the request there.",
                     event["method"], event["id"]
                 );
-                events.push((
-                    cook,
-                    Lifecycle::Notice {
-                        outcome: "blocked",
-                        key: format!(
-                            "codex-request:{}:{}:{}",
-                            thread.unwrap_or("server"),
-                            p["turnId"],
-                            event["id"]
-                        ),
+                let fact = if name.is_some() {
+                    Lifecycle::Approval {
+                        id: event["id"].to_string(),
                         text,
-                    },
-                ));
+                    }
+                } else {
+                    Lifecycle::Notice {
+                        key: format!("codex-request:{}", event["id"]),
+                        text,
+                        outcome: "blocked",
+                    }
+                };
+                events.push((cook.into(), fact));
                 continue;
             }
             let Some(name) = name else {
                 continue;
             };
             let kind = match event["method"].as_str().unwrap_or("") {
+                "thread/readState/changed" if p["readState"]["firstUnread"].is_null() => {
+                    Lifecycle::UiRead
+                }
+                "serverRequest/resolved" => Lifecycle::RequestResolved(p["requestId"].to_string()),
                 "turn/started" => {
                     let Some(id) = p["turn"]["id"].as_str() else {
                         continue;

@@ -97,7 +97,13 @@ fn serve(stream: UnixStream, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>) {
         .unwrap();
     let mut pending: Vec<(Instant, String, String)> = vec![];
     let mut connected = true;
+    let mut checkins: Vec<(Instant, String)> = vec![];
     while !stop.load(Ordering::Relaxed) {
+        checkins.retain(|(at,tid)| {
+            if Instant::now() < *at { return true; }
+            send(&mut ws,json!({"method":"thread/readState/changed","params":{"threadId":tid,"readState":{"firstUnread":null,"revision":"ui-read"}}}));
+            false
+        });
         pending.retain(|(at,tid,id)| {
             if Instant::now()<*at {return true}
             let mut state=state.lock().unwrap();let empty=state.empty_completion_items;let turn=state.threads.get_mut(tid).unwrap().iter_mut().find(|t|t["id"]==*id).unwrap();turn["status"]=json!("completed");
@@ -155,6 +161,7 @@ fn serve(stream: UnixStream, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>) {
                     json!({"method":"turn/started","params":{"threadId":tid,"turn":{"id":id}}}),
                 );
                 if role {
+                    checkins.push((Instant::now() + Duration::from_millis(150), tid.into()));
                     send(
                         &mut ws,
                         json!({"method":"turn/completed","params":{"threadId":tid,"turn":turn}}),

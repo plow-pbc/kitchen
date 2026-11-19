@@ -97,9 +97,13 @@ closes; notes belong to one kitchen and are cleared on close.
 `kitchen peek eng` returns JSON with the agent state and screen lines.
 `kitchen peek eng --full` includes scrollback.
 
+States include `starting`, `blocked`, `busy`, and `idle`. Startup and permission
+alerts include a text snapshot of the visible pane when available. A quiet hang
+with no blocked signal still needs a manual check.
+
 For a prompt in a hosted pane, use
 `kitchen press eng Enter --expect "text shown in the prompt"`, replacing the quoted
-text with text from the captured screen. For a foreground terminal, handle the prompt
+text with text from the visible pane. For a foreground terminal, handle the prompt
 in that terminal. See `kitchen press --help` for supported keys.
 
 ## Codex cooks

@@ -186,12 +186,16 @@ impl Host for Multiplexer {
             "-t",
             &self.target(h)?,
             "-S",
-            if full { "-" } else { "-100" },
+            if full { "-" } else { "0" },
         ])
     }
     fn press(&self, h: &str, key: &str) -> Result<()> {
-        if !["Enter", "Escape", "Up", "Down", "Left", "Right", "Tab"].contains(&key) {
-            bail!("unsupported key; choose Enter, Escape, Up, Down, Left, Right or Tab");
+        if !["Enter", "Escape", "Up", "Down", "Left", "Right", "Tab"].contains(&key)
+            && !(key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric())
+        {
+            bail!(
+                "unsupported key; choose a single letter/digit, Enter, Escape, Up, Down, Left, Right or Tab"
+            );
         }
         self.run(&["send-keys", "-t", &self.target(h)?, key])?;
         Ok(())
@@ -279,5 +283,42 @@ mod tests {
         assert_eq!(window_name, "cook-name");
         assert_eq!(automatic, "off");
         assert!(!old_alive, "a recycled pane must not revive an old handle");
+    }
+    #[test]
+    #[ignore = "live screen regression: uses a disposable host"]
+    fn current_screen_excludes_old_popup_scrollback() {
+        let root = PathBuf::from(
+            std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| std::env::temp_dir().into()),
+        );
+        fs::create_dir_all(&root).unwrap();
+        let home = tempfile::Builder::new()
+            .prefix("screen-test-")
+            .tempdir_in(root)
+            .unwrap();
+        fs::create_dir_all(home.path().join("agents/test")).unwrap();
+        let launch=Launch{program:"/bin/sh".into(),args:vec!["-c".into(),"echo OLD_POPUP; read answer; i=0; while [ $i -lt 60 ]; do echo cleared-$i; i=$((i+1)); done; read answer".into()],env:BTreeMap::from([("KITCHEN_EXECUTION".into(),"test".into()),("KITCHEN_HOME".into(),home.path().display().to_string())]),cwd:home.path().into()};
+        let mut host = Multiplexer::new(home.path()).unwrap();
+        let h = host.start(&launch).unwrap();
+        for _ in 0..100 {
+            if host.screen(&h, false).unwrap().contains("OLD_POPUP") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        host.press(&h, "Enter").unwrap();
+        for _ in 0..100 {
+            if host.screen(&h, false).unwrap().contains("cleared-59") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let visible = host.screen(&h, false).unwrap();
+        let full = host.screen(&h, true).unwrap();
+        host.close().unwrap();
+        assert!(full.contains("OLD_POPUP"));
+        assert!(
+            !visible.contains("OLD_POPUP"),
+            "old popup remains in the press guard's screen"
+        );
     }
 }
