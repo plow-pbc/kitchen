@@ -32,6 +32,11 @@ Out (POC)
 - Gemini cooks. Steering a busy cook mid-turn. A popup policy file.
 - Install, self-update, release builds, and the installer-facing commands (v0).
 - Rex and Windows (the design leaves room; nothing is built).
+- Lifecycle scripts (v0): keep today's user scripts run at kitchen open (e.g. the worktree script) and add one run at
+  cook start, so a user can script things like a checkout per cook. Kitchen itself never builds per-cook checkouts.
+- An optional Claude channel transport (later), as Swarm offers, for people who want tickets without the "from
+  another session" framing. Accepted for now: inbox tickets can't make a cook edit its own `CLAUDE.md` or settings;
+  the sous does those or asks the head chef.
 - Extra Claude/Codex launch flags or config beyond what today's kitchen passes, except the changes named in §4.3.
 
 Anti-goals
@@ -55,6 +60,11 @@ Reviewers: the bar is simplicity. Judge whether the model works and stays small;
   delivers tickets, sends reports to the sous, and writes kitchen state.
 - **Kitchen state**: one folder, `KITCHEN_HOME` (default `~/.kitchen-poc`), holding everything kitchen writes.
 
+Kitchen's Claude-side pieces ship as a Claude Code plugin built into the binary: the hooks, the sous's prompt, the
+cook roles, and a skill teaching how to use the `kitchen` commands. Kitchen writes it under `KITCHEN_HOME` and loads
+it on each launch (`--plugin-dir`); it is never installed into `~/.claude`, so the user's own Claude sessions are
+untouched. The sous is always Claude.
+
 Code that only works on Unix (sockets, process handling, paths) stays in a few small modules, so a Windows version
 replaces those modules later instead of touching the core.
 
@@ -71,15 +81,24 @@ replaces those modules later instead of touching the core.
 - If the supervisor dies mid-delivery, the ticket is reported to the sous as interrupted, never silently resent.
 
 ### 4.3 Agents
-- **Claude** (sous and cooks): runs in auto mode (`--permission-mode auto`) instead of skipping permissions.
+- **Claude** (sous and cooks): kitchen picks each agent's session id and launches it with `--session-id <id>`,
+  keeping today's other launch flags, so it knows every conversation's id up front and resumes with
+  `claude --resume <id>`; never by typing into the pane. Runs in auto mode (`--permission-mode auto`) instead of skipping permissions.
   Tickets go through Claude Code's built-in cross-session inbox
   (https://code.claude.com/docs/en/cross-session-messaging); each agent is launched with
   `crossSessionInbound: "accept"` so tickets aren't held for approval. Kitchen never edits the user's
   `~/.claude/settings.json`; each agent's settings are passed when it launches.
-- **Codex**: launched as today's kitchen launches it, with `--approve-for-me` instead of skipping permissions, and the
-  same finish hook to report back. Tickets go through Codex's own control socket (`turn/start`), as Swarm does. Known
-  question for the spike: whether today's launch flags let that socket reach the cook's thread. If they don't, the
-  spike reports the options and the head chef picks; nothing extra gets added on spec.
+- **Codex**: kitchen creates the cook's conversation through Codex's control socket (`thread/start`), saves its
+  id, sends the role as the first turn, then opens it in the host with `codex resume <id>` (a subcommand, no flags;
+  it stays on Codex's shared background server). That binds each cook to its own conversation without reading the
+  screen, even with other Codex sessions in the same folder, and the same command resumes it later. Spike findings
+  in `$KITCHEN_NOTES/spike-codex.md`. Otherwise launched plain, no flags (any flag, `--approve-for-me` included, pushes Codex into a private
+  mode its control socket can't reach; spike findings in `docs/spikes/`). Kitchen sends the role and every ticket
+  through Codex's control socket (`turn/start`), with `--approve-for-me`'s settings (`on-request`, `auto_review`,
+  workspace-write) on each turn, and hears "turn finished" from the socket's own `turn/completed` event, matched by
+  turn id. No notify hook for Codex. The supervisor holds that subscription; a turn that ends while it is down is
+  checked against the thread's saved state on reconnect, and reported as interrupted if its outcome can't be
+  confirmed.
 - When kitchen starts a cook, it removes the few variables that say "which Claude session am I" (e.g.
   `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_MESSAGING_SOCKET`), so a cook started from the sous doesn't think it is
   the sous. The user's own settings variables are left alone.
@@ -112,6 +131,7 @@ and called by absolute path from hooks.
 - Product stage: proof of concept (§3). The bar is simplicity: fewer lines and concepts; no safeguard for a failure
   nobody has hit.
 - Rust, one binary. macOS first; Linux not designed out.
+- Folders outside git are first-class: everything works the same in a plain folder as in a repo.
 - Never edit the user's global Claude or Codex config, and never handle login.
 - No reading screens or pressing keys on a timer to deliver tickets.
 - Only the tmux backend names tmux.
@@ -131,17 +151,20 @@ signal that says a ticket's turn finished and how it ties back to that ticket.
 
 ### Chunk 2: Core loop
 Implements: §4.1, §4.2, §4.3 (Claude), §4.5, §4.7
-Interfaces: consumes Chunk 1 · produces the commands, the supervisor, the host and adapter pieces, the sous prompt and
-cook role prompts
+Interfaces: consumes Chunk 1 · produces the commands, the supervisor, the host and adapter pieces, and the plugin (hooks,
+sous prompt, cook roles, kitchen skill)
 Done when: a recorded run where a sous (once in the user's terminal, once with `--detach`) hires a Claude cook,
 tickets it, and gets its report; the same round trip passes on the test-only backend; a search shows tmux named only
 in the tmux backend; a ticket to a busy cook waits and then lands; a report sent while the sous was down arrives when
-it comes back; output shows the agents run the POC binary and nothing of the Python kitchen was touched.
+it comes back; the same run works in a plain (non-git) folder; output shows the agents run the POC binary and nothing of the Python kitchen was touched.
 
 ### Chunk 3: Codex cooks
 Implements: §4.3 (Codex)
 Interfaces: consumes Chunk 2
-Done when: the Chunk 2 round trip works with a Codex cook.
+Done when: the Chunk 2 round trip works with a Codex cook; two Codex cooks (and a user's own Codex session) in one
+folder each get the right tickets, so a cook's thread is identified by more than its folder; a ticket that needs an
+approval escalation shows what happens; model and effort are set per turn; a turn that finishes while the
+supervisor is down is reconciled.
 
 ### Chunk 4: Popups and stuck agents
 Implements: §4.4
