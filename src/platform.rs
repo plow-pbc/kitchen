@@ -57,7 +57,37 @@ pub fn request(home: &Path, request: &Value) -> Result<Value> {
 }
 pub fn request_timeout(home: &Path, request: &Value, timeout: Duration) -> Result<Value> {
     let mut stream = UnixStream::connect(crate::runtime::socket_path(home, "control.sock")?)
-        .context("supervisor unavailable; run kitchen open")?;
+        .with_context(|| {
+            // --kitchen can target another kitchen, so name the one whose supervisor is down.
+            match crate::project::read(home) {
+                // A removed worktree is reopened by folder name from the tree it came from.
+                Ok(project)
+                    if !project.cwd.exists()
+                        && project.source.is_some()
+                        && project.cwd.file_name().is_some() =>
+                {
+                    format!(
+                        "supervisor unavailable: kitchen {} is not open; run kitchen open {} in {}",
+                        project.name,
+                        project
+                            .cwd
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy(),
+                        project.source.unwrap_or_default().display()
+                    )
+                }
+                Ok(project) => format!(
+                    "supervisor unavailable: kitchen {} is not open; run kitchen open in {}",
+                    project.name,
+                    project.cwd.display()
+                ),
+                Err(_) => format!(
+                    "supervisor unavailable: kitchen {} is not open; run kitchen open",
+                    home.display()
+                ),
+            }
+        })?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout.min(Duration::from_secs(5))))?;
     serde_json::to_writer(&mut stream, request)?;

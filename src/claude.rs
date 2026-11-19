@@ -199,6 +199,11 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
                 .to_string(),
         ],
     };
+    for dir in crate::session::shared_dirs(home)? {
+        launch
+            .args
+            .extend(["--add-dir".into(), dir.display().to_string()]);
+    }
     for (flag, value) in [("--model", &agent.model), ("--effort", &agent.effort)] {
         if let Some(value) = value {
             launch.args.extend([flag.into(), value.clone()]);

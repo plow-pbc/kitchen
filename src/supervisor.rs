@@ -153,10 +153,11 @@ impl Supervisor {
             self.state.agents.insert(name.into(), agent.clone());
             self.save()?;
             self.codex.client()?.request("thread/name/set", json!({"threadId":agent.session,"name":format!("[{}/{}]",crate::project::read(&self.home)?.name,name)}))?;
-            let turn = self
-                .codex
-                .client()?
-                .start_turn(&agent, &codex::role(&self.home, role)?)?;
+            let turn = self.codex.client()?.start_turn(
+                &agent,
+                &codex::role(&self.home, role)?,
+                &crate::session::shared_dirs(&self.home)?,
+            )?;
             agent.last_observed_turn = Some(turn.clone());
             agent.prompt = Some(turn);
             agent.busy = true;
@@ -1051,10 +1052,13 @@ impl Supervisor {
                 ),
             );
             let delivered = if a.backend == Backend::Codex {
-                self.codex
-                    .client()
-                    .and_then(|client| {
-                        client.start_turn(&a, &format!("Kitchen ticket {}\n{}", t.id, t.text))
+                crate::session::shared_dirs(&self.home)
+                    .and_then(|dirs| {
+                        self.codex.client()?.start_turn(
+                            &a,
+                            &format!("Kitchen ticket {}\n{}", t.id, t.text),
+                            &dirs,
+                        )
                     })
                     .map(|turn| {
                         let a = self.state.agents.get_mut(&name).unwrap();
@@ -1323,7 +1327,7 @@ mod tests {
             .codex
             .client()
             .unwrap()
-            .start_turn(a, "bootstrap")
+            .start_turn(a, "bootstrap", &[])
             .unwrap();
         a.prompt = Some(turn);
         let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));

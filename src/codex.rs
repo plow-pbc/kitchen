@@ -133,8 +133,14 @@ impl Client {
             .context("Codex returned no thread id")?
             .into())
     }
-    pub fn start_turn(&mut self, agent: &Agent, text: &str) -> Result<String> {
-        let response = self.request("turn/start",json!({"threadId":agent.session,"input":[{"type":"text","text":text}],"approvalPolicy":"on-request","approvalsReviewer":"auto_review","sandboxPolicy":{"type":"workspaceWrite","networkAccess":false,"writableRoots":[]},"model":agent.model,"effort":agent.effort}))?;
+    /// `writable` adds folders outside the agent's cwd that the sandbox lets it write.
+    pub fn start_turn(
+        &mut self,
+        agent: &Agent,
+        text: &str,
+        writable: &[std::path::PathBuf],
+    ) -> Result<String> {
+        let response = self.request("turn/start",json!({"threadId":agent.session,"input":[{"type":"text","text":text}],"approvalPolicy":"on-request","approvalsReviewer":"auto_review","sandboxPolicy":{"type":"workspaceWrite","networkAccess":false,"writableRoots":writable},"model":agent.model,"effort":agent.effort}))?;
         Ok(response["turn"]["id"]
             .as_str()
             .context("Codex returned no turn id")?
