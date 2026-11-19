@@ -289,6 +289,8 @@ pub enum Lifecycle<'a> {
         outcome: &'static str,
     },
     Context(crate::context::Usage),
+    /// Where the backend keeps the conversation it can resume from.
+    Transcript(&'a str),
 }
 
 pub type Events<'a> = Vec<(String, Lifecycle<'a>)>;
@@ -309,7 +311,7 @@ pub trait Adapter {
     /// Sends the role as the first turn of a conversation `hire` opened without a UI and
     /// returns that turn's prompt id.
     fn bootstrap(&mut self, _home: &Path, _agent: &Agent) -> Result<String> {
-        bail!("UNSUPPORTED: this backend launches with its role")
+        bail!("invariant: only an agent hired without a UI is bootstrapped")
     }
     /// Reattaches a saved conversation. An error means it cannot resume and a fresh one starts.
     fn reopen(&mut self, home: &Path, state: &crate::state::State, agent: &Agent) -> Result<()>;

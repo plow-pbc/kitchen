@@ -97,15 +97,11 @@ pub fn decode<'a>(event: &'a Value, key: &'a str) -> Option<Event<'a>> {
 
 /// Turns one spooled hook into facts about the agent whose execution sent it. Hooks from a
 /// replaced execution, a nested session or another inbox are dropped.
-pub fn signals<'a>(state: &mut State, event: &'a Value, key: &'a str) -> Events<'a> {
+pub fn signals<'a>(state: &State, event: &'a Value, key: &'a str) -> Events<'a> {
     let Some(e) = decode(event, key) else {
         return vec![];
     };
-    let Some(a) = state
-        .agents
-        .values_mut()
-        .find(|a| a.execution == e.execution)
-    else {
+    let Some(a) = state.agents.values().find(|a| a.execution == e.execution) else {
         return vec![];
     };
     let started = matches!(e.kind, Lifecycle::Started { .. });
@@ -117,10 +113,10 @@ pub fn signals<'a>(state: &mut State, event: &'a Value, key: &'a str) -> Events<
     {
         return vec![];
     }
-    if let Some(path) = e.transcript {
-        a.transcript = Some(path.into());
-    }
     let mut facts = Vec::new();
+    if let Some(path) = e.transcript {
+        facts.push((a.name.clone(), Lifecycle::Transcript(path)));
+    }
     // Any other hook for the current prompt shows the agent moved past a permission prompt.
     if let Some(prompt) = e.prompt
         && !matches!(

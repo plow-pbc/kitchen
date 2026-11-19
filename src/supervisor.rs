@@ -582,7 +582,7 @@ impl Supervisor {
         }
     }
     fn hook(&mut self, e: &Value, key: &str) {
-        for (name, fact) in claude::signals(&mut self.state, e, key) {
+        for (name, fact) in claude::signals(&self.state, e, key) {
             self.event(&name, fact);
         }
     }
@@ -710,6 +710,7 @@ impl Supervisor {
                 a.last_observed_turn = Some(id);
             }
             Lifecycle::Context(usage) => a.context = Some(usage),
+            Lifecycle::Transcript(path) => a.transcript = Some(path.into()),
             Lifecycle::Notice { key, text, outcome } => {
                 if outcome == "blocked" {
                     a.paused = Some(text.clone());
