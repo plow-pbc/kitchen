@@ -517,12 +517,12 @@ impl Supervisor {
                 self.drain_events()?;
                 let mut warnings = Vec::new();
                 // An unconfirmed Codex retirement may leave a turn running, so close counts it as not stopped.
-                let mut running = Vec::new();
+                let mut stop_failures = Vec::new();
                 for a in self.state.agents.values() {
                     if suspend {
                         warnings.extend(self.codex.interrupt(a));
                     } else {
-                        running.extend(self.codex.retire(a));
+                        stop_failures.extend(self.codex.retire(a));
                     }
                 }
                 self.drain_events()?;
@@ -534,12 +534,12 @@ impl Supervisor {
                     .collect();
                 for a in self.state.agents.values() {
                     if let Err(error) = a.handle.stop(&mut *self.host) {
-                        running.push(format!("could not stop agent {}: {error}", a.name));
+                        stop_failures.push(format!("could not stop agent {}: {error}", a.name));
                     }
                 }
-                running.extend(crate::session::wait_for_exit(&processes));
-                let stopped = running.is_empty();
-                warnings.extend(running);
+                stop_failures.extend(crate::session::wait_for_exit(&processes));
+                let stopped = stop_failures.is_empty();
+                warnings.extend(stop_failures);
                 self.host.close()?;
                 self.drain_events()?;
                 if suspend {
@@ -1251,26 +1251,22 @@ mod tests {
     }
     #[test]
     fn close_is_not_stopped_when_codex_retirement_fails() {
-        for reachable in [true, false] {
+        for archived in [true, false] {
             let (home, mut s) = active();
             let path = home.path().join("codex.sock");
-            // An unreachable daemon: connected, then the server goes away.
             let mock = codex_mock::Server::start(&path);
+            if !archived {
+                mock.reject(&["thread/archive"]);
+            }
             s.codex = codex::Runtime::for_test(&path);
-            let _mock = if reachable {
-                Some(mock)
-            } else {
-                drop(mock);
-                None
-            };
             let a = s.state.agents.get_mut("eng").unwrap();
             a.backend = Backend::Codex;
             a.handle = Handle::Starting;
             a.session = Some("thread-1".into());
             a.prompt = None;
             let response = s.command(&json!({"op":"close"})).unwrap();
-            assert_eq!(response["stopped"], reachable, "{response}");
-            if !reachable {
+            assert_eq!(response["stopped"], archived, "{response}");
+            if !archived {
                 assert!(
                     response["warnings"]
                         .to_string()
