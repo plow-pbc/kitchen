@@ -326,8 +326,17 @@ impl Supervisor {
                 if let Some(a) = self.state.agents.get("sous")
                     && a.handle.alive(&mut *self.host)
                 {
+                    if r["attach"] == true
+                        && let Handle::Hosted(h) = &a.handle
+                    {
+                        let attach = self.host.attach(h)?;
+                        return self.opened(json!({"attach":attach,"warnings":warnings}));
+                    }
                     if r["resume"] == true {
                         return self.opened(json!({"agent":"sous","already_running":true,"view":a.handle.view(&*self.host),"warnings":warnings}));
+                    }
+                    if matches!(a.handle, Handle::Terminal(_)) {
+                        bail!("kitchen already open in another terminal; switch to that terminal");
                     }
                     bail!("kitchen already open; use kitchen attach sous");
                 }

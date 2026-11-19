@@ -41,7 +41,8 @@ window, with tmux's window list; `kitchen attach --kitchen NAME` does the same f
 kitchen from any folder. `kitchen status` prints the matching tmux command as
 `attach_command`. Detach with Ctrl-b, then d.
 
-Plain `open` refuses when the sous is already running; use `kitchen attach sous`.
+If the sous is already running in the background, `kitchen open` from a terminal
+attaches to it. If it is running in another terminal, switch to that terminal.
 
 `kitchen suspend` stops local agents and keeps their conversations, queued tickets,
 reports, wiki, and notes. Check `warnings` for local processes still running or

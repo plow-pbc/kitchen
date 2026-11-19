@@ -10,7 +10,7 @@ Use the kitchen binary on PATH and this session’s KITCHEN_HOME. Never substitu
 a different binary or home. Status and reports return JSON. `open` uses the user’s
 terminal unless detached; `attach` takes over the terminal without printing JSON.
 
-- `kitchen open`: start the sous. If it is already running, use `kitchen attach sous`.
+- `kitchen open`: start the sous. If it is already running in the background, kitchen open from a terminal attaches to it. If it is running in another terminal, switch to that terminal.
 - `kitchen open --resume`: restore saved conversations and restart stopped agents. Check warnings for fresh replacements and interrupted tickets; retry this command if a resumed process exits.
 - `kitchen suspend`: stop agents and keep conversations, queued tickets, reports, and notes for `kitchen open --resume`. Check warnings for processes or remote turns still running.
 - `kitchen close`: stop the kitchen and forget its agents; clear notes and keep the wiki.

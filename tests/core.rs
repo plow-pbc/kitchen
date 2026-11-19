@@ -2642,3 +2642,105 @@ fn attach_without_a_name_opens_the_whole_kitchen_from_anywhere() {
     );
     assert_eq!(out.stdout, b"whole test kitchen\n");
 }
+
+/// Runs the CLI with a terminal on stdin and stdout captured.
+fn on_terminal(mut command: Command) -> std::process::Output {
+    use std::os::fd::FromRawFd;
+    let (mut controller, mut terminal) = (0, 0);
+    let opened = unsafe {
+        libc::openpty(
+            &mut controller,
+            &mut terminal,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(opened, 0);
+    let controller = unsafe { std::fs::File::from_raw_fd(controller) };
+    let terminal = unsafe { std::fs::File::from_raw_fd(terminal) };
+    let output = command.stdin(Stdio::from(terminal)).output().unwrap();
+    drop(controller);
+    output
+}
+
+#[test]
+fn open_on_a_running_kitchen_attaches_to_the_sous_from_a_terminal() {
+    let k = Kitchen::new();
+    let opened = k
+        .command()
+        .env("KITCHEN_TEST_ATTACH", "1")
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(opened.status.success());
+    k.wait(|s| agent(s, "sous")["ready"] == true);
+    let handle = agent(&k.call(&["status", "--full"]), "sous")["handle"]["Hosted"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for args in [&["open"][..], &["open", "--resume"]] {
+        let mut command = k.command();
+        command.args(args);
+        let out = on_terminal(command);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            format!("attached {handle}\n"),
+            "{args:?}"
+        );
+    }
+    let mut command = k.command();
+    command.args(["open", "--resume", "--detach"]);
+    let detached: Value = serde_json::from_slice(&on_terminal(command).stdout).unwrap();
+    assert_eq!(detached["already_running"], true);
+    assert_eq!(k.call(&["open", "--resume"])["already_running"], true);
+    let out = k.command().arg("open").output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("kitchen already open"));
+}
+
+#[test]
+fn open_points_to_the_terminal_already_running_the_sous() {
+    let k = Kitchen::new();
+    let mut foreground = k
+        .command()
+        .arg("open")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !k
+        .command()
+        .args(["status"])
+        .output()
+        .unwrap()
+        .status
+        .success()
+    {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(30));
+    }
+    let state = k.wait(|s| agent(s, "sous")["ready"] == true);
+    assert!(agent(&state, "sous")["handle"]["Terminal"].is_object());
+    let piped = k.command().arg("open").output().unwrap();
+    let mut command = k.command();
+    command.arg("open");
+    let terminal = on_terminal(command);
+    foreground.kill().unwrap();
+    foreground.wait().unwrap();
+    for out in [piped, terminal] {
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr)
+                .contains("kitchen already open in another terminal; switch to that terminal"),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

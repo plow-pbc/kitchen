@@ -43,6 +43,12 @@ impl Host for ProcessHost {
         }
         Ok(())
     }
+    fn attach(&self, h: &str) -> Result<Vec<String>> {
+        if std::env::var_os("KITCHEN_TEST_ATTACH").is_none() {
+            anyhow::bail!("UNSUPPORTED: host cannot attach");
+        }
+        Ok(vec!["echo".into(), format!("attached {h}")])
+    }
     fn attach_kitchen(&self) -> Result<Vec<String>> {
         Ok(vec!["echo".into(), "whole test kitchen".into()])
     }
