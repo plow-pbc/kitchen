@@ -44,3 +44,8 @@ pane, use `kitchen press eng Enter --expect "text shown in the prompt"` with cur
 visible text. For a foreground terminal, ask the head chef to handle the prompt
 there. See `kitchen press --help` for keys. Tickets wait for startup check-in and
 remain active during permission blocks.
+
+A ticket may explicitly allow an exact `SILENT` final response. Leading whitespace
+or additional text does not count. Kitchen saves these reports as acknowledged;
+they appear in `kitchen status --full`, not `kitchen reports`, and do not notify
+the sous.

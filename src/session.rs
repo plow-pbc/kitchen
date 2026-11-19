@@ -15,20 +15,39 @@ pub struct Launch {
     pub cwd: PathBuf,
 }
 impl Launch {
+    pub fn shell(&self) -> String {
+        let mut script = format!("unset {}; ", SESSION_VARS.join(" "));
+        for (key, value) in &self.env {
+            script.push_str(&format!(
+                "export {}; ",
+                crate::platform::quote(&format!("{key}={value}"))
+            ));
+        }
+        if let Some(home) = self.env.get("KITCHEN_INSTANCE") {
+            script.push_str(&format!(
+                "export PATH={}:\"$PATH\"; ",
+                crate::platform::quote(&Path::new(home).join("bin").to_string_lossy())
+            ));
+        }
+        script.push_str("exec ");
+        script.push_str(&crate::platform::quote(&self.program));
+        for arg in &self.args {
+            script.push(' ');
+            script.push_str(&crate::platform::quote(arg));
+        }
+        script
+    }
     pub fn command(&self) -> Command {
-        let mut c = Command::new(&self.program);
-        c.args(&self.args)
-            .env_clear()
-            .envs(&self.env)
-            .current_dir(&self.cwd);
-        c
+        let mut command = Command::new("bash");
+        command.args(["-lc", &self.shell()]).current_dir(&self.cwd);
+        command
     }
 }
+
 pub trait Host {
     fn process(&self, _handle: &str) -> Option<crate::platform::Process> {
         None
     }
-    fn prepare(&self, _launch: &mut Launch) {}
     fn start(&mut self, launch: &Launch) -> Result<String>;
     fn alive(&mut self, handle: &str) -> bool;
     fn owns_hook(&self, _handle: &str, _parent: u32) -> bool {
@@ -101,47 +120,9 @@ impl Handle {
 }
 
 pub fn environment(home: &Path, name: &str, execution: &str) -> Result<BTreeMap<String, String>> {
-    let mut vars: BTreeMap<String, String> = env::vars().collect();
-    for k in [
-        "CLAUDECODE",
-        "CLAUDE_CODE_CHILD_SESSION",
-        "CLAUDE_CODE_CHILD_NOTES_DIR",
-        "CLAUDE_CODE_PARENT_SESSION_ID",
-        "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS",
-        "CLAUDE_CODE_SESSION_LOG",
-        "CLAUDE_CODE_SESSION_NAME",
-        "CLAUDE_CODE_SESSION_KIND",
-        "CLAUDE_CODE_SESSION_ORIGIN",
-        "CLAUDE_CODE_SESSION_CREATED_AT_MS",
-        "CLAUDE_CODE_SESSION_BEGAN_AS_COPY",
-        "CLAUDE_CODE_SESSION_ATTENDED",
-        "CLAUDE_CODE_SESSION_ACCESS_TOKEN",
-        "CLAUDE_CODE_RESUME_FROM_SESSION",
-        "CLAUDE_CODE_REMOTE_SESSION_ID",
-        "CLAUDE_CODE_REMOTE_SESSION_UUID",
-        "CLAUDE_CODE_REMOTE_SESSION_ORIGIN",
-        "CLAUDE_CODE_HOST_SESSION_ID",
-        "CLAUDE_CODE_BRIDGE_SESSION_ID",
-        "CLAUDE_CODE_SESSION_ID",
-        "CLAUDE_CODE_MESSAGING_SOCKET",
-        "CLAUDE_CODE_MESSAGING_TOKEN",
-        "AGENT_NAME",
-        "AGENT_KITCHEN",
-        "STATUS_DIR",
-        "CODEX_SESSION_ID",
-        "CODEX_THREAD_ID",
-        "CODEX_TOOL_CALL_ID",
-    ] {
-        vars.remove(k);
-    }
-    vars.insert(
-        "PATH".into(),
-        format!(
-            "{}:{}",
-            home.join("bin").display(),
-            env::var("PATH").unwrap_or_default()
-        ),
-    );
+    let mut vars: BTreeMap<String, String> = env::vars()
+        .filter(|(k, _)| k.starts_with("KITCHEN_"))
+        .collect();
     vars.insert(
         "KITCHEN_HOME".into(),
         std::fs::canonicalize(home)?
@@ -197,6 +178,37 @@ impl Backend {
     }
 }
 
+pub const SESSION_VARS: &[&str] = &[
+    "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_CHILD_NOTES_DIR",
+    "CLAUDE_CODE_PARENT_SESSION_ID",
+    "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS",
+    "CLAUDE_CODE_SESSION_LOG",
+    "CLAUDE_CODE_SESSION_NAME",
+    "CLAUDE_CODE_SESSION_KIND",
+    "CLAUDE_CODE_SESSION_ORIGIN",
+    "CLAUDE_CODE_SESSION_CREATED_AT_MS",
+    "CLAUDE_CODE_SESSION_BEGAN_AS_COPY",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_SESSION_ACCESS_TOKEN",
+    "CLAUDE_CODE_RESUME_FROM_SESSION",
+    "CLAUDE_CODE_REMOTE_SESSION_ID",
+    "CLAUDE_CODE_REMOTE_SESSION_UUID",
+    "CLAUDE_CODE_REMOTE_SESSION_ORIGIN",
+    "CLAUDE_CODE_HOST_SESSION_ID",
+    "CLAUDE_CODE_BRIDGE_SESSION_ID",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "AGENT_NAME",
+    "AGENT_KITCHEN",
+    "STATUS_DIR",
+    "CODEX_SESSION_ID",
+    "CODEX_THREAD_ID",
+    "CODEX_TOOL_CALL_ID",
+];
+
 pub fn wait_for_exit(processes: &[(String, crate::platform::Process)]) -> Vec<String> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     loop {
@@ -226,6 +238,7 @@ pub enum Lifecycle<'a> {
         tickets: Vec<&'a str>,
     },
     Finished {
+        silent: bool,
         prompt: &'a str,
         text: String,
     },
