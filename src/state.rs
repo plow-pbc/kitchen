@@ -45,6 +45,9 @@ pub struct Agent {
     /// custom roles, which are taken to have their current role.
     #[serde(default)]
     pub role_hash: Option<String>,
+    /// The conversation must be sent its current role before its next ticket.
+    #[serde(default)]
+    pub role_owed: bool,
 }
 impl Agent {
     /// The lifecycle label shown by `status` and `peek`; `alive` is the host's

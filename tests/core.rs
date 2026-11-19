@@ -3754,7 +3754,7 @@ fn unreadable_role_file_refuses_hire_before_anything_is_created() {
 #[test]
 fn resume_rereads_role_files_and_survives_a_missing_one() {
     let (k, mock, project, wiki) = role_kitchen();
-    for role in ["edited", "steady", "gone"] {
+    for role in ["edited", "steady", "gone", "garbled"] {
         fs::write(project.join(format!("{role}.md")), format!("{role} v1")).unwrap();
     }
     let cooks = [
@@ -3763,6 +3763,7 @@ fn resume_rereads_role_files_and_survives_a_missing_one() {
         ("x-steady", "codex", "steady"),
         ("c-gone", "claude", "gone"),
         ("x-gone", "codex", "gone"),
+        ("c-garbled", "claude", "garbled"),
     ];
     for (name, backend, role) in cooks {
         k.call(&["hire", name, "--backend", backend, "--role", role]);
@@ -3771,12 +3772,14 @@ fn resume_rereads_role_files_and_survives_a_missing_one() {
     let before = k.wait(|s| names.iter().all(|n| agent(s, n)["ready"] == true));
     fs::write(project.join("edited.md"), "edited v2").unwrap();
     fs::remove_file(project.join("gone.md")).unwrap();
+    fs::write(project.join("garbled.md"), [0xff, 0xfe]).unwrap();
     kill_hosted_agents(&before, &names);
     k.call(&["open", "--resume", "--detach"]);
     let after = k.wait(|s| {
         names.iter().all(|n| {
             agent(s, n)["ready"] == true
                 && agent(s, n)["busy"] == false
+                && agent(s, n)["role_owed"] == false
                 && agent(s, n)["execution"] != agent(&before, n)["execution"]
         })
     });
@@ -3790,6 +3793,10 @@ fn resume_rereads_role_files_and_survives_a_missing_one() {
     assert_eq!(turns.len(), 2, "{turns:?}");
     assert!(turns[1].contains("edited v2") && turns[1].contains(DEFAULT_ROLE.trim()));
     assert!(!turns[1].contains("edited v1"));
+    assert!(turns[1].starts_with("Your standing instructions changed. They now read:\n\n"));
+    assert!(
+        turns[1].ends_with("\nAcknowledge the change briefly, then wait for your next ticket.")
+    );
     assert_eq!(
         codex_turns(&mock, &agent(&after, "x-steady")["session"]).len(),
         1
@@ -3812,11 +3819,32 @@ fn resume_rereads_role_files_and_survives_a_missing_one() {
             .find(|r| r["cook"] == name && r["outcome"] == "warning")
             .unwrap_or_else(|| panic!("no warning for {name}: {after}"));
         let text = warning["text"].as_str().unwrap();
-        for path in [project.join("gone.md"), wiki.join("gone.md")] {
-            assert!(text.contains(path.to_str().unwrap()), "{text}");
-        }
-        assert!(text.contains("_default role only"), "{text}");
+        assert_eq!(
+            text,
+            format!(
+                "{name} restarted with only the _default role: role gone has no file at {} or {}. Restore one of them, and {name} gets the role the next time it starts or resumes.",
+                project.join("gone.md").display(),
+                wiki.join("gone.md").display()
+            )
+        );
     }
+    let garbled = system_prompt(&k, &after, "c-garbled");
+    assert!(garbled.contains(DEFAULT_ROLE.trim()), "{garbled}");
+    let warning = after["reports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["cook"] == "c-garbled" && r["outcome"] == "warning")
+        .unwrap();
+    assert!(
+        warning["text"].as_str().unwrap().starts_with(&format!(
+            "c-garbled restarted with only the _default role, because its role file for garbled couldn't be read ({}: ",
+            project.join("garbled.md").display()
+        )) && warning["text"].as_str().unwrap().ends_with(
+            "). Fix the file, and c-garbled gets the role the next time it starts or resumes."
+        ),
+        "{warning}"
+    );
     let id = k.call(&["ticket", "x-edited", "after the new role"])["ticket"].clone();
     k.wait(|s| {
         s["reports"]
@@ -3871,7 +3899,7 @@ fn deleted_role_file_falls_back_when_the_saved_conversation_cannot_resume() {
                 r["cook"] == name
                     && r["text"]
                         .as_str()
-                        .is_some_and(|t| t.contains("_default role only"))
+                        .is_some_and(|t| t.contains("only the _default role"))
             })
             .unwrap_or_else(|| panic!("no role warning for {name}: {after}"));
         let text = warning["text"].as_str().unwrap();
@@ -3901,5 +3929,117 @@ fn unusable_role_leaves_the_saved_codex_thread_unarchived() {
             .requests()
             .iter()
             .any(|r| r["method"] == "thread/archive" && &r["params"]["threadId"] == old_thread)
+    );
+}
+
+#[test]
+fn a_mid_turn_codex_cook_gets_its_changed_role_before_its_next_ticket() {
+    let (k, mock, project, _) = role_kitchen();
+    fs::write(project.join("edited.md"), "edited v1").unwrap();
+    k.call(&["hire", "x", "--backend", "codex", "--role", "edited"]);
+    k.wait(|s| agent(s, "x")["ready"] == true);
+    let first = k.call(&["ticket", "x", "FIRST sleep=5"])["ticket"].clone();
+    let busy = k.wait(|s| agent(s, "x")["ticket_prompt"].is_string());
+    fs::write(project.join("edited.md"), "edited v2").unwrap();
+    kill_hosted_agents(&busy, &["x"]);
+    k.call(&["open", "--resume", "--detach"]);
+    let resumed = k.wait(|s| agent(s, "x")["role_owed"] == true);
+    assert_eq!(
+        agent(&resumed, "x")["active"],
+        json!(first.as_str().unwrap()[..8])
+    );
+    let second = k.call(&["ticket", "x", "SECOND"])["ticket"].clone();
+    let done = k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == second && r["outcome"] == "completed")
+    });
+    let turns = codex_turns(&mock, &agent(&done, "x")["session"]);
+    assert_eq!(turns.len(), 4, "{turns:?}");
+    assert!(turns[1].contains("FIRST"));
+    assert!(
+        turns[2].starts_with("Your standing instructions changed.")
+            && turns[2].contains("edited v2")
+    );
+    assert!(turns[3].contains("SECOND"));
+}
+
+#[test]
+fn a_codex_cook_saved_without_a_role_hash_is_sent_its_role_once() {
+    let (k, mock, _, _) = role_kitchen();
+    k.call(&["hire", "x", "--backend", "codex", "--role", "qa"]);
+    k.wait(|s| agent(s, "x")["ready"] == true);
+    k.call(&["suspend"]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while runtime::socket_path(&k.instance(), "control.sock")
+        .unwrap()
+        .exists()
+    {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(20));
+    }
+    let path = k.instance().join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let x = saved["agents"]["x"].as_object_mut().unwrap();
+    x.remove("role_hash");
+    x.remove("role_owed");
+    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    for _ in 0..2 {
+        k.call(&["open", "--resume", "--detach"]);
+        let state = k.wait(|s| {
+            agent(s, "sous")["ready"] == true
+                && agent(s, "x")["ready"] == true
+                && agent(s, "x")["busy"] == false
+                && agent(s, "x")["role_owed"] == false
+        });
+        kill_hosted_agents(&state, &["x"]);
+    }
+    let state = k.call(&["status", "--full"]);
+    let turns = codex_turns(&mock, &agent(&state, "x")["session"]);
+    assert_eq!(turns.len(), 2, "{turns:?}");
+    assert!(
+        turns[1].starts_with("Your standing instructions changed.")
+            && turns[1].contains("Verify requirements")
+    );
+}
+
+#[test]
+fn a_role_update_that_fails_to_send_pauses_the_cook_until_unpaused() {
+    let (k, mock, project, _) = role_kitchen();
+    fs::write(project.join("edited.md"), "edited v1").unwrap();
+    k.call(&["hire", "x", "--backend", "codex", "--role", "edited"]);
+    let before = k.wait(|s| agent(s, "x")["ready"] == true);
+    fs::write(project.join("edited.md"), "edited v2").unwrap();
+    mock.reject(&["turn/start"]);
+    kill_hosted_agents(&before, &["x"]);
+    k.call(&["open", "--resume", "--detach"]);
+    let id = k.call(&["ticket", "x", "AFTER"])["ticket"].clone();
+    let paused = k.wait(|s| agent(s, "x")["paused"].is_string());
+    assert_eq!(agent(&paused, "x")["role_owed"], true);
+    assert!(paused["reports"].as_array().unwrap().iter().any(|r| {
+        r["cook"] == "x"
+            && r["outcome"] == "paused"
+            && r["text"]
+                .as_str()
+                .unwrap()
+                .contains("wasn't sent its changed role")
+    }));
+    mock.reject(&[]);
+    k.call(&["unpause", "x"]);
+    let done = k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == id && r["outcome"] == "completed")
+    });
+    let turns = codex_turns(&mock, &agent(&done, "x")["session"]);
+    // The mock records the refused attempt too; the ticket follows the role that was accepted.
+    let n = turns.len();
+    assert!(
+        turns[n - 2].contains("edited v2") && turns[n - 1].contains("AFTER"),
+        "{turns:?}"
     );
 }

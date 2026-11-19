@@ -158,6 +158,7 @@ impl Supervisor {
             context: None,
             transcript: None,
             role_hash: Some(crate::roles::hash(role_text)),
+            role_owed: false,
         };
         let mut foreground = None;
         let hired = adapter(&mut self.claude, &mut self.codex, backend).hire(
@@ -215,24 +216,11 @@ impl Supervisor {
         let role_hash = crate::roles::hash(&role_text);
         let adapter = adapter(&mut self.claude, &mut self.codex, backend);
         // A Claude launch carries the role. A Codex thread keeps the role it was given, so a changed
-        // one is sent as a turn, which holds tickets back until it finishes. A turn still running
-        // from before the restart can't be joined; the next resume tries again.
-        let stale = adapter.turns_outlive_ui()
-            && a.role_hash
-                .as_ref()
-                .is_some_and(|saved| *saved != role_hash);
-        if !stale || a.prompt.is_none() {
-            if stale {
-                let turn = adapter.bootstrap(
-                    &self.home,
-                    &a,
-                    &format!("Your standing instructions changed. They now read:\n\n{role_text}"),
-                )?;
-                a.last_observed_turn = Some(turn.clone());
-                a.prompt = Some(turn);
-                a.busy = true;
-            }
+        // one is owed as a turn of its own, sent before the next ticket.
+        if !adapter.turns_outlive_ui() {
             a.role_hash = Some(role_hash);
+        } else if a.role_hash.as_deref() != Some(role_hash.as_str()) {
+            a.role_owed = true;
         }
         let launch = adapter.launch(&self.home, &a, true)?;
         if !adapter.turns_outlive_ui() {
@@ -270,7 +258,7 @@ impl Supervisor {
         name: &str,
         terminal: Option<u32>,
         reason: &str,
-        (role_text, role_problem): (String, Option<String>),
+        (role_text, role_problem): (String, Option<crate::roles::Problem>),
     ) -> Result<Value> {
         self.drain_events()?;
         let old = self.state.agents[name].clone();
@@ -317,18 +305,28 @@ impl Supervisor {
         }
     }
     /// Tells the sous an agent relaunched with `_default` only because its role file is unusable.
-    fn role_fallback(&mut self, a: &Agent, problem: Option<String>) {
+    fn role_fallback(&mut self, a: &Agent, problem: Option<crate::roles::Problem>) {
         let Some(problem) = problem else { return };
-        let (name, role) = (&a.name, &a.role);
         self.state.untracked(
-            name,
+            &a.name,
             format!("{}:role", a.execution),
-            format!(
-                "{name} restarted with the _default role only, because its role {role} can't be used: {}. Restore the file; {name} gets the role the next time it starts or resumes.",
-                problem.trim_end_matches('.')
-            ),
+            problem.warning(&a.name, &a.role),
             "warning",
         );
+    }
+    /// Sends an idle agent the role it is owed. Until that succeeds it takes no tickets.
+    fn send_owed_role(&mut self, name: &str) -> Result<()> {
+        let a = self.state.agents[name].clone();
+        let (text, _) = crate::roles::for_resume(&self.home, &a.role)?;
+        let turn = adapter(&mut self.claude, &mut self.codex, a.backend)
+            .refresh_role(&self.home, &a, &text)?;
+        let a = self.state.agents.get_mut(name).unwrap();
+        a.last_observed_turn = Some(turn.clone());
+        a.prompt = Some(turn);
+        a.busy = true;
+        a.role_hash = Some(crate::roles::hash(&text));
+        a.role_owed = false;
+        self.save()
     }
     fn opened(&mut self, result: Value) -> Result<Value> {
         self.state.suspended = false;
@@ -1080,6 +1078,19 @@ impl Supervisor {
                 continue;
             }
             if !adapter(&mut self.claude, &mut self.codex, a.backend).accepts_tickets(&a) {
+                continue;
+            }
+            if a.role_owed {
+                if let Err(error) = self.send_owed_role(&name) {
+                    // Paused, so the sous hears of it once and kitchen unpause retries.
+                    let text = format!(
+                        "{name} wasn't sent its changed role, so it is paused and takes no tickets: {error:#}. Run kitchen unpause {name} to try again."
+                    );
+                    let key = format!("{}:role-update", a.execution);
+                    self.state.agents.get_mut(&name).unwrap().paused = Some(text.clone());
+                    self.state.untracked(&name, key, text, "paused");
+                    self.save()?;
+                }
                 continue;
             }
             let Some(index) = self

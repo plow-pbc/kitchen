@@ -308,10 +308,15 @@ pub trait Adapter {
         state: &crate::state::State,
         agent: &mut Agent,
     ) -> Result<Option<Launch>>;
-    /// Sends the role text as a turn of a conversation that lives outside the UI (its first turn
-    /// after `hire`, or a changed role on resume) and returns that turn's prompt id.
+    /// Sends the role as the first turn of a conversation `hire` opened without a UI and
+    /// returns that turn's prompt id.
     fn bootstrap(&mut self, _home: &Path, _agent: &Agent, _role: &str) -> Result<String> {
         bail!("invariant: only an agent hired without a UI is bootstrapped")
+    }
+    /// Sends a changed role as a turn of a conversation that outlives its UI and returns that
+    /// turn's prompt id.
+    fn refresh_role(&mut self, _home: &Path, _agent: &Agent, _role: &str) -> Result<String> {
+        bail!("invariant: only a conversation that outlives its UI is sent a changed role")
     }
     /// Reattaches a saved conversation. An error means it cannot resume and a fresh one starts.
     fn reopen(&mut self, home: &Path, state: &crate::state::State, agent: &Agent) -> Result<()>;

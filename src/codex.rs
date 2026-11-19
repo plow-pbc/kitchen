@@ -634,10 +634,17 @@ impl Adapter for Runtime {
             json!({"threadId": agent.session, "name": name}),
         )?;
         let role = format!(
-            "{role}\nWhen a sandbox restriction blocks work required by your ticket (network or writing outside the folder), request the native permission escalation with a concrete justification; do not report failure without requesting it. Acknowledge these standing instructions briefly, then wait for your first ticket. Do no work yet."
+            "{role}\n{SANDBOX}\nAcknowledge these standing instructions briefly, then wait for your first ticket. Do no work yet."
         );
         let dirs = session::shared_dirs(home)?;
         self.client()?.start_turn(agent, &role, &dirs)
+    }
+    fn refresh_role(&mut self, home: &Path, agent: &Agent, role: &str) -> Result<String> {
+        let text = format!(
+            "Your standing instructions changed. They now read:\n\n{role}\n{SANDBOX}\nAcknowledge the change briefly, then wait for your next ticket."
+        );
+        let dirs = session::shared_dirs(home)?;
+        self.client()?.start_turn(agent, &text, &dirs)
     }
     fn reopen(&mut self, home: &Path, state: &State, agent: &Agent) -> Result<()> {
         self.connect(home, state)?;
@@ -664,3 +671,5 @@ impl Adapter for Runtime {
         self.tick(home, state)
     }
 }
+
+const SANDBOX: &str = "When a sandbox restriction blocks work required by your ticket (network or writing outside the folder), request the native permission escalation with a concrete justification; do not report failure without requesting it.";

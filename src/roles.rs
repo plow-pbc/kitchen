@@ -34,6 +34,15 @@ fn places(home: &Path) -> Result<[PathBuf; 2]> {
     ])
 }
 
+/// The custom role file for `role`, or every place it was looked for.
+fn lookup(home: &Path, role: &str) -> Result<Result<PathBuf, [PathBuf; 2]>> {
+    let candidates = places(home)?.map(|dir| dir.join(format!("{role}.md")));
+    Ok(match candidates.iter().find(|path| path.is_file()) {
+        Some(found) => Ok(found.clone()),
+        None => Err(candidates),
+    })
+}
+
 /// The custom role file for `role`, or an error naming every place it was looked for.
 fn custom(home: &Path, role: &str) -> Result<PathBuf> {
     if !valid(role) {
@@ -41,15 +50,13 @@ fn custom(home: &Path, role: &str) -> Result<PathBuf> {
             "Invalid role name {role}: start with a letter or digit, then use only letters, digits, underscores and hyphens."
         );
     }
-    let candidates = places(home)?.map(|dir| dir.join(format!("{role}.md")));
-    if let Some(found) = candidates.iter().find(|path| path.is_file()) {
-        return Ok(found.clone());
-    }
-    bail!(
-        "Unknown role {role}: it isn't built in, and neither {} nor {} exists. Add one of those files, or run kitchen roles to see the roles you can use.",
-        candidates[0].display(),
-        candidates[1].display()
-    )
+    lookup(home, role)?.or_else(|[project, wiki]| {
+        bail!(
+            "Unknown role {role}: it isn't built in, and neither {} nor {} exists. Add one of those files, or run kitchen roles to see the roles you can use.",
+            project.display(),
+            wiki.display()
+        )
+    })
 }
 
 /// The installed standing instructions for a built-in role.
@@ -57,24 +64,62 @@ fn installed(home: &Path, role: &str) -> PathBuf {
     home.join(format!("plugin/roles/{role}.md"))
 }
 
-/// The standing instructions for `role`, read now. A custom role is layered on `_default`.
+/// A custom role's text: `_default`'s, then the file's.
+fn layered(home: &Path, extra: &str) -> Result<String> {
+    Ok(format!("{}\n{extra}", text(home, "_default")?))
+}
+
+/// The standing instructions for `role`, read now.
 pub fn text(home: &Path, role: &str) -> Result<String> {
     if builtin(role) {
         return fs::read_to_string(installed(home, role))
             .with_context(|| format!("reading role {role}"));
     }
     let path = custom(home, role)?;
-    let extra = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    Ok(format!("{}\n{extra}", text(home, "_default")?))
+    layered(
+        home,
+        &fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?,
+    )
+}
+
+/// Why an agent relaunched without its custom role.
+pub enum Problem {
+    /// No file in either place, given in lookup order.
+    Missing([PathBuf; 2]),
+    /// The file exists but couldn't be read.
+    Unreadable(String),
+}
+
+impl Problem {
+    /// What the sous is told about agent `name` saved with `role`.
+    pub fn warning(&self, name: &str, role: &str) -> String {
+        match self {
+            Self::Missing([project, wiki]) => format!(
+                "{name} restarted with only the _default role: role {role} has no file at {} or {}. Restore one of them, and {name} gets the role the next time it starts or resumes.",
+                project.display(),
+                wiki.display()
+            ),
+            Self::Unreadable(cause) => format!(
+                "{name} restarted with only the _default role, because its role file for {role} couldn't be read ({cause}). Fix the file, and {name} gets the role the next time it starts or resumes."
+            ),
+        }
+    }
 }
 
 /// The text for relaunching an agent saved with `role`. A role file that has gone missing or
-/// unreadable since hire must not strand the agent, so it falls back to `_default` and returns why.
-pub fn for_resume(home: &Path, role: &str) -> Result<(String, Option<String>)> {
-    match text(home, role) {
-        Ok(text) => Ok((text, None)),
-        Err(error) => Ok((text(home, "_default")?, Some(format!("{error:#}")))),
+/// unreadable since hire must not strand the agent, so it falls back to `_default` and says why.
+pub fn for_resume(home: &Path, role: &str) -> Result<(String, Option<Problem>)> {
+    if builtin(role) {
+        return Ok((text(home, role)?, None));
     }
+    let problem = match lookup(home, role)? {
+        Err(places) => Problem::Missing(places),
+        Ok(path) => match fs::read_to_string(&path) {
+            Ok(extra) => return Ok((layered(home, &extra)?, None)),
+            Err(error) => Problem::Unreadable(format!("{}: {error}", path.display())),
+        },
+    };
+    Ok((text(home, "_default")?, Some(problem)))
 }
 
 /// Identifies a role text, so a resume can tell whether the conversation already has it.
