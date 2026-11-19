@@ -676,15 +676,53 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
         .unwrap()
         .to_owned();
     let pid = &before["supervisor_pid"];
+    let id = before["kitchen_id"].as_str().unwrap();
     assert_eq!(
         refused,
         format!(
-            "UNSUPPORTED: this kitchen's supervisor (pid {pid}) runs an older build and reads up to format version 2, but the request uses version 3. Restart it with kill {pid}, then kitchen open --resume."
+            "UNSUPPORTED: this kitchen's supervisor (pid {pid}) runs an older build and reads up to format version 2, but the request uses version 3. Restart it with kill {pid}, then kitchen --kitchen {id} open --resume."
         )
     );
-    // Follow the recovery the refusal names: stop the old supervisor, then resume.
-    stop_supervisor(before["supervisor_pid"].as_i64().unwrap());
-    k.call(&["open", "--resume", "--detach"]);
+    // Run the two commands the refusal prints, from a folder that belongs to no kitchen.
+    let (_, steps) = refused.split_once("Restart it with ").unwrap();
+    let (kill, reopen) = steps
+        .strip_suffix('.')
+        .unwrap()
+        .split_once(", then ")
+        .unwrap();
+    let elsewhere = k.home.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    assert!(
+        Command::new("sh")
+            .args(["-c", kill])
+            .status()
+            .unwrap()
+            .success()
+    );
+    wait_for_exit(pid.as_i64().unwrap());
+    let args: Vec<&str> = reopen.split(' ').collect();
+    assert_eq!(args[0], "kitchen");
+    // A command that opens the wrong kitchen runs its sous in the foreground, so bound the wait.
+    let mut reopened = k
+        .command()
+        .args(&args[1..])
+        .current_dir(&elsewhere)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = reopened.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            reopened.kill().unwrap();
+            panic!("{reopen} did not finish");
+        }
+        thread::sleep(Duration::from_millis(30));
+    };
+    assert!(status.success());
     let after = k.call(&["status", "--full"]);
     assert_ne!(after["supervisor_pid"], before["supervisor_pid"]);
     assert_eq!(
@@ -3337,16 +3375,7 @@ fn release_state_from_version_1_resumes_its_agents_as_auto() {
         let a = agent(&resumed, name);
         assert_eq!(a["permissions"], "auto");
         assert_eq!(a["session"], state["agents"][name]["session"]);
-        let args: Vec<String> = serde_json::from_slice(
-            &fs::read(
-                k.instance()
-                    .join("agents")
-                    .join(a["execution"].as_str().unwrap())
-                    .join("launch-args.json"),
-            )
-            .unwrap(),
-        )
-        .unwrap();
+        let args = launch_args(&k, a);
         assert!(
             args.windows(2).any(|w| w == ["--permission-mode", "auto"]),
             "{name}: {args:?}"
@@ -3357,9 +3386,7 @@ fn release_state_from_version_1_resumes_its_agents_as_auto() {
     assert_eq!(saved["version"], 2);
 }
 
-/// Sends `kill`'s default signal, as a person following a refusal would, and waits for the exit.
-fn stop_supervisor(pid: i64) {
-    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGTERM) }, 0);
+fn wait_for_exit(pid: i64) {
     let start = Instant::now();
     while unsafe { libc::kill(pid as i32, 0) } == 0 {
         assert!(

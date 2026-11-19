@@ -1130,6 +1130,12 @@ impl Supervisor {
     pub fn run(mut self) -> Result<()> {
         platform::watch_termination()?;
         let endpoint = platform::Endpoint::bind(&self.home)?;
+        let kitchen = self
+            .home
+            .file_name()
+            .context("kitchen home has no id")?
+            .to_string_lossy()
+            .into_owned();
         claude::install(&self.home, &fs::canonicalize(std::env::current_exe()?)?)?;
         // Hooks may confirm a send or finish a turn while the supervisor is down.
         self.drain_events()?;
@@ -1165,7 +1171,7 @@ impl Supervisor {
                         stream.set_nonblocking(false)?;
                         stream.set_read_timeout(Some(Duration::from_secs(2)))?;
                         BufReader::new(&stream).read_line(&mut line)?;
-                        self.command(&protocol::decode_request(&line)?)
+                        self.command(&protocol::decode_request(&line, &kitchen)?)
                     })();
                     let response = match result {
                         Ok(v) => v,
