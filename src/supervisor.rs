@@ -159,6 +159,7 @@ impl Supervisor {
             pause_until: None,
             context: None,
             transcript: None,
+            imported: false,
         };
         let mut foreground = None;
         let hired = adapter(&mut self.claude, &mut self.codex, backend).hire(
@@ -188,6 +189,15 @@ impl Supervisor {
         self.state.agents.insert(name.into(), agent);
         self.save()?;
         Ok(json!({"agent":name,"execution":execution,"view":view,"launch":foreground}))
+    }
+    /// Gives every stopped agent the permissions in effect now, so that its next launch and every
+    /// Codex resume of its thread use them. Running agents keep the mode they started with.
+    fn apply_permissions_to_stopped(&mut self, permissions: Permissions) {
+        for a in self.state.agents.values_mut() {
+            if !a.handle.alive(&mut *self.host) {
+                a.permissions = permissions;
+            }
+        }
     }
     fn resume_agent(&mut self, name: &str, terminal: Option<u32>) -> Result<Value> {
         self.drain_events()?;
@@ -307,6 +317,7 @@ impl Supervisor {
                 let permissions = settings::for_kitchen(&self.home)?.permissions;
                 let mut warnings = Vec::new();
                 if *resume {
+                    self.apply_permissions_to_stopped(permissions);
                     let names: Vec<_> = self
                         .state
                         .agents
@@ -414,7 +425,18 @@ impl Supervisor {
 
                 if !matches!(a.handle, Handle::Starting) && !a.handle.alive(&mut *self.host) {
                     if name == "sous" {
-                        bail!("agent {name} is not running");
+                        let kitchen = crate::project::read(&self.home)?.name;
+                        let kitchen = if kitchen
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+                        {
+                            kitchen
+                        } else {
+                            platform::quote(&kitchen)
+                        };
+                        bail!(
+                            "The sous isn't running. Start it in the background with kitchen --kitchen {kitchen} open --resume --detach."
+                        );
                     }
                     bail!("Cook {name} isn't running. Hire it again with kitchen hire {name}.");
                 }
@@ -1137,6 +1159,11 @@ impl Supervisor {
             .to_string_lossy()
             .into_owned();
         claude::install(&self.home, &fs::canonicalize(std::env::current_exe()?)?)?;
+        // Before the first drain reconnects Codex and resumes each saved thread. A broken settings
+        // file is reported by the open that follows, so here it leaves the saved modes.
+        if let Ok(settings) = settings::for_kitchen(&self.home) {
+            self.apply_permissions_to_stopped(settings.permissions);
+        }
         // Hooks may confirm a send or finish a turn while the supervisor is down.
         self.drain_events()?;
         // Only a send without a confirmed prompt has an uncertain outcome.

@@ -24,6 +24,15 @@ pub fn read(home: &Path) -> Result<Project> {
     )?)?)
 }
 
+/// The calling agent's own kitchen: `KITCHEN_INSTANCE`, canonical, when it names a saved kitchen
+/// under `root`. A stale or foreign marker is None, so the caller is treated as a shell.
+pub fn agent_instance(root: &Path) -> Result<Option<PathBuf>> {
+    let kitchens = fs::canonicalize(root.join("kitchens"))?;
+    Ok(std::env::var_os("KITCHEN_INSTANCE")
+        .and_then(|instance| fs::canonicalize(instance).ok())
+        .filter(|instance| instance.parent() == Some(kitchens.as_path()) && read(instance).is_ok()))
+}
+
 /// Finds the kitchen for `cwd`, creating it when `create` is set. Returns the kitchen and whether it is new.
 pub fn resolve(
     root: &Path,
@@ -36,11 +45,7 @@ pub fn resolve(
     if let Some(name) = name {
         return select(&kitchens, name, cwd).map(|home| (home, false));
     }
-    if let Some(instance) = std::env::var_os("KITCHEN_INSTANCE")
-        && let Ok(instance) = fs::canonicalize(instance)
-        && instance.parent() == Some(fs::canonicalize(&kitchens)?.as_path())
-        && read(&instance).is_ok()
-    {
+    if let Some(instance) = agent_instance(root)? {
         return Ok((instance, false));
     }
     let cwd = fs::canonicalize(cwd)?;

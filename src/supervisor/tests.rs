@@ -529,9 +529,17 @@ fn stopped_agent_message_offers_hiring_only_for_cooks() {
             "eng",
             "Cook eng isn't running. Hire it again with kitchen hire eng.",
         ),
-        ("sous", "agent sous is not running"),
+        (
+            "sous",
+            "The sous isn't running. Start it in the background with kitchen --kitchen 'demo app' open --resume --detach.",
+        ),
     ] {
         let (_home, mut s) = active();
+        fs::write(
+            s.home.join("project.json"),
+            json!({"name":"demo app","cwd":"/tmp"}).to_string(),
+        )
+        .unwrap();
         let mut agent = s.state.agents.remove("eng").unwrap();
         agent.name = name.into();
         agent.handle = Handle::Hosted("missing".into());
