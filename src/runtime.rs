@@ -8,6 +8,7 @@ use std::{
 pub fn socket_path(home: &Path, name: &str) -> Result<PathBuf> {
     let home = fs::canonicalize(home)
         .with_context(|| format!("cannot resolve kitchen directory: {}", home.display()))?;
+    // SAFETY: geteuid takes no arguments, touches no memory we own, and cannot fail.
     let uid = unsafe { libc::geteuid() };
     #[cfg(test)]
     let root = test_runtime();
@@ -28,7 +29,12 @@ pub fn socket_path(home: &Path, name: &str) -> Result<PathBuf> {
         .mode(0o700)
         .create(&root)
         .with_context(|| format!("cannot create socket runtime directory: {}", root.display()))?;
-    let metadata = fs::symlink_metadata(&root)?;
+    let metadata = fs::symlink_metadata(&root).with_context(|| {
+        format!(
+            "cannot inspect socket runtime directory: {}",
+            root.display()
+        )
+    })?;
     if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
         bail!(
             "socket runtime directory must be owned by the current user with mode 0700: {}",
@@ -55,8 +61,11 @@ pub fn path_id(path: &Path) -> String {
 }
 
 pub fn validate(path: &Path) -> Result<()> {
-    let address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
-    let maximum = address.sun_path.len() - 1;
+    // sun_path is the struct's last field, so it runs from its offset to the end. One byte is
+    // reserved for the terminating NUL.
+    let maximum = std::mem::size_of::<libc::sockaddr_un>()
+        - std::mem::offset_of!(libc::sockaddr_un, sun_path)
+        - 1;
     let length = path.as_os_str().as_encoded_bytes().len();
     if length > maximum {
         bail!(

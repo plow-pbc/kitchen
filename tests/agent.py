@@ -28,9 +28,14 @@ if session == "missing-session":
     sys.exit(1)
 name = os.environ['KITCHEN_AGENT']
 root = home / 'agents' / execution
+if sys.argv[1:2] == ['resume']:
+    # A real Codex UI takes a moment to start before it opens its thread.
+    time.sleep(0.3)
 (root / 'launch-args.json').write_text(json.dumps(sys.argv[1:]))
 (root / 'launch-env.json').write_text(json.dumps({k:os.environ.get(k) for k in ['CLAUDE_CODE_CHILD_SESSION','CLAUDE_CODE_PARENT_SESSION_ID','CLAUDE_CODE_MAX_OUTPUT_TOKENS','PROFILE_SENTINEL']}))
 if sys.argv[1:2] == ['resume']:
+    # Opening the thread is what makes the mock app server report the UI's check-in.
+    (fixture / f'codex-ui-{sys.argv[2]}').touch()
     while True:
         time.sleep(1)
 

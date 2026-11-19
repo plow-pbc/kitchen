@@ -1,6 +1,9 @@
 #![cfg(feature = "test-host")]
 #[path = "support/codex.rs"]
 mod codex_mock;
+#[allow(dead_code)]
+#[path = "support/release.rs"]
+mod release;
 #[path = "../src/runtime.rs"]
 mod runtime;
 use serde_json::{Value, json};
@@ -8,7 +11,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -37,7 +40,10 @@ impl Kitchen {
             .path()
     }
     fn command(&self) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_kitchen"));
+        self.command_with(Path::new(env!("CARGO_BIN_EXE_kitchen")))
+    }
+    fn command_with(&self, program: &Path) -> Command {
+        let mut c = Command::new(program);
         c.env_remove("KITCHEN_INSTANCE")
             .env("KITCHEN_RUNTIME_DIR", runtime::test_runtime())
             .env("KITCHEN_HOME", self.home.path())
@@ -2599,6 +2605,166 @@ fn worktree_kitchens_open_resume_and_close() {
             .count(),
         before
     );
+}
+
+/// A kitchen run from an installed copy of the binary; `update` then swaps
+/// that copy for a signed release served locally.
+fn installed_kitchen() -> (Kitchen, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let k = Kitchen::new();
+    let bin = k.home.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let exe = bin.join("kitchen");
+    fs::copy(env!("CARGO_BIN_EXE_kitchen"), &exe).unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    (k, exe)
+}
+
+fn update(k: &Kitchen, exe: &Path, releases: &release::Releases, build: Option<u64>) -> Output {
+    let mut command = k.command_with(exe);
+    command
+        .arg("update")
+        .env("KITCHEN_TEST_UPDATE_URL", &releases.url)
+        .env("KITCHEN_TEST_RELEASE_KEY", releases.key.public());
+    if let Some(build) = build {
+        command.env("KITCHEN_TEST_BUILD", build.to_string());
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn update_restarts_running_supervisors_and_keeps_agents() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let (k, exe) = installed_kitchen();
+    let out = k
+        .command_with(&exe)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    k.wait(|s| agent(s, "sous")["ready"] == true);
+    k.call(&["hire", "worker"]);
+    let before = k.wait(|s| agent(s, "worker")["ready"] == true);
+    let old_supervisor = before["supervisor_pid"].as_i64().unwrap() as i32;
+    let pids: Vec<i32> = ["sous", "worker"]
+        .iter()
+        .map(|name| {
+            agent(&before, name)["handle"]["Hosted"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap()
+        })
+        .collect();
+    let releases = release::Releases::new();
+    let tag = releases.release(42, &fs::read(&exe).unwrap());
+    let inode = fs::metadata(&exe).unwrap().ino();
+
+    let out = update(&k, &exe, &releases, Some(41));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let name = before["kitchen"]["name"].clone();
+    assert_eq!(
+        answer,
+        json!({"updated": true, "from": format!("v{}-41", env!("CARGO_PKG_VERSION")), "to": tag, "restarted": [name]})
+    );
+    let installed = fs::metadata(&exe).unwrap();
+    assert_ne!(
+        installed.ino(),
+        inode,
+        "the binary is renamed over, not rewritten"
+    );
+    assert_eq!(installed.permissions().mode() & 0o777, 0o755);
+
+    let after = k.call(&["status", "--full"]);
+    let new_supervisor = after["supervisor_pid"].as_i64().unwrap() as i32;
+    assert_ne!(new_supervisor, old_supervisor);
+    assert_ne!(
+        unsafe { libc::kill(old_supervisor, 0) },
+        0,
+        "the old supervisor exited"
+    );
+    for (name, pid) in ["sous", "worker"].iter().zip(pids) {
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "{name} is still running");
+        assert_eq!(
+            agent(&after, name)["execution"],
+            agent(&before, name)["execution"],
+            "{name} was not relaunched"
+        );
+    }
+    let id = k.call(&["ticket", "worker", "work after the update"])["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let state = k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == id)
+    });
+    assert_eq!(state["reports"][0]["outcome"], "completed");
+
+    let out = update(&k, &exe, &releases, Some(42));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["updated"], false);
+    assert_eq!(answer["restarted"], json!([]));
+    assert_eq!(
+        k.call(&["status", "--full"])["supervisor_pid"],
+        new_supervisor
+    );
+}
+
+#[test]
+fn version_shows_the_build_in_parentheses() {
+    let k = Kitchen::new();
+    let cargo = env!("CARGO_PKG_VERSION");
+    for (build, shown) in [(Some("2042"), "2042"), (None, "local")] {
+        let mut command = k.command();
+        command.arg("--version");
+        if let Some(build) = build {
+            command.env("KITCHEN_TEST_BUILD", build);
+        }
+        let out = command.output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            format!("kitchen {cargo} ({shown})\n")
+        );
+    }
+}
+
+#[test]
+fn update_refuses_a_local_build_before_downloading() {
+    let (k, exe) = installed_kitchen();
+    let releases = release::Releases::new();
+    releases.release(42, b"a newer kitchen");
+    let original = fs::read(&exe).unwrap();
+    let out = update(&k, &exe, &releases, None);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("local build"), "{stderr}");
+    assert!(
+        stderr
+            .trim_end()
+            .ends_with("with curl -fsSL https://releases.plow.co/kitchen/install.sh | sh"),
+        "{stderr}"
+    );
+    assert_eq!(*releases.requests.lock().unwrap(), 0);
+    assert_eq!(fs::read(&exe).unwrap(), original);
 }
 
 #[test]
