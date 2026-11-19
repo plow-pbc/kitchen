@@ -1,7 +1,7 @@
 use crate::{
     platform,
-    session::{self, Lifecycle},
-    state::Agent,
+    session::{self, Events, Lifecycle},
+    state::{Agent, State},
 };
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -128,9 +128,7 @@ impl Client {
         Ok(())
     }
     pub fn turn(&mut self, thread: &str, id: &str) -> Result<Value> {
-        self.turns_through(thread, id)?
-            .pop()
-            .context("Codex returned no turn")
+        Ok(self.turns_through(thread, id)?.pop().unwrap())
     }
     fn turns_through(&mut self, thread: &str, marker: &str) -> Result<Vec<Value>> {
         let mut cursor = Value::Null;
@@ -246,11 +244,7 @@ impl Runtime {
         }
         Ok(())
     }
-    pub fn connect(
-        &mut self,
-        home: &Path,
-        state: &crate::state::State,
-    ) -> Result<Vec<(String, Lifecycle<'static>)>> {
+    pub fn connect(&mut self, home: &Path, state: &State) -> Result<Events> {
         if self.client.is_some() {
             return Ok(vec![]);
         }
@@ -332,11 +326,7 @@ impl Runtime {
             interrupted: interrupted.is_ok(),
         }
     }
-    pub fn tick(
-        &mut self,
-        home: &Path,
-        state: &crate::state::State,
-    ) -> Result<Vec<(String, Lifecycle<'static>)>> {
+    pub fn tick(&mut self, home: &Path, state: &State) -> Result<Events> {
         let mut events = Vec::new();
         if !state
             .agents

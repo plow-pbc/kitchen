@@ -500,7 +500,8 @@ impl Supervisor {
                         .untracked(name, key.into(), text, "paused");
                 }
             }
-            Lifecycle::Ready(ready) => a.ready = ready && !matches!(a.handle, Handle::Starting),
+            Lifecycle::Ready(true) => a.ready = !matches!(a.handle, Handle::Starting),
+            Lifecycle::Ready(false) | Lifecycle::Ended => a.ready = false,
             Lifecycle::TurnStarted(id) => {
                 a.busy = true;
                 a.prompt = Some(id.clone());
@@ -568,9 +569,6 @@ impl Supervisor {
                 } else if outcome == "failed" {
                     a.paused = Some(text);
                 }
-            }
-            Lifecycle::Ended => {
-                a.ready = false;
             }
         }
     }

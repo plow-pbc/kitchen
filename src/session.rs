@@ -250,3 +250,5 @@ pub enum Lifecycle<'a> {
     },
     Context(crate::context::Usage),
 }
+
+pub type Events = Vec<(String, Lifecycle<'static>)>;
