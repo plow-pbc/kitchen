@@ -735,11 +735,25 @@ pub fn run(home: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn active() -> (tempfile::TempDir, Supervisor) {
-        let home = tempfile::tempdir_in(
+    struct TestHome {
+        root: tempfile::TempDir,
+        home: PathBuf,
+    }
+    impl TestHome {
+        fn path(&self) -> &Path {
+            &self.home
+        }
+    }
+    fn active() -> (TestHome, Supervisor) {
+        let root = tempfile::tempdir_in(
             std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| std::env::temp_dir().into()),
         )
         .unwrap();
+        let home = TestHome {
+            home: root.path().join("kitchens/test"),
+            root,
+        };
+        fs::create_dir_all(home.path()).unwrap();
         let mut s = Supervisor::new(
             home.path().into(),
             Box::new(crate::host::Multiplexer::new(home.path()).unwrap()),
@@ -755,6 +769,21 @@ mod tests {
             reply_to: None,
         });
         (home, s)
+    }
+    #[test]
+    fn fixture_wiki_is_owned_and_removed() {
+        let (home, s) = active();
+        fs::write(
+            s.home.join("project.json"),
+            serde_json::to_vec(&json!({"name":"test","cwd":s.home})).unwrap(),
+        )
+        .unwrap();
+        let wiki = crate::project::wiki(&s.home).unwrap();
+        assert!(wiki.starts_with(home.root.path()));
+        assert!(wiki.is_dir());
+        drop(s);
+        drop(home);
+        assert!(!wiki.exists());
     }
     #[test]
     fn dead_cook_before_checkin_interrupts_accepted_work() {

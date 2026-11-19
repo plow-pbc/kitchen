@@ -53,7 +53,15 @@ impl Kitchen {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        serde_json::from_slice(&out.stdout).unwrap()
+        let response: Value = serde_json::from_slice(&out.stdout).unwrap();
+        if let Some(wiki) = response["wiki"].as_str() {
+            assert!(
+                fs::canonicalize(wiki)
+                    .unwrap()
+                    .starts_with(fs::canonicalize(self.home.path()).unwrap())
+            );
+        }
+        response
     }
     fn wait(&self, check: impl Fn(&Value) -> bool) -> Value {
         let start = Instant::now();
