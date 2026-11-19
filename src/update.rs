@@ -293,22 +293,14 @@ fn restart_supervisors(root: &Path, exe: &Path) -> (Vec<String>, Vec<String>) {
         let name = crate::project::read(&home)
             .map(|project| project.name)
             .unwrap_or_else(|_| home.display().to_string());
-        let status = match crate::platform::request_timeout(
-            &home,
-            &crate::protocol::Request::Status { full: true },
-            Duration::from_secs(5),
-        ) {
-            Ok(status) => status,
-            Err(err) if crate::platform::supervisor_running(&home) => {
-                warnings.push(format!(
-                    "{name}: supervisor did not answer, so it still runs the old build: {err:#}"
-                ));
-                continue;
-            }
-            Err(_) => continue,
-        };
-        let Some(pid) = status["supervisor_pid"].as_u64().map(|pid| pid as u32) else {
-            warnings.push(format!("{name}: supervisor did not report its process"));
+        if !crate::platform::supervisor_running(&home) {
+            continue;
+        }
+        // An older supervisor refuses requests in a newer format, so find it by its lock file.
+        let Some(pid) = crate::platform::supervisor_pid(&home) else {
+            warnings.push(format!(
+                "{name}: cannot find the supervisor's process, so it still runs the old build"
+            ));
             continue;
         };
         crate::platform::stop(pid);

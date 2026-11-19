@@ -70,6 +70,14 @@ pub fn request(home: &Path, request: &Request) -> Result<Value> {
     request_timeout(home, request, Duration::from_secs(20))
 }
 pub fn request_timeout(home: &Path, request: &Request, timeout: Duration) -> Result<Value> {
+    crate::protocol::decode_response(&exchange(home, request, timeout)?)
+}
+/// Whether a supervisor answers on `home`'s socket, whatever its format version. A supervisor
+/// newer than this binary answers with a line this binary refuses to read, but it is running.
+pub fn answers(home: &Path) -> bool {
+    exchange(home, &Request::Wake, Duration::from_secs(5)).is_ok_and(|line| !line.is_empty())
+}
+fn exchange(home: &Path, request: &Request, timeout: Duration) -> Result<String> {
     let mut stream = UnixStream::connect(crate::runtime::socket_path(home, "control.sock")?)
         .with_context(|| {
             // --kitchen can target another kitchen, so name the one whose supervisor is down.
@@ -103,7 +111,7 @@ pub fn request_timeout(home: &Path, request: &Request, timeout: Duration) -> Res
     stream.write_all(b"\n")?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line)?;
-    crate::protocol::decode_response(&line)
+    Ok(line)
 }
 pub fn send(path: &Path, frame: &Value) -> Result<()> {
     crate::runtime::validate(path)?;
@@ -132,6 +140,9 @@ impl Endpoint {
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             bail!("supervisor already running");
         }
+        // The pid lets kitchen update stop this supervisor without speaking its format version.
+        lock.set_len(0)?;
+        (&lock).write_all(std::process::id().to_string().as_bytes())?;
         let path = crate::runtime::socket_path(home, "control.sock")?;
         if path.exists() {
             fs::remove_file(&path)?;
@@ -158,6 +169,41 @@ pub fn supervisor_running(home: &Path) -> bool {
     }
     false
 }
+/// The process of the supervisor holding `home`'s lock: the pid it wrote into the lock file, or,
+/// for a supervisor too old to write one, the kitchen supervisor that has the lock file open.
+pub fn supervisor_pid(home: &Path) -> Option<u32> {
+    if !supervisor_running(home) {
+        return None;
+    }
+    let lock = home.join("supervisor.lock");
+    if let Some(pid) = fs::read_to_string(&lock)
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        .filter(|pid| alive(*pid))
+    {
+        return Some(pid);
+    }
+    let out = Command::new("lsof")
+        .arg("-t")
+        .arg("--")
+        .arg(&lock)
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| line.trim().parse().ok())
+        .filter(|pid: &u32| *pid != std::process::id())
+        .find(|pid| {
+            Command::new("ps")
+                .args(["-o", "command=", "-p", &pid.to_string()])
+                .output()
+                .is_ok_and(|out| {
+                    String::from_utf8_lossy(&out.stdout)
+                        .trim_end()
+                        .ends_with(" supervisor")
+                })
+        })
+}
 impl Drop for Endpoint {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
@@ -179,6 +225,11 @@ mod tests {
         )
         .unwrap();
         let first = Endpoint::bind(home.path()).unwrap();
+        assert_eq!(
+            fs::read_to_string(home.path().join("supervisor.lock")).unwrap(),
+            std::process::id().to_string()
+        );
+        assert_eq!(supervisor_pid(home.path()), Some(std::process::id()));
         assert!(Endpoint::bind(home.path()).is_err());
         assert!(
             UnixStream::connect(crate::runtime::socket_path(home.path(), "control.sock").unwrap())

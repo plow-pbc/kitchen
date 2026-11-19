@@ -3271,3 +3271,130 @@ fn resume_keeps_the_saved_permissions_and_old_agents_resume_as_auto() {
         }
     }
 }
+
+/// Stands in for a supervisor from another kitchen release: it holds the lock without writing
+/// its pid, as releases before the pid record did, and answers every request with `REPLY`.
+const OTHER_RELEASE_SUPERVISOR: &str = r#"
+import fcntl, os, socket, sys
+lock = open(sys.argv[1], 'a')
+fcntl.flock(lock, fcntl.LOCK_EX)
+if os.path.exists(sys.argv[2]):
+    os.remove(sys.argv[2])
+server = socket.socket(socket.AF_UNIX)
+server.bind(sys.argv[2])
+server.listen()
+while True:
+    conn, _ = server.accept()
+    conn.makefile().readline()
+    conn.sendall((os.environ['REPLY'] + '\n').encode())
+    conn.close()
+"#;
+
+/// A stand-in supervisor process, killed when the test ends even if it fails.
+struct StandIn(std::process::Child);
+impl Drop for StandIn {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Stops `k`'s supervisor and runs a stand-in from another release in its place.
+fn replace_supervisor(k: &Kitchen, reply: &str) -> StandIn {
+    let pid = k.call(&["status", "--full"])["supervisor_pid"]
+        .as_i64()
+        .unwrap() as i32;
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    let start = Instant::now();
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "supervisor did not stop"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let script = k.home.path().join("other-release.py");
+    fs::write(&script, OTHER_RELEASE_SUPERVISOR).unwrap();
+    let socket = runtime::socket_path(&k.instance(), "control.sock").unwrap();
+    let child = Command::new("python3")
+        .arg(&script)
+        .arg(k.instance().join("supervisor.lock"))
+        .arg(&socket)
+        .arg("supervisor")
+        .env("REPLY", reply)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let child = StandIn(child);
+    while !socket.exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "stand-in did not listen"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    child
+}
+
+#[test]
+fn update_restarts_an_older_supervisor_that_refuses_newer_requests() {
+    let (k, exe) = installed_kitchen();
+    let out = k
+        .command_with(&exe)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let before = k.wait(|s| agent(s, "sous")["ready"] == true);
+    let sous: i32 = agent(&before, "sous")["handle"]["Hosted"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut old = replace_supervisor(
+        &k,
+        r#"{"version":1,"error":"UNSUPPORTED: request uses kitchen format version 2, but this kitchen reads up to version 1"}"#,
+    );
+    let refused = k.command().arg("status").output().unwrap();
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("UNSUPPORTED"));
+
+    let releases = release::Releases::new();
+    releases.release(42, &fs::read(&exe).unwrap());
+    let out = update(&k, &exe, &releases, Some(41));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        answer["restarted"],
+        json!([before["kitchen"]["name"]]),
+        "{answer}"
+    );
+    assert!(answer.get("warnings").is_none(), "{answer}");
+    let start = Instant::now();
+    while old.0.try_wait().unwrap().is_none() {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "old supervisor still runs"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let after = k.call(&["status", "--full"]);
+    assert_ne!(after["supervisor_pid"], before["supervisor_pid"]);
+    assert_eq!(unsafe { libc::kill(sous, 0) }, 0, "the sous kept running");
+}
+
+#[test]
+fn open_finds_a_newer_supervisor_running_instead_of_starting_another() {
+    let k = Kitchen::new();
+    k.open();
+    let newer = replace_supervisor(&k, r#"{"version":99,"ok":true}"#);
+    let out = k.command().args(["open", "--detach"]).output().unwrap();
+    drop(newer);
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(error.contains("format version 99"), "{error}");
+}
