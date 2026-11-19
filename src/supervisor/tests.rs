@@ -306,6 +306,7 @@ fn spooled_completion_survives_retirement_and_replacement() {
             let _ = s.add(
                 "eng",
                 "eng",
+                "role text",
                 home.path().join("missing-directory"),
                 None,
                 Profile {

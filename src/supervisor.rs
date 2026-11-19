@@ -99,6 +99,7 @@ impl Supervisor {
         &mut self,
         name: &str,
         role: &str,
+        role_text: &str,
         cwd: PathBuf,
         terminal: Option<u32>,
         profile: Profile,
@@ -131,7 +132,6 @@ impl Supervisor {
             effort,
             permissions,
         } = profile;
-        crate::roles::check(&self.home, role)?;
         let execution = uuid::Uuid::new_v4().to_string();
         let mut agent = Agent {
             name: name.into(),
@@ -157,6 +157,7 @@ impl Supervisor {
             pause_until: None,
             context: None,
             transcript: None,
+            role_hash: Some(crate::roles::hash(role_text)),
         };
         let mut foreground = None;
         let hired = adapter(&mut self.claude, &mut self.codex, backend).hire(
@@ -177,7 +178,7 @@ impl Supervisor {
             self.state.agents.insert(name.into(), agent.clone());
             self.save()?;
             let turn = adapter(&mut self.claude, &mut self.codex, backend)
-                .bootstrap(&self.home, &agent)?;
+                .bootstrap(&self.home, &agent, role_text)?;
             agent.last_observed_turn = Some(turn.clone());
             agent.prompt = Some(turn);
             agent.busy = true;
@@ -207,7 +208,29 @@ impl Supervisor {
         a.ready = false;
         a.blocked = None;
         a.startup_deadline = Some(crate::pause::now() + 30);
+        let (role_text, role_problem) = crate::roles::for_resume(&self.home, &a.role)?;
+        let role_hash = crate::roles::hash(&role_text);
         let adapter = adapter(&mut self.claude, &mut self.codex, backend);
+        // A Claude launch carries the role. A Codex thread keeps the role it was given, so a changed
+        // one is sent as a turn, which holds tickets back until it finishes. A turn still running
+        // from before the restart can't be joined; the next resume tries again.
+        let stale = adapter.turns_outlive_ui()
+            && a.role_hash
+                .as_ref()
+                .is_some_and(|saved| *saved != role_hash);
+        if !stale || a.prompt.is_none() {
+            if stale {
+                let turn = adapter.bootstrap(
+                    &self.home,
+                    &a,
+                    &format!("Your standing instructions changed. They now read:\n\n{role_text}"),
+                )?;
+                a.last_observed_turn = Some(turn.clone());
+                a.prompt = Some(turn);
+                a.busy = true;
+            }
+            a.role_hash = Some(role_hash);
+        }
         let launch = adapter.launch(&self.home, &a, true)?;
         if !adapter.turns_outlive_ui() {
             if let Some(ticket) = &a.active {
@@ -227,7 +250,8 @@ impl Supervisor {
             None => Handle::Hosted(self.host.start(&launch)?),
         };
         let result = json!({"agent":name,"execution":a.execution,"session":a.session,"resumed":true,"view":a.handle.view(&*self.host),"launch":terminal.map(|_| launch)});
-        self.state.agents.insert(name.into(), a);
+        self.state.agents.insert(name.into(), a.clone());
+        self.role_fallback(&a, role_problem);
         if name == "sous" {
             for report in &mut self.state.reports {
                 if !report.acknowledged {
@@ -251,9 +275,11 @@ impl Supervisor {
         let old = self.state.agents[name].clone();
         old.handle.stop(&mut *self.host)?;
         self.state.agents.remove(name);
+        let (role_text, role_problem) = crate::roles::for_resume(&self.home, &old.role)?;
         let fresh = self.add(
             name,
             &old.role,
+            &role_text,
             old.cwd.clone(),
             terminal,
             Profile {
@@ -273,6 +299,8 @@ impl Supervisor {
                     "Could not resume {name} conversation {}: {reason}. Started a fresh conversation.",
                     old.session.as_deref().unwrap_or("unknown")
                 ), "warning");
+                let fresh = self.state.agents[name].clone();
+                self.role_fallback(&fresh, role_problem);
                 self.save()?;
                 Ok(result)
             }
@@ -284,6 +312,20 @@ impl Supervisor {
                 )))
             }
         }
+    }
+    /// Tells the sous an agent relaunched with `_default` only because its role file is unusable.
+    fn role_fallback(&mut self, a: &Agent, problem: Option<String>) {
+        let Some(problem) = problem else { return };
+        let (name, role) = (&a.name, &a.role);
+        self.state.untracked(
+            name,
+            format!("{}:role", a.execution),
+            format!(
+                "{name} restarted with the _default role only, because its role {role} can't be used: {}. Restore the file; {name} gets the role the next time it starts or resumes.",
+                problem.trim_end_matches('.')
+            ),
+            "warning",
+        );
     }
     fn opened(&mut self, result: Value) -> Result<Value> {
         self.state.suspended = false;
@@ -360,6 +402,7 @@ impl Supervisor {
                 let result = self.add(
                     "sous",
                     "sous",
+                    &crate::roles::text(&self.home, "sous")?,
                     cwd.clone(),
                     *terminal_pid,
                     Profile {
@@ -385,9 +428,12 @@ impl Supervisor {
                 if !self.state.agents.contains_key("sous") {
                     bail!("open the kitchen first");
                 }
+                // Read before anything is created, so an unusable role file leaves no cook behind.
+                let role_text = crate::roles::text(&self.home, role)?;
                 self.add(
                     name,
                     role,
+                    &role_text,
                     cwd.clone(),
                     None,
                     Profile {

@@ -779,10 +779,7 @@ fn clear_manual_reports_compact_status_and_project_memory() {
     k.open();
     assert_eq!(
         k.call(&["roles"])["roles"],
-        json!(
-            ["eng", "reviewer", "qa", "_default"]
-                .map(|name| json!({"name": name, "source": "built-in"}))
-        )
+        json!(["eng", "reviewer", "qa", "_default"])
     );
     k.call(&["hire", "worker", "--role", "qa"]);
     let state = k.wait(|s| agent(s, "worker")["ready"] == true);
@@ -3588,51 +3585,98 @@ fn wait_for_exit(pid: i64) {
     }
 }
 
-#[test]
-fn custom_roles_layer_on_default_for_both_backends_and_reread_on_resume() {
+/// The standing instructions a Claude agent was launched with.
+fn system_prompt(k: &Kitchen, state: &Value, name: &str) -> String {
+    let args = launch_args(k, agent(state, name));
+    let at = args
+        .iter()
+        .position(|a| a == "--append-system-prompt-file")
+        .unwrap();
+    fs::read_to_string(&args[at + 1]).unwrap()
+}
+
+/// The text of every turn started on `thread`, oldest first.
+fn codex_turns(mock: &codex_mock::Server, thread: &Value) -> Vec<String> {
+    mock.requests()
+        .iter()
+        .filter(|r| r["method"] == "turn/start" && &r["params"]["threadId"] == thread)
+        .map(|r| {
+            r["params"]["input"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect()
+}
+
+/// A kitchen with a project and a wiki role folder, and the canonical paths of both.
+fn role_kitchen() -> (Kitchen, codex_mock::Server, PathBuf, PathBuf) {
     let k = Kitchen::new();
     let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
     k.open();
-    let wiki = PathBuf::from(k.call(&["status"])["wiki"].as_str().unwrap());
+    let wiki = PathBuf::from(k.call(&["status"])["wiki"].as_str().unwrap()).join("roles");
     let project = k.cwd.join(".kitchen/roles");
-    fs::create_dir_all(wiki.join("roles")).unwrap();
+    fs::create_dir_all(&wiki).unwrap();
     fs::create_dir_all(&project).unwrap();
+    let (project, wiki) = (
+        fs::canonicalize(project).unwrap(),
+        fs::canonicalize(wiki).unwrap(),
+    );
+    (k, mock, project, wiki)
+}
+
+const DEFAULT_ROLE: &str = include_str!("../plugin/roles/_default.md");
+
+#[test]
+fn custom_roles_layer_on_default_for_both_backends() {
+    let (k, mock, project, wiki) = role_kitchen();
     for (dir, role, text) in [
         (&project, "local", "PROJECT LOCAL"),
         (&project, "both", "PROJECT BOTH"),
-        (&wiki.join("roles"), "both", "WIKI BOTH"),
-        (&wiki.join("roles"), "shared", "WIKI SHARED"),
-        (&wiki.join("roles"), "eng", "WIKI ENG"),
+        (&wiki, "both", "WIKI BOTH"),
+        (&wiki, "shared", "WIKI SHARED"),
+        (&wiki, "eng", "WIKI ENG"),
+        (&wiki, "-dash", "BAD NAME"),
+        (&wiki, "_under", "BAD NAME"),
     ] {
         fs::write(dir.join(format!("{role}.md")), text).unwrap();
     }
-    let source = |path: PathBuf| json!(fs::canonicalize(path).unwrap());
-    let mut listed = vec![];
-    for name in ["eng", "reviewer", "qa", "_default"] {
-        listed.push(json!({"name": name, "source": "built-in"}));
-    }
-    for (name, path) in [
-        ("both", project.join("both.md")),
-        ("local", project.join("local.md")),
-        ("shared", wiki.join("roles/shared.md")),
-    ] {
-        listed.push(json!({"name": name, "source": source(path)}));
-    }
-    assert_eq!(k.call(&["roles"])["roles"], json!(listed));
+    let roles = k.call(&["roles"]);
+    assert_eq!(
+        roles["roles"],
+        json!([
+            "eng", "reviewer", "qa", "_default", "both", "local", "shared"
+        ])
+    );
+    assert_eq!(
+        roles["sources"],
+        json!({
+            "eng": "built-in", "reviewer": "built-in", "qa": "built-in", "_default": "built-in",
+            "both": project.join("both.md"), "local": project.join("local.md"),
+            "shared": wiki.join("shared.md"),
+        })
+    );
 
-    let refused = k
-        .command()
-        .args(["hire", "ghost", "--role", "missing"])
-        .output()
-        .unwrap();
+    let hire = |args: &[&str]| k.command().arg("hire").args(args).output().unwrap();
+    let refused = hire(&["ghost", "--role", "missing"]);
     assert!(!refused.status.success());
-    let error = String::from_utf8_lossy(&refused.stderr);
-    for path in [project.join("missing.md"), wiki.join("roles/missing.md")] {
-        let path = source(path.parent().unwrap().to_path_buf());
-        assert!(error.contains(path.as_str().unwrap()), "{error}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains(&format!(
+            "Unknown role missing: it isn't built in, and neither {} nor {} exists. Add one of those files, or run kitchen roles to see the roles you can use.",
+            project.join("missing.md").display(),
+            wiki.join("missing.md").display()
+    )));
+    for bad in ["-dash", "_under", "../local"] {
+        let refused = hire(&["ghost", &format!("--role={bad}")]);
+        assert!(!refused.status.success());
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains(&format!(
+                "Invalid role name {bad}: start with a letter or digit, then use only letters, digits, underscores and hyphens."
+            )),
+            "{}",
+            String::from_utf8_lossy(&refused.stderr)
+        );
     }
 
-    let default = include_str!("../plugin/roles/_default.md").trim();
     let cook = include_str!("../plugin/roles/cook.md")
         .lines()
         .next()
@@ -3661,51 +3705,124 @@ fn custom_roles_layer_on_default_for_both_backends_and_reread_on_resume() {
                 .all(|b| agent(s, &format!("{b}-{role}"))["ready"] == true)
         })
     });
-    let system_prompt = |state: &Value, name: &str| {
-        let args: Vec<String> = serde_json::from_slice(
-            &fs::read(
-                k.instance()
-                    .join("agents")
-                    .join(agent(state, name)["execution"].as_str().unwrap())
-                    .join("launch-args.json"),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        let at = args
-            .iter()
-            .position(|a| a == "--append-system-prompt-file")
-            .unwrap();
-        fs::read_to_string(&args[at + 1]).unwrap()
-    };
-    let requests = mock.requests();
     for (role, wanted, absent) in cases {
-        let thread = &agent(&state, &format!("x-{role}"))["session"];
-        let bootstrap = requests
-            .iter()
-            .find(|r| r["method"] == "turn/start" && &r["params"]["threadId"] == thread)
-            .unwrap()["params"]["input"][0]["text"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        for text in [system_prompt(&state, &format!("c-{role}")), bootstrap] {
+        let bootstrap =
+            codex_turns(&mock, &agent(&state, &format!("x-{role}"))["session"]).remove(0);
+        for text in [system_prompt(&k, &state, &format!("c-{role}")), bootstrap] {
             assert!(text.contains(wanted), "{role}: {text}");
             assert!(!text.contains(absent), "{role}: {text}");
             assert!(text.contains(cook), "{role}: {text}");
-            assert_eq!(text.contains(default), role != "eng", "{role}: {text}");
+            assert_eq!(
+                text.contains(DEFAULT_ROLE.trim()),
+                role != "eng",
+                "{role}: {text}"
+            );
         }
     }
+}
 
-    fs::write(project.join("local.md"), "PROJECT EDITED").unwrap();
-    kill_hosted_agents(&state, &["c-local"]);
-    k.call(&["open", "--resume", "--detach"]);
-    let resumed = k.wait(|s| {
-        agent(s, "c-local")["ready"] == true
-            && agent(s, "c-local")["execution"] != agent(&state, "c-local")["execution"]
-    });
-    let text = system_prompt(&resumed, "c-local");
+#[test]
+fn unreadable_role_file_refuses_hire_before_anything_is_created() {
+    let (k, mock, project, _) = role_kitchen();
+    fs::write(project.join("binary.md"), [0xff, 0xfe, 0x00]).unwrap();
+    for backend in ["claude", "codex"] {
+        let out = k
+            .command()
+            .args(["hire", "cook", "--backend", backend, "--role", "binary"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains("binary.md"), "{error}");
+    }
+    let state = k.call(&["status", "--full"]);
     assert!(
-        text.contains("PROJECT EDITED") && text.contains(default),
-        "{text}"
+        state["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["agent"]["name"] != "cook")
     );
+    assert!(
+        !mock
+            .requests()
+            .iter()
+            .any(|r| r["method"] == "thread/start")
+    );
+}
+
+#[test]
+fn resume_rereads_role_files_and_survives_a_missing_one() {
+    let (k, mock, project, wiki) = role_kitchen();
+    for role in ["edited", "steady", "gone"] {
+        fs::write(project.join(format!("{role}.md")), format!("{role} v1")).unwrap();
+    }
+    let cooks = [
+        ("c-edited", "claude", "edited"),
+        ("x-edited", "codex", "edited"),
+        ("x-steady", "codex", "steady"),
+        ("c-gone", "claude", "gone"),
+        ("x-gone", "codex", "gone"),
+    ];
+    for (name, backend, role) in cooks {
+        k.call(&["hire", name, "--backend", backend, "--role", role]);
+    }
+    let names = cooks.map(|(name, _, _)| name);
+    let before = k.wait(|s| names.iter().all(|n| agent(s, n)["ready"] == true));
+    fs::write(project.join("edited.md"), "edited v2").unwrap();
+    fs::remove_file(project.join("gone.md")).unwrap();
+    kill_hosted_agents(&before, &names);
+    k.call(&["open", "--resume", "--detach"]);
+    let after = k.wait(|s| {
+        names.iter().all(|n| {
+            agent(s, n)["ready"] == true
+                && agent(s, n)["busy"] == false
+                && agent(s, n)["execution"] != agent(&before, n)["execution"]
+        })
+    });
+
+    let claude = system_prompt(&k, &after, "c-edited");
+    assert!(
+        claude.contains("edited v2") && claude.contains(DEFAULT_ROLE.trim()),
+        "{claude}"
+    );
+    let turns = codex_turns(&mock, &agent(&after, "x-edited")["session"]);
+    assert_eq!(turns.len(), 2, "{turns:?}");
+    assert!(turns[1].contains("edited v2") && turns[1].contains(DEFAULT_ROLE.trim()));
+    assert!(!turns[1].contains("edited v1"));
+    assert_eq!(
+        codex_turns(&mock, &agent(&after, "x-steady")["session"]).len(),
+        1
+    );
+
+    let gone = system_prompt(&k, &after, "c-gone");
+    assert!(
+        gone.contains(DEFAULT_ROLE.trim()) && !gone.contains("gone v1"),
+        "{gone}"
+    );
+    let turns = codex_turns(&mock, &agent(&after, "x-gone")["session"]);
+    assert_eq!(turns.len(), 2, "{turns:?}");
+    assert!(turns[1].contains(DEFAULT_ROLE.trim()) && !turns[1].contains("gone v1"));
+    for name in ["c-gone", "x-gone"] {
+        assert_eq!(agent(&after, name)["role"], "gone");
+        let warning = after["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["cook"] == name && r["outcome"] == "warning")
+            .unwrap_or_else(|| panic!("no warning for {name}: {after}"));
+        let text = warning["text"].as_str().unwrap();
+        for path in [project.join("gone.md"), wiki.join("gone.md")] {
+            assert!(text.contains(path.to_str().unwrap()), "{text}");
+        }
+        assert!(text.contains("_default role only"), "{text}");
+    }
+    let id = k.call(&["ticket", "x-edited", "after the new role"])["ticket"].clone();
+    k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == id && r["outcome"] == "completed")
+    });
 }

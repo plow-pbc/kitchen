@@ -41,6 +41,10 @@ pub struct Agent {
     pub context: Option<crate::context::Usage>,
     #[serde(default)]
     pub transcript: Option<PathBuf>,
+    /// Identifies the role text the conversation was last given; absent for agents saved before
+    /// custom roles, which are taken to have their current role.
+    #[serde(default)]
+    pub role_hash: Option<String>,
 }
 impl Agent {
     /// The lifecycle label shown by `status` and `peek`; `alive` is the host's

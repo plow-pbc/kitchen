@@ -269,7 +269,7 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
         serde_json::to_vec_pretty(&settings)?,
     )?;
     let role_file = dir.join("role.md");
-    fs::write(&role_file, crate::roles::text(home, role)?)?;
+    fs::write(&role_file, crate::roles::for_resume(home, role)?.0)?;
     let mut vars = crate::session::environment(home, name, execution)?;
     if let Some(command) = crate::statusline::user_command() {
         vars.insert("KITCHEN_USER_STATUSLINE".into(), command);

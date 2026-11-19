@@ -16,7 +16,7 @@ terminal unless detached; `attach` takes over the terminal without printing JSON
 - `kitchen close`: stop the kitchen and forget its agents; clear notes and keep the wiki.
 - `kitchen hire eng`: start a cook. Use `kitchen hire --help` for options.
 - `kitchen ticket eng "Implement the assigned change and report the result."`: queue a ticket, even before the cook is ready.
-- `kitchen roles`: list roles and where each comes from; the default is `_default`. A custom role is a file named after it in the project's `.kitchen/roles/` or `$KITCHEN_WIKI/roles/`; its text adds to `_default`.
+- `kitchen roles`: list roles and where each comes from; the default is `_default`. A custom role NAME is `.kitchen/roles/NAME.md` in the project or `$KITCHEN_WIKI/roles/NAME.md`; its text follows `_default`'s and is re-read when the cook starts or resumes.
 - `kitchen ls`: list known kitchens and running supervisors.
 - `kitchen status`: agent state, active tickets, unread reports, and context use. `kitchen status --full` includes history.
 - `kitchen unpause eng`: clear a pause and release queued work.

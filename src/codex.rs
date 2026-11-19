@@ -627,13 +627,15 @@ impl Adapter for Runtime {
         agent.session = Some(self.client()?.start_thread(agent, environment)?);
         Ok(None)
     }
-    fn bootstrap(&mut self, home: &Path, agent: &Agent) -> Result<String> {
+    fn bootstrap(&mut self, home: &Path, agent: &Agent, role: &str) -> Result<String> {
         let name = format!("[{}/{}]", crate::project::read(home)?.name, agent.name);
         self.client()?.request(
             "thread/name/set",
             json!({"threadId": agent.session, "name": name}),
         )?;
-        let role = role(home, &agent.role)?;
+        let role = format!(
+            "{role}\nWhen a sandbox restriction blocks work required by your ticket (network or writing outside the folder), request the native permission escalation with a concrete justification; do not report failure without requesting it. Acknowledge these standing instructions briefly, then wait for your first ticket. Do no work yet."
+        );
         let dirs = session::shared_dirs(home)?;
         self.client()?.start_turn(agent, &role, &dirs)
     }
@@ -661,11 +663,4 @@ impl Adapter for Runtime {
     fn poll(&mut self, home: &Path, state: &State) -> Result<Events<'static>> {
         self.tick(home, state)
     }
-}
-
-fn role(home: &Path, role: &str) -> Result<String> {
-    let role = crate::roles::text(home, role)?;
-    Ok(format!(
-        "{role}\nWhen a sandbox restriction blocks work required by your ticket (network or writing outside the folder), request the native permission escalation with a concrete justification; do not report failure without requesting it. Acknowledge these standing instructions briefly, then wait for your first ticket. Do no work yet."
-    ))
 }
