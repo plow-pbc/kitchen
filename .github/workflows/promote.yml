@@ -1,0 +1,82 @@
+name: promote
+# Publishing a release's draft makes it the newest: this checks the release's
+# signed SHA256SUMS, then writes releases.plow.co/kitchen/install.sh, then
+# latest.json (which names the newest release), signed, last, and has CloudFront drop its copies.
+# The release's own files were uploaded by the release workflow and are not
+# touched. Publishing the draft is the approval.
+run-name: Promote ${{ github.event.release.tag_name }}
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  promote:
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 10
+    # latest.json is shared: two promotions must not interleave.
+    concurrency: kitchen-promote
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      RELEASES: s3://releases.plow.co/kitchen
+    steps:
+      # The tag reaches the shell only through env, and must be exactly a
+      # release's: v<version>-<build>.
+      - name: Read the tag
+        id: tag
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-([1-9][0-9]*)$ ]]; then
+            echo "not a release tag: $TAG" >&2
+            exit 1
+          fi
+          echo "build=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ github.event.release.tag_name }}
+          persist-credentials: false
+      - name: Load the release key
+        uses: 1password/load-secrets-action@v2
+        with:
+          export-env: true
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          KITCHEN_MINISIGN_SECRET_KEY: op://terraform/kitchen release signing key/secret_key
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_KITCHEN_RELEASE_ROLE_ARN }}
+          aws-region: us-west-2
+      # Promote only what the release workflow uploaded and signed: its
+      # SHA256SUMS signed with this key, and its install.sh as listed there.
+      - name: Check the release and sign latest.json
+        env:
+          BUILD: ${{ steps.tag.outputs.build }}
+        shell: bash
+        run: |
+          public_key=$(sed -n 's/^const RELEASE_KEY: &str = "\([A-Za-z0-9+/=][A-Za-z0-9+/=]*\)";$/\1/p' src/update.rs)
+          if [[ -z "$public_key" || "$public_key" == *$'\n'* ]]; then
+            echo 'Expected one nonempty RELEASE_KEY in src/update.rs.' >&2
+            exit 1
+          fi
+          sudo apt-get update
+          sudo apt-get install -y minisign
+          # shellcheck source=scripts/release-key.sh
+          source scripts/release-key.sh
+          for file in SHA256SUMS SHA256SUMS.minisig install.sh; do
+            aws s3 cp "$RELEASES/releases/$TAG/$file" "$file"
+          done
+          minisign -V -p "$key_dir/minisign.pub" -m SHA256SUMS | grep -Fx "Trusted comment: kitchen $TAG"
+          grep -E '  install\.sh$' SHA256SUMS | sha256sum -c
+          printf '{"tag":"%s","build":%s}\n' "$TAG" "$BUILD" > latest.json
+          minisign -S -s "$key" -m latest.json -t "kitchen $TAG"
+      # latest.json last: until it names this release, nothing installs it.
+      - name: Promote
+        env:
+          DISTRIBUTION_ID: ${{ vars.AWS_KITCHEN_RELEASES_DISTRIBUTION_ID }}
+        run: |
+          aws s3 cp install.sh "$RELEASES/install.sh" --cache-control no-cache --content-type text/x-shellscript
+          aws s3 cp latest.json.minisig "$RELEASES/latest.json.minisig" --cache-control no-cache
+          aws s3 cp latest.json "$RELEASES/latest.json" --cache-control no-cache --content-type application/json
+          aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION_ID" \
+            --paths /kitchen/install.sh /kitchen/latest.json /kitchen/latest.json.minisig

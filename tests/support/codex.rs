@@ -1,9 +1,10 @@
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
+    fs,
     io::ErrorKind,
     os::unix::net::{UnixListener, UnixStream},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -38,12 +39,14 @@ impl Server {
         let stop = Arc::new(AtomicBool::new(false));
         let s = state.clone();
         let stopped = stop.clone();
+        let dir = path.parent().unwrap().to_path_buf();
         let worker = thread::spawn(move || {
             while !stopped.load(Ordering::Relaxed) {
                 if let Ok((stream, _)) = listener.accept() {
                     let s = s.clone();
                     let stop = stopped.clone();
-                    thread::spawn(move || serve(stream, s, stop));
+                    let dir = dir.clone();
+                    thread::spawn(move || serve(stream, s, stop, dir));
                 }
                 thread::sleep(Duration::from_millis(5));
             }
@@ -90,7 +93,7 @@ impl Drop for Server {
 fn send(ws: &mut WebSocket<UnixStream>, v: Value) {
     let _ = ws.send(Message::Text(v.to_string().into()));
 }
-fn serve(stream: UnixStream, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>) {
+fn serve(stream: UnixStream, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>, dir: PathBuf) {
     stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -102,7 +105,16 @@ fn serve(stream: UnixStream, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>) {
     let mut pending: Vec<(Instant, String, String)> = vec![];
     let mut connected = true;
     let mut checkins: Vec<(Instant, String)> = vec![];
+    // Threads marked unread for a resume; each checks in once its UI process opens it.
+    let mut opening: Vec<String> = vec![];
     while !stop.load(Ordering::Relaxed) {
+        opening.retain(|tid| {
+            if fs::remove_file(dir.join(format!("codex-ui-{tid}"))).is_err() {
+                return true;
+            }
+            checkins.push((Instant::now(), tid.clone()));
+            false
+        });
         checkins.retain(|(at,tid)| {
             if Instant::now() < *at { return true; }
             send(&mut ws,json!({"method":"thread/readState/changed","params":{"threadId":tid,"readState":{"firstUnread":null,"revision":"ui-read"}}}));
@@ -207,10 +219,9 @@ fn serve(stream: UnixStream, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>) {
             "thread/readState/update" => {
                 assert_eq!(p["expectedRevision"], "already-read");
                 assert_eq!(p["operation"]["type"], "unread");
-                checkins.push((
-                    Instant::now() + Duration::from_millis(150),
-                    p["threadId"].as_str().unwrap().into(),
-                ));
+                let tid = p["threadId"].as_str().unwrap();
+                let _ = fs::remove_file(dir.join(format!("codex-ui-{tid}")));
+                opening.push(tid.into());
                 json!({"readState":{"firstUnread":{"type":"threadStart"},"revision":"unread"}})
             }
             "thread/turns/list" => {
