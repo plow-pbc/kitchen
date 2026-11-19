@@ -1,13 +1,14 @@
 # Kitchen
 
-Run a team of Claude Code agents in tmux, led by a Claude Code session you talk to.
+Run a team of Claude Code and Codex agents in tmux, led by a Claude Code session you talk to.
 
 Kitchen is a proof of concept. The session you talk to is the **sous**. It sends
 **tickets** (tasks) to **cooks** (coding agents) and receives their final responses
 as **reports**.
 
 Requires Rust, tmux, and an installed, logged-in Claude Code. Kitchen does not
-perform login or require a Git repository.
+perform login or require a Git repository. Codex cooks also require an installed,
+logged-in Codex with its shared control socket.
 
 ## Start a kitchen
 
@@ -43,7 +44,7 @@ After the sous exits, `kitchen open` starts a fresh sous conversation, keeps liv
 cooks, and replays unacknowledged reports.
 
 `kitchen close` stops the kitchen and forgets its agents. It clears notes and
-keeps the wiki.
+keeps the wiki. Codex threads are archived on close.
 `close` waits up to three seconds for local agent processes to exit
 and lists any survivors in `warnings`.
 
@@ -100,6 +101,24 @@ For a prompt in a hosted pane, use
 `kitchen press eng Enter --expect "text shown in the prompt"`, replacing the quoted
 text with text from the captured screen. For a foreground terminal, handle the prompt
 in that terminal. See `kitchen press --help` for supported keys.
+
+## Codex cooks
+
+```sh
+kitchen hire reviewer --backend codex --role reviewer
+```
+
+The sous uses Claude Code. Codex cooks bootstrap their role before their window
+opens; tickets can queue while they are starting. Kitchen sends tasks through the
+shared control socket and matches reports to saved turn IDs.
+
+Turns started by Kitchen use the `on-request` approval policy with `auto_review`
+and a workspace-write sandbox with network access off. Resolve approval requests
+in the attached Codex UI. Kitchen archives threads on clock-out or close; the
+shared daemon stays running. A turn interrupt can leave a shell command running.
+
+Codex accepts `astra` as shorthand for `gpt-6-astra`. Claude Code accepts `fable`,
+`sonnet`, and `opus`, and maps effort `ultra` to `max`. Full model IDs pass through.
 
 ## Runtime and checks
 

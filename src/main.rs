@@ -1,4 +1,5 @@
 mod claude;
+mod codex;
 mod context;
 mod host;
 mod pause;
@@ -25,7 +26,7 @@ use std::{
 #[derive(Parser)]
 #[command(
     version,
-    about = "Run a team of Claude Code agents in tmux, led by a Claude Code session you talk to."
+    about = "Run a team of Claude Code and Codex agents in tmux, led by a Claude Code session you talk to."
 )]
 struct Cli {
     /// Select a project folder name or kitchen ID.
@@ -52,6 +53,9 @@ enum Action {
     Close,
     /// Launch a cook; use kitchen roles to list roles.
     Hire {
+        /// Agent runtime; the sous uses Claude Code.
+        #[arg(long, value_enum, default_value = "claude")]
+        backend: session::Backend,
         name: String,
         /// Use kitchen roles to list roles.
         #[arg(long, default_value = "_default")]
@@ -59,10 +63,10 @@ enum Action {
         /// Working folder; defaults to the selected project.
         #[arg(long)]
         cwd: Option<PathBuf>,
-        /// Model name passed to Claude Code.
+        /// Model ID or shorthand: astra for Codex; fable, sonnet, or opus for Claude Code.
         #[arg(long)]
         model: Option<String>,
-        /// Reasoning effort passed to Claude Code.
+        /// Reasoning effort; Claude Code maps ultra to max.
         #[arg(long)]
         effort: Option<String>,
     },
@@ -193,13 +197,25 @@ fn run(cli: Cli) -> Result<()> {
         }
         Action::Close => json!({"op":"close"}),
         Action::Hire {
+            backend,
             name,
             role,
             cwd,
             model,
             effort,
         } => {
-            json!({"op":"hire","name":name,"role":role,"cwd":cwd.map(|path| env::current_dir().map(|cwd| cwd.join(path))).transpose()?.unwrap_or(project::read(&home)?.cwd),"model":model,"effort":effort})
+            if backend == session::Backend::Codex {
+                let capabilities = platform::request(&home, &json!({"op":"wake"}))?;
+                if !capabilities["backends"]
+                    .as_array()
+                    .is_some_and(|backends| backends.contains(&json!("codex")))
+                {
+                    bail!(
+                        "The running supervisor doesn't support Codex cooks. Restart it with this binary: kitchen close, then kitchen open."
+                    );
+                }
+            }
+            json!({"op":"hire","backend":backend,"name":name,"role":role,"cwd":cwd.map(|path| env::current_dir().map(|cwd| cwd.join(path))).transpose()?.unwrap_or(project::read(&home)?.cwd),"model":model,"effort":effort})
         }
         Action::ClockOut { name } => json!({"op":"clock-out","name":name}),
         Action::Ticket {

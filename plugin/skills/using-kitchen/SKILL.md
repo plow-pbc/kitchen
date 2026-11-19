@@ -35,3 +35,6 @@ answer it again.
 
 Direct messages from the head chef appear as untracked reports. `$KITCHEN_WIKI`
 persists; `$KITCHEN_NOTES` is cleared on close. Unknown context use stays unknown.
+
+Use `kitchen hire reviewer --backend codex --role reviewer` for a Codex cook.
+Tickets can queue while its role is bootstrapping.
