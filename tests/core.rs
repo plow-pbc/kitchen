@@ -663,10 +663,14 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
         serde_json::from_str::<Value>(&response).unwrap()
     };
     assert!(
-        send(r#"{"op":"wake","version":3}"#)["error"]
+        send(r#"{"op":"wake","version":4}"#)["error"]
             .as_str()
             .unwrap()
-            .starts_with("UNSUPPORTED: request uses kitchen format version 3")
+            .starts_with("UNSUPPORTED: request uses kitchen format version 4")
+    );
+    assert_eq!(
+        send(r#"{"op":"wake","version":3,"added_later":1}"#)["ok"],
+        true
     );
     assert_eq!(send(r#"{"op":"status"}"#)["agents"][0]["name"], "sous");
 

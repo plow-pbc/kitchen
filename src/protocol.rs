@@ -2,10 +2,11 @@
 //! with the persisted `state.json`.
 //!
 //! Every socket line and the state file carry `version`. A line or file without one is version 0,
-//! the format written before the stamp existed, and reads exactly like the current version. Input
-//! from a newer version is refused rather than half-understood, because a field this build does not
-//! know may change what the request or state means. This module only encodes and decodes; it never
-//! acts on a request.
+//! the format written before the stamp existed, and reads exactly like the current version. A state
+//! file or response from a newer version is refused rather than half-understood, because a field
+//! this build does not know may change what it means. A request may be one version newer, because
+//! `kitchen update` can replace the CLI while an older supervisor keeps running; its unknown fields
+//! are ignored. This module only encodes and decodes; it never acts on a request.
 
 use crate::session::Backend;
 use anyhow::{Context, Result, bail};
@@ -107,24 +108,29 @@ pub fn stamp<T: Serialize>(body: &T) -> Result<Value> {
 /// Reads a stamped object as `T`, refusing a version newer than this build. `what` names the input
 /// in the error.
 pub fn read<T: DeserializeOwned>(value: Value, what: &str) -> Result<T> {
+    read_up_to(value, what, VERSION)
+}
+
+fn read_up_to<T: DeserializeOwned>(value: Value, what: &str, newest: u64) -> Result<T> {
     let version = match value.get("version") {
         None => 0,
         Some(version) => version
             .as_u64()
             .with_context(|| format!("{what} has an invalid version: {version}"))?,
     };
-    if version > VERSION {
+    if version > newest {
         bail!(
-            "UNSUPPORTED: {what} uses kitchen format version {version}, but this kitchen reads up to version {VERSION}; run kitchen update so every kitchen binary is current"
+            "UNSUPPORTED: {what} uses kitchen format version {version}, but this kitchen reads up to version {newest}; run kitchen update so every kitchen binary is current"
         );
     }
     serde_json::from_value(value).with_context(|| format!("invalid {what}"))
 }
 
 pub fn decode_request(line: &str) -> Result<Request> {
-    read(
+    read_up_to(
         serde_json::from_str(line).context("invalid request")?,
         "request",
+        VERSION + 1,
     )
 }
 
@@ -205,18 +211,65 @@ mod tests {
 
     #[test]
     fn newer_versions_are_refused_by_name() {
-        let error = decode_request(r#"{"version":3,"op":"wake"}"#).unwrap_err();
+        let too_new = VERSION + 2;
+        let error =
+            decode_request(&json!({"version":too_new,"op":"wake"}).to_string()).unwrap_err();
         assert!(
-            format!("{error:#}").starts_with(
-                "UNSUPPORTED: request uses kitchen format version 3, but this kitchen reads up to version 2"
-            ),
+            format!("{error:#}").starts_with(&format!(
+                "UNSUPPORTED: request uses kitchen format version {too_new}, but this kitchen reads up to version {}",
+                VERSION + 1
+            )),
             "{error:#}"
         );
-        let error = decode_response(r#"{"version":3,"ok":true}"#).unwrap_err();
-        assert!(format!("{error:#}").contains("supervisor response uses kitchen format version 3"));
-        let error = read::<crate::state::State>(json!({"version":3}), "state file").unwrap_err();
-        assert!(format!("{error:#}").contains("state file uses kitchen format version 3"));
+        let next = VERSION + 1;
+        let error = decode_response(&json!({"version":next,"ok":true}).to_string()).unwrap_err();
+        assert!(format!("{error:#}").contains(&format!(
+            "supervisor response uses kitchen format version {next}"
+        )));
+        let error = read::<crate::state::State>(json!({"version":next}), "state file").unwrap_err();
+        assert!(
+            format!("{error:#}")
+                .contains(&format!("state file uses kitchen format version {next}"))
+        );
         assert!(decode_request(r#"{"version":"1","op":"wake"}"#).is_err());
+    }
+
+    #[test]
+    fn requests_one_version_newer_are_read_ignoring_unknown_fields() {
+        let line = json!({"version":VERSION + 1,"op":"status","full":true,"added_later":1});
+        assert_eq!(
+            decode_request(&line.to_string()).unwrap(),
+            Request::Status { full: true }
+        );
+    }
+
+    #[test]
+    fn every_fixture_loads() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+        let mut loaded = 0;
+        for dir in std::fs::read_dir(root).unwrap() {
+            let dir = dir.unwrap().path();
+            for file in std::fs::read_dir(&dir).unwrap() {
+                let path = file.unwrap().path();
+                let text = std::fs::read_to_string(&path).unwrap();
+                let name = path.file_name().unwrap().to_str().unwrap();
+                match name {
+                    "state.json" => {
+                        read::<crate::state::State>(serde_json::from_str(&text).unwrap(), name)
+                            .map(drop)
+                    }
+                    "requests.jsonl" => text.lines().try_for_each(|l| decode_request(l).map(drop)),
+                    // A response carrying an error is still a readable response.
+                    "responses.jsonl" => text.lines().try_for_each(|l| {
+                        read::<Value>(serde_json::from_str(l).unwrap(), name).map(drop)
+                    }),
+                    _ => panic!("no loader for fixture {}", path.display()),
+                }
+                .unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
+                loaded += 1;
+            }
+        }
+        assert!(loaded >= 4, "loaded {loaded} fixtures");
     }
 
     #[test]
