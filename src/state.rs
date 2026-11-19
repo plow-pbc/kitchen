@@ -41,6 +41,11 @@ pub struct Agent {
     pub context: Option<crate::context::Usage>,
     #[serde(default)]
     pub transcript: Option<PathBuf>,
+    /// Written by the Python-kitchen migration guide on agents it brings over. An imported Codex
+    /// cook is saved as `Starting` with no turn, which a native hire only is when its role turn
+    /// was cut off, so the marker tells resume this conversation is already set up.
+    #[serde(default)]
+    pub imported: bool,
 }
 impl Agent {
     /// The lifecycle label shown by `status` and `peek`; `alive` is the host's

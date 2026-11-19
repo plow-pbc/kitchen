@@ -159,6 +159,7 @@ impl Supervisor {
             pause_until: None,
             context: None,
             transcript: None,
+            imported: false,
         };
         let mut foreground = None;
         let hired = adapter(&mut self.claude, &mut self.codex, backend).hire(

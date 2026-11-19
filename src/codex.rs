@@ -433,7 +433,7 @@ impl Runtime {
                         format!("Codex turn outcome could not be confirmed: {error:#}"),
                     )),
                 }
-            } else if matches!(agent.handle, session::Handle::Starting) {
+            } else if matches!(agent.handle, session::Handle::Starting) && !agent.imported {
                 emit(self.failed(
                     agent,
                     "Codex role start was interrupted before its turn id was saved".into(),
