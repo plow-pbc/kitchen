@@ -1,6 +1,6 @@
 use crate::{
     claude, codex, platform,
-    session::{Backend, Handle, Host},
+    session::{Backend, Handle, Host, Lifecycle},
     state::{Agent, State, Ticket},
 };
 use anyhow::{Context, Result, bail};
@@ -139,8 +139,9 @@ impl Supervisor {
         let mut foreground = None;
         if backend == Backend::Codex {
             codex::check_login()?;
-            self.codex
-                .connect(&self.home, &mut self.state, &mut *self.host)?;
+            for (name, fact) in self.codex.connect(&self.home, &self.state)? {
+                self.event(&name, "", None, fact);
+            }
             agent.session = Some(
                 self.codex
                     .client()?
@@ -353,7 +354,8 @@ impl Supervisor {
                     .get(name)
                     .with_context(|| self.unknown_agent(name))?;
                 self.codex.retire(a)?;
-                a.handle.stop(&mut *self.host)?;
+                self.drain_events()?;
+                self.state.agents[name].handle.stop(&mut *self.host)?;
                 self.interrupt(name, "cook clocked out");
                 self.state.agents.remove(name);
                 self.save()?;
@@ -362,6 +364,10 @@ impl Supervisor {
             "close" => {
                 self.drain_events()?;
                 let mut warnings = Vec::new();
+                for a in self.state.agents.values() {
+                    self.codex.retire(a)?;
+                }
+                self.drain_events()?;
                 let processes: Vec<_> = self
                     .state
                     .agents
@@ -369,13 +375,11 @@ impl Supervisor {
                     .filter_map(|a| a.handle.process(&*self.host).map(|p| (a.name.clone(), p)))
                     .collect();
                 for a in self.state.agents.values() {
-                    self.codex.retire(a)?;
                     if let Err(error) = a.handle.stop(&mut *self.host) {
                         warnings.push(format!("could not stop agent {}: {error}", a.name));
                     }
                 }
                 warnings.extend(crate::session::wait_for_exit(&processes));
-                self.drain_events()?;
                 self.host.close()?;
                 let names: Vec<_> = self.state.agents.keys().cloned().collect();
                 for name in names {
@@ -392,13 +396,13 @@ impl Supervisor {
             _ => bail!("unknown command"),
         }
     }
-    fn event(&mut self, e: &Value, key: &str) {
+    fn hook(&mut self, e: &Value, key: &str) {
         let Some(e) = claude::decode(e, key) else {
             return;
         };
         let exec = e.execution;
         let session = e.session;
-        let started = matches!(e.kind, claude::Lifecycle::Started);
+        let started = matches!(e.kind, Lifecycle::Started);
         let Some(name) = self
             .state
             .agents
@@ -417,12 +421,18 @@ impl Supervisor {
         {
             return;
         }
-        match e.kind {
-            claude::Lifecycle::Started => {
-                let changed = current != session;
+        self.event(&name, session, e.socket, e.kind);
+    }
+    fn event(&mut self, name: &str, session: &str, socket: Option<&str>, kind: Lifecycle<'_>) {
+        let Some(a) = self.state.agents.get_mut(name) else {
+            return;
+        };
+        match kind {
+            Lifecycle::Started => {
+                let changed = a.session.as_deref().unwrap_or(&a.execution) != session;
                 a.session = Some(session.into());
                 a.ready = true;
-                a.socket = e.socket.map(PathBuf::from);
+                a.socket = socket.map(PathBuf::from);
                 if changed {
                     a.busy = false;
                     a.prompt = None;
@@ -433,7 +443,7 @@ impl Supervisor {
                     }
                 }
             }
-            claude::Lifecycle::Prompt { prompt, tickets } => {
+            Lifecycle::Prompt { prompt, tickets } => {
                 a.busy = true;
                 a.paused = None;
                 a.pause_until = None;
@@ -453,22 +463,17 @@ impl Supervisor {
                     }
                 }
             }
-            claude::Lifecycle::Finished { prompt, text } => {
+            Lifecycle::Finished { prompt, text } => {
                 self.state
-                    .finish_turn(&name, Some(prompt), text, "completed");
+                    .finish_turn(name, Some(prompt), text, "completed");
             }
-            claude::Lifecycle::Failed {
+            Lifecycle::Failed {
                 key,
                 prompt,
                 text,
                 reset,
             } => {
-                if self
-                    .state
-                    .reports
-                    .iter()
-                    .any(|r| r.cook == name && r.prompt.as_deref() == Some(key))
-                {
+                if self.state.reports.iter().any(|r| r.cook == name && r.prompt.as_deref() == Some(key)) {
                     return;
                 }
                 let tracked = a.ticket_prompt.is_some()
@@ -486,27 +491,92 @@ impl Supervisor {
                     a.ticket_prompt = None;
                     if let Some(id) = a.active.take() {
                         self.state.report(&id, text, "paused");
-                        if let Some(report) = self
-                            .state
-                            .reports
-                            .iter_mut()
-                            .find(|r| r.ticket.as_deref() == Some(&id))
-                        {
+                        if let Some(report) = self.state.reports.iter_mut().find(|r| r.ticket.as_deref() == Some(&id)) {
                             report.prompt = Some(key.into());
                         }
                     }
                 } else if name != "sous" {
-                    self.state.untracked(&name, key.into(), text, "paused");
+                    self.state
+                        .untracked(name, key.into(), text, "paused");
                 }
             }
-            claude::Lifecycle::Ended => {
+            Lifecycle::Ready(ready) => a.ready = ready && !matches!(a.handle, Handle::Starting),
+            Lifecycle::TurnStarted(id) => {
+                a.busy = true;
+                a.prompt = Some(id.clone());
+                a.last_observed_turn = Some(id);
+            }
+            Lifecycle::Context(usage) => a.context = Some(usage),
+            Lifecycle::Notice { key, text, outcome } => {
+                if outcome == "blocked" {
+                    a.paused = Some(text.clone());
+                }
+                self.state.untracked(name, key, text, outcome);
+            }
+            Lifecycle::RecoveryFailed { text, interrupted } => {
+                a.ready = false;
+                a.paused = Some(text.clone());
+                let key = format!("{}:recovery", a.execution);
+                if interrupted {
+                    let prompt = a.prompt.clone();
+                    let bootstrap = matches!(a.handle, Handle::Starting);
+                    self.state
+                        .finish_turn(name, prompt.as_deref(), text.clone(), "interrupted");
+                    if bootstrap {
+                        self.state.untracked(name, key, text, "interrupted");
+                    }
+                } else {
+                    self.state.untracked(name, key, text, "blocked");
+                }
+            }
+            Lifecycle::TurnFinished(turn) => {
+                let Some(id) = turn["id"].as_str() else {
+                    return;
+                };
+                let outcome = turn["status"].as_str().unwrap_or("interrupted");
+                let text = codex::report(&turn);
+                if !self
+                    .state
+                    .finish_turn(name, Some(id), text.clone(), outcome)
+                {
+                    return;
+                }
+                let a = self.state.agents.get_mut(name).unwrap();
+                a.last_observed_turn = Some(id.into());
+                if matches!(a.handle, Handle::Starting) {
+                    let failure = if outcome == "completed" {
+                        match codex::launch(&self.home, a).and_then(|mut launch| {
+                            self.host.prepare(&mut launch);
+                            self.host.start(&launch)
+                        }) {
+                            Ok(handle) => {
+                                a.handle = Handle::Hosted(handle);
+                                a.ready = true;
+                                None
+                            }
+                            Err(error) => Some(format!(
+                                "Codex role finished but UI launch failed: {error:#}"
+                            )),
+                        }
+                    } else {
+                        Some(format!("Codex role bootstrap {outcome}: {text}"))
+                    };
+                    if let Some(text) = failure {
+                        let fact = self.codex.failed(a, text);
+                        self.event(name, session, None, fact);
+                    }
+                } else if outcome == "failed" {
+                    a.paused = Some(text);
+                }
+            }
+            Lifecycle::Ended => {
                 a.ready = false;
             }
         }
     }
     fn drain_events(&mut self) -> Result<()> {
         let mut filled_context = false;
-        for a in self.state.agents.values_mut() {
+        for a in self.state.agents.values_mut().filter(|a| a.backend == Backend::Claude) {
             if let Some(usage) = crate::context::read(&self.home, &a.execution) {
                 a.context = Some(usage);
                 for report in self
@@ -536,20 +606,15 @@ impl Supervisor {
         // Files may be enumerated out of order. Hooks carry their submission order in the spool name.
         events.sort_by(|(a, _), (b, _)| a.cmp(b));
         for (path, e) in events {
-            self.event(
-                &e,
-                path.file_name()
-                    .unwrap()
-                    .to_str()
-                    .context("invalid event filename")?,
-            );
+            self.hook(&e, path.file_name().unwrap().to_str().context("invalid event filename")?);
             self.save()?;
             fs::remove_file(path)?;
         }
-        if self
-            .codex
-            .tick(&self.home, &mut self.state, &mut *self.host)?
-        {
+        let events = self.codex.tick(&self.home, &self.state)?;
+        if !events.is_empty() {
+            for (name, fact) in events {
+                self.event(&name, "", None, fact);
+            }
             self.save()?;
         }
         Ok(())
@@ -834,6 +899,66 @@ mod tests {
         });
         (home, s)
     }
+    #[allow(dead_code)]
+    mod codex_mock {
+        include!("../tests/support/codex.rs");
+    }
+    #[test]
+    fn clock_out_stops_the_ui_created_by_buffered_bootstrap() {
+        struct RecordingHost(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+        impl Host for RecordingHost {
+            fn start(&mut self, _: &crate::session::Launch) -> Result<String> {
+                self.0.borrow_mut().push("start".into());
+                Ok("ui".into())
+            }
+            fn stop(&mut self, handle: &str) -> Result<()> {
+                self.0.borrow_mut().push(format!("stop:{handle}"));
+                Ok(())
+            }
+            fn alive(&mut self, _: &str) -> bool {
+                true
+            }
+            fn view(&self, _: &str) -> String {
+                String::new()
+            }
+            fn close(&mut self) -> Result<()> {
+                Ok(())
+            }
+        }
+        let (home, mut s) = active();
+        let path = home.path().join("codex.sock");
+        let _mock = codex_mock::Server::start(&path);
+        fs::write(
+            home.path().join("project.json"),
+            serde_json::to_vec(&json!({"name":"test","cwd":home.path()})).unwrap(),
+        )
+        .unwrap();
+        s.codex = codex::Runtime::for_test(&path);
+        let thread = s
+            .codex
+            .client()
+            .unwrap()
+            .start_thread(home.path(), json!({}))
+            .unwrap();
+        let a = s.state.agents.get_mut("eng").unwrap();
+        a.backend = Backend::Codex;
+        a.handle = Handle::Starting;
+        a.session = Some(thread);
+        a.active = None;
+        a.ticket_prompt = None;
+        let turn = s
+            .codex
+            .client()
+            .unwrap()
+            .start_turn(a, "bootstrap")
+            .unwrap();
+        a.prompt = Some(turn);
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        s.host = Box::new(RecordingHost(calls.clone()));
+        s.command(&json!({"op":"clock-out","name":"eng"})).unwrap();
+        assert_eq!(*calls.borrow(), ["start", "stop:ui"]);
+        assert!(!s.state.agents.contains_key("eng"));
+    }
     #[test]
     fn fixture_wiki_is_owned_and_removed() {
         let (home, s) = active();
@@ -963,7 +1088,7 @@ mod tests {
     #[test]
     fn replay_uses_recorded_reset_time() {
         let (_home, mut s) = active();
-        s.event(&json!({"execution":"main-session","recorded_at":1795017600u64,"payload":{"session_id":"main-session","hook_event_name":"StopFailure","prompt_id":"p1","error_details":"resets at 17:00 UTC"}}), "test-event");
+        s.hook(&json!({"execution":"main-session","recorded_at":1795017600u64,"payload":{"session_id":"main-session","hook_event_name":"StopFailure","prompt_id":"p1","error_details":"resets at 17:00 UTC"}}), "test-event");
         assert_eq!(s.state.agents["eng"].pause_until, Some(1795021200));
     }
     #[test]
@@ -1024,11 +1149,11 @@ mod tests {
     #[test]
     fn manual_turn_reports_without_discarding_ticket() {
         let (_home, mut s) = active();
-        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"manual","prompt":"head chef request"}}), "test-event");
-        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"manual","last_assistant_message":"manual answer"}}), "test-event");
+        s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"manual","prompt":"head chef request"}}), "test-event");
+        s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"manual","last_assistant_message":"manual answer"}}), "test-event");
         assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t1"));
         assert_eq!(s.state.reports[0].text, "manual answer");
-        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":"ticket answer"}}), "test-event");
+        s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":"ticket answer"}}), "test-event");
         assert_eq!(s.state.reports.len(), 2);
         assert_eq!(s.state.reports[1].text, "ticket answer");
     }
@@ -1038,8 +1163,8 @@ mod tests {
         s.state.agents.get_mut("eng").unwrap().socket = Some("/tmp/owner.sock".into());
         s.state.agents.get_mut("eng").unwrap().active = None;
         s.state.tickets[0].status = "queued".into();
-        s.event(&json!({"execution":"main-session","socket":"/tmp/owner.sock","payload":{"session_id":"main-session","hook_event_name":"SessionEnd","reason":"clear"}}), "test-event");
-        s.event(&json!({"execution":"main-session","socket":"/tmp/owner.sock","payload":{"session_id":"new-session","hook_event_name":"SessionStart"}}), "test-event");
+        s.hook(&json!({"execution":"main-session","socket":"/tmp/owner.sock","payload":{"session_id":"main-session","hook_event_name":"SessionEnd","reason":"clear"}}), "test-event");
+        s.hook(&json!({"execution":"main-session","socket":"/tmp/owner.sock","payload":{"session_id":"new-session","hook_event_name":"SessionStart"}}), "test-event");
         assert!(s.state.agents["eng"].ready);
         assert_eq!(s.state.tickets[0].status, "queued");
     }
@@ -1073,8 +1198,8 @@ mod tests {
     #[test]
     fn failure_retires_ticket_after_an_unrelated_prompt() {
         let (_home, mut s) = active();
-        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"manual","prompt":"unrelated"}}), "test-event");
-        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"StopFailure","prompt_id":"p1","error":"failed"}}), "test-event");
+        s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"manual","prompt":"unrelated"}}), "test-event");
+        s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"StopFailure","prompt_id":"p1","error":"failed"}}), "test-event");
         assert_eq!(s.state.tickets[0].status, "paused");
         assert!(s.state.agents["eng"].active.is_none());
         assert_eq!(s.state.agents["eng"].prompt.as_deref(), Some("manual"));
@@ -1166,7 +1291,7 @@ mod tests {
     #[test]
     fn failure_pauses_queue_and_preserves_reset_message() {
         let (_home, mut s) = active();
-        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"StopFailure","prompt_id":"p1","error":"rate_limit","error_details":"Limit reached; resets at 17:00 UTC"}}), "test-event");
+        s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"StopFailure","prompt_id":"p1","error":"rate_limit","error_details":"Limit reached; resets at 17:00 UTC"}}), "test-event");
         assert_eq!(s.state.reports.len(), 1);
         assert!(s.state.reports[0].text.contains("resets at 17:00 UTC"));
         assert!(serde_json::to_value(&s.state.agents["eng"]).unwrap()["paused"].is_string());
@@ -1174,7 +1299,7 @@ mod tests {
     #[test]
     fn background_work_does_not_hold_the_queue() {
         let (_home, mut s) = active();
-        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","background_tasks":[{"id":"bg","type":"shell","status":"running"}],"last_assistant_message":"server started"}}), "test-event");
+        s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","background_tasks":[{"id":"bg","type":"shell","status":"running"}],"last_assistant_message":"server started"}}), "test-event");
         assert_eq!(s.state.reports.len(), 1);
         assert!(s.state.reports[0].text.contains("server started"));
         assert!(s.state.reports[0].text.contains("Background work"));
@@ -1186,20 +1311,20 @@ mod tests {
         let (_home, mut s) = active();
         s.state.agents.get_mut("eng").unwrap().prompt = None;
         s.state.agents.get_mut("eng").unwrap().ticket_prompt = None;
-        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"other","prompt":"unrelated"}}), "test-event");
-        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"other","last_assistant_message":"not the ticket"}}), "test-event");
+        s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"other","prompt":"unrelated"}}), "test-event");
+        s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"other","last_assistant_message":"not the ticket"}}), "test-event");
         assert_eq!(s.state.reports.len(), 1);
         assert!(s.state.reports[0].ticket.is_none());
         assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t1"));
-        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"ticket","prompt":"Kitchen ticket t1\nwork"}}), "test-event");
-        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"ticket","last_assistant_message":"real report"}}), "test-event");
+        s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"ticket","prompt":"Kitchen ticket t1\nwork"}}), "test-event");
+        s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"ticket","last_assistant_message":"real report"}}), "test-event");
         assert_eq!(s.state.reports[1].text, "real report");
     }
     #[test]
     fn nested_and_replaced_sessions_cannot_complete_ticket() {
         let (_home, mut s) = active();
         for (execution, session) in [("main-session", "nested"), ("old-session", "old-session")] {
-            s.event(&json!({"execution":execution,"payload":{"session_id":session,"hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":"wrong"}}), "test-event");
+            s.hook(&json!({"execution":execution,"payload":{"session_id":session,"hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":"wrong"}}), "test-event");
         }
         assert!(s.state.reports.is_empty());
         assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t1"));

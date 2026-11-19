@@ -1,3 +1,4 @@
+use crate::session::Lifecycle;
 use crate::{platform, session::Launch};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -14,24 +15,6 @@ pub struct Event<'a> {
     pub owned: bool,
     pub socket: Option<&'a str>,
     pub kind: Lifecycle<'a>,
-}
-pub enum Lifecycle<'a> {
-    Started,
-    Prompt {
-        prompt: Option<&'a str>,
-        tickets: Vec<&'a str>,
-    },
-    Finished {
-        prompt: &'a str,
-        text: String,
-    },
-    Failed {
-        key: &'a str,
-        prompt: Option<&'a str>,
-        text: String,
-        reset: Option<u64>,
-    },
-    Ended,
 }
 pub fn decode<'a>(event: &'a Value, key: &'a str) -> Option<Event<'a>> {
     let p = &event["payload"];

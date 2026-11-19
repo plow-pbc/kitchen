@@ -218,3 +218,35 @@ pub fn wait_for_exit(processes: &[(String, crate::platform::Process)]) -> Vec<St
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
+
+pub enum Lifecycle<'a> {
+    Started,
+    Prompt {
+        prompt: Option<&'a str>,
+        tickets: Vec<&'a str>,
+    },
+    Finished {
+        prompt: &'a str,
+        text: String,
+    },
+    Failed {
+        key: &'a str,
+        prompt: Option<&'a str>,
+        text: String,
+        reset: Option<u64>,
+    },
+    Ended,
+    Ready(bool),
+    TurnStarted(String),
+    TurnFinished(serde_json::Value),
+    RecoveryFailed {
+        text: String,
+        interrupted: bool,
+    },
+    Notice {
+        key: String,
+        text: String,
+        outcome: &'static str,
+    },
+    Context(crate::context::Usage),
+}

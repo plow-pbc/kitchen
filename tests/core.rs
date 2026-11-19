@@ -1120,81 +1120,67 @@ fn codex_threads_queue_and_report_through_control_socket() {
 }
 
 #[test]
-fn codex_reconciles_a_turn_completed_while_supervisor_was_down() {
-    let k = Kitchen::new();
-    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
-    k.open();
-    k.call(&["hire", "worker", "--backend", "codex"]);
-    let id = k.call(&["ticket", "worker", "DURABLE sleep=0.6"])["ticket"].clone();
-    let state = k.wait(|s| agent(s, "worker")["ticket_prompt"].is_string());
-    unsafe {
-        libc::kill(
-            state["supervisor_pid"].as_i64().unwrap() as i32,
-            libc::SIGKILL,
-        );
-    }
-    thread::sleep(Duration::from_millis(850));
-    let output = k.command().args(["open", "--detach"]).output().unwrap();
-    assert!(String::from_utf8_lossy(&output.stderr).contains("attach sous"));
-    let state = k.wait(|s| {
-        s["reports"]
+fn codex_recovery_cases() {
+    for missing in [false, true] {
+        let k = Kitchen::new();
+        let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+        k.open();
+        k.call(&["hire", "worker", "--backend", "codex"]);
+        let id = k.call(&["ticket", "worker", "DURABLE sleep=0.6"])["ticket"].clone();
+        let active = k.wait(|s| agent(s, "worker")["ticket_prompt"].is_string());
+        unsafe {
+            libc::kill(
+                active["supervisor_pid"].as_i64().unwrap() as i32,
+                libc::SIGKILL,
+            );
+        }
+        thread::sleep(Duration::from_millis(850));
+        if missing {
+            mock.forget(
+                agent(&active, "worker")["session"].as_str().unwrap(),
+                agent(&active, "worker")["ticket_prompt"].as_str().unwrap(),
+            );
+        }
+        let output = k.command().args(["open", "--detach"]).output().unwrap();
+        assert!(String::from_utf8_lossy(&output.stderr).contains("attach sous"));
+        let state = k.wait(|s| {
+            s["reports"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["ticket"] == id)
+        });
+        let report = state["reports"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|r| r["ticket"] == id)
-    });
-    let report = state["reports"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["ticket"] == id)
-        .unwrap();
-    assert_eq!(report["outcome"], "completed");
-    assert!(report["text"].as_str().unwrap().contains("DURABLE"));
-    assert!(agent(&state, "worker")["active"].is_null());
-    let missing = k.call(&["ticket", "worker", "UNKNOWN sleep=0.6"])["ticket"].clone();
-    let active = k.wait(|s| agent(s, "worker")["ticket_prompt"].is_string());
-    unsafe {
-        libc::kill(
-            active["supervisor_pid"].as_i64().unwrap() as i32,
-            libc::SIGKILL,
+            .find(|r| r["ticket"] == id)
+            .unwrap();
+        assert_eq!(
+            report["outcome"],
+            if missing { "interrupted" } else { "completed" }
         );
+        if missing {
+            assert!(
+                mock.requests()
+                    .iter()
+                    .any(|r| r["method"] == "turn/interrupt"
+                        && r["params"]["turnId"] == agent(&active, "worker")["prompt"])
+            );
+        } else {
+            assert!(report["text"].as_str().unwrap().contains("DURABLE"));
+        }
+        assert!(agent(&state, "worker")["active"].is_null());
+        assert_eq!(agent(&state, "worker")["busy"], false);
+        assert_eq!(
+            mock.requests()
+                .iter()
+                .filter(|r| r["method"] == "turn/start")
+                .count(),
+            2
+        );
+        drop(k);
     }
-    thread::sleep(Duration::from_millis(850));
-    mock.forget(
-        agent(&active, "worker")["session"].as_str().unwrap(),
-        agent(&active, "worker")["ticket_prompt"].as_str().unwrap(),
-    );
-    let _ = k.command().args(["open", "--detach"]).output().unwrap();
-    let state = k.wait(|s| {
-        s["reports"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r["ticket"] == missing)
-    });
-    let report = state["reports"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["ticket"] == missing)
-        .unwrap();
-    assert_eq!(report["outcome"], "interrupted");
-    assert!(
-        mock.requests()
-            .iter()
-            .any(|r| r["method"] == "turn/interrupt"
-                && r["params"]["turnId"] == agent(&active, "worker")["prompt"])
-    );
-    assert!(!agent(&state, "worker")["busy"].as_bool().unwrap());
-    assert_eq!(
-        mock.requests()
-            .iter()
-            .filter(|r| r["method"] == "turn/start")
-            .count(),
-        3
-    );
-    drop(k);
 }
 
 #[test]
@@ -1544,6 +1530,35 @@ fn inherited_instance_routes_before_caller_directory() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+}
+
+#[test]
+fn codex_fetches_full_turn_when_completion_items_are_empty() {
+    let k = Kitchen::new();
+    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    mock.empty_completion_items();
+    k.open();
+    k.call(&["hire", "worker", "--backend", "codex"]);
+    let id = k.call(&["ticket", "worker", "FULL_REPORT"])["ticket"].clone();
+    let state = k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == id)
+    });
+    let report = state["reports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["ticket"] == id)
+        .unwrap();
+    assert!(report["text"].as_str().unwrap().contains("FULL_REPORT"));
+    assert!(
+        mock.requests()
+            .iter()
+            .any(|r| r["method"] == "thread/turns/list")
+    );
 }
 
 #[test]

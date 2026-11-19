@@ -1,4 +1,8 @@
-use crate::{platform, session, state::Agent};
+use crate::{
+    platform,
+    session::{self, Lifecycle},
+    state::Agent,
+};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{
@@ -41,8 +45,11 @@ impl Client {
                 );
             }
         }
+        Self::connect_at(&path)
+    }
+    fn connect_at(path: &Path) -> Result<Self> {
         let mut client = Self {
-            socket: platform::codex_socket(&path)?,
+            socket: platform::codex_socket(path)?,
             sequence: 0,
             events: VecDeque::new(),
         };
@@ -139,13 +146,13 @@ impl Client {
             }
         }
     }
-    pub fn turns_since(&mut self, thread: &str, marker: Option<&str>) -> Result<Vec<Value>> {
+    pub fn turns_since(&mut self, thread: &str, marker: &str) -> Result<Vec<Value>> {
         let mut cursor = Value::Null;
         let mut turns = Vec::new();
         loop {
             let page = self.request("thread/turns/list", json!({"threadId":thread,"cursor":cursor,"itemsView":"full","sortDirection":"desc","limit":50}))?;
             for turn in page["data"].as_array().context("Codex returned no turns")? {
-                if turn["id"].as_str() == marker {
+                if turn["id"].as_str() == Some(marker) {
                     turns.reverse();
                     return Ok(turns);
                 }
@@ -153,11 +160,7 @@ impl Client {
             }
             cursor = page["nextCursor"].clone();
             if cursor.is_null() {
-                if let Some(marker) = marker {
-                    bail!("Codex no longer has observed turn {marker}");
-                }
-                turns.reverse();
-                return Ok(turns);
+                bail!("Codex no longer has observed turn {marker}");
             }
         }
     }
@@ -237,6 +240,14 @@ pub struct Runtime {
     last_connect: Option<Instant>,
 }
 impl Runtime {
+    #[cfg(test)]
+    pub fn for_test(path: &Path) -> Self {
+        Self {
+            client: Some(Client::connect_at(path).unwrap()),
+            last_connect: None,
+        }
+    }
+
     pub fn client(&mut self) -> Result<&mut Client> {
         self.client
             .as_mut()
@@ -253,55 +264,49 @@ impl Runtime {
     pub fn connect(
         &mut self,
         home: &Path,
-        state: &mut crate::state::State,
-        host: &mut dyn session::Host,
-    ) -> Result<()> {
+        state: &crate::state::State,
+    ) -> Result<Vec<(String, Lifecycle<'static>)>> {
         if self.client.is_some() {
-            return Ok(());
+            return Ok(vec![]);
         }
         self.last_connect = Some(Instant::now());
         self.client = Some(Client::connect()?);
-        let agents: Vec<_> = state
+        let mut events = Vec::new();
+        for agent in state
             .agents
             .values()
             .filter(|a| a.backend == session::Backend::Codex)
-            .cloned()
-            .collect();
-        for agent in agents {
-            if let Err(error) = self.client()?.resume(&agent, home) {
-                self.failed(
-                    state,
-                    &agent.name,
-                    format!("cannot reconcile Codex thread: {error:#}"),
-                );
+        {
+            let mut emit = |fact| events.push((agent.name.clone(), fact));
+            if let Err(error) = self.client()?.resume(agent, home) {
+                emit(self.failed(agent, format!("cannot reconcile Codex thread: {error:#}")));
                 continue;
             }
-            if !matches!(agent.handle, session::Handle::Starting) {
-                state.agents.get_mut(&agent.name).unwrap().ready = true;
-            }
+            emit(Lifecycle::Ready(true));
             if let Some(id) = &agent.prompt {
                 match self.client()?.turn(agent.session.as_deref().unwrap(), id) {
                     Ok(turn) if turn["status"] != "inProgress" => {
-                        self.finished(home, state, host, &agent.name, &turn)?
+                        emit(Lifecycle::TurnFinished(turn))
                     }
                     Ok(_) => {}
-                    Err(error) => self.failed(
-                        state,
-                        &agent.name,
+                    Err(error) => emit(self.failed(
+                        agent,
                         format!("Codex turn outcome could not be confirmed: {error:#}"),
-                    ),
+                    )),
                 }
             } else if matches!(agent.handle, session::Handle::Starting) {
-                self.failed(
-                    state,
-                    &agent.name,
+                emit(self.failed(
+                    agent,
                     "Codex role start was interrupted before its turn id was saved".into(),
-                );
+                ));
             }
-            let marker = agent
+            let Some(marker) = agent
                 .last_observed_turn
                 .as_deref()
-                .or(agent.prompt.as_deref());
+                .or(agent.prompt.as_deref())
+            else {
+                continue;
+            };
             match self
                 .client()?
                 .turns_since(agent.session.as_deref().unwrap(), marker)
@@ -314,129 +319,58 @@ impl Runtime {
                         if Some(id) == agent.prompt.as_deref() {
                             continue;
                         }
-                        // Older state has no observation boundary; establish one without replaying its history.
-                        if marker.is_none() {
-                            state
-                                .agents
-                                .get_mut(&agent.name)
-                                .unwrap()
-                                .last_observed_turn = Some(id.into());
-                            continue;
-                        }
-                        let a = state.agents.get_mut(&agent.name).unwrap();
-                        a.prompt = Some(id.into());
-                        a.last_observed_turn = Some(id.into());
-                        a.busy = true;
+                        emit(Lifecycle::TurnStarted(id.into()));
                         if turn["status"] != "inProgress" {
-                            self.finished(home, state, host, &agent.name, &turn)?;
+                            emit(Lifecycle::TurnFinished(turn));
                         }
                     }
                 }
-                Err(error) => state.untracked(
-                    &agent.name,
-                    format!("{}:turn-history", agent.execution),
-                    format!("Could not reconcile later Codex turns: {error:#}"),
-                    "warning",
-                ),
+                Err(error) => emit(Lifecycle::Notice {
+                    outcome: "warning",
+                    key: format!("{}:turn-history", agent.execution),
+                    text: format!("Could not reconcile later Codex turns: {error:#}"),
+                }),
             }
         }
-        Ok(())
+        Ok(events)
     }
-    fn failed(&mut self, state: &mut crate::state::State, name: &str, text: String) {
-        let a = &state.agents[name];
-        let interrupted = self.client().and_then(|c| c.interrupt(a));
+    pub fn failed(&mut self, agent: &Agent, text: String) -> Lifecycle<'static> {
+        let interrupted = self.client().and_then(|c| c.interrupt(agent));
         let text = match &interrupted {
             Ok(()) => text,
             Err(error) => format!(
                 "{text}\nTurn interrupt failed: {error:#}. The saved turn is retained for clock-out."
             ),
         };
-        let text =
-            format!("{text}\nClock out and rehire {name} to continue; the turn was not resent.");
-        let a = state.agents.get_mut(name).unwrap();
-        a.ready = false;
-        a.paused = Some(text.clone());
-        // Do not lose the only address of a turn we could not interrupt.
-        if interrupted.is_err() {
-            let key = format!("{}:recovery", a.execution);
-            state.untracked(name, key, text, "blocked");
-            return;
+        Lifecycle::RecoveryFailed {
+            text: format!(
+                "{text}\nClock out and rehire {} to continue; the turn was not resent.",
+                agent.name
+            ),
+            interrupted: interrupted.is_ok(),
         }
-        let prompt = a.prompt.clone();
-        let bootstrap = matches!(a.handle, session::Handle::Starting);
-        let key = format!("{}:recovery", a.execution);
-        state.finish_turn(name, prompt.as_deref(), text.clone(), "interrupted");
-        if bootstrap {
-            state.untracked(name, key, text, "interrupted");
-        }
-    }
-    fn finished(
-        &mut self,
-        home: &Path,
-        state: &mut crate::state::State,
-        host: &mut dyn session::Host,
-        name: &str,
-        turn: &Value,
-    ) -> Result<()> {
-        let Some(id) = turn["id"].as_str() else {
-            return Ok(());
-        };
-        let outcome = turn["status"].as_str().unwrap_or("interrupted");
-        let text = report(turn);
-        if !state.finish_turn(name, Some(id), text.clone(), outcome) {
-            return Ok(());
-        }
-        let a = state.agents.get_mut(name).unwrap();
-        a.last_observed_turn = Some(id.into());
-        if matches!(a.handle, session::Handle::Starting) {
-            if outcome == "completed" {
-                let mut launch = launch(home, a)?;
-                host.prepare(&mut launch);
-                match host.start(&launch) {
-                    Ok(handle) => {
-                        a.handle = session::Handle::Hosted(handle);
-                        a.ready = true;
-                    }
-                    Err(error) => self.failed(
-                        state,
-                        name,
-                        format!("Codex role finished but UI launch failed: {error:#}"),
-                    ),
-                }
-            } else {
-                self.failed(
-                    state,
-                    name,
-                    format!("Codex role bootstrap {outcome}: {text}"),
-                );
-            }
-        } else if outcome == "failed" {
-            a.paused = Some(text);
-        }
-        Ok(())
     }
     pub fn tick(
         &mut self,
         home: &Path,
-        state: &mut crate::state::State,
-        host: &mut dyn session::Host,
-    ) -> Result<bool> {
+        state: &crate::state::State,
+    ) -> Result<Vec<(String, Lifecycle<'static>)>> {
+        let mut events = Vec::new();
         if !state
             .agents
             .values()
             .any(|a| a.backend == session::Backend::Codex)
         {
-            return Ok(false);
+            return Ok(events);
         }
-        let mut changed = false;
         if self.client.is_none()
             && self
                 .last_connect
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(3))
         {
-            changed = true;
-            if let Err(e) = self.connect(home, state, host) {
-                eprintln!("Codex reconnect: {e:#}");
+            match self.connect(home, state) {
+                Ok(recovered) => events.extend(recovered),
+                Err(e) => eprintln!("Codex reconnect: {e:#}"),
             }
         }
         loop {
@@ -445,14 +379,13 @@ impl Runtime {
                 Some(Err(error)) => {
                     eprintln!("Codex disconnected: {error:#}");
                     self.client = None;
-                    for a in state
-                        .agents
-                        .values_mut()
-                        .filter(|a| a.backend == session::Backend::Codex)
-                    {
-                        a.ready = false;
-                    }
-                    changed = true;
+                    events.extend(
+                        state
+                            .agents
+                            .values()
+                            .filter(|a| a.backend == session::Backend::Codex)
+                            .map(|a| (a.name.clone(), Lifecycle::Ready(false))),
+                    );
                     break;
                 }
                 _ => break,
@@ -464,65 +397,72 @@ impl Runtime {
                 .values()
                 .find(|a| a.backend == session::Backend::Codex && a.session.as_deref() == thread)
                 .map(|a| a.name.clone());
-            // Server requests are not notifications. Keep the turn pending and tell the sous
-            // where a person must respond; never fabricate approval on their behalf.
+            // Server requests are not notifications; a person must answer in the native UI.
             if event.get("id").is_some() && event["method"].is_string() {
-                let cook = name.as_deref().unwrap_or("sous");
+                let cook = name.unwrap_or_else(|| "sous".into());
                 let text = format!(
                     "Codex blocked, needs approval: {} (request {}). Inspect with kitchen attach {cook}; resolve the request there, then kitchen unpause {cook}.",
                     event["method"], event["id"]
                 );
-                if let Some(name) = &name {
-                    state.agents.get_mut(name).unwrap().paused = Some(text.clone());
-                }
-                state.untracked(
+                events.push((
                     cook,
-                    format!(
-                        "codex-request:{}:{}:{}",
-                        thread.unwrap_or("server"),
-                        p["turnId"],
-                        event["id"]
-                    ),
-                    text,
-                    "blocked",
-                );
-                changed = true;
+                    Lifecycle::Notice {
+                        outcome: "blocked",
+                        key: format!(
+                            "codex-request:{}:{}:{}",
+                            thread.unwrap_or("server"),
+                            p["turnId"],
+                            event["id"]
+                        ),
+                        text,
+                    },
+                ));
                 continue;
             }
             let Some(name) = name else {
                 continue;
             };
-            match event["method"].as_str().unwrap_or("") {
+            let kind = match event["method"].as_str().unwrap_or("") {
                 "turn/started" => {
-                    changed = true;
-                    let a = state.agents.get_mut(&name).unwrap();
-                    a.busy = true;
-                    a.prompt = p["turn"]["id"].as_str().map(String::from);
-                    a.last_observed_turn = a.prompt.clone();
+                    let Some(id) = p["turn"]["id"].as_str() else {
+                        continue;
+                    };
+                    Lifecycle::TurnStarted(id.into())
                 }
                 "turn/completed" => {
-                    self.finished(home, state, host, &name, &p["turn"])?;
-                    changed = true;
+                    let mut turn = p["turn"].clone();
+                    if turn["items"]
+                        .as_array()
+                        .is_none_or(|items| items.is_empty())
+                    {
+                        turn = self.client()?.turn(
+                            thread.unwrap(),
+                            turn["id"]
+                                .as_str()
+                                .context("Codex completion has no turn id")?,
+                        )?;
+                    }
+                    Lifecycle::TurnFinished(turn)
                 }
                 "thread/tokenUsage/updated" => {
-                    changed = true;
                     let usage = &p["tokenUsage"];
-                    if let Some(input) = usage["last"]["inputTokens"].as_u64() {
-                        let max = usage["modelContextWindow"].as_u64();
-                        state.agents.get_mut(&name).unwrap().context =
-                            Some(crate::context::Usage {
-                                input: Some(input),
-                                max,
-                                percent: max
-                                    .filter(|m| *m > 0)
-                                    .map(|m| (input.saturating_mul(100) / m) as f64),
-                            });
-                    }
+                    let Some(input) = usage["last"]["inputTokens"].as_u64() else {
+                        continue;
+                    };
+                    let max = usage["modelContextWindow"].as_u64();
+                    Lifecycle::Context(crate::context::Usage {
+                        input: Some(input),
+                        max,
+                        percent: max
+                            .filter(|m| *m > 0)
+                            .map(|m| (input.saturating_mul(100) / m) as f64),
+                    })
                 }
-                _ => {}
-            }
+                _ => continue,
+            };
+            events.push((name, kind));
         }
-        Ok(changed)
+        Ok(events)
     }
 }
 

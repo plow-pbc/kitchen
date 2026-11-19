@@ -16,6 +16,7 @@ use tungstenite::{Message, WebSocket};
 struct State {
     requests: Vec<Value>,
     complete_on_interrupt: bool,
+    empty_completion_items: bool,
     threads: HashMap<String, Vec<Value>>,
 }
 pub struct Server {
@@ -51,6 +52,9 @@ impl Server {
             stop,
             worker: Some(worker),
         }
+    }
+    pub fn empty_completion_items(&self) {
+        self.state.lock().unwrap().empty_completion_items = true;
     }
     pub fn complete_on_interrupt(&self) {
         self.state.lock().unwrap().complete_on_interrupt = true;
@@ -96,10 +100,11 @@ fn serve(stream: UnixStream, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>) {
     while !stop.load(Ordering::Relaxed) {
         pending.retain(|(at,tid,id)| {
             if Instant::now()<*at {return true}
-            let mut state=state.lock().unwrap();let turn=state.threads.get_mut(tid).unwrap().iter_mut().find(|t|t["id"]==*id).unwrap();turn["status"]=json!("completed");
+            let mut state=state.lock().unwrap();let empty=state.empty_completion_items;let turn=state.threads.get_mut(tid).unwrap().iter_mut().find(|t|t["id"]==*id).unwrap();turn["status"]=json!("completed");
             if connected {
                 send(&mut ws,json!({"method":"thread/tokenUsage/updated","params":{"threadId":tid,"turnId":id,"tokenUsage":{"last":{"inputTokens":100},"modelContextWindow":1000}}}));
-                send(&mut ws,json!({"method":"turn/completed","params":{"threadId":tid,"turn":turn}}));
+                let mut summary = turn.clone(); if empty { summary["items"] = json!([]); }
+                send(&mut ws,json!({"method":"turn/completed","params":{"threadId":tid,"turn":summary}}));
             }
             false
         });
