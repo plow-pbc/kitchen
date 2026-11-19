@@ -14,8 +14,6 @@ pub struct Event<'a> {
     pub session: &'a str,
     pub owned: bool,
     pub socket: Option<&'a str>,
-    pub transcript: Option<&'a str>,
-    pub context: Option<crate::context::Usage>,
     pub kind: Lifecycle<'a>,
 }
 pub enum Lifecycle<'a> {
@@ -36,7 +34,7 @@ pub enum Lifecycle<'a> {
     },
     Ended,
 }
-pub fn decode(event: &Value) -> Option<Event<'_>> {
+pub fn decode<'a>(event: &'a Value, key: &'a str) -> Option<Event<'a>> {
     let p = &event["payload"];
     let prompt = p["prompt_id"].as_str();
     let kind = match p["hook_event_name"].as_str()? {
@@ -64,7 +62,7 @@ pub fn decode(event: &Value) -> Option<Event<'_>> {
             }
         }
         "StopFailure" => Lifecycle::Failed {
-            key: prompt.or(event["id"].as_str())?,
+            key,
             prompt,
             text: format!(
                 "{}: {}",
@@ -89,8 +87,6 @@ pub fn decode(event: &Value) -> Option<Event<'_>> {
         session: p["session_id"].as_str()?,
         owned: event["owned"].as_bool().unwrap_or(false),
         socket: event["socket"].as_str(),
-        transcript: p["transcript_path"].as_str(),
-        context: serde_json::from_value(event["context"].clone()).ok(),
         kind,
     })
 }
@@ -328,18 +324,13 @@ pub fn hook() -> Result<()> {
             .open(path)?;
         writeln!(f, "export PATH={}", platform::quote(&env::var("PATH")?))?;
     }
-    let max = crate::context::capacity(&home, &execution);
-    let context = payload["transcript_path"]
-        .as_str()
-        .and_then(|p| crate::context::read(Path::new(p), max));
-    let id = uuid::Uuid::new_v4().to_string();
-    let event = json!({"id":id,"owned":true,"recorded_at":crate::pause::now(),"context":context,"execution":execution,"payload":payload,"socket":env::var("CLAUDE_CODE_MESSAGING_SOCKET").ok()});
+    let event = json!({"owned":true,"recorded_at":crate::pause::now(),"execution":execution,"payload":payload,"socket":env::var("CLAUDE_CODE_MESSAGING_SOCKET").ok()});
     let path = home.join("events").join(format!(
         "{:020}-{}.json",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos(),
-        id
+        uuid::Uuid::new_v4()
     ));
     platform::atomic(&path, &serde_json::to_vec(&event)?)?;
     let _ = platform::request(&home, &json!({"op":"wake"}));

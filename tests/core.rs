@@ -1184,3 +1184,56 @@ fn inherited_instance_routes_before_caller_directory() {
         );
     }
 }
+
+#[test]
+fn statusline_context_is_used_for_status_and_report_snapshots() {
+    let k = Kitchen::new();
+    k.open();
+    k.call(&["hire", "worker"]);
+    let before = k.wait(|s| agent(s, "worker")["ready"] == true);
+    let execution = agent(&before, "worker")["execution"].as_str().unwrap();
+    let mut child = k
+        .command()
+        .arg("statusline")
+        .env("KITCHEN_INSTANCE", k.instance())
+        .env("KITCHEN_AGENT", "worker")
+        .env("KITCHEN_EXECUTION", execution)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        "{}",
+        json!({"context_window":{"used_percentage":42.5,"context_window_size":200000}})
+    )
+    .unwrap();
+    assert!(child.wait_with_output().unwrap().status.success());
+    let after = k.wait(|s| agent(s, "worker")["context"]["percent"] == 42.5);
+    assert_eq!(agent(&after, "worker")["context"]["percent"], 42.5);
+    let status = k.call(&["status"]);
+    assert_eq!(
+        status["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["name"] == "worker")
+            .unwrap()["ctx_percent"],
+        42.5
+    );
+    let ticket = k.call(&["ticket", "worker", "snapshot context"])["ticket"].clone();
+    let done = k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == ticket)
+    });
+    let report = done["reports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["ticket"] == ticket)
+        .unwrap();
+    assert_eq!(report["context"]["percent"], 42.5);
+}

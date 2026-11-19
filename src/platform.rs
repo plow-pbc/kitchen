@@ -220,7 +220,7 @@ impl Process {
     }
 }
 #[cfg(target_os = "macos")]
-fn process_start(pid: u32) -> Option<u64> {
+fn process_info(pid: u32) -> Option<libc::proc_bsdinfo> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
     let read = unsafe {
@@ -235,11 +235,13 @@ fn process_start(pid: u32) -> Option<u64> {
     if read != size {
         return None;
     }
-    let info = unsafe { info.assume_init() };
-    if info.pbi_status == libc::SZOMB {
-        return None;
-    }
-    Some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+    Some(unsafe { info.assume_init() })
+}
+#[cfg(target_os = "macos")]
+fn process_start(pid: u32) -> Option<u64> {
+    let info = process_info(pid)?;
+    (info.pbi_status != libc::SZOMB)
+        .then_some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
 }
 #[cfg(target_os = "linux")]
 fn process_start(pid: u32) -> Option<u64> {
@@ -317,21 +319,7 @@ fn process_path(pid: u32) -> Option<PathBuf> {
 }
 #[cfg(target_os = "macos")]
 fn process_parent(pid: u32) -> Option<u32> {
-    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
-    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
-    if unsafe {
-        libc::proc_pidinfo(
-            pid as i32,
-            libc::PROC_PIDTBSDINFO,
-            0,
-            info.as_mut_ptr().cast(),
-            size,
-        )
-    } != size
-    {
-        return None;
-    }
-    Some(unsafe { info.assume_init() }.pbi_ppid)
+    Some(process_info(pid)?.pbi_ppid)
 }
 #[cfg(target_os = "linux")]
 fn process_path(pid: u32) -> Option<PathBuf> {

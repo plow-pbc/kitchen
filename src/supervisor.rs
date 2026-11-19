@@ -138,7 +138,6 @@ impl Supervisor {
                 session: Some(execution.clone()),
                 pause_until: None,
                 context: None,
-                transcript: None,
             },
         );
         self.save()?;
@@ -191,7 +190,7 @@ impl Supervisor {
                     .with_context(|| self.unknown_agent(name))?;
 
                 if !a.handle.alive(&mut *self.host) {
-                    bail!("cook {name} is not running; use kitchen hire {name} --role ROLE");
+                    bail!("agent {name} is not running");
                 }
                 let id = crate::state::short_id();
                 self.state.tickets.push(Ticket {
@@ -254,19 +253,6 @@ impl Supervisor {
                 Ok(json!({"unpaused":name}))
             }
             "status" => {
-                for a in self.state.agents.values_mut() {
-                    if let Some(path) = &a.transcript
-                        && let Some(usage) = crate::context::read(
-                            path,
-                            a.context
-                                .as_ref()
-                                .and_then(|c| c.max)
-                                .or_else(|| crate::context::capacity(&self.home, &a.execution)),
-                        )
-                    {
-                        a.context = Some(usage);
-                    }
-                }
                 if r["full"] != true {
                     let agents:Vec<_>=self.state.agents.values().map(|a| {
                         let alive=a.handle.alive(&mut *self.host);
@@ -373,8 +359,8 @@ impl Supervisor {
             _ => bail!("unknown command"),
         }
     }
-    fn event(&mut self, e: &Value) {
-        let Some(e) = claude::decode(e) else {
+    fn event(&mut self, e: &Value, key: &str) {
+        let Some(e) = claude::decode(e, key) else {
             return;
         };
         let exec = e.execution;
@@ -397,12 +383,6 @@ impl Supervisor {
             || (!started && a.socket.is_some() && !same_socket)
         {
             return;
-        }
-        if let Some(path) = e.transcript {
-            a.transcript = Some(path.into());
-        }
-        if let Some(usage) = e.context {
-            a.context = Some(usage);
         }
         match e.kind {
             claude::Lifecycle::Started => {
@@ -465,6 +445,14 @@ impl Supervisor {
                 text,
                 reset,
             } => {
+                if self
+                    .state
+                    .reports
+                    .iter()
+                    .any(|r| r.cook == name && r.prompt.as_deref() == Some(key))
+                {
+                    return;
+                }
                 let tracked = a.ticket_prompt.is_some()
                     && a.ticket_prompt.as_deref() == prompt.or(a.prompt.as_deref());
                 if prompt.is_some() && !tracked && prompt != a.prompt.as_deref() {
@@ -480,10 +468,17 @@ impl Supervisor {
                     a.ticket_prompt = None;
                     if let Some(id) = a.active.take() {
                         self.state.report(&id, text, "paused");
+                        if let Some(report) = self
+                            .state
+                            .reports
+                            .iter_mut()
+                            .find(|r| r.ticket.as_deref() == Some(&id))
+                        {
+                            report.prompt = Some(key.into());
+                        }
                     }
                 } else if name != "sous" {
-                    self.state
-                        .untracked(&name, format!("{session}:{key}"), text, "paused");
+                    self.state.untracked(&name, key.into(), text, "paused");
                 }
             }
             claude::Lifecycle::Ended => {
@@ -492,6 +487,11 @@ impl Supervisor {
         }
     }
     fn drain_events(&mut self) -> Result<()> {
+        for a in self.state.agents.values_mut() {
+            if let Some(usage) = crate::context::read(&self.home, &a.execution) {
+                a.context = Some(usage);
+            }
+        }
         // Events are durable until the state change has been saved.
         let mut events = Vec::new();
         for entry in fs::read_dir(self.home.join("events"))? {
@@ -505,7 +505,13 @@ impl Supervisor {
         // Files may be enumerated out of order. Hooks carry their submission order in the spool name.
         events.sort_by(|(a, _), (b, _)| a.cmp(b));
         for (path, e) in events {
-            self.event(&e);
+            self.event(
+                &e,
+                path.file_name()
+                    .unwrap()
+                    .to_str()
+                    .context("invalid event filename")?,
+            );
             self.save()?;
             fs::remove_file(path)?;
         }
@@ -865,7 +871,7 @@ mod tests {
     #[test]
     fn replay_uses_recorded_reset_time() {
         let (_home, mut s) = active();
-        s.event(&json!({"execution":"main-session","recorded_at":1795017600u64,"payload":{"session_id":"main-session","hook_event_name":"StopFailure","prompt_id":"p1","error_details":"resets at 17:00 UTC"}}));
+        s.event(&json!({"execution":"main-session","recorded_at":1795017600u64,"payload":{"session_id":"main-session","hook_event_name":"StopFailure","prompt_id":"p1","error_details":"resets at 17:00 UTC"}}), "test-event");
         assert_eq!(s.state.agents["eng"].pause_until, Some(1795021200));
     }
     #[test]
@@ -926,11 +932,11 @@ mod tests {
     #[test]
     fn manual_turn_reports_without_discarding_ticket() {
         let (_home, mut s) = active();
-        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"manual","prompt":"head chef request"}}));
-        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"manual","last_assistant_message":"manual answer"}}));
+        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"manual","prompt":"head chef request"}}), "test-event");
+        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"manual","last_assistant_message":"manual answer"}}), "test-event");
         assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t1"));
         assert_eq!(s.state.reports[0].text, "manual answer");
-        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":"ticket answer"}}));
+        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":"ticket answer"}}), "test-event");
         assert_eq!(s.state.reports.len(), 2);
         assert_eq!(s.state.reports[1].text, "ticket answer");
     }
@@ -940,8 +946,8 @@ mod tests {
         s.state.agents.get_mut("eng").unwrap().socket = Some("/tmp/owner.sock".into());
         s.state.agents.get_mut("eng").unwrap().active = None;
         s.state.tickets[0].status = "queued".into();
-        s.event(&json!({"execution":"main-session","socket":"/tmp/owner.sock","payload":{"session_id":"main-session","hook_event_name":"SessionEnd","reason":"clear"}}));
-        s.event(&json!({"execution":"main-session","socket":"/tmp/owner.sock","payload":{"session_id":"new-session","hook_event_name":"SessionStart"}}));
+        s.event(&json!({"execution":"main-session","socket":"/tmp/owner.sock","payload":{"session_id":"main-session","hook_event_name":"SessionEnd","reason":"clear"}}), "test-event");
+        s.event(&json!({"execution":"main-session","socket":"/tmp/owner.sock","payload":{"session_id":"new-session","hook_event_name":"SessionStart"}}), "test-event");
         assert!(s.state.agents["eng"].ready);
         assert_eq!(s.state.tickets[0].status, "queued");
     }
@@ -975,28 +981,61 @@ mod tests {
     #[test]
     fn failure_retires_ticket_after_an_unrelated_prompt() {
         let (_home, mut s) = active();
-        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"manual","prompt":"unrelated"}}));
-        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"StopFailure","prompt_id":"p1","error":"failed"}}));
+        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"manual","prompt":"unrelated"}}), "test-event");
+        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"StopFailure","prompt_id":"p1","error":"failed"}}), "test-event");
         assert_eq!(s.state.tickets[0].status, "paused");
         assert!(s.state.agents["eng"].active.is_none());
         assert_eq!(s.state.agents["eng"].prompt.as_deref(), Some("manual"));
     }
     #[test]
-    fn promptless_failures_have_distinct_replay_safe_reports() {
+    fn exited_peer_sous_message_does_not_suggest_hiring() {
         let (_home, mut s) = active();
-        let a = s.state.agents.get_mut("eng").unwrap();
-        a.active = None;
-        a.ticket_prompt = None;
-        a.prompt = None;
-        for id in ["failure-one", "failure-one", "failure-two"] {
-            s.event(&json!({"id":id,"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"StopFailure","error":"failed"}}));
+        let mut sous = s.state.agents.remove("eng").unwrap();
+        sous.name = "sous".into();
+        sous.handle = Handle::Hosted("missing".into());
+        s.state.agents.insert("sous".into(), sous);
+        let error = s
+            .command(&json!({"op":"ticket","name":"sous","text":"peer request"}))
+            .unwrap_err();
+        assert_eq!(error.to_string(), "agent sous is not running");
+    }
+    #[test]
+    fn promptless_failures_use_spool_identity_across_replay() {
+        for tracked in [false, true] {
+            let (home, mut s) = active();
+            if !tracked {
+                let a = s.state.agents.get_mut("eng").unwrap();
+                a.active = None;
+                a.ticket_prompt = None;
+                a.prompt = None;
+            }
+            let event = json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"StopFailure","error":"failed"}});
+            let path = home.path().join("events/failure-one.json");
+            fs::write(&path, serde_json::to_vec(&event).unwrap()).unwrap();
+            s.drain_events().unwrap();
+            assert_eq!(s.state.reports.len(), 1, "tracked={tracked}");
+            assert_eq!(
+                s.state.reports[0].prompt.as_deref(),
+                Some("failure-one.json")
+            );
+            s.state =
+                serde_json::from_slice(&fs::read(home.path().join("state.json")).unwrap()).unwrap();
+            fs::write(&path, serde_json::to_vec(&event).unwrap()).unwrap();
+            s.drain_events().unwrap();
+            assert_eq!(s.state.reports.len(), 1, "saved event replayed");
+            fs::write(
+                home.path().join("events/failure-two.json"),
+                serde_json::to_vec(&event).unwrap(),
+            )
+            .unwrap();
+            s.drain_events().unwrap();
+            assert_eq!(s.state.reports.len(), 2, "new promptless failure lost");
         }
-        assert_eq!(s.state.reports.len(), 2);
     }
     #[test]
     fn failure_pauses_queue_and_preserves_reset_message() {
         let (_home, mut s) = active();
-        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"StopFailure","prompt_id":"p1","error":"rate_limit","error_details":"Limit reached; resets at 17:00 UTC"}}));
+        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"StopFailure","prompt_id":"p1","error":"rate_limit","error_details":"Limit reached; resets at 17:00 UTC"}}), "test-event");
         assert_eq!(s.state.reports.len(), 1);
         assert!(s.state.reports[0].text.contains("resets at 17:00 UTC"));
         assert!(serde_json::to_value(&s.state.agents["eng"]).unwrap()["paused"].is_string());
@@ -1004,7 +1043,7 @@ mod tests {
     #[test]
     fn background_work_does_not_hold_the_queue() {
         let (_home, mut s) = active();
-        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","background_tasks":[{"id":"bg","type":"shell","status":"running"}],"last_assistant_message":"server started"}}));
+        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","background_tasks":[{"id":"bg","type":"shell","status":"running"}],"last_assistant_message":"server started"}}), "test-event");
         assert_eq!(s.state.reports.len(), 1);
         assert!(s.state.reports[0].text.contains("server started"));
         assert!(s.state.reports[0].text.contains("Background work"));
@@ -1016,20 +1055,20 @@ mod tests {
         let (_home, mut s) = active();
         s.state.agents.get_mut("eng").unwrap().prompt = None;
         s.state.agents.get_mut("eng").unwrap().ticket_prompt = None;
-        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"other","prompt":"unrelated"}}));
-        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"other","last_assistant_message":"not the ticket"}}));
+        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"other","prompt":"unrelated"}}), "test-event");
+        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"other","last_assistant_message":"not the ticket"}}), "test-event");
         assert_eq!(s.state.reports.len(), 1);
         assert!(s.state.reports[0].ticket.is_none());
         assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t1"));
-        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"ticket","prompt":"Kitchen ticket t1\nwork"}}));
-        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"ticket","last_assistant_message":"real report"}}));
+        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"ticket","prompt":"Kitchen ticket t1\nwork"}}), "test-event");
+        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"ticket","last_assistant_message":"real report"}}), "test-event");
         assert_eq!(s.state.reports[1].text, "real report");
     }
     #[test]
     fn nested_and_replaced_sessions_cannot_complete_ticket() {
         let (_home, mut s) = active();
         for (execution, session) in [("main-session", "nested"), ("old-session", "old-session")] {
-            s.event(&json!({"execution":execution,"payload":{"session_id":session,"hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":"wrong"}}));
+            s.event(&json!({"execution":execution,"payload":{"session_id":session,"hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":"wrong"}}), "test-event");
         }
         assert!(s.state.reports.is_empty());
         assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t1"));
