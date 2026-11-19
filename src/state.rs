@@ -36,6 +36,8 @@ pub struct Agent {
     pub pause_until: Option<u64>,
     #[serde(default)]
     pub context: Option<crate::context::Usage>,
+    #[serde(default)]
+    pub transcript: Option<PathBuf>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Blocked {

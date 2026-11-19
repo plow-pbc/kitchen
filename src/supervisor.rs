@@ -137,6 +137,7 @@ impl Supervisor {
             last_observed_turn: None,
             pause_until: None,
             context: None,
+            transcript: None,
         };
         let mut foreground = None;
         if backend == Backend::Codex {
@@ -161,16 +162,7 @@ impl Supervisor {
             agent.busy = true;
         } else {
             claude::check_login()?;
-            let launch = claude::launch(
-                &self.home,
-                name,
-                role,
-                &execution,
-                cwd,
-                agent.model.as_deref(),
-                agent.effort.as_deref(),
-                None,
-            )?;
+            let launch = claude::launch(&self.home, &agent, None)?;
             agent.handle = match terminal {
                 Some(pid) => Handle::Terminal(platform::Process::capture(pid)?),
                 None => Handle::Hosted(self.host.start(&launch)?),
@@ -198,8 +190,13 @@ impl Supervisor {
         } else {
             let attempt = self
                 .codex
-                .connect(&self.home, &mut self.state, &mut *self.host)
-                .and_then(|_| self.codex.client()?.resume(&a, &self.home));
+                .connect(&self.home, &self.state)
+                .and_then(|events| {
+                    for (name, fact) in events {
+                        self.event(&name, "", None, fact);
+                    }
+                    self.codex.client()?.resume(&a, &self.home)
+                });
             if let Err(error) = attempt {
                 return self.fresh_after_resume_failure(name, terminal, &format!("{error:#}"));
             }
@@ -227,22 +224,7 @@ impl Supervisor {
             a.ticket_prompt = None;
             a.active = None;
             a.busy = false;
-            a.paused = None;
-            a.pause_until = None;
-            let mut launch = claude::launch(
-                &self.home,
-                name,
-                &a.role,
-                &a.execution,
-                a.cwd.clone(),
-                a.session.as_deref(),
-            )?;
-            for (flag, value) in [("--model", &a.model), ("--effort", &a.effort)] {
-                if let Some(value) = value {
-                    launch.args.extend([flag.into(), value.clone()]);
-                }
-            }
-            launch
+            claude::launch(&self.home, &a, a.session.as_deref())?
         };
         a.handle = match terminal {
             Some(pid) => Handle::Terminal(platform::Process::capture(pid)?),
@@ -271,6 +253,7 @@ impl Supervisor {
         self.codex.retire(&old);
         self.drain_events()?;
         let old = self.state.agents[name].clone();
+        old.handle.stop(&mut *self.host)?;
         self.state.agents.remove(name);
         let fresh = self.add(
             name,
@@ -608,6 +591,9 @@ impl Supervisor {
             || (!started && a.socket.is_some() && !same_socket)
         {
             return;
+        }
+        if let Some(path) = e.transcript {
+            a.transcript = Some(path.into());
         }
         if e.prompt.is_some()
             && e.prompt == a.prompt.as_deref()
