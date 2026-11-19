@@ -131,9 +131,7 @@ impl Supervisor {
             effort,
             permissions,
         } = profile;
-        if role != "sous" && !claude::ROLES.iter().any(|(r, _)| *r == role) {
-            bail!("unknown role: {role}; choose eng, reviewer, qa or _default (kitchen roles)");
-        }
+        crate::roles::check(&self.home, role)?;
         let execution = uuid::Uuid::new_v4().to_string();
         let mut agent = Agent {
             name: name.into(),

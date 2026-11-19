@@ -268,6 +268,8 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
         dir.join("settings.json"),
         serde_json::to_vec_pretty(&settings)?,
     )?;
+    let role_file = dir.join("role.md");
+    fs::write(&role_file, crate::roles::text(home, role)?)?;
     let mut vars = crate::session::environment(home, name, execution)?;
     if let Some(command) = crate::statusline::user_command() {
         vars.insert("KITCHEN_USER_STATUSLINE".into(), command);
@@ -304,9 +306,7 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
             "--plugin-dir".into(),
             home.join("plugin").display().to_string(),
             "--append-system-prompt-file".into(),
-            home.join(format!("plugin/roles/{role}.md"))
-                .display()
-                .to_string(),
+            role_file.display().to_string(),
         ],
     };
     launch

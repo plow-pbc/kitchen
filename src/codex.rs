@@ -664,7 +664,7 @@ impl Adapter for Runtime {
 }
 
 fn role(home: &Path, role: &str) -> Result<String> {
-    let role = std::fs::read_to_string(home.join(format!("plugin/roles/{role}.md")))?;
+    let role = crate::roles::text(home, role)?;
     Ok(format!(
         "{role}\nWhen a sandbox restriction blocks work required by your ticket (network or writing outside the folder), request the native permission escalation with a concrete justification; do not report failure without requesting it. Acknowledge these standing instructions briefly, then wait for your first ticket. Do no work yet."
     ))

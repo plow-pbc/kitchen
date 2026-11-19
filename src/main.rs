@@ -6,6 +6,7 @@ mod pause;
 mod platform;
 mod project;
 mod protocol;
+mod roles;
 mod runtime;
 mod session;
 mod settings;
@@ -110,7 +111,7 @@ enum Action {
         #[arg(long)]
         full: bool,
     },
-    /// List cook roles.
+    /// List cook roles: the built-ins, then custom roles from .kitchen/roles and the wiki's roles folder.
     Roles,
     /// Show this kitchen's permissions setting and the file it came from.
     Config,
@@ -187,13 +188,17 @@ fn ensure_supervisor(home: &std::path::Path, exe: &std::path::Path) -> Result<()
     )
 }
 fn run(cli: Cli) -> Result<()> {
-    if matches!(cli.command, Action::Roles) {
-        return output(
-            &json!({"roles":claude::ROLES.iter().map(|(name,_)|name).collect::<Vec<_>>()}),
-            cli.pretty,
-        );
-    }
     let root = home()?;
+    if matches!(cli.command, Action::Roles) {
+        // Outside every kitchen only the built-ins can be known.
+        let home =
+            match project::resolve(&root, cli.kitchen.as_deref(), &env::current_dir()?, false) {
+                Ok((home, _)) => Some(home),
+                Err(error) if cli.kitchen.is_some() => return Err(error),
+                Err(_) => None,
+            };
+        return output(&roles::list(home.as_deref())?, cli.pretty);
+    }
     if matches!(cli.command, Action::Ls) {
         return output(&project::list(&root)?, cli.pretty);
     }

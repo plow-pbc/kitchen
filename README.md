@@ -101,6 +101,11 @@ To turn them off, put `permissions = "yolo"` in `~/.kitchen/config.toml` or in a
 Agents opened or hired after that run with no permission prompts, and Codex without its sandbox. `kitchen config`
 shows which file set it.
 
+To add a role, write its instructions to `.kitchen/roles/<role>.md` in the project, or to `roles/<role>.md` in the
+wiki to share it across the repository's kitchens; the project's file wins. `kitchen hire NAME --role <role>` adds
+that text to the default role's. Kitchen reads the file each time the cook starts or resumes, and `kitchen roles`
+lists every role with where it comes from.
+
 ## Build from source
 
 ```sh
