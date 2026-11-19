@@ -232,6 +232,48 @@ pub fn repo(cwd: &Path) -> Option<Repo> {
         })
 }
 
+/// Every checked-out work tree of the repository `cwd` belongs to, canonicalized: the main
+/// checkout (unless the repository is bare) and each linked worktree that still exists.
+pub fn worktrees(cwd: &Path) -> Vec<PathBuf> {
+    let Some(common) = git(
+        cwd,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .and_then(|dir| fs::canonicalize(dir).ok()) else {
+        return Vec::new();
+    };
+    let Ok(out) = Command::new("git")
+        .arg("--git-dir")
+        .arg(&common)
+        .args(["worktree", "list", "--porcelain", "-z"])
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut found = Vec::new();
+    // Each record is NUL-separated lines ending in an empty line; the first names the folder.
+    for record in text.split("\0\0") {
+        let mut lines = record.split('\0');
+        let Some(path) = lines.next().and_then(|l| l.strip_prefix("worktree ")) else {
+            continue;
+        };
+        if lines.any(|l| l == "bare") {
+            continue;
+        }
+        if let Ok(path) = fs::canonicalize(path)
+            && !found.contains(&path)
+        {
+            found.push(path);
+        }
+    }
+    found
+}
+
 fn origin(cwd: &Path) -> Option<String> {
     git(cwd, &["config", "--get", "remote.origin.url"])
         .and_then(|url| {

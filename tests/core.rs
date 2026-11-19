@@ -2484,6 +2484,79 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn cook_settings_grant_reads_to_all_notes_sibling_worktrees_and_swarm_attachments() {
+    let mut k = Kitchen::new();
+    let base = fs::canonicalize(k.home.path()).unwrap();
+    let user = base.join("user");
+    let account = user.join(".swarm/accounts/host/acct");
+    fs::create_dir_all(account.join("attachments")).unwrap();
+    fs::write(account.join("credential.json"), "secret").unwrap();
+    let repo = base.join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "seed"]);
+    git(
+        &repo,
+        &["worktree", "add", "-q", "-b", "side", "../repo-side"],
+    );
+    k.cwd = repo.clone();
+    let run = |args: &[&str]| {
+        let out = k.command().env("HOME", &user).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run(&["open", "--detach"]);
+    run(&["hire", "cook"]);
+    let state = k.wait(|s| {
+        s["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["agent"]["name"] == "cook" && a["agent"]["ready"] == true)
+    });
+    let settings = k
+        .instance()
+        .join("agents")
+        .join(agent(&state, "cook")["execution"].as_str().unwrap())
+        .join("settings.json");
+    let settings: Value = serde_json::from_slice(&fs::read(settings).unwrap()).unwrap();
+    let allowed: Vec<&str> = settings["permissions"]["allow"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r.as_str().unwrap())
+        .collect();
+    let own: Vec<String> = [&state["notes"], &state["wiki"]]
+        .iter()
+        .flat_map(|dir| ["Read", "Edit"].map(|t| format!("{t}(/{}/**)", dir.as_str().unwrap())))
+        .collect();
+    let extra: Vec<&str> = allowed
+        .iter()
+        .copied()
+        .filter(|r| !own.iter().any(|o| o == r))
+        .collect();
+    let notes = fs::canonicalize(state["notes"].as_str().unwrap()).unwrap();
+    let kitchens = notes.parent().unwrap().parent().unwrap();
+    assert_eq!(
+        extra,
+        [
+            format!("Read(/{}/*/notes/**)", kitchens.display()),
+            "Read(~/.swarm/accounts/*/*/attachments/**)".to_owned(),
+            format!("Read(/{}/**)", repo.display()),
+            format!("Read(/{}/**)", base.join("repo-side").display()),
+        ],
+        "{allowed:?}"
+    );
+    // Reads only, and nothing else under ~/.swarm: no Edit rule outside the kitchen's own folders.
+    assert!(extra.iter().all(|r| r.starts_with("Read(")));
+    let swarm: Vec<&&str> = allowed.iter().filter(|r| r.contains(".swarm")).collect();
+    assert_eq!(swarm, [&"Read(~/.swarm/accounts/*/*/attachments/**)"]);
+}
+
+#[test]
 fn only_a_git_subfolder_finds_the_kitchen_above_it() {
     let k = Kitchen::new();
     let status = |dir: &Path| k.command().current_dir(dir).arg("status").output().unwrap();
