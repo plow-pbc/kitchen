@@ -74,28 +74,8 @@ pub fn open_worktree(root: &Path, cwd: &Path, name: &str) -> Result<(PathBuf, bo
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
         )
     };
-    let shared = common(&source)
-        .and_then(|dir| fs::canonicalize(dir).ok())
-        .context("cannot find this work tree's repository")?;
-    // A bare shared repository (the container layout, e.g. `.bare`) keeps its worktrees side by
-    // side as NAME. Otherwise the repository is a clone's `.git`, and every worktree, even one
-    // nested inside the clone, goes beside the clone as CLONE-NAME.
-    let target = if git(&shared, &["rev-parse", "--is-bare-repository"]).as_deref() == Some("true")
-    {
-        source
-            .parent()
-            .context("this work tree has no parent folder")?
-            .join(name)
-    } else {
-        let clone = shared
-            .parent()
-            .context("this repository has no clone folder")?;
-        let beside = clone.parent().context("this clone has no parent folder")?;
-        let clone = clone
-            .file_name()
-            .context("this clone's folder has no name")?;
-        beside.join(format!("{}-{name}", clone.to_string_lossy()))
-    };
+    let target =
+        worktree_folder(&source, name).context("cannot find this work tree's repository")?;
     let created = if target.exists() {
         let target = fs::canonicalize(&target)?;
         if git(&target, &["rev-parse", "--show-toplevel"]).map(PathBuf::from)
@@ -142,6 +122,44 @@ pub fn open_worktree(root: &Path, cwd: &Path, name: &str) -> Result<(PathBuf, bo
     Ok((add(&home, target, source, created)?, true))
 }
 
+/// Where `kitchen open NAME` keeps the worktrees of the repo `dir` is in: the folder holding them,
+/// and their folder-name prefix. A bare shared repository (the container layout, e.g. `.bare`)
+/// keeps them beside the checkout as NAME. A clone's `.git` keeps them beside the clone as
+/// CLONE-NAME, even when `dir` is a worktree nested inside the clone.
+fn layout(dir: &Path) -> Option<(PathBuf, String)> {
+    let top = fs::canonicalize(git(dir, &["rev-parse", "--show-toplevel"])?).ok()?;
+    let shared = fs::canonicalize(git(
+        &top,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?)
+    .ok()?;
+    if git(&shared, &["rev-parse", "--is-bare-repository"]).as_deref() == Some("true") {
+        return Some((top.parent()?.to_owned(), String::new()));
+    }
+    let clone = shared.parent()?;
+    let prefix = format!("{}-", clone.file_name()?.to_string_lossy());
+    Some((clone.parent()?.to_owned(), prefix))
+}
+
+/// The worktree folder that `kitchen open NAME` maps NAME to when run in `dir`.
+fn worktree_folder(dir: &Path, name: &str) -> Option<PathBuf> {
+    let (beside, prefix) = layout(dir)?;
+    Some(beside.join(format!("{prefix}{name}")))
+}
+
+/// The NAME that `kitchen open NAME`, run in `source`, maps to the worktree `folder`.
+pub fn worktree_name(source: &Path, folder: &Path) -> Option<String> {
+    let (beside, prefix) = layout(source)?;
+    if folder.parent()? != beside {
+        return None;
+    }
+    let name = folder
+        .file_name()?
+        .to_str()?
+        .strip_prefix(prefix.as_str())?;
+    Some(name.to_owned())
+}
+
 fn add(home: &Path, cwd: PathBuf, source: PathBuf, created_worktree: bool) -> Result<PathBuf> {
     fs::create_dir_all(home)?;
     let repo = repo(&cwd);
@@ -170,17 +188,18 @@ fn select(kitchens: &Path, name: &str, cwd: &Path) -> Result<PathBuf> {
     for entry in fs::read_dir(kitchens)? {
         let path = entry?.path();
         if path.join("project.json").exists() {
-            all.push((read(&path)?.name, path));
+            all.push((read(&path)?, path));
         }
     }
-    let prefixed = repo(cwd).map(|repo| format!("{}-{name}", repo.prefix));
+    // A short name is the NAME that kitchen open NAME would take here.
+    let worktree = worktree_folder(cwd, name);
     for rule in 0..3 {
         let mut matches: Vec<_> = all
             .iter()
-            .filter(|(n, path)| match rule {
-                0 => n == name,
+            .filter(|(project, path)| match rule {
+                0 => project.name == name,
                 1 => path.file_name().is_some_and(|id| id == name),
-                _ => prefixed.as_deref() == Some(n.as_str()),
+                _ => worktree.as_ref() == Some(&project.cwd),
             })
             .collect();
         match matches.len() {
@@ -682,67 +701,6 @@ mod tests {
             true
         );
         assert!(!read(&kitchen).unwrap().created_worktree);
-    }
-
-    #[test]
-    fn worktree_folder_follows_the_layout() {
-        let root = scratch();
-        let r = root.path();
-        let home = r.join("home");
-        let opened = |cwd: &Path, name: &str| {
-            let (kitchen, _) = open_worktree(&home, cwd, name).unwrap();
-            read(&kitchen).unwrap()
-        };
-        let branch = |dir: &Path| git(dir, &["branch", "--show-current"]).unwrap();
-
-        bare(&r.join("proj"), None, &["main"]);
-        let gui = opened(&r.join("proj/main"), "gui");
-        assert_eq!(gui.cwd, fs::canonicalize(r.join("proj/gui")).unwrap());
-        assert_eq!(
-            (gui.name.as_str(), branch(&gui.cwd).as_str()),
-            ("proj-gui", "gui")
-        );
-
-        let app = r.join("src/app");
-        plain_repo(&app, None);
-        sh(
-            &app,
-            &[
-                "git",
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "commit",
-                "-q",
-                "--allow-empty",
-                "-m",
-                "seed",
-            ],
-        );
-        let gui = opened(&app, "gui");
-        assert_eq!(gui.cwd, fs::canonicalize(r.join("src/app-gui")).unwrap());
-        assert_eq!(
-            (gui.name.as_str(), branch(&gui.cwd).as_str()),
-            ("app-gui", "gui")
-        );
-        assert!(gui.created_worktree);
-        assert!(!r.join("src/gui").exists());
-        // Reopening, from the clone or from a sibling worktree, finds the same folder.
-        assert_eq!(opened(&app, "gui").cwd, gui.cwd);
-        let api = opened(&gui.cwd, "api");
-        assert_eq!(api.cwd, fs::canonicalize(r.join("src/app-api")).unwrap());
-        assert_eq!(opened(&api.cwd, "gui").cwd, gui.cwd);
-
-        // A worktree nested inside the clone is still a plain clone's worktree.
-        sh(
-            &app,
-            &["git", "worktree", "add", "-q", "-b", "inner", "inner"],
-        );
-        let web = opened(&app.join("inner"), "web");
-        assert_eq!(web.cwd, fs::canonicalize(r.join("src/app-web")).unwrap());
-        assert!(!app.join("web").exists());
-        assert_eq!(opened(&app.join("inner"), "gui").cwd, gui.cwd);
     }
 
     #[test]

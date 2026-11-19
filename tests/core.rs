@@ -2604,12 +2604,19 @@ fn worktree_kitchens_open_resume_and_close() {
 #[test]
 fn plain_clone_worktree_kitchen_is_named_after_the_clone() {
     let k = Kitchen::new();
-    let app = k.home.path().join("src/app");
+    let src = k.home.path().join("src");
+    let app = src.join("app");
     fs::create_dir_all(&app).unwrap();
     git(&app, &["init", "-q", "-b", "main"]);
     git(&app, &["commit", "-q", "--allow-empty", "-m", "seed"]);
+    git(
+        &app,
+        &["remote", "add", "origin", "git@github.com:org/backend.git"],
+    );
+    git(&app, &["worktree", "add", "-q", "-b", "inner", "inner"]);
+    let run = |dir: &Path, args: &[&str]| k.command().current_dir(dir).args(args).output().unwrap();
     let call = |dir: &Path, args: &[&str]| {
-        let out = k.command().current_dir(dir).args(args).output().unwrap();
+        let out = run(dir, args);
         assert!(
             out.status.success(),
             "{args:?}: {}",
@@ -2617,21 +2624,41 @@ fn plain_clone_worktree_kitchen_is_named_after_the_clone() {
         );
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
-    call(&app, &["open", "gui", "--detach"]);
-    let gui = k.home.path().join("src/app-gui");
-    assert_eq!(git(&gui, &["branch", "--show-current"]), "gui");
-    assert!(!k.home.path().join("src/gui").exists());
-    assert_eq!(
-        call(&app, &["--kitchen", "gui", "status"])["kitchen"]["name"],
-        "app-gui"
-    );
-    assert_eq!(
-        call(&gui, &["open", "--resume", "--detach"])["already_running"],
-        true
-    );
+    // From the clone, a sibling worktree and one nested in the clone, NAME is always CLONE-NAME
+    // beside the clone, and --kitchen NAME finds that kitchen.
+    for (from, name, args) in [
+        ("app", "gui", &["--detach"][..]),
+        ("app-gui", "api", &["--detach"]),
+        ("app/inner", "web", &["--detach"]),
+        ("app-api", "gui", &["--resume", "--detach"]),
+    ] {
+        let from = src.join(from);
+        call(&from, &[&["open", name][..], args].concat());
+        let folder = src.join(format!("app-{name}"));
+        assert_eq!(git(&folder, &["branch", "--show-current"]), name);
+        assert_eq!(
+            call(&from, &["--kitchen", name, "status"])["kitchen"]["name"],
+            format!("backend-app-{name}")
+        );
+    }
+    assert!(!src.join("gui").exists() && !app.join("web").exists());
+    let gui = src.join("app-gui");
     let closed = call(&app, &["--kitchen", "gui", "close"]);
     assert_eq!(closed["worktree"]["removed"], true, "{closed}");
     assert!(!gui.exists());
+    // Asked from a running sibling, the hint reopens gui by its NAME from the clone it came from.
+    let out = run(
+        &src.join("app-api"),
+        &["--kitchen", "gui", "ticket", "sous", "hello"],
+    );
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        error.contains(&format!(
+            "kitchen backend-app-gui is not open; run kitchen open gui in {}",
+            fs::canonicalize(&app).unwrap().display()
+        )),
+        "{error}"
+    );
 }
 
 #[test]
