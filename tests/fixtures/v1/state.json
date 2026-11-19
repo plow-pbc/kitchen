@@ -1,0 +1,107 @@
+{
+  "agents": {
+    "sous": {
+      "active": null,
+      "backend": "claude",
+      "blocked": null,
+      "busy": false,
+      "context": null,
+      "cwd": "/fixture/project",
+      "effort": null,
+      "execution": "49bd782e-532a-4435-986d-acc6a488a7b9",
+      "handle": {
+        "Hosted": "87012"
+      },
+      "last_observed_turn": null,
+      "model": null,
+      "name": "sous",
+      "pause_until": null,
+      "paused": null,
+      "prompt": null,
+      "ready": true,
+      "role": "sous",
+      "session": "49bd782e-532a-4435-986d-acc6a488a7b9",
+      "socket": "/fixture/runtime/ki-aqmfll_j/inbox.sock",
+      "startup_deadline": null,
+      "ticket_prompt": null,
+      "transcript": "/fixture/home/kitchens/0d6e63e0fe482ea7/agents/49bd782e-532a-4435-986d-acc6a488a7b9/saved-transcript.jsonl"
+    },
+    "worker": {
+      "active": "7c8a599a",
+      "backend": "claude",
+      "blocked": null,
+      "busy": true,
+      "context": null,
+      "cwd": "/fixture/project",
+      "effort": null,
+      "execution": "b7dbf8eb-a3c2-48b9-82e6-35870e67c667",
+      "handle": {
+        "Hosted": "87221"
+      },
+      "last_observed_turn": null,
+      "model": null,
+      "name": "worker",
+      "pause_until": null,
+      "paused": null,
+      "prompt": "f636b92e-f46e-420b-8aff-a3e7b0b7c7bf",
+      "ready": true,
+      "role": "eng",
+      "session": "b7dbf8eb-a3c2-48b9-82e6-35870e67c667",
+      "socket": "/fixture/runtime/ki-hnujd6b3/inbox.sock",
+      "startup_deadline": null,
+      "ticket_prompt": "f636b92e-f46e-420b-8aff-a3e7b0b7c7bf",
+      "transcript": "/fixture/home/kitchens/0d6e63e0fe482ea7/agents/b7dbf8eb-a3c2-48b9-82e6-35870e67c667/saved-transcript.jsonl"
+    }
+  },
+  "reports": [
+    {
+      "acknowledged": false,
+      "context": null,
+      "cook": "worker",
+      "execution": "b7dbf8eb-a3c2-48b9-82e6-35870e67c667",
+      "id": "de1f605fa6304dfe8eefb5bf46fe15f1",
+      "outcome": "completed",
+      "prompt": null,
+      "screen": null,
+      "sent_to": "49bd782e-532a-4435-986d-acc6a488a7b9",
+      "text": "Completed by worker: <cross-session-message from-name=\"sous\" from-mode=\"prompting\">\nKitchen ticket 934438ce\nfirst task\n</cross-session-message>",
+      "ticket": "934438ce"
+    }
+  ],
+  "suspended": false,
+  "tickets": [
+    {
+      "cook": "worker",
+      "id": "934438ce",
+      "origin": null,
+      "reply_to": null,
+      "status": "completed",
+      "text": "first task"
+    },
+    {
+      "cook": "worker",
+      "id": "7c8a599a",
+      "origin": null,
+      "reply_to": null,
+      "status": "delivered",
+      "text": "sleep=30 second task"
+    },
+    {
+      "cook": "worker",
+      "id": "be0ad6df",
+      "origin": null,
+      "reply_to": null,
+      "status": "queued",
+      "text": "third task"
+    },
+    {
+      "cook": "worker",
+      "id": "c2e92288",
+      "origin": null,
+      "reply_to": null,
+      "status": "queued",
+      "text": "fixture task"
+    }
+  ],
+  "version": 1
+}
