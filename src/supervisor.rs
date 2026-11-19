@@ -192,13 +192,16 @@ impl Supervisor {
         self.drain_events()?;
         let saved = &self.state.agents[name];
         let backend = saved.backend;
+        // Settled before the saved conversation is touched, so nothing is reopened or archived for
+        // an agent that then cannot be launched.
+        let role = crate::roles::for_resume(&self.home, &saved.role)?;
         let reopened = adapter(&mut self.claude, &mut self.codex, backend).reopen(
             &self.home,
             &self.state,
             saved,
         );
         if let Err(error) = reopened {
-            return self.fresh_after_resume_failure(name, terminal, &format!("{error:#}"));
+            return self.fresh_after_resume_failure(name, terminal, &format!("{error:#}"), role);
         }
         // Reconnecting may have reconciled the saved turn.
         self.drain_events()?;
@@ -208,7 +211,7 @@ impl Supervisor {
         a.ready = false;
         a.blocked = None;
         a.startup_deadline = Some(crate::pause::now() + 30);
-        let (role_text, role_problem) = crate::roles::for_resume(&self.home, &a.role)?;
+        let (role_text, role_problem) = role;
         let role_hash = crate::roles::hash(&role_text);
         let adapter = adapter(&mut self.claude, &mut self.codex, backend);
         // A Claude launch carries the role. A Codex thread keeps the role it was given, so a changed
@@ -267,6 +270,7 @@ impl Supervisor {
         name: &str,
         terminal: Option<u32>,
         reason: &str,
+        (role_text, role_problem): (String, Option<String>),
     ) -> Result<Value> {
         self.drain_events()?;
         let old = self.state.agents[name].clone();
@@ -275,7 +279,6 @@ impl Supervisor {
         let old = self.state.agents[name].clone();
         old.handle.stop(&mut *self.host)?;
         self.state.agents.remove(name);
-        let (role_text, role_problem) = crate::roles::for_resume(&self.home, &old.role)?;
         let fresh = self.add(
             name,
             &old.role,

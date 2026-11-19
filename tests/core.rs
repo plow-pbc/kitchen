@@ -3826,3 +3826,80 @@ fn resume_rereads_role_files_and_survives_a_missing_one() {
             .any(|r| r["ticket"] == id && r["outcome"] == "completed")
     });
 }
+
+#[test]
+fn deleted_role_file_falls_back_when_the_saved_conversation_cannot_resume() {
+    let (k, mock, project, wiki) = role_kitchen();
+    fs::write(project.join("gone.md"), "gone v1").unwrap();
+    for (name, backend) in [("c-gone", "claude"), ("x-gone", "codex")] {
+        k.call(&["hire", name, "--backend", backend, "--role", "gone"]);
+    }
+    let names = ["c-gone", "x-gone"];
+    let before = k.wait(|s| names.iter().all(|n| agent(s, n)["ready"] == true));
+    fs::remove_file(project.join("gone.md")).unwrap();
+    fs::remove_file(agent(&before, "c-gone")["transcript"].as_str().unwrap()).unwrap();
+    mock.reject(&["thread/resume"]);
+    kill_hosted_agents(&before, &names);
+    k.call(&["open", "--resume", "--detach"]);
+    let after = k.wait(|s| {
+        names.iter().all(|n| {
+            agent(s, n)["ready"] == true
+                && agent(s, n)["busy"] == false
+                && agent(s, n)["session"] != agent(&before, n)["session"]
+        })
+    });
+    let claude = system_prompt(&k, &after, "c-gone");
+    assert!(
+        claude.contains(DEFAULT_ROLE.trim()) && !claude.contains("gone v1"),
+        "{claude}"
+    );
+    let turns = codex_turns(&mock, &agent(&after, "x-gone")["session"]);
+    assert!(turns[0].contains(DEFAULT_ROLE.trim()) && !turns[0].contains("gone v1"));
+    let old_thread = &agent(&before, "x-gone")["session"];
+    assert!(
+        mock.requests()
+            .iter()
+            .any(|r| r["method"] == "thread/archive" && &r["params"]["threadId"] == old_thread)
+    );
+    for name in names {
+        assert_eq!(agent(&after, name)["role"], "gone");
+        let warning = after["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| {
+                r["cook"] == name
+                    && r["text"]
+                        .as_str()
+                        .is_some_and(|t| t.contains("_default role only"))
+            })
+            .unwrap_or_else(|| panic!("no role warning for {name}: {after}"));
+        let text = warning["text"].as_str().unwrap();
+        for path in [project.join("gone.md"), wiki.join("gone.md")] {
+            assert!(text.contains(path.to_str().unwrap()), "{text}");
+        }
+    }
+}
+
+#[test]
+fn unusable_role_leaves_the_saved_codex_thread_unarchived() {
+    let (k, mock, project, _) = role_kitchen();
+    fs::write(project.join("gone.md"), "gone v1").unwrap();
+    k.call(&["hire", "x-gone", "--backend", "codex", "--role", "gone"]);
+    let before = k.wait(|s| agent(s, "x-gone")["ready"] == true);
+    // Even the fallback role can't be read, so resuming this cook can't succeed.
+    fs::remove_file(project.join("gone.md")).unwrap();
+    fs::remove_file(k.instance().join("plugin/roles/_default.md")).unwrap();
+    mock.reject(&["thread/resume"]);
+    kill_hosted_agents(&before, &["x-gone"]);
+    let _ = k.command().args(["open", "--resume", "--detach"]).output();
+    let after = k.call(&["status", "--full"]);
+    let old_thread = &agent(&before, "x-gone")["session"];
+    assert_eq!(&agent(&after, "x-gone")["session"], old_thread);
+    assert!(
+        !mock
+            .requests()
+            .iter()
+            .any(|r| r["method"] == "thread/archive" && &r["params"]["threadId"] == old_thread)
+    );
+}
