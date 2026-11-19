@@ -27,23 +27,25 @@ kitchen open
 done, for example: "Hire eng to write hello.txt containing hello, verify it, and report back." The sous hires the
 cook, sends the ticket and reads the report.
 
-From another terminal in the same folder:
-
-- `kitchen attach eng` lets you watch a cook. Press Ctrl-b, then d, to leave it running.
-- `kitchen suspend` stops the kitchen and saves every conversation and queued ticket.
-- `kitchen open --resume` brings the kitchen back where it stopped.
-
-If you started the kitchen with `kitchen open --detach`, running `kitchen open` again takes you back to the sous.
-
-## Everyday commands
-
-The sous runs most of these for you. Each prints JSON; add `--pretty` to indent it.
+## Commands you'll use
 
 | Command | What it does |
 | --- | --- |
-| `kitchen open --detach` | Starts the kitchen in the background. |
-| `kitchen attach sous` | Watches the sous, or any cook by name. |
-| `kitchen attach` | Watches the whole kitchen, with a list of every cook to switch between. |
+| `kitchen open` | Starts this folder's kitchen and puts you in a conversation with the sous. |
+| `kitchen open --detach` | Starts the kitchen in the background. Run `kitchen open` again to talk to the sous. |
+| `kitchen attach` | Shows every cook, and lets you switch between them. Press Ctrl-b, then d, to leave. |
+| `kitchen suspend` | Stops the kitchen and saves every conversation and queued ticket. `kitchen open --resume` brings it back. |
+| `kitchen close` | Stops the kitchen and forgets its cooks. |
+
+Every kitchen command works on the kitchen for the folder you run it in. To be explicit, or to reach a kitchen from
+any folder, add `--kitchen NAME`; `kitchen ls` lists the names.
+
+## Commands your sous runs for you
+
+You rarely need these. Each prints JSON; add `--pretty` to indent it.
+
+| Command | What it does |
+| --- | --- |
 | `kitchen status` | Shows every cook, what it's doing and its unread reports. |
 | `kitchen hire eng` | Adds a cook named eng. `kitchen roles` lists the roles it can take. |
 | `kitchen hire reviewer --backend codex` | Adds a Codex cook. |
@@ -52,7 +54,6 @@ The sous runs most of these for you. Each prints JSON; add `--pretty` to indent 
 | `kitchen peek eng` | Shows a cook's screen without switching to it. |
 | `kitchen unpause eng` | Resumes a cook paused by a rate limit. |
 | `kitchen clock-out eng` | Stops a cook and marks its unfinished tickets interrupted. |
-| `kitchen close` | Stops the kitchen and forgets its cooks. |
 | `kitchen ls` | Lists your kitchens. |
 
 `kitchen help COMMAND` shows every option.
@@ -60,7 +61,9 @@ The sous runs most of these for you. Each prints JSON; add `--pretty` to indent 
 ## Worktrees
 
 Each folder has its own kitchen, and in a Git repository each worktree does. Inside a checkout, `kitchen open gui`
-opens a kitchen in the worktree `gui` next to it, adding the worktree on branch `gui` if it doesn't exist yet.
+opens a kitchen in the folder `gui` next to that checkout, adding it as a worktree on branch `gui` if it doesn't
+exist yet. So from `~/src/myapp` it uses `~/src/gui`, and from `~/src/myapp/main` it uses `~/src/myapp/gui`; it
+works the same whatever your layout.
 `kitchen close` removes a worktree it added, unless a cook is still running there or it has files Git isn't tracking
 or hasn't committed. The branch is always kept.
 
