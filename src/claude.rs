@@ -236,9 +236,18 @@ pub fn hook() -> Result<()> {
     // The launching process may still be saving its handle when SessionStart fires.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
     loop {
-        let state = fs::read(home.join("state.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<crate::state::State>(&bytes).ok());
+        let state: Option<crate::state::State> = match fs::read(home.join("state.json")) {
+            Ok(bytes) => {
+                // A newer kitchen owns this state; its events are not ours to record.
+                let Ok(state) =
+                    crate::protocol::read(serde_json::from_slice(&bytes)?, "state file")
+                else {
+                    return Ok(());
+                };
+                Some(state)
+            }
+            Err(_) => None,
+        };
         if payload["hook_event_name"] == "PostToolUse"
             && !state.as_ref().is_some_and(|s| {
                 s.agents

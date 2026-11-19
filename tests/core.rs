@@ -260,6 +260,46 @@ fn hooks_are_silent_even_when_unmarked_or_broken() {
     assert!(!k.home.path().join("state.json").exists());
 }
 #[test]
+fn hook_ignores_state_from_a_newer_kitchen() {
+    let k = Kitchen::new();
+    let mut state: Value = serde_json::from_str(
+        &fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v0/state.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    // The test host owns a hook whose parent is the handle's process, so this cook owns the hook.
+    state["agents"]["worker"]["handle"] = json!({"Hosted": std::process::id().to_string()});
+    let execution = state["agents"]["worker"]["execution"].clone();
+    for (version, recorded) in [(1, true), (2, false)] {
+        let home = k.home.path().join(format!("kitchens/v{version}"));
+        fs::create_dir_all(home.join("events")).unwrap();
+        state["version"] = json!(version);
+        fs::write(home.join("state.json"), serde_json::to_vec(&state).unwrap()).unwrap();
+        let mut child = k
+            .command()
+            .args(["hook", "--marker"])
+            .env("KITCHEN_EXECUTION", execution.as_str().unwrap())
+            .env("KITCHEN_INSTANCE", &home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(
+            child.stdin.take().unwrap(),
+            "{}",
+            json!({"hook_event_name":"Stop","session_id":"s","last_assistant_message":"done"})
+        )
+        .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty());
+        let events = fs::read_dir(home.join("events")).unwrap().count();
+        assert_eq!(events > 0, recorded, "state version {version}");
+    }
+}
+#[test]
 fn supervisor_outlives_opening_process_group() {
     use std::os::unix::process::CommandExt;
     let k = Kitchen::new();
