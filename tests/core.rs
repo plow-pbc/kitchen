@@ -272,11 +272,16 @@ fn hook_ignores_state_from_a_newer_kitchen() {
     // The test host owns a hook whose parent is the handle's process, so this cook owns the hook.
     state["agents"]["worker"]["handle"] = json!({"Hosted": std::process::id().to_string()});
     let execution = state["agents"]["worker"]["execution"].clone();
-    for (version, recorded) in [(1, true), (2, false)] {
+    for (version, recorded) in [(1, true), (2, false), (0, false)] {
         let home = k.home.path().join(format!("kitchens/v{version}"));
         fs::create_dir_all(home.join("events")).unwrap();
         state["version"] = json!(version);
-        fs::write(home.join("state.json"), serde_json::to_vec(&state).unwrap()).unwrap();
+        let bytes = if version == 0 {
+            b"{corrupt".to_vec()
+        } else {
+            serde_json::to_vec(&state).unwrap()
+        };
+        fs::write(home.join("state.json"), bytes).unwrap();
         let mut child = k
             .command()
             .args(["hook", "--marker"])

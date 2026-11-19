@@ -238,9 +238,11 @@ pub fn hook() -> Result<()> {
     loop {
         let state: Option<crate::state::State> = match fs::read(home.join("state.json")) {
             Ok(bytes) => {
-                // A newer kitchen owns this state; its events are not ours to record.
-                let Ok(state) =
-                    crate::protocol::read(serde_json::from_slice(&bytes)?, "state file")
+                // A newer kitchen owns this state, and corrupt state names no agent: neither
+                // records the event.
+                let Some(state) = serde_json::from_slice(&bytes)
+                    .ok()
+                    .and_then(|state| crate::protocol::read(state, "state file").ok())
                 else {
                     return Ok(());
                 };
