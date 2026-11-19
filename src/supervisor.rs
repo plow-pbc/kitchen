@@ -197,6 +197,7 @@ impl Supervisor {
                     text: arg("text")?.into(),
                     status: "queued".into(),
                     origin: r["origin"].as_str().map(PathBuf::from),
+                    reply_to: r["reply_to"].as_str().map(String::from),
                 });
                 self.save()?;
                 Ok(json!({"ticket":id,"status":"queued"}))
@@ -576,20 +577,21 @@ impl Supervisor {
             self.state.agents.get_mut(&name).unwrap().active = Some(t.id.clone());
             self.state.agents.get_mut(&name).unwrap().busy = true;
             self.save()?;
-            let (sender, reply) = t
-                .origin
-                .as_ref()
-                .and_then(|p| crate::project::read(p).ok())
-                .map(|p| {
-                    (
-                        format!("{}/sous", p.name),
-                        format!(
-                            "\nReply when ready: kitchen ticket sous --kitchen {} \"your answer\"",
-                            platform::quote(&p.name)
-                        ),
-                    )
-                })
-                .unwrap_or_else(|| ("sous".into(), String::new()));
+            let sender = t.origin.as_ref().and_then(|p| crate::project::read(p).ok());
+            let reply = match (&t.reply_to, &sender) {
+                (Some(id), _) => format!(
+                    "\nAnswer to your ticket {id}. This is not a new work ticket; do not answer it."
+                ),
+                (None, Some(p)) => format!(
+                    "\nReply when ready: kitchen ticket sous --kitchen {} --reply-to {} \"your answer\"",
+                    platform::quote(&p.name),
+                    t.id
+                ),
+                _ => String::new(),
+            };
+            let sender = sender
+                .map(|p| format!("{}/sous", p.name))
+                .unwrap_or_else(|| "sous".into());
             let frame = claude::frame(
                 &sender,
                 &format!(
@@ -752,6 +754,7 @@ mod tests {
             text: "work".into(),
             status: "delivered".into(),
             origin: None,
+            reply_to: None,
         });
         (home, s)
     }

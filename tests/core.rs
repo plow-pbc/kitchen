@@ -752,7 +752,15 @@ fn peer_acceptance_completes_without_report_and_reply_is_a_ticket() {
         .command()
         .env("KITCHEN_INSTANCE", peer)
         .current_dir(sub)
-        .args(["ticket", "sous", "PEER_REPLY", "--kitchen", "plain folder"])
+        .args([
+            "ticket",
+            "sous",
+            "PEER_REPLY",
+            "--kitchen",
+            "plain folder",
+            "--reply-to",
+            id.as_str().unwrap(),
+        ])
         .output()
         .unwrap();
     assert!(
@@ -768,6 +776,26 @@ fn peer_acceptance_completes_without_report_and_reply_is_a_ticket() {
             .any(|t| t["text"] == "PEER_REPLY" && t["status"] == "completed")
     });
     assert_eq!(state["reports"], json!([]));
+    assert_eq!(state["tickets"][0]["reply_to"], id);
+    let received = fs::read_to_string(
+        Path::new(state["notes"].as_str().unwrap())
+            .parent()
+            .unwrap()
+            .join("agents")
+            .join(agent(&state, "sous")["execution"].as_str().unwrap())
+            .join("received.jsonl"),
+    )
+    .unwrap();
+    let frame: Value = serde_json::from_str(
+        received
+            .lines()
+            .find(|line| line.contains("PEER_REPLY"))
+            .unwrap(),
+    )
+    .unwrap();
+    let text = frame["message"]["content"].as_str().unwrap();
+    assert!(text.contains("Answer to your ticket"));
+    assert!(!text.contains("Reply when ready"));
 }
 
 #[test]

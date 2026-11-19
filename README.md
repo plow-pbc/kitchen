@@ -95,7 +95,7 @@ already in flight. A failed inbox send is reported as interrupted and frees the 
 
 `kitchen ticket sous --kitchen OTHER "full task text"` sends work from the current
 kitchen to another sous. It completes on acceptance, without a Stop report. The receiving sous answers
-with `kitchen ticket sous --kitchen <sender> "your answer"`. Ticket IDs are eight characters. Report IDs remain full in state; output uses an
+with `kitchen ticket sous --kitchen <sender> --reply-to <ticket-id> "your answer"`. Ticket IDs are eight characters. Report IDs remain full in state; output uses an
 unambiguous prefix of at least eight characters, and acknowledgement accepts a unique prefix.
 
 Agents receive `$KITCHEN_WIKI` and `$KITCHEN_NOTES`. Wiki directories under
@@ -107,3 +107,5 @@ or capacity is shown as unknown, not estimated. `peek` prints readable JSON line
 and a busy/idle verdict; `--full` requests all available host scrollback.
 
 Latest validation: [Chunk 2 re-review evidence](docs/spikes/chunk-2-rereview.md).
+
+Peer answers carry `--reply-to` and no reply invitation; do not answer an answer.

@@ -66,7 +66,13 @@ enum Action {
     /// Stop a cook and report its outstanding work as interrupted.
     ClockOut { name: String },
     /// Queue the full task text for a cook, or another kitchen's sous.
-    Ticket { name: String, text: String },
+    Ticket {
+        name: String,
+        text: String,
+        /// Answer this peer ticket without asking for another reply (sous only).
+        #[arg(long)]
+        reply_to: Option<String>,
+    },
     /// List unread reports, or acknowledge one by its short ID.
     Reports {
         /// Acknowledge this short report ID after reading it.
@@ -190,7 +196,14 @@ fn run(cli: Cli) -> Result<()> {
             json!({"op":"hire","name":name,"role":role,"cwd":cwd.map(|path| env::current_dir().map(|cwd| cwd.join(path))).transpose()?.unwrap_or(project::read(&home)?.cwd),"model":model,"effort":effort})
         }
         Action::ClockOut { name } => json!({"op":"clock-out","name":name}),
-        Action::Ticket { name, text } => {
+        Action::Ticket {
+            name,
+            text,
+            reply_to,
+        } => {
+            if reply_to.is_some() && name != "sous" {
+                bail!("--reply-to is for sous-to-sous answers only");
+            }
             let origin = if name == "sous" {
                 Some(project::resolve(&root, None, &env::current_dir()?, false)?)
             } else {
@@ -201,7 +214,7 @@ fn run(cli: Cli) -> Result<()> {
                     "to talk to this sous use kitchen attach sous; use --kitchen NAME to ticket another sous"
                 );
             }
-            json!({"op":"ticket","name":name,"text":text,"origin":origin})
+            json!({"op":"ticket","name":name,"text":text,"origin":origin,"reply_to":reply_to})
         }
         Action::Reports { ack } => json!({"op":"reports","ack":ack}),
         Action::Attach { name } => json!({"op":"attach","name":name}),

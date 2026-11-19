@@ -1,0 +1,52 @@
+{
+  "agents": [
+    {
+      "agent": {
+        "active": null,
+        "binary": "/Users/plucas/.kitchen-poc/k2rp/kitchens/2293e84859d53c65/plugin/kitchen",
+        "busy": false,
+        "context": {
+          "input": 48512,
+          "max": 1000000,
+          "percent": 4
+        },
+        "cwd": "/Users/plucas/.kitchen-poc/k2rp/ping",
+        "execution": "8c6a8105-4d3a-4ae2-89e5-f4faf9ea0b58",
+        "handle": {
+          "Hosted": "%0:20610"
+        },
+        "name": "sous",
+        "pause_until": null,
+        "paused": null,
+        "prompt": null,
+        "ready": true,
+        "role": "sous",
+        "session": "8c6a8105-4d3a-4ae2-89e5-f4faf9ea0b58",
+        "socket": "/tmp/cc-socks/20610.sock",
+        "ticket_prompt": null,
+        "transcript": "/Users/plucas/.claude/projects/-Users-plucas--kitchen-poc-k2rp-ping/8c6a8105-4d3a-4ae2-89e5-f4faf9ea0b58.jsonl"
+      },
+      "alive": true,
+      "view": "'tmux' '-S' '/Users/plucas/.kitchen-poc/k2rp/kitchens/2293e84859d53c65/host.sock' 'select-window' '-t' '%0' ';' 'attach-session' '-t' '=kitchen'"
+    }
+  ],
+  "kitchen": {
+    "cwd": "/Users/plucas/.kitchen-poc/k2rp/ping",
+    "name": "ping"
+  },
+  "kitchen_id": "2293e84859d53c65",
+  "notes": "/Users/plucas/.kitchen-poc/k2rp/kitchens/2293e84859d53c65/notes",
+  "reports": [],
+  "supervisor_pid": 20414,
+  "tickets": [
+    {
+      "cook": "sous",
+      "id": "a41868dc",
+      "origin": "/Users/plucas/.kitchen-poc/k2rp/kitchens/38c91e5b0a63fac4",
+      "reply_to": "9b309448",
+      "status": "completed",
+      "text": "PONG"
+    }
+  ],
+  "wiki": "/Users/plucas/.kitchen-poc/k2rp/wiki/2293e84859d53c65"
+}

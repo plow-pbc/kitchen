@@ -28,8 +28,10 @@ regardless of cwd; `--kitchen NAME` (or the kitchen id from status) selects anot
 under the same KITCHEN_HOME.
 
 `kitchen ticket sous --kitchen NAME "TEXT"` sends work to another project's sous.
-It completes on acceptance, without a Stop report. Answer with `kitchen ticket sous --kitchen <sender> "your answer"`.
+It completes on acceptance, without a Stop report. Answer with `kitchen ticket sous --kitchen <sender> --reply-to <ticket-id> "your answer"`.
 Report IDs display an unambiguous prefix; acknowledge by that prefix or the full ID. Head-chef turns sent directly to a cook arrive as
 untracked reports. `$KITCHEN_WIKI` persists for this project; `$KITCHEN_NOTES` is
 cleared on close. Reports and status include context usage from the transcript;
 unknown usage stays unknown rather than being guessed.
+
+Peer answers carry `--reply-to` and no reply invitation; do not answer an answer.

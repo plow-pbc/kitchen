@@ -36,6 +36,8 @@ pub struct Ticket {
     pub status: String,
     #[serde(default)]
     pub origin: Option<PathBuf>,
+    #[serde(default)]
+    pub reply_to: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Report {
