@@ -96,9 +96,10 @@ Kitchen keeps its state in `~/.kitchen`; set `KITCHEN_HOME` to use another folde
 are cleared on close, and every worktree of a repository shares one **wiki**, which is kept. Cooks find them in
 `$KITCHEN_NOTES` and `$KITCHEN_WIKI`.
 
-Agents run with `permissions = "auto"`: Claude's auto mode, and Codex's sandbox with approvals. Set
-`permissions = "yolo"` in `~/.kitchen/config.toml`, or in a project's `.kitchen/config.toml`, to turn off every
-permission prompt and Codex's sandbox for agents opened or hired after that; `kitchen config` shows which file set it.
+By default, agents keep their permission checks: Claude runs in auto mode, and Codex in its sandbox with approvals.
+To turn them off, put `permissions = "yolo"` in `~/.kitchen/config.toml` or in a project's `.kitchen/config.toml`.
+Agents opened or hired after that run with no permission prompts, and Codex without its sandbox. `kitchen config`
+shows which file set it.
 
 ## Build from source
 
