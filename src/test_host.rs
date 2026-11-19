@@ -30,6 +30,10 @@ impl Host for ProcessHost {
         }
         h.parse().is_ok_and(crate::platform::alive)
     }
+    fn owns_hook(&self, h: &str, parent: u32) -> bool {
+        h.parse()
+            .is_ok_and(|pid| crate::platform::owned_hook(parent, pid))
+    }
     fn stop(&mut self, h: &str) -> Result<()> {
         if let Some(mut c) = self.children.remove(h) {
             let _ = c.kill();

@@ -63,6 +63,15 @@ pub fn run() -> Result<()> {
     let name = env::var("KITCHEN_AGENT")?;
     let mut input = Vec::new();
     std::io::stdin().read_to_end(&mut input)?;
+    if let Ok(payload) = serde_json::from_slice::<Value>(&input)
+        && let Some(percent) = payload["context_window"]["used_percentage"].as_f64()
+        && let Ok(execution) = env::var("KITCHEN_EXECUTION")
+    {
+        let _ = crate::platform::atomic(
+            &home.join("agents").join(execution).join("context.json"),
+            &serde_json::to_vec(&json!({"percent":percent}))?,
+        );
+    }
     let mut prefix = String::new();
     if let Ok(command) = env::var("KITCHEN_USER_STATUSLINE") {
         let mut child = Command::new("/bin/sh")
@@ -84,21 +93,20 @@ pub fn run() -> Result<()> {
         }
         prefix = String::from_utf8(output.stdout)?.trim_end().to_owned();
     }
-    let segment = crate::platform::request(&home, &json!({"op":"statusline"}))
-        .and_then(|state| segment(&state, &name));
-    let segment = match segment {
-        Ok(segment) => segment,
-        Err(_) => {
-            if !prefix.is_empty() {
-                println!("{prefix}");
-            }
-            return Ok(());
-        }
-    };
-    if prefix.is_empty() {
-        println!("{segment}");
-    } else {
-        println!("{prefix} | {segment}");
+    let suffix = crate::platform::request_timeout(
+        &home,
+        &json!({"op":"statusline"}),
+        std::time::Duration::from_millis(200),
+    )
+    .and_then(|state| segment(&state, &name))
+    .unwrap_or_default();
+    let line = [prefix, suffix]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    if !line.is_empty() {
+        println!("{line}");
     }
     Ok(())
 }

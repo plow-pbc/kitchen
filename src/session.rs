@@ -26,12 +26,15 @@ pub trait Host {
     fn prepare(&self, _launch: &mut Launch) {}
     fn start(&mut self, launch: &Launch) -> Result<String>;
     fn alive(&mut self, handle: &str) -> bool;
+    fn owns_hook(&self, _handle: &str, _parent: u32) -> bool {
+        false
+    }
     fn stop(&mut self, handle: &str) -> Result<()>;
     fn view(&self, handle: &str) -> String;
     fn attach(&self, _handle: &str) -> Result<Vec<String>> {
         bail!("UNSUPPORTED: host cannot attach")
     }
-    fn screen(&self, _handle: &str) -> Result<String> {
+    fn screen(&self, _handle: &str, _full: bool) -> Result<String> {
         bail!("UNSUPPORTED: host has no screen")
     }
     fn press(&self, _handle: &str, _key: &str) -> Result<()> {
@@ -49,6 +52,12 @@ impl Handle {
         match self {
             Self::Hosted(h) => host.process(h),
             Self::Terminal(p) => Some(p.clone()),
+        }
+    }
+    pub fn owns_hook(&self, host: &dyn Host, parent: u32) -> bool {
+        match self {
+            Self::Hosted(h) => host.owns_hook(h, parent),
+            Self::Terminal(p) => p.alive() && crate::platform::owned_hook(parent, p.pid),
         }
     }
     pub fn alive(&self, host: &mut dyn Host) -> bool {
@@ -72,9 +81,9 @@ impl Handle {
             Self::Terminal(p) => format!("user terminal (pid {})", p.pid),
         }
     }
-    pub fn screen(&self, host: &dyn Host) -> Result<String> {
+    pub fn screen(&self, host: &dyn Host, full: bool) -> Result<String> {
         match self {
-            Self::Hosted(h) => host.screen(h),
+            Self::Hosted(h) => host.screen(h, full),
             _ => bail!("UNSUPPORTED: foreground terminal has no screen capture"),
         }
     }

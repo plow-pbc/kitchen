@@ -9,6 +9,88 @@ use std::{
     process::Command,
 };
 
+pub struct Event<'a> {
+    pub execution: &'a str,
+    pub session: &'a str,
+    pub owned: bool,
+    pub socket: Option<&'a str>,
+    pub kind: Lifecycle<'a>,
+}
+pub enum Lifecycle<'a> {
+    Started,
+    Prompt {
+        prompt: Option<&'a str>,
+        tickets: Vec<&'a str>,
+    },
+    Finished {
+        prompt: &'a str,
+        text: String,
+    },
+    Failed {
+        key: &'a str,
+        prompt: Option<&'a str>,
+        text: String,
+        reset: Option<u64>,
+    },
+    Ended,
+}
+pub fn decode<'a>(event: &'a Value, key: &'a str) -> Option<Event<'a>> {
+    let p = &event["payload"];
+    let prompt = p["prompt_id"].as_str();
+    let kind = match p["hook_event_name"].as_str()? {
+        "SessionStart" => Lifecycle::Started,
+        "UserPromptSubmit" => Lifecycle::Prompt {
+            prompt,
+            tickets: p["prompt"]
+                .as_str()
+                .unwrap_or("")
+                .lines()
+                .filter_map(|line| line.strip_prefix("Kitchen ticket "))
+                .collect(),
+        },
+        "Stop" => {
+            let mut text = p["last_assistant_message"]
+                .as_str()
+                .unwrap_or("turn finished without a report")
+                .to_owned();
+            if let Some(tasks) = p["background_tasks"].as_array().filter(|t| !t.is_empty()) {
+                text.push_str(&format!("\n\nBackground work remains: {}. The turn has finished; these tasks are not awaited.", serde_json::to_string(tasks).unwrap()));
+            }
+            Lifecycle::Finished {
+                prompt: prompt?,
+                text,
+            }
+        }
+        "StopFailure" => Lifecycle::Failed {
+            key,
+            prompt,
+            text: format!(
+                "{}: {}",
+                p["error"].as_str().unwrap_or("turn failed"),
+                p["error_details"]
+                    .as_str()
+                    .or(p["last_assistant_message"].as_str())
+                    .unwrap_or("no details supplied")
+            ),
+            reset: crate::pause::reset(
+                p,
+                event["recorded_at"]
+                    .as_u64()
+                    .unwrap_or_else(crate::pause::now),
+            ),
+        },
+        "SessionEnd" => Lifecycle::Ended,
+        _ => return None,
+    };
+    Some(Event {
+        execution: event["execution"].as_str()?,
+        session: p["session_id"].as_str()?,
+        owned: event["owned"].as_bool().unwrap_or(false),
+        socket: event["socket"].as_str(),
+        kind,
+    })
+}
+
 pub fn install(home: &Path, binary: &Path) -> Result<()> {
     let root = home.join("plugin");
     for (path, content) in [
@@ -31,14 +113,14 @@ pub fn install(home: &Path, binary: &Path) -> Result<()> {
         fs::create_dir_all(p.parent().unwrap())?;
         fs::write(p, content)?;
     }
-    for (role, extra) in [
-        ("eng", include_str!("../plugin/roles/eng.md")),
-        ("review", include_str!("../plugin/roles/review.md")),
-    ] {
+    for (role, extra) in ROLES {
         fs::write(
             root.join(format!("roles/{role}.md")),
             format!("{}\n{}", include_str!("../plugin/roles/cook.md"), extra),
         )?;
+    }
+    if root.join("roles/review.md").exists() {
+        fs::remove_file(root.join("roles/review.md"))?;
     }
     fs::create_dir_all(home.join("bin"))?;
     platform::link(binary, &home.join("bin/kitchen"))?;
@@ -53,9 +135,9 @@ pub fn check_login() -> Result<()> {
     let out = Command::new("claude")
         .args(["auth", "status"])
         .output()
-        .context("Claude is not installed")?;
-    let v: Value =
-        serde_json::from_slice(&out.stdout).context("cannot read Claude login status")?;
+        .context("Claude is not installed; install Claude Code and sign in first")?;
+    let v: Value = serde_json::from_slice(&out.stdout)
+        .context("cannot read Claude login status; check claude auth status")?;
     if !out.status.success() || v["loggedIn"] != true {
         bail!("Claude is not logged in; sign in before opening a kitchen");
     }
@@ -70,8 +152,8 @@ pub fn launch(
     model: Option<&str>,
     effort: Option<&str>,
 ) -> Result<Launch> {
-    if !["sous", "eng", "review"].contains(&role) {
-        bail!("unknown role: {role}");
+    if role != "sous" && !ROLES.iter().any(|(name, _)| *name == role) {
+        bail!("unknown role: {role}; choose eng, reviewer, qa or _default (kitchen roles)");
     }
     let dir = home.join("agents").join(execution);
     fs::create_dir_all(&dir)?;
@@ -83,6 +165,24 @@ pub fn launch(
     let mut vars: BTreeMap<String, String> = env::vars().collect();
     for k in [
         "CLAUDECODE",
+        "CLAUDE_CODE_CHILD_SESSION",
+        "CLAUDE_CODE_CHILD_NOTES_DIR",
+        "CLAUDE_CODE_PARENT_SESSION_ID",
+        "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS",
+        "CLAUDE_CODE_SESSION_LOG",
+        "CLAUDE_CODE_SESSION_NAME",
+        "CLAUDE_CODE_SESSION_KIND",
+        "CLAUDE_CODE_SESSION_ORIGIN",
+        "CLAUDE_CODE_SESSION_CREATED_AT_MS",
+        "CLAUDE_CODE_SESSION_BEGAN_AS_COPY",
+        "CLAUDE_CODE_SESSION_ATTENDED",
+        "CLAUDE_CODE_SESSION_ACCESS_TOKEN",
+        "CLAUDE_CODE_RESUME_FROM_SESSION",
+        "CLAUDE_CODE_REMOTE_SESSION_ID",
+        "CLAUDE_CODE_REMOTE_SESSION_UUID",
+        "CLAUDE_CODE_REMOTE_SESSION_ORIGIN",
+        "CLAUDE_CODE_HOST_SESSION_ID",
+        "CLAUDE_CODE_BRIDGE_SESSION_ID",
         "CLAUDE_CODE_SESSION_ID",
         "CLAUDE_CODE_MESSAGING_SOCKET",
         "CLAUDE_CODE_MESSAGING_TOKEN",
@@ -103,9 +203,26 @@ pub fn launch(
             env::var("PATH").unwrap_or_default()
         ),
     );
+    vars.insert(
+        "KITCHEN_HOME".into(),
+        fs::canonicalize(home)?
+            .parent()
+            .and_then(Path::parent)
+            .context("invalid kitchen instance path")?
+            .display()
+            .to_string(),
+    );
     vars.insert("KITCHEN_INSTANCE".into(), home.display().to_string());
     let project = crate::project::read(home)?;
     vars.insert("KITCHEN_NAME".into(), project.name.clone());
+    vars.insert(
+        "KITCHEN_WIKI".into(),
+        crate::project::wiki(home)?.display().to_string(),
+    );
+    vars.insert(
+        "KITCHEN_NOTES".into(),
+        home.join("notes").display().to_string(),
+    );
     if let Some(command) = crate::statusline::user_command() {
         vars.insert("KITCHEN_USER_STATUSLINE".into(), command);
     } else {
@@ -153,7 +270,7 @@ pub fn launch(
     Ok(launch)
 }
 
-// Display the sender without a reply route: the Stop hook is the reporting channel.
+// Display the sender without an automatic SendMessage reply route.
 pub fn frame(name: &str, body: &str) -> Value {
     let name = name.replace(['"', '<', '>'], "");
     let body = body
@@ -174,9 +291,28 @@ pub fn hook() -> Result<()> {
     let mut text = String::new();
     std::io::stdin().read_to_string(&mut text)?;
     let payload: Value = serde_json::from_str(&text)?;
-    // Child sessions inherit the environment but have their own conversation IDs.
-    if payload["session_id"].as_str() != Some(&execution) {
-        return Ok(());
+    // The launching process may still be saving its handle when SessionStart fires.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        let state = fs::read(home.join("state.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<crate::state::State>(&bytes).ok());
+        if let Some(agent) = state
+            .as_ref()
+            .and_then(|s| s.agents.values().find(|a| a.execution == execution))
+        {
+            if !agent
+                .handle
+                .owns_hook(&*crate::supervisor::host(&home)?, platform::parent_pid())
+            {
+                return Ok(());
+            }
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
     if payload["hook_event_name"] == "SessionStart"
         && let Ok(path) = env::var("CLAUDE_ENV_FILE")
@@ -188,7 +324,7 @@ pub fn hook() -> Result<()> {
             .open(path)?;
         writeln!(f, "export PATH={}", platform::quote(&env::var("PATH")?))?;
     }
-    let event = json!({"execution":execution,"payload":payload,"socket":env::var("CLAUDE_CODE_MESSAGING_SOCKET").ok()});
+    let event = json!({"owned":true,"recorded_at":crate::pause::now(),"execution":execution,"payload":payload,"socket":env::var("CLAUDE_CODE_MESSAGING_SOCKET").ok()});
     let path = home.join("events").join(format!(
         "{:020}-{}.json",
         std::time::SystemTime::now()
@@ -200,6 +336,13 @@ pub fn hook() -> Result<()> {
     let _ = platform::request(&home, &json!({"op":"wake"}));
     Ok(())
 }
+
+pub const ROLES: &[(&str, &str)] = &[
+    ("eng", include_str!("../plugin/roles/eng.md")),
+    ("reviewer", include_str!("../plugin/roles/reviewer.md")),
+    ("qa", include_str!("../plugin/roles/qa.md")),
+    ("_default", include_str!("../plugin/roles/_default.md")),
+];
 
 #[cfg(test)]
 mod tests {

@@ -1,3 +1,4 @@
-Your specialty is implementation. Decide how to implement the requested behavior,
-make the smallest coherent change, and test where it adds value. A bugfix needs a
-regression test demonstrated failing before the fix. Do not make unrelated cleanups.
+Implement and research. Read the named spec section and Done-when clause, then
+choose the implementation. Do not expand a chunk with a writing-plans skill.
+A bugfix gets a regression test red on the unfixed behavior; other tests go where
+they add value. Comments explain code, never the ticket or spec that requested it.

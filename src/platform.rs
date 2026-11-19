@@ -53,10 +53,13 @@ pub fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 pub fn request(home: &Path, request: &Value) -> Result<Value> {
+    request_timeout(home, request, Duration::from_secs(20))
+}
+pub fn request_timeout(home: &Path, request: &Value, timeout: Duration) -> Result<Value> {
     let mut stream = UnixStream::connect(crate::runtime::socket_path(home, "control.sock")?)
         .context("supervisor unavailable; run kitchen open")?;
-    stream.set_read_timeout(Some(Duration::from_secs(20)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout.min(Duration::from_secs(5))))?;
     serde_json::to_writer(&mut stream, request)?;
     stream.write_all(b"\n")?;
     let mut line = String::new();
@@ -109,7 +112,7 @@ impl Endpoint {
 impl Drop for Endpoint {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
-        // A child may inherit the lock descriptor before exec.
+        // A concurrently spawning child can hold an inherited descriptor until exec.
         unsafe {
             libc::flock(self._lock.as_raw_fd(), libc::LOCK_UN);
         }
@@ -144,6 +147,7 @@ mod tests {
             UnixStream::connect(crate::runtime::socket_path(home.path(), "control.sock").unwrap())
                 .is_ok()
         );
+        let inherited = first._lock.try_clone().unwrap();
         drop(first);
         assert!(
             !crate::runtime::socket_path(home.path(), "control.sock")
@@ -155,12 +159,30 @@ mod tests {
                 .unwrap();
         drop(stale);
         let restarted = Endpoint::bind(home.path()).unwrap();
+        drop(inherited);
         drop(restarted);
         assert!(
             !crate::runtime::socket_path(home.path(), "control.sock")
                 .unwrap()
                 .exists()
         );
+    }
+    #[test]
+    fn owning_process_rejects_nested_clone() {
+        if let Ok(owner) = std::env::var("KITCHEN_TEST_OWNER") {
+            assert!(!owned_hook(std::process::id(), owner.parse().unwrap()));
+            return;
+        }
+        assert!(owned_hook(std::process::id(), std::process::id()));
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "platform::tests::owning_process_rejects_nested_clone",
+            ])
+            .env("KITCHEN_TEST_OWNER", std::process::id().to_string())
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
     #[test]
     fn mismatched_process_start_cannot_signal_live_pid() {
@@ -198,7 +220,7 @@ impl Process {
     }
 }
 #[cfg(target_os = "macos")]
-fn process_start(pid: u32) -> Option<u64> {
+fn process_info(pid: u32) -> Option<libc::proc_bsdinfo> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
     let read = unsafe {
@@ -213,11 +235,13 @@ fn process_start(pid: u32) -> Option<u64> {
     if read != size {
         return None;
     }
-    let info = unsafe { info.assume_init() };
-    if info.pbi_status == libc::SZOMB {
-        return None;
-    }
-    Some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+    Some(unsafe { info.assume_init() })
+}
+#[cfg(target_os = "macos")]
+fn process_start(pid: u32) -> Option<u64> {
+    let info = process_info(pid)?;
+    (info.pbi_status != libc::SZOMB)
+        .then_some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
 }
 #[cfg(target_os = "linux")]
 fn process_start(pid: u32) -> Option<u64> {
@@ -256,4 +280,58 @@ pub fn watch_termination() -> Result<()> {
 
 pub fn termination_requested() -> bool {
     TERMINATING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn parent_pid() -> u32 {
+    unsafe { libc::getppid() as u32 }
+}
+
+// A nested agent shares the launch environment but is the closest matching executable.
+pub fn owned_hook(mut parent: u32, owner: u32) -> bool {
+    let Some(executable) = process_path(owner) else {
+        return false;
+    };
+    while parent > 1 {
+        if process_path(parent).as_ref() == Some(&executable) {
+            return parent == owner;
+        }
+        let Some(next) = process_parent(parent) else {
+            return false;
+        };
+        if next == parent {
+            return false;
+        }
+        parent = next;
+    }
+    false
+}
+#[cfg(target_os = "macos")]
+fn process_path(pid: u32) -> Option<PathBuf> {
+    let mut bytes = vec![0u8; 4096];
+    let n =
+        unsafe { libc::proc_pidpath(pid as i32, bytes.as_mut_ptr().cast(), bytes.len() as u32) };
+    if n <= 0 {
+        return None;
+    }
+    bytes.truncate(bytes.iter().position(|b| *b == 0).unwrap_or(n as usize));
+    use std::os::unix::ffi::OsStringExt;
+    Some(std::ffi::OsString::from_vec(bytes).into())
+}
+#[cfg(target_os = "macos")]
+fn process_parent(pid: u32) -> Option<u32> {
+    Some(process_info(pid)?.pbi_ppid)
+}
+#[cfg(target_os = "linux")]
+fn process_path(pid: u32) -> Option<PathBuf> {
+    fs::read_link(format!("/proc/{pid}/exe")).ok()
+}
+#[cfg(target_os = "linux")]
+fn process_parent(pid: u32) -> Option<u32> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
 }

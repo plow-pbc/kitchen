@@ -37,10 +37,13 @@ kitchen reports
 `kitchen open --detach` starts the sous in tmux. Use `kitchen attach sous` to view
 it, or `kitchen attach eng` to view a cook. Detach with Ctrl-b, then d.
 
+Plain `open` refuses when the sous is already running; use `kitchen attach sous`.
+
 After the sous exits, `kitchen open` starts a fresh sous conversation, keeps live
 cooks, and replays unacknowledged reports.
 
-`kitchen close` stops the kitchen and forgets its agents.
+`kitchen close` stops the kitchen and forgets its agents. It clears notes and
+keeps the wiki.
 `close` waits up to three seconds for local agent processes to exit
 and lists any survivors in `warnings`.
 
@@ -48,7 +51,9 @@ and lists any survivors in `warnings`.
 
 Each project folder has its own kitchen under the same `KITCHEN_HOME`.
 Use `--kitchen demo` to select a project folder by name, or use the kitchen ID from
-status when names collide.
+status when names collide. From a shell, commands walk up from the current folder
+to the nearest kitchen. Inside agents, the session’s kitchen is selected regardless
+of the working folder. `kitchen ls` lists known kitchens.
 
 ## Tickets and reports
 
@@ -62,12 +67,34 @@ Tickets queue until the cook is ready and idle. Kitchen saves reports before
 forwarding them. Read the report’s result and evidence before acknowledging it;
 a finished turn does not guarantee successful work.
 
-`kitchen reports --ack 12345678-1234-1234-1234-123456789abc` acknowledges
-the report with that ID; use the ID from `kitchen reports`. Use subcommand help, such as `kitchen hire --help`, for options.
+`kitchen reports --ack a1b2c3d4` accepts the unique report ID prefix displayed by
+commands. Use subcommand help, such as `kitchen hire --help`, for options.
+
+`kitchen roles` lists cook roles. `kitchen status` shows agent state and context
+use; unknown usage stays unknown. `kitchen status --full` includes ticket and
+report history. A paused cook resumes at a known reset time or when you run
+`kitchen unpause eng`.
+
+`/clear` changes an agent’s conversation without changing its kitchen identity.
+Direct messages from the person running the kitchen appear as untracked reports;
+they do not discard an active ticket.
+
+Peer tickets reach another sous under the same `KITCHEN_HOME`. For example,
+`kitchen ticket sous --kitchen review "Review the changes in demo."` completes on
+acceptance. The receiving sous answers with
+`kitchen ticket sous --kitchen demo --reply-to a1b2c3d4 "Review complete."`, using
+the sender and ticket ID from the request. That reply ends the exchange; do not
+answer it again.
+
+Agents receive `$KITCHEN_WIKI` and `$KITCHEN_NOTES`. The wiki key is the remote’s
+repository name; unrelated remotes with the same repository name can share a wiki.
+Without a remote, the key comes from the project path. The wiki persists across
+closes; notes belong to one kitchen and are cleared on close.
 
 ## Inspect an agent
 
-`kitchen peek eng` returns JSON with the agent’s captured screen.
+`kitchen peek eng` returns JSON with the agent state and screen lines.
+`kitchen peek eng --full` includes scrollback.
 
 For a prompt in a hosted pane, use
 `kitchen press eng Enter --expect "text shown in the prompt"`, replacing the quoted
