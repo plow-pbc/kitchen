@@ -134,9 +134,9 @@ Covers the saved state file, socket requests and status JSON.
   `just test` loads every one. Older formats stay readable as long as their fixtures stay in `tests/`.
 - **A supervisor refuses a request with a newer version than its own,** and an unknown `op`, with an error
   naming both versions and how to restart the kitchen. At its own version it ignores unknown fields.
-- **`kitchen update` never depends on the old supervisor's protocol.** It may signal or wait for a process;
-  it does not need an old supervisor to understand a new request. A bump therefore leaves running kitchens
-  on the old binary until they are restarted, and restarting must not need a socket request.
+- **`kitchen update` must restart supervisors by signal, never by a socket request.** It may signal or
+  wait for a process; it must not need an old supervisor to understand a new request, because after a
+  bump an old supervisor refuses every request from the new binary.
 
 Worth blocking on: a change that breaks N reading N-1 without a bump and reader; a fixture edited to make a
 test pass; a required new field. Scope creep: a reader for a format with no fixture; a migration framework.
