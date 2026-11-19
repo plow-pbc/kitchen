@@ -2964,7 +2964,14 @@ fn open_points_to_the_terminal_already_running_the_sous() {
         assert!(start.elapsed() < Duration::from_secs(10));
         thread::sleep(Duration::from_millis(30));
     }
-    let state = k.wait(|s| agent(s, "sous")["ready"] == true);
+    // The supervisor answers status before the foreground open has registered the sous.
+    let state = k.wait(|s| {
+        s["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["agent"]["name"] == "sous" && a["agent"]["ready"] == true)
+    });
     assert!(agent(&state, "sous")["handle"]["Terminal"].is_object());
     let piped = k.command().arg("open").output().unwrap();
     let mut command = k.command();
