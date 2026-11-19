@@ -1,4 +1,7 @@
 use super::*;
+fn request(value: Value) -> Request {
+    serde_json::from_value(value).unwrap()
+}
 struct TestHome {
     root: tempfile::TempDir,
     home: PathBuf,
@@ -53,7 +56,7 @@ fn close_is_not_stopped_when_codex_retirement_fails() {
         a.handle = Handle::Starting;
         a.session = Some("thread-1".into());
         a.prompt = None;
-        let response = s.command(&json!({"op":"close"})).unwrap();
+        let response = s.command(&request(json!({"op":"close"}))).unwrap();
         assert_eq!(response["stopped"], archived, "{response}");
         if !archived {
             assert!(
@@ -117,7 +120,8 @@ fn clock_out_stops_the_ui_created_by_buffered_bootstrap() {
     a.prompt = Some(turn);
     let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     s.host = Box::new(RecordingHost(calls.clone()));
-    s.command(&json!({"op":"clock-out","name":"eng"})).unwrap();
+    s.command(&request(json!({"op":"clock-out","name":"eng"})))
+        .unwrap();
     assert_eq!(*calls.borrow(), ["start", "stop:ui"]);
     assert!(!s.state.agents.contains_key("eng"));
 }
@@ -175,7 +179,8 @@ fn buffered_completion_survives_clock_out() {
     let (home, mut s) = active();
     s.state.agents.get_mut("eng").unwrap().handle = Handle::Hosted("missing".into());
     fs::write(home.path().join("events/1.json"), serde_json::to_vec(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":"done"}})).unwrap()).unwrap();
-    s.command(&json!({"op":"clock-out","name":"eng"})).unwrap();
+    s.command(&request(json!({"op":"clock-out","name":"eng"})))
+        .unwrap();
     assert_eq!(s.state.reports[0].outcome, "completed");
 }
 #[test]
@@ -197,7 +202,7 @@ fn close_waits_after_host_pane_disappears() {
     }
     println!("{}", s.host.screen(&handle, false).unwrap());
     let process = s.host.process(&handle).unwrap();
-    let response = s.command(&json!({"op":"close"})).unwrap();
+    let response = s.command(&request(json!({"op":"close"}))).unwrap();
     println!(
         "close result: {response}; process alive: {}",
         process.alive()
@@ -229,7 +234,7 @@ fn close_waits_for_agent_exit_and_reports_survivors() {
         s.state.agents.get_mut("eng").unwrap().handle =
             Handle::Terminal(platform::Process::capture(child.id()).unwrap());
         let start = std::time::Instant::now();
-        let response = s.command(&json!({"op":operation})).unwrap();
+        let response = s.command(&request(json!({"op":operation}))).unwrap();
         let finished = home.path().join("finished").exists();
         let exited = child.try_wait().unwrap().is_some();
         let _ = child.kill();
@@ -284,7 +289,7 @@ fn close_drains_completion_written_during_stop() {
     let (home, mut s) = active();
     s.host = Box::new(CompletingHost(home.path().into()));
     s.state.agents.get_mut("eng").unwrap().handle = Handle::Hosted("eng".into());
-    s.command(&json!({"op":"close"})).unwrap();
+    s.command(&request(json!({"op":"close"}))).unwrap();
     assert_eq!(s.state.reports.len(), 1);
     assert_eq!(s.state.reports[0].outcome, "completed");
     assert_eq!(s.state.reports[0].text, "completed during stop");
@@ -302,10 +307,15 @@ fn spooled_completion_survives_retirement_and_replacement() {
                 "eng",
                 home.path().join("missing-directory"),
                 None,
-                &json!({}),
+                Profile {
+                    backend: Backend::Claude,
+                    model: None,
+                    effort: None,
+                },
             );
         } else {
-            s.command(&json!({"op":operation,"name":"eng"})).unwrap();
+            s.command(&request(json!({"op":operation,"name":"eng"})))
+                .unwrap();
         }
         assert_eq!(s.state.reports.len(), 1, "{operation}");
         assert_eq!(s.state.reports[0].outcome, "completed", "{operation}");
@@ -333,10 +343,10 @@ fn report_prefixes_are_unambiguous_and_ids_remain_full() {
         "12345678a"
     );
     assert!(
-        s.command(&json!({"op":"reports","ack":"12345678"}))
+        s.command(&request(json!({"op":"reports","ack":"12345678"})))
             .is_err()
     );
-    s.command(&json!({"op":"reports","ack":"12345678b000"}))
+    s.command(&request(json!({"op":"reports","ack":"12345678b000"})))
         .unwrap();
     assert!(!s.state.reports[0].acknowledged);
     assert!(s.state.reports[1].acknowledged);
@@ -525,7 +535,9 @@ fn stopped_agent_message_offers_hiring_only_for_cooks() {
         agent.handle = Handle::Hosted("missing".into());
         s.state.agents.insert(name.into(), agent);
         let error = s
-            .command(&json!({"op":"ticket","name":name,"text":"request"}))
+            .command(&request(
+                json!({"op":"ticket","name":name,"text":"request"}),
+            ))
             .unwrap_err();
         assert_eq!(error.to_string(), expected);
     }
@@ -686,11 +698,15 @@ fn startup_attention_captures_once_and_stale_press_never_sends_a_key() {
     );
     assert!(s.state.agents["eng"].busy);
     assert!(s.state.agents["eng"].active.is_some());
-    s.command(&json!({"op":"press","name":"eng","key":"Enter","expect":"Trust this folder?"}))
-        .unwrap();
+    s.command(&request(
+        json!({"op":"press","name":"eng","key":"Enter","expect":"Trust this folder?"}),
+    ))
+    .unwrap();
     *screen.borrow_mut() = "Ready".into();
     let error = s
-        .command(&json!({"op":"press","name":"eng","key":"Enter","expect":"Trust this folder?"}))
+        .command(&request(
+            json!({"op":"press","name":"eng","key":"Enter","expect":"Trust this folder?"}),
+        ))
         .unwrap_err();
     assert!(error.to_string().contains("STALE_SCREEN"));
     assert_eq!(presses.get(), 1);
@@ -715,8 +731,10 @@ fn peek_and_status_agree_that_a_paused_cook_is_paused() {
     let a = s.state.agents.get_mut("eng").unwrap();
     a.handle = Handle::Hosted("popup".into());
     a.paused = Some("rate limited".into());
-    let status = s.command(&json!({"op":"status"})).unwrap();
-    let peek = s.command(&json!({"op":"peek","name":"eng"})).unwrap();
+    let status = s.command(&request(json!({"op":"status"}))).unwrap();
+    let peek = s
+        .command(&request(json!({"op":"peek","name":"eng"})))
+        .unwrap();
     assert_eq!(status["agents"][0]["state"], "paused", "{status}");
     assert_eq!(peek["state"], "paused", "{peek}");
 }
@@ -746,7 +764,9 @@ fn peek_reports_an_exited_hosted_cook_without_reading_its_screen() {
     let (_home, mut s) = active();
     s.host = Box::new(DeadHost);
     s.state.agents.get_mut("eng").unwrap().handle = Handle::Hosted("gone".into());
-    let peek = s.command(&json!({"op":"peek","name":"eng"})).unwrap();
+    let peek = s
+        .command(&request(json!({"op":"peek","name":"eng"})))
+        .unwrap();
     assert_eq!(peek["state"], "exited", "{peek}");
     assert_eq!(peek["lines"], json!([]), "{peek}");
 }
@@ -906,7 +926,7 @@ fn exact_silent_is_saved_as_read_without_notifying_the_sous() {
         s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":text,"background_tasks":[{"id":"still-running"}]}}), "test-event");
         s.save().unwrap();
         s.tick().unwrap();
-        let reports = s.command(&json!({"op":"reports"})).unwrap();
+        let reports = s.command(&request(json!({"op":"reports"}))).unwrap();
         assert_eq!(
             reports["reports"].as_array().unwrap().len(),
             usize::from(text != "SILENT")
@@ -928,7 +948,8 @@ fn unpause_keeps_permission_block_until_native_progress() {
     s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"PermissionRequest","prompt_id":"p1"}}), "test-event");
     s.state.agents.get_mut("eng").unwrap().paused = Some("rate limited".into());
     s.state.agents.get_mut("eng").unwrap().pause_until = Some(u64::MAX);
-    s.command(&json!({"op":"unpause","name":"eng"})).unwrap();
+    s.command(&request(json!({"op":"unpause","name":"eng"})))
+        .unwrap();
     let a = &s.state.agents["eng"];
     assert!(a.paused.is_none());
     assert!(a.pause_until.is_none());

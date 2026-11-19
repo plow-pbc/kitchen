@@ -295,7 +295,7 @@ fn restart_supervisors(root: &Path, exe: &Path) -> (Vec<String>, Vec<String>) {
             .unwrap_or_else(|_| home.display().to_string());
         let status = match crate::platform::request_timeout(
             &home,
-            &json!({"op":"status","full":true}),
+            &crate::protocol::Request::Status { full: true },
             Duration::from_secs(5),
         ) {
             Ok(status) => status,

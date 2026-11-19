@@ -260,6 +260,51 @@ fn hooks_are_silent_even_when_unmarked_or_broken() {
     assert!(!k.home.path().join("state.json").exists());
 }
 #[test]
+fn hook_ignores_state_from_a_newer_kitchen() {
+    let k = Kitchen::new();
+    let mut state: Value = serde_json::from_str(
+        &fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v0/state.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    // The test host owns a hook whose parent is the handle's process, so this cook owns the hook.
+    state["agents"]["worker"]["handle"] = json!({"Hosted": std::process::id().to_string()});
+    let execution = state["agents"]["worker"]["execution"].clone();
+    for (version, recorded) in [(1, true), (2, false), (0, false)] {
+        let home = k.home.path().join(format!("kitchens/v{version}"));
+        fs::create_dir_all(home.join("events")).unwrap();
+        state["version"] = json!(version);
+        let bytes = if version == 0 {
+            b"{corrupt".to_vec()
+        } else {
+            serde_json::to_vec(&state).unwrap()
+        };
+        fs::write(home.join("state.json"), bytes).unwrap();
+        let mut child = k
+            .command()
+            .args(["hook", "--marker"])
+            .env("KITCHEN_EXECUTION", execution.as_str().unwrap())
+            .env("KITCHEN_INSTANCE", &home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(
+            child.stdin.take().unwrap(),
+            "{}",
+            json!({"hook_event_name":"Stop","session_id":"s","last_assistant_message":"done"})
+        )
+        .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty());
+        let events = fs::read_dir(home.join("events")).unwrap().count();
+        assert_eq!(events > 0, recorded, "state version {version}");
+    }
+}
+#[test]
 fn supervisor_outlives_opening_process_group() {
     use std::os::unix::process::CommandExt;
     let k = Kitchen::new();
@@ -590,7 +635,46 @@ fn control_request_can_arrive_after_accept() {
     stream.read_to_string(&mut response).unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&response).unwrap(),
-        json!({"ok":true,"backends":["claude","codex"]})
+        json!({"ok":true,"backends":["claude","codex"],"version":1})
+    );
+}
+
+#[test]
+fn versioned_protocol_and_state_refuse_newer_formats() {
+    use std::{io::Read, os::unix::net::UnixStream};
+    let k = Kitchen::new();
+    k.open();
+    assert_eq!(k.call(&["status"])["version"], 1);
+    let state_path = k.instance().join("state.json");
+    let state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    assert_eq!(state["version"], 1);
+    let send = |line: &str| {
+        let mut stream =
+            UnixStream::connect(runtime::socket_path(&k.instance(), "control.sock").unwrap())
+                .unwrap();
+        writeln!(stream, "{line}").unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        serde_json::from_str::<Value>(&response).unwrap()
+    };
+    assert!(
+        send(r#"{"op":"wake","version":2}"#)["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("UNSUPPORTED: request uses kitchen format version 2")
+    );
+    assert_eq!(send(r#"{"op":"status"}"#)["agents"][0]["name"], "sous");
+
+    k.call(&["close"]);
+    let mut state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    state["version"] = json!(2);
+    fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let out = k.command().args(["open", "--detach"]).output().unwrap();
+    assert!(!out.status.success());
+    let log = fs::read_to_string(k.instance().join("supervisor.log")).unwrap();
+    assert!(
+        log.contains("UNSUPPORTED: state file") && log.contains("uses kitchen format version 2"),
+        "{log}"
     );
 }
 

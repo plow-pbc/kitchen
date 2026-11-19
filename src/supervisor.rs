@@ -1,5 +1,6 @@
 use crate::{
     claude, codex, platform,
+    protocol::{self, Request},
     session::{Adapter, Backend, Handle, Host, Lifecycle},
     state::{Agent, State, Ticket},
 };
@@ -39,7 +40,12 @@ impl Supervisor {
         fs::create_dir_all(home.join("notes"))?;
         let path = home.join("state.json");
         let state = if path.exists() {
-            serde_json::from_slice(&fs::read(path)?)?
+            let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+            protocol::read(
+                serde_json::from_slice(&bytes)
+                    .with_context(|| format!("parsing {}", path.display()))?,
+                &format!("state file {}", path.display()),
+            )?
         } else {
             State::default()
         };
@@ -67,7 +73,7 @@ impl Supervisor {
     fn save(&self) -> Result<()> {
         platform::atomic(
             &self.home.join("state.json"),
-            &serde_json::to_vec_pretty(&self.state)?,
+            &serde_json::to_vec_pretty(&protocol::stamp(&self.state)?)?,
         )
     }
     fn interrupt(&mut self, name: &str, reason: &str) {
@@ -94,7 +100,7 @@ impl Supervisor {
         role: &str,
         cwd: PathBuf,
         terminal: Option<u32>,
-        request: &Value,
+        profile: Profile,
     ) -> Result<Value> {
         if name.is_empty()
             || !name
@@ -118,8 +124,11 @@ impl Supervisor {
         if !cwd.is_dir() {
             bail!("working directory is not a folder; choose a directory with --cwd");
         }
-        let backend: Backend =
-            serde_json::from_value(request.get("backend").cloned().unwrap_or(json!("claude")))?;
+        let Profile {
+            backend,
+            model,
+            effort,
+        } = profile;
         if role != "sous" && !claude::ROLES.iter().any(|(r, _)| *r == role) {
             bail!("unknown role: {role}; choose eng, reviewer, qa or _default (kitchen roles)");
         }
@@ -130,8 +139,8 @@ impl Supervisor {
             cwd: cwd.clone(),
             execution: execution.clone(),
             backend,
-            model: backend.model(request["model"].as_str())?,
-            effort: backend.effort(request["effort"].as_str()),
+            model: backend.model(model.as_deref())?,
+            effort: backend.effort(effort.as_deref()),
             handle: Handle::Starting,
             socket: None,
             ready: false,
@@ -246,7 +255,11 @@ impl Supervisor {
             &old.role,
             old.cwd.clone(),
             terminal,
-            &json!({"backend":old.backend,"model":old.model,"effort":old.effort}),
+            Profile {
+                backend: old.backend,
+                model: old.model.clone(),
+                effort: old.effort.clone(),
+            },
         );
         match fresh {
             Ok(result) => {
@@ -275,13 +288,19 @@ impl Supervisor {
         self.save()?;
         Ok(result)
     }
-    pub fn command(&mut self, r: &Value) -> Result<Value> {
-        let arg = |key: &str| r[key].as_str().with_context(|| format!("missing {key}"));
-        match arg("op")? {
-            "wake" => Ok(json!({"ok":true,"backends":["claude","codex"]})),
-            "open" => {
+    pub fn command(&mut self, request: &Request) -> Result<Value> {
+        match request {
+            Request::Wake => Ok(json!({"ok":true,"backends":["claude","codex"]})),
+            Request::Open {
+                resume,
+                attach,
+                model,
+                effort,
+                cwd,
+                terminal_pid,
+            } => {
                 let mut warnings = Vec::new();
-                if r["resume"] == true {
+                if *resume {
                     let names: Vec<_> = self
                         .state
                         .agents
@@ -311,13 +330,11 @@ impl Supervisor {
                 if let Some(a) = self.state.agents.get("sous")
                     && a.handle.alive(&mut *self.host)
                 {
-                    if r["attach"] == true
-                        && let Handle::Hosted(h) = &a.handle
-                    {
+                    if *attach && let Handle::Hosted(h) = &a.handle {
                         let attach = self.host.attach(h)?;
                         return self.opened(json!({"attach":attach,"warnings":warnings}));
                     }
-                    if r["resume"] == true {
+                    if *resume {
                         return self.opened(json!({"agent":"sous","already_running":true,"view":a.handle.view(&*self.host),"warnings":warnings}));
                     }
                     if matches!(a.handle, Handle::Terminal(_)) {
@@ -325,39 +342,62 @@ impl Supervisor {
                     }
                     bail!("kitchen already open; use kitchen attach sous");
                 }
-                if r["resume"] == true
+                if *resume
                     && self
                         .state
                         .agents
                         .get("sous")
                         .is_some_and(|a| a.session.is_some())
                 {
-                    let mut result =
-                        self.resume_agent("sous", r["terminal_pid"].as_u64().map(|p| p as u32))?;
+                    let mut result = self.resume_agent("sous", *terminal_pid)?;
                     result["warnings"] = json!(warnings);
                     return self.opened(result);
                 }
                 let result = self.add(
                     "sous",
                     "sous",
-                    PathBuf::from(arg("cwd")?),
-                    r["terminal_pid"].as_u64().map(|p| p as u32),
-                    r,
+                    cwd.clone(),
+                    *terminal_pid,
+                    Profile {
+                        backend: Backend::Claude,
+                        model: model.clone(),
+                        effort: effort.clone(),
+                    },
                 )?;
                 self.opened(result)
             }
-            "hire" => {
-                let name = arg("name")?;
+            Request::Hire {
+                backend,
+                name,
+                role,
+                cwd,
+                model,
+                effort,
+            } => {
                 if name == "sous" {
                     bail!("sous is reserved");
                 }
                 if !self.state.agents.contains_key("sous") {
                     bail!("open the kitchen first");
                 }
-                self.add(name, arg("role")?, PathBuf::from(arg("cwd")?), None, r)
+                self.add(
+                    name,
+                    role,
+                    cwd.clone(),
+                    None,
+                    Profile {
+                        backend: *backend,
+                        model: model.clone(),
+                        effort: effort.clone(),
+                    },
+                )
             }
-            "ticket" => {
-                let name = arg("name")?;
+            Request::Ticket {
+                name,
+                text,
+                origin,
+                reply_to,
+            } => {
                 let a = self
                     .state
                     .agents
@@ -373,17 +413,17 @@ impl Supervisor {
                 let id = crate::state::short_id();
                 self.state.tickets.push(Ticket {
                     id: id.clone(),
-                    cook: name.into(),
-                    text: arg("text")?.into(),
+                    cook: name.clone(),
+                    text: text.clone(),
                     status: "queued".into(),
-                    origin: r["origin"].as_str().map(PathBuf::from),
-                    reply_to: r["reply_to"].as_str().map(String::from),
+                    origin: origin.clone(),
+                    reply_to: reply_to.clone(),
                 });
                 self.save()?;
                 Ok(json!({"ticket":id,"status":"queued"}))
             }
-            "reports" => {
-                if let Some(id) = r["ack"].as_str() {
+            Request::Reports { ack } => {
+                if let Some(id) = ack {
                     let matches: Vec<_> = self
                         .state
                         .reports
@@ -410,7 +450,7 @@ impl Supervisor {
                     json!({"reports":self.state.reports.iter().filter(|x|!x.acknowledged).map(|r|r.public(&self.state.reports)).collect::<Vec<_>>()}),
                 )
             }
-            "statusline" => {
+            Request::Statusline => {
                 let agents: Vec<_> = self
                     .state
                     .agents
@@ -421,8 +461,7 @@ impl Supervisor {
                     json!({"kitchen":crate::project::read(&self.home)?,"agents":agents,"reports":self.state.reports}),
                 )
             }
-            "unpause" => {
-                let name = arg("name")?;
+            Request::Unpause { name } => {
                 let error = self.unknown_agent(name);
                 let a = self.state.agents.get_mut(name).context(error)?;
                 a.paused = None;
@@ -430,14 +469,14 @@ impl Supervisor {
                 self.save()?;
                 Ok(json!({"unpaused":name}))
             }
-            "status" => {
+            Request::Status { full } => {
                 let attach = self.host.attach_kitchen().ok().map(|args| {
                     args.iter()
                         .map(|a| crate::platform::quote(a))
                         .collect::<Vec<_>>()
                         .join(" ")
                 });
-                if r["full"] != true {
+                if !*full {
                     let agents:Vec<_>=self.state.agents.values().map(|a| {
                         let alive=a.handle.alive(&mut *self.host);
                         json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":a.state(alive),"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"pause_until":a.pause_until,"blocked":a.blocked})
@@ -451,60 +490,55 @@ impl Supervisor {
                     json!({"kitchen":crate::project::read(&self.home).ok(),"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"supervisor_pid":std::process::id(),"agents":agents,"tickets":self.state.tickets.iter().map(crate::state::Ticket::public).collect::<Vec<_>>(),"reports":self.state.reports.iter().map(|r|r.public(&self.state.reports)).collect::<Vec<_>>()}),
                 )
             }
-            "attach" if r["name"].is_null() => Ok(json!({"attach":self.host.attach_kitchen()?})),
-            "attach" => {
+            Request::Attach { name: None } => Ok(json!({"attach":self.host.attach_kitchen()?})),
+            Request::Attach { name: Some(name) } => {
                 let a = self
                     .state
                     .agents
-                    .get(arg("name")?)
-                    .with_context(|| self.unknown_agent(r["name"].as_str().unwrap_or("")))?;
+                    .get(name)
+                    .with_context(|| self.unknown_agent(name))?;
                 let Handle::Hosted(h) = &a.handle else {
                     bail!("UNSUPPORTED: agent already runs in a user terminal");
                 };
                 Ok(json!({"attach":self.host.attach(h)?}))
             }
-            "peek" => {
+            Request::Peek { name, full } => {
                 let a = self
                     .state
                     .agents
-                    .get(arg("name")?)
-                    .with_context(|| self.unknown_agent(r["name"].as_str().unwrap_or("")))?;
+                    .get(name)
+                    .with_context(|| self.unknown_agent(name))?;
                 let alive = a.handle.alive(&mut *self.host);
                 // A dead pane has no screen to capture; its state already says it exited.
                 let screen = if !alive && matches!(a.handle, Handle::Hosted(_)) {
                     String::new()
                 } else {
-                    a.handle
-                        .screen(&*self.host, r["full"].as_bool().unwrap_or(false))?
+                    a.handle.screen(&*self.host, *full)?
                 };
                 Ok(
                     json!({"agent":a.name,"state":a.state(alive),"lines":screen.lines().collect::<Vec<_>>()}),
                 )
             }
-            "press" => {
+            Request::Press { name, key, expect } => {
                 let a = self
                     .state
                     .agents
-                    .get(arg("name")?)
-                    .with_context(|| self.unknown_agent(r["name"].as_str().unwrap_or("")))?;
-                let screen = a
-                    .handle
-                    .screen(&*self.host, r["full"].as_bool().unwrap_or(false))?;
-                let expect = arg("expect")?;
+                    .get(name)
+                    .with_context(|| self.unknown_agent(name))?;
+                let screen = a.handle.screen(&*self.host, false)?;
                 if expect.is_empty() || !screen.contains(expect) {
                     bail!(
                         "STALE_SCREEN: expected text is no longer on screen; run kitchen peek and retry with current text"
                     );
                 }
                 if let Handle::Hosted(h) = &a.handle {
-                    self.host.press(h, arg("key")?)?;
+                    self.host.press(h, key)?;
                 } else {
                     bail!("UNSUPPORTED: foreground keyboard");
                 }
-                Ok(json!({"pressed":arg("key")?}))
+                Ok(json!({"pressed":key}))
             }
-            "clock-out" => {
-                let name = arg("name")?;
+            Request::ClockOut { name } => {
                 if name == "sous" {
                     bail!("use close to stop the sous");
                 }
@@ -522,8 +556,8 @@ impl Supervisor {
                 self.save()?;
                 Ok(json!({"clocked_out":name,"warnings":warnings}))
             }
-            "close" | "suspend" => {
-                let suspend = r["op"] == "suspend";
+            Request::Close | Request::Suspend => {
+                let suspend = *request == Request::Suspend;
                 self.drain_events()?;
                 let mut warnings = Vec::new();
                 // An unconfirmed Codex retirement may leave a turn running, so close counts it as not stopped.
@@ -578,7 +612,6 @@ impl Supervisor {
                     json!({"closed":true,"stopped":stopped,"warnings":warnings})
                 })
             }
-            _ => bail!("unknown command"),
         }
     }
     fn hook(&mut self, e: &Value, key: &str) {
@@ -1119,13 +1152,13 @@ impl Supervisor {
                         stream.set_nonblocking(false)?;
                         stream.set_read_timeout(Some(Duration::from_secs(2)))?;
                         BufReader::new(&stream).read_line(&mut line)?;
-                        let r: Value = serde_json::from_str(&line)?;
-                        self.command(&r)
+                        self.command(&protocol::decode_request(&line)?)
                     })();
                     let response = match result {
                         Ok(v) => v,
                         Err(e) => json!({"error":format!("{e:#}")}),
                     };
+                    let response = protocol::stamp(&response)?;
                     let _ = writeln!(stream, "{response}");
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -1139,6 +1172,12 @@ impl Supervisor {
         }
         Ok(())
     }
+}
+/// The backend and its options for a new agent.
+struct Profile {
+    backend: Backend,
+    model: Option<String>,
+    effort: Option<String>,
 }
 pub fn host(home: &Path) -> Result<Box<dyn Host>> {
     let host: Box<dyn Host> = Box::new(crate::host::Multiplexer::new(home)?);
