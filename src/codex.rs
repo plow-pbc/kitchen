@@ -255,13 +255,29 @@ impl Runtime {
             .as_mut()
             .context("Codex control socket unavailable; try again after reconnect")
     }
-    pub fn retire(&mut self, agent: &Agent) -> Result<()> {
+    pub fn retire(&mut self, agent: &Agent) -> Vec<String> {
+        let mut warnings = Vec::new();
         if agent.backend == session::Backend::Codex {
-            self.client()?.interrupt(agent)?;
-            self.client()?
-                .request("thread/archive", json!({"threadId":agent.session}))?;
+            if let Some(turn) = &agent.prompt
+                && let Err(error) = self.client().and_then(|c| c.interrupt(agent))
+            {
+                warnings.push(format!(
+                        "{}: turn/interrupt failed for thread {} turn {turn}: {error:#}. Remote turn may still be running.",
+                        agent.name, agent.session.as_deref().unwrap_or("unknown")
+                    ));
+            }
+            if let Err(error) = self
+                .client()
+                .and_then(|c| c.request("thread/archive", json!({"threadId":agent.session})))
+            {
+                warnings.push(format!(
+                    "{}: thread/archive failed for thread {}: {error:#}",
+                    agent.name,
+                    agent.session.as_deref().unwrap_or("unknown")
+                ));
+            }
         }
-        Ok(())
+        warnings
     }
     pub fn connect(
         &mut self,

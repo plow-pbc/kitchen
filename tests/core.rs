@@ -1430,3 +1430,97 @@ fn each_launch_reloads_shell_profile_and_still_clears_child_markers() {
         assert!(vars["CLAUDE_CODE_CHILD_SESSION"].is_null());
     }
 }
+
+#[test]
+fn codex_retire_finishes_local_cleanup_after_remote_failures() {
+    for close in [false, true] {
+        for failure in ["turn/interrupt", "thread/archive", "disconnected"] {
+            let k = Kitchen::new();
+            let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+            k.open();
+            k.call(&["hire", "worker", "--backend", "codex"]);
+            k.call(&["hire", "zworker", "--backend", "codex"]);
+            k.wait(|s| agent(s, "worker")["ready"] == true && agent(s, "zworker")["ready"] == true);
+            k.call(&["ticket", "worker", "HUMAN_APPROVAL"]);
+            let queued = k.call(&["ticket", "worker", "queued"])["ticket"].clone();
+            let before = k.wait(|s| agent(s, "worker")["ticket_prompt"].is_string());
+            let mut mock = Some(mock);
+            if failure == "disconnected" {
+                drop(mock.take());
+                thread::sleep(Duration::from_millis(100));
+            } else {
+                mock.as_ref().unwrap().reject(&[failure]);
+            }
+            let result = k.call(if close {
+                &["close"]
+            } else {
+                &["clock-out", "worker"]
+            });
+            println!("retire close={close} failure={failure}: {result}");
+            let warnings = result["warnings"].as_array().unwrap();
+            assert!(!warnings.is_empty());
+            assert!(warnings.iter().any(|w| w.as_str().unwrap().contains(
+                if failure == "disconnected" {
+                    "failed"
+                } else {
+                    failure
+                }
+            )));
+            let saved: Value =
+                serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap())
+                    .unwrap();
+            assert!(saved["agents"].get("worker").is_none());
+            assert!(saved["tickets"].as_array().unwrap().iter().any(|t| {
+                t["id"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(queued.as_str().unwrap())
+                    && t["status"] == "interrupted"
+            }));
+            for warning in warnings {
+                assert!(saved["reports"].as_array().unwrap().iter().any(|r| {
+                    r["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains(warning.as_str().unwrap())
+                }));
+            }
+            for name in if close {
+                vec!["sous", "worker", "zworker"]
+            } else {
+                vec!["worker"]
+            } {
+                let pid: i32 = agent(&before, name)["handle"]["Hosted"]
+                    .as_str()
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                let start = Instant::now();
+                while unsafe { libc::kill(pid, 0) } == 0 {
+                    assert!(
+                        start.elapsed() < Duration::from_secs(5),
+                        "{name} still alive"
+                    );
+                    thread::sleep(Duration::from_millis(20));
+                }
+            }
+            if close {
+                assert!(saved["agents"].as_object().unwrap().is_empty());
+                assert!(!k.instance().join("notes").exists());
+            } else {
+                assert!(saved["agents"].get("zworker").is_some());
+            }
+            if !close {
+                k.call(&["close"]);
+            }
+            if let Some(mock) = &mock {
+                assert!(
+                    mock.requests()
+                        .iter()
+                        .any(|r| r["method"] == "thread/archive"
+                            && r["params"]["threadId"] == agent(&before, "worker")["session"])
+                );
+            }
+        }
+    }
+}

@@ -57,6 +57,13 @@ impl Supervisor {
             &serde_json::to_vec_pretty(&self.state)?,
         )
     }
+    fn retirement_warnings(&mut self, name: &str, warnings: &[String]) {
+        if !warnings.is_empty() {
+            let key = format!("{}:retire", self.state.agents[name].execution);
+            self.state
+                .untracked(name, key, warnings.join("\n"), "warning");
+        }
+    }
     fn interrupt(&mut self, name: &str, reason: &str) {
         let ids: Vec<_> = self
             .state
@@ -362,17 +369,22 @@ impl Supervisor {
                     .agents
                     .get(name)
                     .with_context(|| self.unknown_agent(name))?;
-                self.codex.retire(a)?;
+                let warnings = self.codex.retire(a);
                 a.handle.stop(&mut *self.host)?;
                 self.drain_events()?;
+                self.retirement_warnings(name, &warnings);
                 self.interrupt(name, "cook clocked out");
                 self.state.agents.remove(name);
                 self.save()?;
-                Ok(json!({"clocked_out":name}))
+                Ok(json!({"clocked_out":name,"warnings":warnings}))
             }
             "close" => {
-                for a in self.state.agents.values() {
-                    self.codex.retire(a)?;
+                let mut warnings = Vec::new();
+                let agents: Vec<_> = self.state.agents.values().cloned().collect();
+                for a in agents {
+                    let failures = self.codex.retire(&a);
+                    self.retirement_warnings(&a.name, &failures);
+                    warnings.extend(failures);
                     a.handle.stop(&mut *self.host)?;
                 }
                 self.drain_events()?;
@@ -387,7 +399,7 @@ impl Supervisor {
                 }
                 self.closing = true;
                 self.save()?;
-                Ok(json!({"closed":true}))
+                Ok(json!({"closed":true,"warnings":warnings}))
             }
             _ => bail!("unknown command"),
         }

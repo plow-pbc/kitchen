@@ -108,21 +108,26 @@ replaces those modules later instead of touching the core.
   turn id. No notify hook for Codex. The supervisor holds that subscription; a turn that ends while it is down is
   checked against the thread's saved state on reconnect, and reported as interrupted if its outcome can't be
   confirmed.
-- When kitchen starts a cook, it removes the few variables that say "which Claude session am I" (e.g.
-  `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_MESSAGING_SOCKET`), so a cook started from the sous doesn't think it is
-  the sous. The user's own settings variables are left alone.
+- Agents launch like today's kitchen: through the user's login shell (`bash -lc`), so the profile reloads on every
+  hire, with kitchen's own variables exported on top. Kitchen unsets only the few variables that say "which Claude
+  session am I" (e.g. `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_MESSAGING_SOCKET`, `CLAUDE_CODE_CHILD_SESSION`), so a
+  cook started from the sous doesn't think it is the sous. No saved environment snapshot.
 
 ### 4.4 Popups and stuck agents
 An agent counts as started only once it checks in. If it hasn't within about 30 seconds, or reports that it is
 blocked mid-turn, the supervisor sends the sous a copy of its screen. The sous decides, with its own judgment:
 press a key (`kitchen press <cook> <key> --expect <text>`, refused if the expected text is no longer on screen), or
 ask the head chef. Where a backend gives no "blocked" signal, the POC says so instead of pretending to detect it.
+A cook marked blocked (a permission prompt, a Codex approval request) shows as blocked in `status` until its turn
+moves on. A Codex cook counts as started once its visible window has opened the thread.
 
 ### 4.5 Commands
 Every command prints JSON, failures print one error line with a code, except interactive `kitchen open` and
 `kitchen hook`. Commands: `open` (`--resume`, `--detach` to run the sous in tmux), `close`, `hire` (`--role`,
 `--model`, `--effort`, `--cwd`), `clock-out`, `ticket`, `reports` (`--ack`), `status` (compact, `--full`; replaces
-`brigade`), `peek` (`--full`), `attach`, `press`, `unpause`, `roles`, `statusline`, `hook`. Roles: eng, reviewer, qa,
+`brigade`), `peek` (`--full`), `attach`, `press`, `unpause`, `roles`, `statusline`, `hook`. A global `--pretty`
+indents any command's JSON (as Swarm does). A cook whose whole final message is `SILENT` (only when its ticket allows
+it) files its report without waking the sous; that report counts as already read. Roles: eng, reviewer, qa,
 _default. Claude agents keep today's `--remote-control=<kitchen>/<cook>` naming; tmux windows are named after their
 cook. Each Claude agent's status line is the user's own plus a short kitchen segment.
 
