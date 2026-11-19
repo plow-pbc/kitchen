@@ -326,8 +326,17 @@ impl Supervisor {
                 if let Some(a) = self.state.agents.get("sous")
                     && a.handle.alive(&mut *self.host)
                 {
+                    if r["attach"] == true
+                        && let Handle::Hosted(h) = &a.handle
+                    {
+                        let attach = self.host.attach(h)?;
+                        return self.opened(json!({"attach":attach,"warnings":warnings}));
+                    }
                     if r["resume"] == true {
                         return self.opened(json!({"agent":"sous","already_running":true,"view":a.handle.view(&*self.host),"warnings":warnings}));
+                    }
+                    if matches!(a.handle, Handle::Terminal(_)) {
+                        bail!("kitchen already open in another terminal; switch to that terminal");
                     }
                     bail!("kitchen already open; use kitchen attach sous");
                 }
@@ -437,20 +446,27 @@ impl Supervisor {
                 Ok(json!({"unpaused":name}))
             }
             "status" => {
+                let attach = self.host.attach_kitchen().ok().map(|args| {
+                    args.iter()
+                        .map(|a| crate::platform::quote(a))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                });
                 if r["full"] != true {
                     let agents:Vec<_>=self.state.agents.values().map(|a| {
                         let alive=a.handle.alive(&mut *self.host);
                         json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":a.state(alive),"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"pause_until":a.pause_until,"blocked":a.blocked})
                     }).collect();
                     return Ok(
-                        json!({"kitchen":crate::project::read(&self.home)?,"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"agents":agents,"unread":self.state.reports.iter().filter(|r|!r.acknowledged).count()}),
+                        json!({"kitchen":crate::project::read(&self.home)?,"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"agents":agents,"unread":self.state.reports.iter().filter(|r|!r.acknowledged).count()}),
                     );
                 }
                 let agents:Vec<_>=self.state.agents.values().map(|a|json!({"agent":a,"alive":a.handle.alive(&mut *self.host),"view":a.handle.view(&*self.host)})).collect();
                 Ok(
-                    json!({"kitchen":crate::project::read(&self.home).ok(),"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"supervisor_pid":std::process::id(),"agents":agents,"tickets":self.state.tickets.iter().map(crate::state::Ticket::public).collect::<Vec<_>>(),"reports":self.state.reports.iter().map(|r|r.public(&self.state.reports)).collect::<Vec<_>>()}),
+                    json!({"kitchen":crate::project::read(&self.home).ok(),"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"supervisor_pid":std::process::id(),"agents":agents,"tickets":self.state.tickets.iter().map(crate::state::Ticket::public).collect::<Vec<_>>(),"reports":self.state.reports.iter().map(|r|r.public(&self.state.reports)).collect::<Vec<_>>()}),
                 )
             }
+            "attach" if r["name"].is_null() => Ok(json!({"attach":self.host.attach_kitchen()?})),
             "attach" => {
                 let a = self
                     .state

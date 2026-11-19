@@ -58,6 +58,10 @@ pub trait Host {
     fn attach(&self, _handle: &str) -> Result<Vec<String>> {
         bail!("UNSUPPORTED: host cannot attach")
     }
+    /// The command that shows every hosted agent at once.
+    fn attach_kitchen(&self) -> Result<Vec<String>> {
+        bail!("UNSUPPORTED: host cannot attach")
+    }
     fn screen(&self, _handle: &str, _full: bool) -> Result<String> {
         bail!("UNSUPPORTED: host has no screen")
     }
