@@ -103,7 +103,7 @@ jobs:
           cp "target/$TARGET/release/kitchen" "$ASSET"
           version=$("./$ASSET" --version)
           echo "$version"
-          [[ "$version" == "kitchen $PACKAGE_VERSION-$KITCHEN_BUILD_NUMBER" ]]
+          [[ "$version" == "kitchen $PACKAGE_VERSION ($KITCHEN_BUILD_NUMBER)" ]]
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
