@@ -2496,16 +2496,8 @@ fn cook_settings_grant_reads_to_all_notes_and_sibling_worktrees() {
         &["worktree", "add", "-q", "-b", "side", "../repo-side"],
     );
     k.cwd = repo.clone();
-    let run = |args: &[&str]| {
-        let out = k.command().args(args).output().unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-    run(&["open", "--detach"]);
-    run(&["hire", "cook"]);
+    k.call(&["open", "--detach"]);
+    k.call(&["hire", "cook"]);
     let state = k.wait(|s| {
         s["agents"]
             .as_array()

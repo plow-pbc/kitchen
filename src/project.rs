@@ -270,7 +270,7 @@ pub fn worktrees(cwd: &Path) -> Vec<PathBuf> {
         let Ok(path) = fs::canonicalize(path) else {
             continue;
         };
-        let top = isolated_git(&path, &["rev-parse", "--show-toplevel"])
+        let top = git(&path, &["rev-parse", "--show-toplevel"])
             .and_then(|top| fs::canonicalize(top).ok());
         if top.as_ref() == Some(&path)
             && common_dir(&path).as_ref() == Some(&common)
@@ -283,28 +283,11 @@ pub fn worktrees(cwd: &Path) -> Vec<PathBuf> {
 }
 
 fn common_dir(dir: &Path) -> Option<PathBuf> {
-    isolated_git(
+    git(
         dir,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )
     .and_then(|dir| fs::canonicalize(dir).ok())
-}
-
-/// Runs git in `dir` ignoring any repository named by the environment, so the answer is about
-/// `dir` itself.
-fn isolated_git(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-    let text = String::from_utf8(out.stdout).ok()?.trim().to_owned();
-    (out.status.success() && !text.is_empty()).then_some(text)
 }
 
 fn origin(cwd: &Path) -> Option<String> {
@@ -347,8 +330,13 @@ fn saved_home(kitchens: &Path, cwd: &Path) -> Result<Option<PathBuf>> {
     Ok(None)
 }
 
+/// Runs git in `cwd` ignoring any repository named by the environment, so the answer is about
+/// `cwd` itself.
 fn git(cwd: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
         .arg("-C")
         .arg(cwd)
         .args(args)
