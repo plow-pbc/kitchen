@@ -635,7 +635,8 @@ fn launch_preserves_remote_name_model_and_effort() {
 #[test]
 fn claude_cooks_skip_project_mcp_servers_the_sous_keeps() {
     let k = Kitchen::new();
-    // Claude reads .mcp.json from the working folder and every folder above it.
+    // Claude reads .mcp.json from the working folder and every folder above it, with or
+    // without a byte order mark.
     fs::write(
         k.cwd.join(".mcp.json"),
         r#"{"mcpServers":{"account":{"command":"true"},"tracker":{"type":"http","url":"http://localhost:1"}}}"#,
@@ -643,7 +644,7 @@ fn claude_cooks_skip_project_mcp_servers_the_sous_keeps() {
     .unwrap();
     fs::write(
         k.home.path().join(".mcp.json"),
-        r#"{"mcpServers":{"outer":{"command":"true"}}}"#,
+        "\u{feff}{\"mcpServers\":{\"outer\":{\"command\":\"true\"}}}",
     )
     .unwrap();
     k.open();
@@ -675,6 +676,29 @@ fn claude_cooks_skip_project_mcp_servers_the_sous_keeps() {
         settings("sous").get("disabledMcpjsonServers").is_none(),
         "{}",
         settings("sous")
+    );
+    // A file kitchen cannot read reliably stops the cook's launch rather than letting it load
+    // the sous's servers.
+    let broken = k.cwd.join("broken");
+    fs::create_dir(&broken).unwrap();
+    fs::write(broken.join(".mcp.json"), "{not json").unwrap();
+    let out = k
+        .command()
+        .args(["hire", "other", "--cwd"])
+        .arg(&broken)
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{error}");
+    assert!(error.contains("broken/.mcp.json"), "{error}");
+    let status = k.call(&["status", "--full"]);
+    assert!(
+        status["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["agent"]["name"] != "other"),
+        "{status}"
     );
 }
 

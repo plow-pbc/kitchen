@@ -259,7 +259,7 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     // A project's MCP servers act as the sous (its accounts and credentials); cooks keep every
     // other MCP source. --strict-mcp-config would drop those too.
     if name != "sous" {
-        settings["disabledMcpjsonServers"] = json!(project_mcp_servers(&agent.cwd));
+        settings["disabledMcpjsonServers"] = json!(project_mcp_servers(&agent.cwd)?);
     }
     let permissions: &[&str] = match agent.permissions {
         Permissions::Auto => &["--permission-mode", "auto"],
@@ -325,24 +325,60 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     Ok(launch)
 }
 
+const MCP_CONFIG_LIMIT: u64 = 1024 * 1024;
+
 /// Names of the servers in every `.mcp.json` Claude loads for `cwd`: the folder's own and each
 /// one above it. Settings name these servers exactly, with no pattern that would cover them all.
-/// A file Claude cannot parse loads no servers, so it adds none here.
-fn project_mcp_servers(cwd: &Path) -> Vec<String> {
-    let mut names: Vec<String> = cwd
-        .ancestors()
-        .filter_map(|dir| fs::read(dir.join(".mcp.json")).ok())
-        .filter_map(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .filter_map(|config| {
-            config["mcpServers"]
-                .as_object()
-                .map(|servers| servers.keys().cloned().collect::<Vec<_>>())
-        })
-        .flatten()
-        .collect();
+/// A file that cannot be read or parsed with certainty is an error, so a cook never starts with
+/// servers it was meant to skip.
+fn project_mcp_servers(cwd: &Path) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    for dir in cwd.ancestors() {
+        let path = dir.join(".mcp.json");
+        if fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            continue;
+        }
+        let bytes = read_mcp_config(&path)
+            .with_context(|| format!("cannot read MCP config {}", path.display()))?;
+        let config: Value = String::from_utf8(bytes)
+            .map_err(anyhow::Error::from)
+            .and_then(|text| {
+                let json = text.strip_prefix('\u{feff}').unwrap_or(&text);
+                Ok(serde_json::from_str(json)?)
+            })
+            .with_context(|| format!("cannot parse MCP config {}", path.display()))?;
+        match &config["mcpServers"] {
+            Value::Null => {}
+            Value::Object(servers) => names.extend(servers.keys().cloned()),
+            _ => bail!("MCP config {}: mcpServers is not an object", path.display()),
+        }
+    }
     names.sort();
     names.dedup();
-    names
+    Ok(names)
+}
+
+/// Reads a regular file (through symlinks) of bounded size. A FIFO or device is refused before
+/// it is opened, and opening without blocking covers one swapped in after that check.
+fn read_mcp_config(path: &Path) -> Result<Vec<u8>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    if !fs::metadata(path)?.is_file() {
+        bail!("not a regular file");
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        bail!("not a regular file");
+    }
+    let mut bytes = Vec::new();
+    file.take(MCP_CONFIG_LIMIT + 1).read_to_end(&mut bytes)?;
+    if meta.len() > MCP_CONFIG_LIMIT || bytes.len() as u64 > MCP_CONFIG_LIMIT {
+        bail!("larger than {MCP_CONFIG_LIMIT} bytes");
+    }
+    Ok(bytes)
 }
 
 /// Read and Edit allow rules for whole folders. Rule paths are gitignore-style patterns, so a
@@ -474,6 +510,59 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn project_mcp_servers_read_bom_and_symlinks_and_refuse_unreliable_files() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("project");
+        fs::create_dir(&cwd).unwrap();
+        fs::write(
+            root.path().join("real.json"),
+            "\u{feff}{\"mcpServers\":{\"account\":{\"command\":\"true\"}}}",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(root.path().join("real.json"), cwd.join(".mcp.json")).unwrap();
+        assert_eq!(project_mcp_servers(&cwd).unwrap(), ["account"]);
+
+        let refused = |setup: &dyn Fn(&Path), expected: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            setup(&dir.path().join(".mcp.json"));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let cwd = dir.path().to_owned();
+            std::thread::spawn(move || {
+                tx.send(project_mcp_servers(&cwd).map_err(|e| format!("{e:#}")))
+            });
+            let error = rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("reading .mcp.json blocked")
+                .unwrap_err();
+            let path = dir.path().join(".mcp.json").display().to_string();
+            assert!(error.contains(&path) && error.contains(expected), "{error}");
+        };
+        refused(
+            &|path| {
+                let status = Command::new("mkfifo").arg(path).status().unwrap();
+                assert!(status.success());
+            },
+            "not a regular file",
+        );
+        refused(
+            &|path| fs::write(path, " ".repeat(MCP_CONFIG_LIMIT as usize + 1)).unwrap(),
+            "larger than",
+        );
+        refused(
+            &|path| fs::write(path, "{not json").unwrap(),
+            "cannot parse",
+        );
+        refused(
+            &|path| fs::write(path, r#"{"mcpServers":["account"]}"#).unwrap(),
+            "mcpServers",
+        );
+        refused(
+            &|path| std::os::unix::fs::symlink("/nonexistent/kitchen-mcp", path).unwrap(),
+            "cannot read",
+        );
     }
 
     #[test]
