@@ -9,10 +9,20 @@ mod release {
 }
 use release::{Key, Releases};
 
+/// A kitchen that cannot report its build.
 const OLD: &[u8] = b"the old kitchen";
 const NEW: &[u8] = b"the new kitchen";
 
-/// A release server, the key kitchen trusts, and an installed kitchen.
+/// A stand-in kitchen that reports build `build` from `--version`.
+fn stand_in(build: u64) -> Vec<u8> {
+    format!(
+        "#!/bin/sh\necho kitchen {}-{build}\n",
+        env!("CARGO_PKG_VERSION")
+    )
+    .into_bytes()
+}
+
+/// A release server, the key kitchen trusts, and an installed stand-in.
 struct World {
     dir: tempfile::TempDir,
     releases: Releases,
@@ -20,37 +30,46 @@ struct World {
 
 impl World {
     fn new() -> World {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("kitchen"), OLD).unwrap();
-        fs::set_permissions(
-            dir.path().join("kitchen"),
-            fs::Permissions::from_mode(0o700),
-        )
-        .unwrap();
-        World {
-            dir,
+        let world = World {
+            dir: tempfile::tempdir().unwrap(),
             releases: Releases::new(),
-        }
+        };
+        world.install(&stand_in(41));
+        world
     }
 
     fn exe(&self) -> std::path::PathBuf {
         self.dir.path().join("kitchen")
     }
 
+    /// Installs a stand-in for `build` and updates it.
     fn update(&self, build: u64) -> Result<Value> {
-        let source = Source {
+        self.install(&stand_in(build));
+        self.update_installed()
+    }
+
+    fn install(&self, bytes: &[u8]) {
+        fs::write(self.exe(), bytes).unwrap();
+        fs::set_permissions(self.exe(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    fn update_installed(&self) -> Result<Value> {
+        update(&self.source(), &self.exe())
+    }
+
+    fn source(&self) -> Source {
+        Source {
             url: self.releases.url.clone(),
             key: PublicKey::from_base64(&self.releases.key.public()).unwrap(),
-        };
-        update(&source, build, &self.exe())
+        }
     }
 
     fn installed(&self) -> Vec<u8> {
         fs::read(self.exe()).unwrap()
     }
 
-    fn untouched(&self) {
-        assert_eq!(self.installed(), OLD);
+    fn untouched(&self, build: u64) {
+        assert_eq!(self.installed(), stand_in(build));
         assert_eq!(self.others(), Vec::<String>::new(), "no temp file is left");
     }
 
@@ -125,7 +144,7 @@ fn equal_or_lower_build_is_up_to_date() {
             answer,
             json!({"updated": false, "from": tag_of(current), "to": tag_of(current)})
         );
-        world.untouched();
+        world.untouched(current);
     }
 }
 
@@ -138,7 +157,7 @@ fn latest_json_signed_with_another_key_is_refused() {
         .releases
         .put_signed("latest.json", &latest, &Key::new(), &tag);
     assert!(error(world.update(41)).contains("not signed with kitchen's release key"));
-    world.untouched();
+    world.untouched(41);
 }
 
 #[test]
@@ -154,7 +173,7 @@ fn sha256sums_requires_release_key_and_tag() {
     ] {
         world.releases.put_signed(&path, &sums, key, signed_for);
         assert!(error(world.update(41)).contains(expected));
-        world.untouched();
+        world.untouched(41);
     }
 }
 
@@ -174,7 +193,7 @@ fn corrupted_release_files_leave_install_untouched() {
             .releases
             .put(&format!("releases/{tag}/{file}"), body.to_vec());
         assert!(error(world.update(41)).contains(expected));
-        world.untouched();
+        world.untouched(41);
     }
 }
 
@@ -189,7 +208,7 @@ fn a_release_without_this_platform_is_refused() {
         &tag,
     );
     assert!(error(world.update(41)).contains("has no kitchen-"));
-    world.untouched();
+    world.untouched(41);
 }
 
 #[test]
@@ -197,7 +216,7 @@ fn a_missing_release_fails_without_touching_the_install() {
     let world = World::new();
     let message = error(world.update(41));
     assert!(message.contains("could not download"), "{message}");
-    world.untouched();
+    world.untouched(41);
 }
 
 #[test]
@@ -217,26 +236,21 @@ fn the_compiled_in_release_key_is_a_minisign_public_key() {
 fn a_waiting_update_never_installs_an_older_build_over_a_newer_one() {
     let world = World::new();
     world.releases.release(42, NEW);
+    world.install(&stand_in(41));
     let lock = fs::File::create(world.dir.path().join(".kitchen.update.lock")).unwrap();
     use std::os::unix::io::AsRawFd;
     assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
     let waiting = std::thread::spawn({
-        let (url, key, exe) = (
-            world.releases.url.clone(),
-            world.releases.key.public(),
-            world.exe(),
-        );
-        move || {
-            let source = Source {
-                url,
-                key: PublicKey::from_base64(&key).unwrap(),
-            };
-            update(&source, 41, &exe).unwrap()
-        }
+        let (source, exe) = (world.source(), world.exe());
+        move || update(&source, &exe).unwrap()
     });
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(world.installed(), OLD, "the update waits for the lock");
-    let newer = format!("#!/bin/sh\necho kitchen {}-43\n", env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        world.installed(),
+        stand_in(41),
+        "the update waits for the lock"
+    );
+    let newer = stand_in(43);
     let tmp = world.dir.path().join("newer");
     fs::write(&tmp, &newer).unwrap();
     fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).unwrap();
@@ -247,5 +261,16 @@ fn a_waiting_update_never_installs_an_older_build_over_a_newer_one() {
         answer,
         json!({"updated": false, "from": tag_of(43), "to": tag_of(43)})
     );
-    assert_eq!(world.installed(), newer.as_bytes());
+    assert_eq!(world.installed(), newer);
+}
+
+#[test]
+fn an_installed_kitchen_that_cannot_report_its_build_is_not_replaced() {
+    let world = World::new();
+    world.releases.release(42, NEW);
+    world.install(OLD);
+    let message = error(world.update_installed());
+    assert!(message.contains("cannot read the build"), "{message}");
+    assert_eq!(world.installed(), OLD);
+    assert_eq!(world.others(), Vec::<String>::new(), "no temp file is left");
 }

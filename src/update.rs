@@ -37,11 +37,21 @@ const RELEASE_KEY: &str = "RWSedcUWMQFtSqUudjZcwrlSNZhdpiJg41KYmGVXvc9oR1B8+ww7f
 /// This build's number, set by the release workflow; none for a local build.
 const BUILD: Option<&str> = option_env!("KITCHEN_BUILD_NUMBER");
 
-static VERSION: LazyLock<String> = LazyLock::new(|| version_of(BUILD));
+static VERSION: LazyLock<String> = LazyLock::new(|| version_of(build().as_deref()));
 
 /// `<cargo version>-<build>`, or `<cargo version>-local` for a local build.
 pub fn version() -> &'static str {
     &VERSION
+}
+
+/// This build's number. Test-host builds take it from `KITCHEN_TEST_BUILD`,
+/// so tests can run a stand-in release.
+fn build() -> Option<String> {
+    #[cfg(feature = "test-host")]
+    if let Ok(build) = std::env::var("KITCHEN_TEST_BUILD") {
+        return Some(build);
+    }
+    BUILD.map(str::to_owned)
 }
 
 fn version_of(build: Option<&str>) -> String {
@@ -131,12 +141,15 @@ fn verify(key: &PublicKey, bytes: &[u8], signature: &[u8], comment: Option<&str>
 pub fn run(root: &Path) -> Result<Value> {
     let exe = fs::canonicalize(std::env::current_exe()?)
         .context("cannot find this kitchen executable")?;
-    let Some(build) = current_build() else {
+    if build()
+        .and_then(|build| build.parse::<u64>().ok())
+        .is_none()
+    {
         bail!(
             "this kitchen is a local build, not a release, so it cannot update itself; install a release with install.sh"
         );
-    };
-    let mut result = update(&Source::releases()?, build, &exe)?;
+    }
+    let mut result = update(&Source::releases()?, &exe)?;
     let (restarted, warnings) = if result["updated"] == true {
         restart_supervisors(root, &exe)
     } else {
@@ -149,19 +162,13 @@ pub fn run(root: &Path) -> Result<Value> {
     Ok(result)
 }
 
-fn current_build() -> Option<u64> {
-    #[cfg(feature = "test-host")]
-    if let Ok(build) = std::env::var("KITCHEN_TEST_BUILD") {
-        return build.parse().ok();
-    }
-    BUILD.and_then(|build| build.parse().ok())
-}
-
-fn update(source: &Source, build: u64, exe: &Path) -> Result<Value> {
+fn update(source: &Source, exe: &Path) -> Result<Value> {
     // Held from the check to the rename, so a concurrent update can't put an
-    // older build over one that just landed.
+    // older build over one that just landed. The build compared is the
+    // installed binary's, which such an update may have replaced since this
+    // process started.
     let _lock = lock(exe)?;
-    let build = installed_build(exe).unwrap_or(build);
+    let build = installed_build(exe)?;
     let latest = source.signed("latest.json", None)?;
     let latest: Release = serde_json::from_slice(&latest)
         .with_context(|| format!("{}/latest.json is not valid", source.url))?;
@@ -195,18 +202,26 @@ fn lock(exe: &Path) -> Result<fs::File> {
     Ok(file)
 }
 
-/// The build number the binary at `exe` reports, which another update may
-/// have replaced since this process started; none for a local build.
-fn installed_build(exe: &Path) -> Option<u64> {
+/// The build number the binary at `exe` reports with `--version`.
+fn installed_build(exe: &Path) -> Result<u64> {
     let out = Command::new(exe)
         .arg("--version")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        .ok()?;
-    let version = String::from_utf8(out.stdout).ok()?;
-    let (_, build) = version.split_whitespace().last()?.rsplit_once('-')?;
-    out.status.success().then(|| build.parse().ok()).flatten()
+        .ok();
+    out.filter(|out| out.status.success())
+        .and_then(|out| {
+            let version = String::from_utf8(out.stdout).ok()?;
+            let (_, build) = version.split_whitespace().last()?.rsplit_once('-')?;
+            build.parse().ok()
+        })
+        .with_context(|| {
+            format!(
+                "cannot read the build of the installed kitchen from {} --version, so it was not replaced; reinstall a release with install.sh",
+                exe.display()
+            )
+        })
 }
 
 /// Downloads `release`'s binary for this platform, checks it against the
