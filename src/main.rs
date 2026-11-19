@@ -1,5 +1,7 @@
 mod claude;
+mod context;
 mod host;
+mod pause;
 mod platform;
 mod project;
 mod runtime;
@@ -39,14 +41,20 @@ enum Action {
         /// Start the sous in tmux; view it with kitchen attach sous.
         #[arg(long)]
         detach: bool,
+        /// Model name passed to Claude Code.
+        #[arg(long)]
+        model: Option<String>,
+        /// Reasoning effort passed to Claude Code.
+        #[arg(long)]
+        effort: Option<String>,
     },
-    /// Stop the kitchen and forget its agents.
+    /// Stop the kitchen, forget its agents, and clear its notes while keeping its wiki.
     Close,
-    /// Launch a Claude Code cook.
+    /// Launch a cook; use kitchen roles to list roles.
     Hire {
         name: String,
-        /// Cook role: eng or review.
-        #[arg(long, default_value = "eng")]
+        /// Use kitchen roles to list roles.
+        #[arg(long, default_value = "_default")]
         role: String,
         /// Working folder; defaults to the selected project.
         #[arg(long)]
@@ -60,24 +68,42 @@ enum Action {
     },
     /// Stop a cook and mark its outstanding work interrupted.
     ClockOut { name: String },
-    /// Queue a task for a cook.
+    /// Queue a task for a cook or another kitchen’s sous.
     Ticket {
         name: String,
         /// Full task instructions, including the expected result.
         text: String,
+        /// Peer ticket ID to answer without asking for another reply.
+        #[arg(long)]
+        reply_to: Option<String>,
     },
     /// List unread reports or acknowledge one.
     Reports {
-        /// Report ID to acknowledge after reading.
+        /// Unique report ID prefix to acknowledge after reading.
         #[arg(long)]
         ack: Option<String>,
     },
     /// Show agent state and reports.
-    Status,
+    Status {
+        /// Include ticket and report history.
+        #[arg(long)]
+        full: bool,
+    },
+    /// List cook roles.
+    Roles,
+    /// List known kitchens and running supervisors.
+    Ls,
+    /// Clear a cook’s pause and release queued tickets.
+    Unpause { name: String },
     /// Attach to a hosted agent; Ctrl-b, then d detaches.
     Attach { name: String },
-    /// Show an agent’s captured screen as JSON.
-    Peek { name: String },
+    /// Show agent state and screen lines as JSON.
+    Peek {
+        name: String,
+        /// Include all available scrollback.
+        #[arg(long)]
+        full: bool,
+    },
     /// Press one key when the expected text is present.
     Press {
         name: String,
@@ -135,7 +161,18 @@ fn ensure_supervisor(home: &std::path::Path) -> Result<()> {
     )
 }
 fn run(cli: Cli) -> Result<()> {
+    if matches!(cli.command, Action::Roles) {
+        println!(
+            "{}",
+            json!({"roles":claude::ROLES.iter().map(|(name,_)|name).collect::<Vec<_>>()})
+        );
+        return Ok(());
+    }
     let root = home()?;
+    if matches!(cli.command, Action::Ls) {
+        println!("{}", project::list(&root)?);
+        return Ok(());
+    }
     if matches!(cli.command, Action::Supervisor) {
         return supervisor::run(&PathBuf::from(env::var("KITCHEN_INSTANCE")?));
     }
@@ -146,9 +183,13 @@ fn run(cli: Cli) -> Result<()> {
         matches!(cli.command, Action::Open { .. }),
     )?;
     let request = match cli.command {
-        Action::Open { detach } => {
+        Action::Open {
+            detach,
+            model,
+            effort,
+        } => {
             ensure_supervisor(&home)?;
-            json!({"op":"open","cwd":project::read(&home)?.cwd,"terminal_pid":if detach{None}else{Some(std::process::id())}})
+            json!({"op":"open","model":model,"effort":effort,"cwd":project::read(&home)?.cwd,"terminal_pid":if detach{None}else{Some(std::process::id())}})
         }
         Action::Close => json!({"op":"close"}),
         Action::Hire {
@@ -161,15 +202,35 @@ fn run(cli: Cli) -> Result<()> {
             json!({"op":"hire","name":name,"role":role,"cwd":cwd.map(|path| env::current_dir().map(|cwd| cwd.join(path))).transpose()?.unwrap_or(project::read(&home)?.cwd),"model":model,"effort":effort})
         }
         Action::ClockOut { name } => json!({"op":"clock-out","name":name}),
-        Action::Ticket { name, text } => json!({"op":"ticket","name":name,"text":text}),
+        Action::Ticket {
+            name,
+            text,
+            reply_to,
+        } => {
+            if reply_to.is_some() && name != "sous" {
+                bail!("--reply-to is for sous-to-sous answers only");
+            }
+            let origin = if name == "sous" {
+                Some(project::resolve(&root, None, &env::current_dir()?, false)?)
+            } else {
+                None
+            };
+            if origin.as_ref() == Some(&home) {
+                bail!(
+                    "to talk to this sous use kitchen attach sous; use --kitchen NAME to ticket another sous"
+                );
+            }
+            json!({"op":"ticket","name":name,"text":text,"origin":origin,"reply_to":reply_to})
+        }
         Action::Reports { ack } => json!({"op":"reports","ack":ack}),
         Action::Attach { name } => json!({"op":"attach","name":name}),
-        Action::Status => json!({"op":"status"}),
-        Action::Peek { name } => json!({"op":"peek","name":name}),
+        Action::Status { full } => json!({"op":"status","full":full}),
+        Action::Unpause { name } => json!({"op":"unpause","name":name}),
+        Action::Peek { name, full } => json!({"op":"peek","name":name,"full":full}),
         Action::Press { name, key, expect } => {
             json!({"op":"press","name":name,"key":key,"expect":expect})
         }
-        Action::Hook | Action::Supervisor => unreachable!(),
+        Action::Hook | Action::Supervisor | Action::Roles | Action::Ls => unreachable!(),
     };
     let response = platform::request(&home, &request)?;
     if let Some(args) = response.get("attach") {
@@ -187,7 +248,11 @@ fn run(cli: Cli) -> Result<()> {
     if let Value::Object(ref mut obj) = response {
         obj.remove("launch");
     }
-    println!("{response}");
+    if response.get("lines").is_some() {
+        println!("{}", serde_json::to_string_pretty(&response)?);
+    } else {
+        println!("{response}");
+    }
     Ok(())
 }
 fn main() {

@@ -18,6 +18,14 @@ pub struct Agent {
     pub paused: Option<String>,
     #[serde(default)]
     pub ticket_prompt: Option<String>,
+    #[serde(default)]
+    pub session: Option<String>,
+    #[serde(default)]
+    pub pause_until: Option<u64>,
+    #[serde(default)]
+    pub context: Option<crate::context::Usage>,
+    #[serde(default)]
+    pub transcript: Option<PathBuf>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Ticket {
@@ -25,12 +33,20 @@ pub struct Ticket {
     pub cook: String,
     pub text: String,
     pub status: String,
+    #[serde(default)]
+    pub origin: Option<PathBuf>,
+    #[serde(default)]
+    pub reply_to: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Report {
     pub id: String,
     pub cook: String,
-    pub ticket: String,
+    pub ticket: Option<String>,
+    #[serde(default)]
+    pub prompt: Option<String>,
+    #[serde(default)]
+    pub context: Option<crate::context::Usage>,
     pub text: String,
     pub outcome: String,
     pub acknowledged: bool,
@@ -43,21 +59,87 @@ pub struct State {
     pub reports: Vec<Report>,
 }
 impl State {
+    pub fn untracked(&mut self, cook: &str, prompt: String, text: String, outcome: &str) {
+        if self
+            .reports
+            .iter()
+            .any(|r| r.cook == cook && r.prompt.as_deref() == Some(&prompt))
+        {
+            return;
+        }
+        self.reports.push(Report {
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            cook: cook.into(),
+            ticket: None,
+            prompt: Some(prompt),
+            context: self.agents.get(cook).and_then(|a| a.context.clone()),
+            text,
+            outcome: outcome.into(),
+            acknowledged: false,
+            sent_to: None,
+        });
+    }
     pub fn report(&mut self, ticket: &str, text: String, outcome: &str) {
-        if self.reports.iter().any(|r| r.ticket == ticket) {
+        if self
+            .reports
+            .iter()
+            .any(|r| r.ticket.as_deref() == Some(ticket))
+        {
             return;
         }
         if let Some(t) = self.tickets.iter_mut().find(|t| t.id == ticket) {
             t.status = outcome.into();
             self.reports.push(Report {
-                id: uuid::Uuid::new_v4().to_string(),
+                id: uuid::Uuid::new_v4().simple().to_string(),
                 cook: t.cook.clone(),
-                ticket: t.id.clone(),
+                ticket: Some(t.id.clone()),
+                prompt: None,
+                context: self.agents.get(&t.cook).and_then(|a| a.context.clone()),
                 text,
                 outcome: outcome.into(),
                 acknowledged: false,
                 sent_to: None,
             });
         }
+    }
+}
+
+pub fn short_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..8].to_owned()
+}
+pub fn short(id: &str) -> &str {
+    id.get(..8).unwrap_or(id)
+}
+
+impl Report {
+    pub fn prefix<'a>(&'a self, reports: &[Report]) -> &'a str {
+        let len = reports
+            .iter()
+            .filter(|r| r.id != self.id)
+            .map(|r| {
+                r.id.bytes()
+                    .zip(self.id.bytes())
+                    .take_while(|(a, b)| a == b)
+                    .count()
+                    + 1
+            })
+            .max()
+            .unwrap_or(0)
+            .max(8)
+            .min(self.id.len());
+        &self.id[..len]
+    }
+    pub fn public(&self, reports: &[Report]) -> serde_json::Value {
+        let mut value = serde_json::to_value(self).unwrap();
+        value["id"] = serde_json::json!(self.prefix(reports));
+        value["ticket"] = serde_json::json!(self.ticket.as_deref().map(short));
+        value
+    }
+}
+impl Ticket {
+    pub fn public(&self) -> serde_json::Value {
+        let mut value = serde_json::to_value(self).unwrap();
+        value["id"] = serde_json::json!(short(&self.id));
+        value
     }
 }

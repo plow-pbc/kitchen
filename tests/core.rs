@@ -36,7 +36,8 @@ impl Kitchen {
     }
     fn command(&self) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_kitchen"));
-        c.env("KITCHEN_RUNTIME_DIR", runtime::test_runtime())
+        c.env_remove("KITCHEN_INSTANCE")
+            .env("KITCHEN_RUNTIME_DIR", runtime::test_runtime())
             .env("KITCHEN_HOME", self.home.path())
             .env(
                 "KITCHEN_TEST_AGENT",
@@ -57,7 +58,7 @@ impl Kitchen {
     fn wait(&self, check: impl Fn(&Value) -> bool) -> Value {
         let start = Instant::now();
         loop {
-            let v = self.call(&["status"]);
+            let v = self.call(&["status", "--full"]);
             if check(&v) {
                 return v;
             }
@@ -107,7 +108,7 @@ fn agent<'a>(s: &'a Value, name: &str) -> &'a Value {
 fn plain_process_roundtrip_queue_replay_and_nested_hooks() {
     let k = Kitchen::new();
     k.open();
-    let state = k.call(&["status"]);
+    let state = k.call(&["status", "--full"]);
     k.send(agent(&state, "sous"), "EXERCISE");
     let state = k.wait(|s| !s["reports"].as_array().unwrap().is_empty());
     assert!(!k.cwd.join(".git").exists());
@@ -138,7 +139,7 @@ fn plain_process_roundtrip_queue_replay_and_nested_hooks() {
         .as_str()
         .unwrap()
         .to_owned();
-    let state = k.call(&["status"]);
+    let state = k.call(&["status", "--full"]);
     assert_eq!(
         state["tickets"]
             .as_array()
@@ -257,7 +258,7 @@ fn supervisor_outlives_opening_process_group() {
         libc::kill(-group, libc::SIGHUP);
     }
     thread::sleep(Duration::from_millis(100));
-    k.call(&["status"]);
+    k.call(&["status", "--full"]);
 }
 
 #[test]
@@ -352,11 +353,8 @@ fn confirmed_delivery_survives_restart() {
             .current_dir(&k.cwd)
             .output()
             .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("attach sous"));
         assert!(
             fs::canonicalize(k.instance().join("bin/kitchen")).is_ok(),
             "reopen must not create a self-referential binary link"
@@ -391,7 +389,7 @@ fn confirmed_delivery_survives_restart() {
 fn one_home_hosts_two_project_folders() {
     let k = Kitchen::new();
     k.open();
-    let first = k.call(&["status"]);
+    let first = k.call(&["status", "--full"]);
     let other = k.home.path().join("second-project");
     fs::create_dir(&other).unwrap();
     let out = k
@@ -404,7 +402,7 @@ fn one_home_hosts_two_project_folders() {
     let out = k
         .command()
         .current_dir(&other)
-        .arg("status")
+        .args(["status", "--full"])
         .output()
         .unwrap();
     let second: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -414,7 +412,7 @@ fn one_home_hosts_two_project_folders() {
     );
     let out = k
         .command()
-        .args(["--kitchen", "second-project", "status"])
+        .args(["--kitchen", "second-project", "status", "--full"])
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -431,7 +429,7 @@ fn one_home_hosts_two_project_folders() {
         ".",
     ]);
     assert_eq!(hired["agent"], "separate");
-    let second_state = k.call(&["--kitchen", "second-project", "status"]);
+    let second_state = k.call(&["--kitchen", "second-project", "status", "--full"]);
     assert_eq!(
         agent(&second_state, "separate")["cwd"],
         fs::canonicalize(&k.cwd).unwrap().to_string_lossy().as_ref()
@@ -445,7 +443,7 @@ fn one_home_hosts_two_project_folders() {
             .success()
     );
     assert_eq!(
-        k.call(&["status"])["supervisor_pid"],
+        k.call(&["status", "--full"])["supervisor_pid"],
         first["supervisor_pid"]
     );
 }
@@ -456,7 +454,7 @@ fn uncertain_send_is_interrupted_without_resending() {
     k.open();
     k.call(&["hire", "worker"]);
     k.wait(|s| agent(s, "worker")["ready"] == true);
-    let state = k.call(&["status"]);
+    let state = k.call(&["status", "--full"]);
     unsafe {
         libc::kill(
             state["supervisor_pid"].as_i64().unwrap() as i32,
@@ -472,7 +470,8 @@ fn uncertain_send_is_interrupted_without_resending() {
     state["agents"]["worker"]["active"] = json!("uncertain");
     state["agents"]["worker"]["busy"] = json!(true);
     fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
-    k.call(&["open", "--detach"]);
+    let output = k.command().args(["open", "--detach"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&output.stderr).contains("attach sous"));
     let state = k.wait(|s| !s["reports"].as_array().unwrap().is_empty());
     assert_eq!(state["reports"][0]["outcome"], "interrupted");
     let received = k
@@ -481,6 +480,7 @@ fn uncertain_send_is_interrupted_without_resending() {
         .join(agent(&state, "worker")["execution"].as_str().unwrap())
         .join("received.jsonl");
     assert!(!received.exists());
+    assert_eq!(agent(&state, "worker")["busy"], false);
 }
 
 #[test]
@@ -566,10 +566,474 @@ fn control_request_can_arrive_after_accept() {
 }
 
 #[test]
+fn child_session_markers_do_not_reach_launched_agents() {
+    let k = Kitchen::new();
+    let output = k
+        .command()
+        .env("CLAUDE_CODE_CHILD_SESSION", "1")
+        .env("CLAUDE_CODE_PARENT_SESSION_ID", "parent")
+        .env("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "1234")
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let state = k.wait(|s| agent(s, "sous")["ready"] == true);
+    let path = k
+        .instance()
+        .join("agents")
+        .join(agent(&state, "sous")["execution"].as_str().unwrap())
+        .join("launch-env.json");
+    let vars: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert!(vars["CLAUDE_CODE_CHILD_SESSION"].is_null());
+    assert!(vars["CLAUDE_CODE_PARENT_SESSION_ID"].is_null());
+    assert_eq!(vars["CLAUDE_CODE_MAX_OUTPUT_TOKENS"], "1234");
+}
+
+#[test]
+fn clear_manual_reports_compact_status_and_project_memory() {
+    let k = Kitchen::new();
+    k.open();
+    assert_eq!(
+        k.call(&["roles"])["roles"],
+        json!(["eng", "reviewer", "qa", "_default"])
+    );
+    k.call(&["hire", "worker", "--role", "qa"]);
+    let state = k.wait(|s| agent(s, "worker")["ready"] == true);
+    k.send(agent(&state, "worker"), "CLEAR");
+    let state = k.wait(|s| {
+        agent(s, "worker")["session"] != agent(s, "worker")["execution"]
+            && agent(s, "worker")["ready"] == true
+    });
+    k.send(agent(&state, "worker"), "manual head-chef turn");
+    let state = k.wait(|s| !s["reports"].as_array().unwrap().is_empty());
+    assert!(state["reports"][0]["ticket"].is_null());
+    let id = k.call(&["ticket", "worker", "after clear"])["ticket"].clone();
+    assert_eq!(id.as_str().unwrap().len(), 8);
+    k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == id)
+    });
+    let compact = k.call(&["status"]);
+    assert!(compact.get("tickets").is_none() && compact.get("reports").is_none());
+    assert!(compact["agents"][0].get("state").is_some());
+    let full = k.call(&["status", "--full"]);
+    let wiki = PathBuf::from(full["wiki"].as_str().unwrap());
+    let notes = PathBuf::from(full["notes"].as_str().unwrap());
+    fs::write(wiki.join("keep.md"), "keep").unwrap();
+    fs::write(notes.join("discard.md"), "discard").unwrap();
+    k.call(&["close"]);
+    // Emulate the earlier instance-local wiki; existing agent paths must still work.
+    let old_wiki = k.instance().join("wiki");
+    fs::rename(&wiki, &old_wiki).unwrap();
+    k.open();
+    assert_eq!(
+        fs::read_to_string(old_wiki.join("keep.md")).unwrap(),
+        "keep"
+    );
+    assert!(wiki.join("keep.md").exists());
+    assert!(!notes.join("discard.md").exists());
+    let error = k
+        .command()
+        .args(["ticket", "nobody", "task"])
+        .output()
+        .unwrap();
+    let error = String::from_utf8(error.stderr).unwrap();
+    assert!(error.contains("available:") && error.contains("kitchen hire"));
+}
+
+#[test]
+fn agent_routes_by_instance_from_subfolder_and_custom_cwd() {
+    let k = Kitchen::new();
+    let opened = k
+        .command()
+        .env("KITCHEN_HOME", "..")
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(opened.status.success());
+    k.wait(|s| agent(s, "sous")["ready"] == true);
+    let sub = k.cwd.join("sub");
+    let other = k.home.path().join("elsewhere/deep");
+    fs::create_dir(&sub).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    k.call(&["hire", "worker", "--cwd", other.to_str().unwrap()]);
+    k.wait(|s| agent(s, "worker")["ready"] == true);
+    for cwd in [&sub, &other] {
+        let out = k
+            .command()
+            .env("KITCHEN_INSTANCE", k.instance())
+            .current_dir(cwd)
+            .args(["status", "--full"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let status: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            agent(&status, "worker")["cwd"],
+            fs::canonicalize(&other).unwrap().to_str().unwrap()
+        );
+    }
+    let id = k.call(&["ticket", "worker", "CHECK_ROUTING"])["ticket"].clone();
+    k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == id)
+    });
+    let exec = k.call(&["status", "--full"]);
+    let path = k
+        .instance()
+        .join("agents")
+        .join(agent(&exec, "worker")["execution"].as_str().unwrap());
+    assert!(path.join("routing-ok").exists());
+}
+
+#[test]
+fn peer_acceptance_completes_without_report_and_reply_is_a_ticket() {
+    let k = Kitchen::new();
+    k.open();
+    let other = k.home.path().join("peer");
+    fs::create_dir(&other).unwrap();
+    assert!(
+        k.command()
+            .current_dir(&other)
+            .args(["open", "--detach"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let id =
+        k.call(&["ticket", "sous", "peer work sleep=1", "--kitchen", "peer"])["ticket"].clone();
+    let start = Instant::now();
+    loop {
+        let state = k.call(&["status", "--full", "--kitchen", "peer"]);
+        if state["tickets"][0]["status"] == "completed" {
+            assert_eq!(state["tickets"][0]["id"], id);
+            assert_eq!(agent(&state, "sous")["busy"], true);
+            assert!(agent(&state, "sous")["active"].is_null());
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_millis(800),
+            "not completed on acceptance: {state}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::sleep(Duration::from_millis(1200));
+    assert_eq!(k.call(&["reports"])["reports"], json!([]));
+    assert_eq!(
+        k.call(&["reports", "--kitchen", "peer"])["reports"],
+        json!([])
+    );
+    let peer = fs::read_dir(k.home.path().join("kitchens"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            fs::read_to_string(p.join("project.json"))
+                .unwrap()
+                .contains("peer")
+        })
+        .unwrap();
+    let sub = other.join("sub");
+    fs::create_dir(&sub).unwrap();
+    let out = k
+        .command()
+        .env("KITCHEN_INSTANCE", peer)
+        .current_dir(sub)
+        .args([
+            "ticket",
+            "sous",
+            "PEER_REPLY",
+            "--kitchen",
+            "plain folder",
+            "--reply-to",
+            id.as_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let state = k.wait(|s| {
+        s["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["text"] == "PEER_REPLY" && t["status"] == "completed")
+    });
+    assert_eq!(state["reports"], json!([]));
+    assert_eq!(state["tickets"][0]["reply_to"], id);
+    let received = fs::read_to_string(
+        Path::new(state["notes"].as_str().unwrap())
+            .parent()
+            .unwrap()
+            .join("agents")
+            .join(agent(&state, "sous")["execution"].as_str().unwrap())
+            .join("received.jsonl"),
+    )
+    .unwrap();
+    let frame: Value = serde_json::from_str(
+        received
+            .lines()
+            .find(|line| line.contains("PEER_REPLY"))
+            .unwrap(),
+    )
+    .unwrap();
+    let text = frame["message"]["content"].as_str().unwrap();
+    assert!(text.contains("Answer to your ticket"));
+    assert!(!text.contains("Reply when ready"));
+}
+
+#[test]
+fn outside_agent_walks_up_plain_and_git_projects_and_lists_kitchens() {
+    let k = Kitchen::new();
+    k.open();
+    let sub = k.cwd.join("nested");
+    fs::create_dir(&sub).unwrap();
+    let out = k
+        .command()
+        .current_dir(&sub)
+        .arg("status")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let listed = k.call(&["ls"]);
+    assert_eq!(listed["kitchens"].as_array().unwrap().len(), 1);
+    assert!(listed["kitchens"][0]["id"].is_string());
+    let duplicate = k.command().args(["open", "--detach"]).output().unwrap();
+    assert!(!duplicate.status.success());
+    assert!(String::from_utf8_lossy(&duplicate.stderr).contains("attach sous"));
+    let mut wikis = Vec::new();
+    for name in ["repo-a", "repo-b"] {
+        let repo = k.home.path().join(name);
+        fs::create_dir(&repo).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec![
+                "remote",
+                "add",
+                "origin",
+                "git@example.test:team/shared.git",
+            ],
+        ] {
+            assert!(
+                Command::new("git")
+                    .current_dir(&repo)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let nested = repo.join("nested");
+        fs::create_dir(&nested).unwrap();
+        assert!(
+            k.command()
+                .current_dir(&nested)
+                .args(["open", "--detach"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let out = k
+            .command()
+            .current_dir(&repo)
+            .arg("status")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let state: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            state["kitchen"]["cwd"],
+            fs::canonicalize(&repo).unwrap().to_str().unwrap()
+        );
+        wikis.push(state["wiki"].clone());
+    }
+    assert_eq!(wikis[0], wikis[1]);
+}
+
+#[test]
+fn sous_open_options_and_statusline_survive_unavailable_supervisor() {
+    let k = Kitchen::new();
+    k.call(&["open", "--detach", "--model", "sonnet", "--effort", "low"]);
+    let state = k.wait(|s| agent(s, "sous")["ready"] == true);
+    let args: Value = serde_json::from_slice(
+        &fs::read(
+            k.instance()
+                .join("agents")
+                .join(agent(&state, "sous")["execution"].as_str().unwrap())
+                .join("launch-args.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        args.as_array()
+            .unwrap()
+            .windows(2)
+            .any(|p| p == [json!("--model"), json!("sonnet")])
+    );
+    assert!(
+        args.as_array()
+            .unwrap()
+            .windows(2)
+            .any(|p| p == [json!("--effort"), json!("low")])
+    );
+    let pid = state["supervisor_pid"].as_i64().unwrap() as i32;
+    unsafe {
+        libc::kill(pid, libc::SIGSTOP);
+    }
+    let start = Instant::now();
+    let out = k
+        .command()
+        .arg("statusline")
+        .env("KITCHEN_INSTANCE", k.instance())
+        .env("KITCHEN_AGENT", "sous")
+        .env("KITCHEN_USER_STATUSLINE", "printf 'user line'")
+        .output()
+        .unwrap();
+    unsafe {
+        libc::kill(pid, libc::SIGCONT);
+    }
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert_eq!(out.stdout, b"user line\n");
+    k.call(&["close"]);
+    let out = k
+        .command()
+        .arg("statusline")
+        .env("KITCHEN_INSTANCE", k.instance())
+        .env("KITCHEN_AGENT", "sous")
+        .env("KITCHEN_USER_STATUSLINE", "printf 'user line'")
+        .output()
+        .unwrap();
+    assert_eq!(out.stdout, b"user line\n");
+}
+
+#[test]
+fn inherited_instance_cannot_override_a_different_kitchen_home() {
+    let first = Kitchen::new();
+    let mut second = Kitchen::new();
+    second.cwd = first.cwd.clone();
+    first.open();
+    second.open();
+    let expected = second.call(&["status", "--full"]);
+    let sub = second.cwd.join("nested");
+    fs::create_dir(&sub).unwrap();
+    let alias = second.home.path().join("kitchens/foreign");
+    std::os::unix::fs::symlink(first.instance(), &alias).unwrap();
+    for inherited in [
+        first.instance(),
+        alias.clone(),
+        second.home.path().join("missing"),
+    ] {
+        let output = second
+            .command()
+            .current_dir(&sub)
+            .env("KITCHEN_INSTANCE", inherited)
+            .args(["status", "--full"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let actual: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(actual["notes"], expected["notes"]);
+        assert_eq!(
+            agent(&actual, "sous")["execution"],
+            agent(&expected, "sous")["execution"]
+        );
+    }
+    fs::remove_file(alias).unwrap();
+}
+
+#[test]
+fn peer_reply_uses_instance_id_when_project_names_collide() {
+    let k = Kitchen::new();
+    k.open();
+    let origin = k.instance();
+    let selector = origin.file_name().unwrap().to_str().unwrap();
+    let duplicate = k.home.path().join("another/plain folder");
+    fs::create_dir_all(&duplicate).unwrap();
+    let opened = k
+        .command()
+        .current_dir(&duplicate)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(opened.status.success());
+    let status = k
+        .command()
+        .current_dir(&duplicate)
+        .args(["status", "--full"])
+        .output()
+        .unwrap();
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    let peer = Path::new(status["notes"].as_str().unwrap())
+        .parent()
+        .unwrap();
+    let peer_id = peer.file_name().unwrap().to_str().unwrap();
+    k.call(&[
+        "ticket",
+        "sous",
+        "test duplicate name reply",
+        "--kitchen",
+        peer_id,
+    ]);
+    let start = Instant::now();
+    let received = loop {
+        let path = peer
+            .join("agents")
+            .join(agent(&status, "sous")["execution"].as_str().unwrap())
+            .join("received.jsonl");
+        if let Ok(text) = fs::read_to_string(path)
+            && text.contains('\n')
+        {
+            break text;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(20));
+    };
+    let frame: Value = serde_json::from_str(received.lines().next().unwrap()).unwrap();
+    let text = frame["message"]["content"].as_str().unwrap();
+    assert!(
+        text.contains(&format!("--kitchen '{selector}' --reply-to")),
+        "{text}"
+    );
+    let reply = k
+        .command()
+        .current_dir(&duplicate)
+        .args(["ticket", "sous", "answer", "--kitchen", selector])
+        .output()
+        .unwrap();
+    assert!(
+        reply.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reply.stderr)
+    );
+}
+
+#[test]
 fn fixture_cleanup_stops_agents_when_supervisor_is_unavailable() {
     let k = Kitchen::new();
     k.open();
-    let state = k.call(&["status"]);
+    let state = k.call(&["status", "--full"]);
     let pid = agent(&state, "sous")["handle"]["Hosted"]
         .as_str()
         .unwrap()
@@ -645,7 +1109,7 @@ fn deep_kitchen_home_can_open_and_report() {
 fn supervisor_signal_removes_control_socket() {
     let k = Kitchen::new();
     k.open();
-    let state = k.call(&["status"]);
+    let state = k.call(&["status", "--full"]);
     let socket = runtime::socket_path(&k.instance(), "control.sock").unwrap();
     assert!(socket.exists());
     let pid = state["supervisor_pid"].as_i64().unwrap() as i32;

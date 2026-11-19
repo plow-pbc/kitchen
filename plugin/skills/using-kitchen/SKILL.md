@@ -10,15 +10,28 @@ Use the kitchen binary on PATH and this session’s KITCHEN_HOME. Never substitu
 a different binary or home. Status and reports return JSON. `open` uses the user’s
 terminal unless detached; `attach` takes over the terminal without printing JSON.
 
-- `kitchen open`: start the sous.
-- `kitchen close`: stop the kitchen and forget its agents.
+- `kitchen open`: start the sous. If it is already running, use `kitchen attach sous`.
+- `kitchen close`: stop the kitchen and forget its agents; clear notes and keep the wiki.
 - `kitchen hire eng`: start a cook. Use `kitchen hire --help` for options.
 - `kitchen ticket eng "Implement the assigned change and report the result."`: queue a ticket, even before the cook is ready.
-- `kitchen status`: agent state, readiness, tickets, and reports.
+- `kitchen roles`: list roles; the default is `_default`.
+- `kitchen ls`: list known kitchens and running supervisors.
+- `kitchen status`: agent state, active tickets, unread reports, and context use. `kitchen status --full` includes history.
+- `kitchen unpause eng`: clear a pause and release queued work.
 - `kitchen attach eng`: view a hosted agent in the user’s terminal.
-- `kitchen peek eng`: the captured screen as JSON.
-- `kitchen reports`: list unacknowledged reports. Acknowledge a report after reading it with `kitchen reports --ack 12345678-1234-1234-1234-123456789abc`, using its report ID.
+- `kitchen peek eng`: agent state and screen lines as JSON; `kitchen peek eng --full` includes scrollback.
+- `kitchen reports`: list unacknowledged reports. Acknowledge a report after reading it with `kitchen reports --ack a1b2c3d4`, using its unique displayed ID prefix.
 - `kitchen clock-out eng`: stop a cook and mark outstanding tickets interrupted.
 
 From a shell, select the project folder or use `--kitchen demo` with a project
 folder name or kitchen ID. A foreground sous is already in the user’s terminal.
+
+Peer tickets reach another sous under the same KITCHEN_HOME. Send with
+`kitchen ticket sous --kitchen review "Review the changes in demo."`; acceptance
+completes delivery. Answer with
+`kitchen ticket sous --kitchen demo --reply-to a1b2c3d4 "Review complete."`, using
+the sender and ticket ID from the request. The reply ends the exchange; do not
+answer it again.
+
+Direct messages from the head chef appear as untracked reports. `$KITCHEN_WIKI`
+persists; `$KITCHEN_NOTES` is cleared on close. Unknown context use stays unknown.
