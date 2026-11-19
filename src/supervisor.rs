@@ -440,7 +440,7 @@ impl Supervisor {
                 if r["full"] != true {
                     let agents:Vec<_>=self.state.agents.values().map(|a| {
                         let alive=a.handle.alive(&mut *self.host);
-                        json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":if matches!(a.handle,Handle::Starting) {"starting"} else if !alive {"exited"} else if a.blocked.is_some(){"blocked"} else if a.paused.is_some(){"paused"} else if !a.ready {"starting"} else if a.busy {"busy"} else {"idle"},"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"pause_until":a.pause_until,"blocked":a.blocked})
+                        json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":a.state(alive),"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"pause_until":a.pause_until,"blocked":a.blocked})
                     }).collect();
                     return Ok(
                         json!({"kitchen":crate::project::read(&self.home)?,"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"agents":agents,"unread":self.state.reports.iter().filter(|r|!r.acknowledged).count()}),
@@ -468,8 +468,16 @@ impl Supervisor {
                     .agents
                     .get(arg("name")?)
                     .with_context(|| self.unknown_agent(r["name"].as_str().unwrap_or("")))?;
+                let alive = a.handle.alive(&mut *self.host);
+                // A dead pane has no screen to capture; its state already says it exited.
+                let screen = if !alive && matches!(a.handle, Handle::Hosted(_)) {
+                    String::new()
+                } else {
+                    a.handle
+                        .screen(&*self.host, r["full"].as_bool().unwrap_or(false))?
+                };
                 Ok(
-                    json!({"agent":a.name,"state":if a.blocked.is_some() {"blocked"} else if !a.ready {"starting"} else if a.busy {"busy"} else {"idle"},"lines":a.handle.screen(&*self.host, r["full"].as_bool().unwrap_or(false))?.lines().collect::<Vec<_>>()}),
+                    json!({"agent":a.name,"state":a.state(alive),"lines":screen.lines().collect::<Vec<_>>()}),
                 )
             }
             "press" => {
@@ -1915,6 +1923,57 @@ mod tests {
         assert!(s.state.agents["eng"].ready);
         assert!(s.state.agents["eng"].blocked.is_none());
         assert!(s.state.agents["eng"].startup_deadline.is_none());
+    }
+    #[test]
+    fn peek_and_status_agree_that_a_paused_cook_is_paused() {
+        let (home, mut s) = active();
+        fs::write(
+            s.home.join("project.json"),
+            serde_json::to_vec(&json!({"name":"test","cwd":home.path()})).unwrap(),
+        )
+        .unwrap();
+        s.host = Box::new(ScreenHost {
+            screen: std::rc::Rc::new(std::cell::RefCell::new("Rate limited".into())),
+            reads: std::rc::Rc::new(std::cell::Cell::new(0)),
+            presses: std::rc::Rc::new(std::cell::Cell::new(0)),
+        });
+        let a = s.state.agents.get_mut("eng").unwrap();
+        a.handle = Handle::Hosted("popup".into());
+        a.paused = Some("rate limited".into());
+        let status = s.command(&json!({"op":"status"})).unwrap();
+        let peek = s.command(&json!({"op":"peek","name":"eng"})).unwrap();
+        assert_eq!(status["agents"][0]["state"], "paused", "{status}");
+        assert_eq!(peek["state"], "paused", "{peek}");
+    }
+    #[test]
+    fn peek_reports_an_exited_hosted_cook_without_reading_its_screen() {
+        struct DeadHost;
+        impl Host for DeadHost {
+            fn start(&mut self, _: &crate::session::Launch) -> Result<String> {
+                unreachable!()
+            }
+            fn alive(&mut self, _: &str) -> bool {
+                false
+            }
+            fn stop(&mut self, _: &str) -> Result<()> {
+                Ok(())
+            }
+            fn view(&self, _: &str) -> String {
+                String::new()
+            }
+            fn screen(&self, _: &str, _: bool) -> Result<String> {
+                bail!("can't find pane")
+            }
+            fn close(&mut self) -> Result<()> {
+                Ok(())
+            }
+        }
+        let (_home, mut s) = active();
+        s.host = Box::new(DeadHost);
+        s.state.agents.get_mut("eng").unwrap().handle = Handle::Hosted("gone".into());
+        let peek = s.command(&json!({"op":"peek","name":"eng"})).unwrap();
+        assert_eq!(peek["state"], "exited", "{peek}");
+        assert_eq!(peek["lines"], json!([]), "{peek}");
     }
     #[test]
     fn startup_attention_includes_only_this_cooks_queued_tickets() {
