@@ -1,0 +1,4 @@
+{
+  "exit": 1,
+  "stderr": "ERR_KITCHEN STALE_SCREEN: expected text is no longer on screen; run kitchen peek and retry with current text. Run kitchen --help for commands and options.\n"
+}

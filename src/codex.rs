@@ -277,7 +277,7 @@ impl Runtime {
                 continue;
             }
             if !matches!(agent.handle, session::Handle::Starting) {
-                state.agents.get_mut(&agent.name).unwrap().ready = true;
+                state.agents.get_mut(&agent.name).unwrap().ready = agent.startup_deadline.is_none();
             }
             if let Some(id) = &agent.prompt {
                 match self.client()?.turn(agent.session.as_deref().unwrap(), id) {
@@ -395,7 +395,11 @@ impl Runtime {
                 match host.start(&launch) {
                     Ok(handle) => {
                         a.handle = session::Handle::Hosted(handle);
-                        a.ready = true;
+                        a.ready = false;
+                        a.startup_deadline = Some(crate::pause::now() + 30);
+                        if a.blocked.as_ref().is_some_and(|b| b.id == "startup") {
+                            a.blocked = None;
+                        }
                     }
                     Err(error) => self.failed(
                         state,
@@ -469,23 +473,19 @@ impl Runtime {
             if event.get("id").is_some() && event["method"].is_string() {
                 let cook = name.as_deref().unwrap_or("sous");
                 let text = format!(
-                    "Codex blocked, needs approval: {} (request {}). Inspect with kitchen attach {cook}; resolve the request there, then kitchen unpause {cook}.",
+                    "Codex blocked, needs approval: {} (request {}). Inspect with kitchen attach {cook}; resolve the request there.",
                     event["method"], event["id"]
                 );
                 if let Some(name) = &name {
-                    state.agents.get_mut(name).unwrap().paused = Some(text.clone());
+                    state.block(name, event["id"].to_string(), text);
+                } else {
+                    state.untracked(
+                        cook,
+                        format!("codex-request:{}", event["id"]),
+                        text,
+                        "blocked",
+                    );
                 }
-                state.untracked(
-                    cook,
-                    format!(
-                        "codex-request:{}:{}:{}",
-                        thread.unwrap_or("server"),
-                        p["turnId"],
-                        event["id"]
-                    ),
-                    text,
-                    "blocked",
-                );
                 changed = true;
                 continue;
             }
@@ -493,6 +493,22 @@ impl Runtime {
                 continue;
             };
             match event["method"].as_str().unwrap_or("") {
+                "thread/readState/changed"
+                    if p["readState"]["firstUnread"].is_null()
+                        && matches!(state.agents[&name].handle, session::Handle::Hosted(_))
+                        && state.agents[&name].startup_deadline.is_some() =>
+                {
+                    state.check_in(&name);
+                    changed = true;
+                }
+                "serverRequest/resolved" => {
+                    let id = p["requestId"].to_string();
+                    let a = state.agents.get_mut(&name).unwrap();
+                    if a.blocked.as_ref().is_some_and(|b| b.id == id) {
+                        a.blocked = None;
+                        changed = true;
+                    }
+                }
                 "turn/started" => {
                     changed = true;
                     let a = state.agents.get_mut(&name).unwrap();

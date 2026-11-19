@@ -42,8 +42,8 @@ another folder by its basename (or the kitchen id printed by status if names
 collide). Window labels are cook names; host targets remain opaque
 pane handles. `open` after a sous exit starts a fresh sous, preserves live
 cooks and replays unacknowledged reports. Full conversation resume is not implemented
-yet. The host's keyboard/screen operations are manual; automatic popup detection
-is not implemented yet. A first-run trust prompt can be handled in the displayed
+yet. Startup and permission blocks produce a report with the visible screen;
+the sous decides whether to press a key or ask the head chef. A first-run trust prompt can be handled in the displayed
 pane or with `kitchen press NAME Enter --expect 'text visible on screen'`.
 
 Other commands: `hire NAME --backend claude|codex --role eng|reviewer|qa|_default --cwd PATH --model MODEL --effort EFFORT`,
@@ -80,7 +80,7 @@ cargo build
 ```
 
 Normal tests use a test-only process host with deterministic fake agents; the
-ignored test exercises the real host in a disposable server. Build without features
+ignored tests exercise the real host in disposable servers. Build without features
 for normal use. Recorded real-Claude validation: [Chunk 2 evidence](docs/spikes/chunk-2-evidence.md),
 [review-fix evidence](docs/spikes/chunk-2-fixes.md), and
 [parity evidence](docs/spikes/chunk-2-parity.md).
@@ -125,8 +125,7 @@ The supervisor holds the subscription and matches `turn/completed` to the saved
 turn ID. On reconnect it checks that turn's persisted history; an unconfirmable
 outcome is reported interrupted and never resent. Clocking out an active Codex cook
 interrupts its turn before closing its visible session. The shared daemon remains
-running when the kitchen closes. Full kitchen resume and automatic popup handling
-remain later chunks.
+running when the kitchen closes. Full kitchen resume remains a later chunk.
 
 Live Codex validation: [Chunk 3 evidence](docs/spikes/chunk-3-codex.md).
 The native turn interrupt can leave an already-running shell command alive;
@@ -135,7 +134,8 @@ clock-out is not a guarantee that its subprocesses have stopped.
 Codex threads are named `[kitchen/cook]` and archived on clock-out or close.
 A live daemon turn prevents rehiring even if its UI has exited; clock it out first.
 Native server requests produce a blocked report while keeping the turn pending.
-Resolve the request in the attached Codex UI, then `kitchen unpause NAME`.
+Resolve the request in the attached Codex UI or with a guarded key press.
+Native resolution/progress clears the block; `unpause` is a manual fallback.
 Codex cooks are instructed to request escalation when required work is blocked by
 sandbox restrictions. On daemon reconnect kitchen resends its per-thread shell
 environment: native resume alone does not preserve those settings after restart.
@@ -144,3 +144,19 @@ Model shorthands match the original kitchen: `astra` expands to `gpt-6-astra` fo
 Codex; Claude accepts `fable`, `sonnet` and `opus`. A shorthand for the wrong backend
 is rejected; full model IDs pass through. Claude maps effort `ultra` to `max`;
 Codex passes it through. [Chunk 3 review-fix evidence](docs/spikes/chunk-3-fixes.md).
+
+Startup check-in is Claude's `SessionStart`, or Codex marking its bootstrapped
+conversation read after the UI opens. Until then tickets stay queued. After about
+30 seconds without check-in, the sous receives one visible-screen snapshot.
+Claude `PermissionRequest` / `Notification(permission_prompt)` and Codex server
+requests signal a mid-turn block; a brief settling delay lets the popup render
+and suppresses signals already followed by progress. Idle notifications are ignored.
+There is no generic inactivity detector: a silent hung model/tool with no native
+blocked signal is not automatically classified. Hosts without a screen explicitly
+report that limitation. Screens are captured for these alerts, never to deliver tickets.
+
+`kitchen press NAME KEY --expect TEXT` checks the currently visible pane, excluding
+scrollback. Keys are a single letter/digit, Enter, Escape, Up, Down, Left, Right or
+Tab. The guard refuses stale text; it never marks an agent ready by itself.
+
+Recorded popup validation: [Chunk 4 evidence](docs/spikes/chunk-4.md).

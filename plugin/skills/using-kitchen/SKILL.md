@@ -35,3 +35,10 @@ cleared on close. Reports and status include context usage from the transcript;
 unknown usage stays unknown rather than being guessed.
 
 Peer answers carry `--reply-to` and no reply invitation; do not answer an answer.
+
+Startup/permission alerts include a screen snapshot. Inspect it, then use
+`kitchen press NAME KEY --expect "visible text"` or ask the head chef. Keys include
+single letters/digits and Enter, Escape, arrow keys, Tab. Stale text is refused;
+`peek --full` includes history but press guards only the visible pane. Tickets wait
+for startup check-in and remain active during permission blocks. Native progress
+clears the block. No generic silent-hang detection or automatic key pressing.

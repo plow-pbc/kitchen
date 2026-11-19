@@ -1,0 +1,2 @@
+{"method": "serverRequest/resolved", "params": {"threadId": "01a1f20f-155d-7b82-86fe-22cd0de90eba", "requestId": 0}, "emittedAtMs": 1795062691252}
+{"method": "turn/completed", "params": {"threadId": "01a1f20f-155d-7b82-86fe-22cd0de90eba", "turn": {"id": "01a1f212-e2fd-7942-acc7-2661bd6c812b", "rootTurnId": "01a1f212-e2fd-7942-acc7-2661bd6c812b", "items": [], "itemsView": "notLoaded", "status": "interrupted", "error": null, "startedAt": 1795062686, "completedAt": 1795062691, "durationMs": 4790}}, "emittedAtMs": 1795062691256}

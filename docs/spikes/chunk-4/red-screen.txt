@@ -1,0 +1,22 @@
+   Compiling kitchen v0.1.0 (/Users/plucas/plow-pbc/plow-pbc-kitchen)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.50s
+     Running unittests src/main.rs (target/debug/deps/kitchen-61010724dcef5840)
+
+running 1 test
+test host::tests::current_screen_excludes_old_popup_scrollback ... FAILED
+
+failures:
+
+---- host::tests::current_screen_excludes_old_popup_scrollback stdout ----
+
+thread 'host::tests::current_screen_excludes_old_popup_scrollback' (8302090) panicked at src/host.rs:303:9:
+old popup remains in the press guard's screen
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    host::tests::current_screen_excludes_old_popup_scrollback
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 22 filtered out; finished in 0.08s
+
+error: test failed, to rerun pass `--bin kitchen`

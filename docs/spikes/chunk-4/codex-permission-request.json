@@ -1,0 +1,39 @@
+{
+  "method": "item/commandExecution/requestApproval",
+  "id": 0,
+  "params": {
+    "kind": "command",
+    "threadId": "01a1f20f-155d-7b82-86fe-22cd0de90eba",
+    "turnId": "01a1f212-e2fd-7942-acc7-2661bd6c812b",
+    "itemId": "exec-49742529-12fb-44a7-ac07-a770981529eb",
+    "startedAtMs": 1795062690817,
+    "environmentId": "local",
+    "reason": "Do you want to allow writing POPUP-CODEX to /Users/plucas/.kitchen-poc/k4/denied.txt for the UI validation?",
+    "command": "/bin/zsh -lc \"printf '%s\\\\n' POPUP-CODEX > /Users/plucas/.kitchen-poc/k4/denied.txt\"",
+    "cwd": "/Users/plucas/.kitchen-poc/k4/work",
+    "commandActions": [
+      {
+        "type": "unknown",
+        "command": "printf '%s\\n' POPUP-CODEX > /Users/plucas/.kitchen-poc/k4/denied.txt"
+      }
+    ],
+    "proposedExecpolicyAmendment": [
+      "/bin/zsh",
+      "-lc",
+      "printf '%s\\n' POPUP-CODEX > /Users/plucas/.kitchen-poc/k4/denied.txt"
+    ],
+    "availableDecisions": [
+      "accept",
+      {
+        "acceptWithExecpolicyAmendment": {
+          "execpolicy_amendment": [
+            "/bin/zsh",
+            "-lc",
+            "printf '%s\\n' POPUP-CODEX > /Users/plucas/.kitchen-poc/k4/denied.txt"
+          ]
+        }
+      },
+      "cancel"
+    ]
+  }
+}

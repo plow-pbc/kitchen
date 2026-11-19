@@ -1,0 +1,127 @@
+{
+  "agents": [
+    {
+      "name": "claude",
+      "ready": true,
+      "busy": false,
+      "active": null,
+      "startup_deadline": null,
+      "blocked": null,
+      "session": "5d96f333-33e1-4c2d-b490-a2c5ca20c324"
+    },
+    {
+      "name": "codex",
+      "ready": true,
+      "busy": false,
+      "active": null,
+      "startup_deadline": null,
+      "blocked": null,
+      "session": "01a1f20f-155d-7b82-86fe-22cd0de90eba"
+    },
+    {
+      "name": "sous",
+      "ready": true,
+      "busy": true,
+      "active": null,
+      "startup_deadline": null,
+      "blocked": null,
+      "session": "a0250ea5-9397-4ac7-8d21-96545e2f9c25"
+    }
+  ],
+  "tickets": [
+    {
+      "cook": "claude",
+      "id": "01fb9b0b",
+      "origin": null,
+      "reply_to": null,
+      "status": "completed",
+      "text": "Reply with STARTUP-CLAUDE only. Do not run tools or do other work."
+    },
+    {
+      "cook": "codex",
+      "id": "d3385d45",
+      "origin": null,
+      "reply_to": null,
+      "status": "completed",
+      "text": "Reply with STARTUP-CODEX only. Do not run tools or do other work."
+    },
+    {
+      "cook": "claude",
+      "id": "9a60f0d1",
+      "origin": null,
+      "reply_to": null,
+      "status": "completed",
+      "text": "Reply with STARTUP-CLAUDE only. Do not run tools."
+    },
+    {
+      "cook": "claude",
+      "id": "55d92693",
+      "origin": null,
+      "reply_to": null,
+      "status": "completed",
+      "text": "Reply with STARTUP-CLAUDE only. Do not run tools."
+    }
+  ],
+  "reports": [
+    {
+      "id": "88eb21aa",
+      "cook": "claude",
+      "ticket": "01fb9b0b",
+      "outcome": "completed",
+      "text": "STARTUP-CLAUDE\n\nSTATUS: DONE",
+      "acknowledged": true,
+      "sent_to": "a0250ea5-9397-4ac7-8d21-96545e2f9c25",
+      "screen": null
+    },
+    {
+      "id": "12e6e01e",
+      "cook": "codex",
+      "ticket": null,
+      "outcome": "blocked",
+      "text": "No startup check-in within 30 seconds; the agent may be waiting at a popup.\nActive ticket: none. Use kitchen peek codex and kitchen press codex KEY --expect TEXT, or ask the head chef.",
+      "acknowledged": true,
+      "sent_to": "a0250ea5-9397-4ac7-8d21-96545e2f9c25",
+      "screen": "WARNING: TERM is set to \"dumb\". Codex's interactive TUI may not work in this terminal.\nContinue anyway? [y/N]:"
+    },
+    {
+      "id": "56bad68a",
+      "cook": "claude",
+      "ticket": "9a60f0d1",
+      "outcome": "completed",
+      "text": "STARTUP-CLAUDE\n\nSTATUS: DONE",
+      "acknowledged": true,
+      "sent_to": "a0250ea5-9397-4ac7-8d21-96545e2f9c25",
+      "screen": null
+    },
+    {
+      "id": "f5ba85f4",
+      "cook": "claude",
+      "ticket": null,
+      "outcome": "blocked",
+      "text": "No startup check-in within 30 seconds; the agent may be waiting at a popup.\nActive ticket: none. Use kitchen peek claude and kitchen press claude KEY --expect TEXT, or ask the head chef.",
+      "acknowledged": true,
+      "sent_to": "a0250ea5-9397-4ac7-8d21-96545e2f9c25",
+      "screen": "\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n Accessing workspace:\n\n /Users/plucas/.k4-trust-zfqybgp6\n\n Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from\n your team). If not, take a moment to review what's in this folder first.\n\n Claude Code'll be able to read, edit, and execute files here.\n\n Trusting this folder loads .claude/settings.local.json.\n Security guide\n\n \u276f No, exit\n   Yes, I trust this folder\n\n Enter to confirm \u00b7 Esc to cancel"
+    },
+    {
+      "id": "f292cdc4",
+      "cook": "claude",
+      "ticket": "55d92693",
+      "outcome": "completed",
+      "text": "STARTUP-CLAUDE\n\nSTATUS: DONE",
+      "acknowledged": false,
+      "sent_to": "a0250ea5-9397-4ac7-8d21-96545e2f9c25",
+      "screen": null
+    },
+    {
+      "id": "061d0615",
+      "cook": "codex",
+      "ticket": "d3385d45",
+      "outcome": "completed",
+      "text": "STARTUP-CODEX",
+      "acknowledged": false,
+      "sent_to": "a0250ea5-9397-4ac7-8d21-96545e2f9c25",
+      "screen": null
+    }
+  ]
+}

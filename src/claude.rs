@@ -33,6 +33,13 @@ pub enum Lifecycle<'a> {
         text: String,
         reset: Option<u64>,
     },
+    Blocked {
+        prompt: &'a str,
+        text: String,
+    },
+    Progress {
+        prompt: &'a str,
+    },
     Ended,
 }
 pub fn decode(event: &Value) -> Option<Event<'_>> {
@@ -79,6 +86,19 @@ pub fn decode(event: &Value) -> Option<Event<'_>> {
                     .unwrap_or_else(crate::pause::now),
             ),
         },
+        "PermissionRequest" | "Notification"
+            if p["hook_event_name"] == "PermissionRequest"
+                || p["notification_type"] == "permission_prompt" =>
+        {
+            Lifecycle::Blocked {
+                prompt: prompt?,
+                text: format!(
+                    "Claude blocked, needs approval: {}",
+                    p["message"].as_str().unwrap_or("PermissionRequest")
+                ),
+            }
+        }
+        "PostToolUse" => Lifecycle::Progress { prompt: prompt? },
         "SessionEnd" => Lifecycle::Ended,
         _ => return None,
     };
