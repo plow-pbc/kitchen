@@ -1210,7 +1210,53 @@ pub fn host(home: &Path) -> Result<Box<dyn Host>> {
     Ok(host)
 }
 pub fn run(home: &Path) -> Result<()> {
+    #[cfg(feature = "test-host")]
+    if let Ok(reply) = std::env::var("KITCHEN_TEST_SUPERVISOR_REPLY") {
+        return stand_in(home, &reply);
+    }
     Supervisor::new(home.to_owned(), host(home)?)?.run()
+}
+
+/// A supervisor from another release, for tests: it holds the lock and answers every request
+/// with `reply`. On SIGTERM it keeps running with KITCHEN_TEST_IGNORE_TERM, or with
+/// KITCHEN_TEST_TERM_BECOMES turns into that program while still holding the lock.
+#[cfg(feature = "test-host")]
+fn stand_in(home: &Path, reply: &str) -> Result<()> {
+    if std::env::var_os("KITCHEN_TEST_IGNORE_TERM").is_some() {
+        // SAFETY: SIG_IGN installs no handler code; signal touches no memory of ours.
+        unsafe {
+            libc::signal(libc::SIGTERM, libc::SIG_IGN);
+        }
+    }
+    let becomes = std::env::var("KITCHEN_TEST_TERM_BECOMES").ok();
+    if becomes.is_some() {
+        platform::watch_termination()?;
+    }
+    let endpoint = platform::Endpoint::bind(home)?;
+    loop {
+        if let Some(program) = &becomes
+            && platform::termination_requested()
+        {
+            // SAFETY: fcntl only changes the descriptor's flags, so the lock survives exec.
+            unsafe { libc::fcntl(endpoint.lock_fd(), libc::F_SETFD, 0) };
+            let mut words = program.split(' ');
+            let mut command = std::process::Command::new(words.next().unwrap());
+            command.args(words);
+            return platform::exec(command);
+        }
+        match endpoint.listener.accept() {
+            Ok((mut stream, _)) => {
+                stream.set_nonblocking(false)?;
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line)?;
+                writeln!(stream, "{reply}")?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -152,7 +152,7 @@ fn home() -> Result<PathBuf> {
 }
 fn ensure_supervisor(home: &std::path::Path, exe: &std::path::Path) -> Result<()> {
     crate::runtime::socket_path(home, "control.sock")?;
-    if platform::request(home, &Request::Wake).is_ok() {
+    if platform::answers(home) {
         return Ok(());
     }
     let log = fs::OpenOptions::new()
@@ -168,8 +168,9 @@ fn ensure_supervisor(home: &std::path::Path, exe: &std::path::Path) -> Result<()
         .stderr(log);
     platform::detach(&mut command);
     let mut child = command.spawn()?;
-    for _ in 0..100 {
-        if platform::request(home, &Request::Wake).is_ok() {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        if platform::answers(home) {
             return Ok(());
         }
         if let Some(status) = child.try_wait()? {

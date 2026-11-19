@@ -34,6 +34,14 @@ pub fn stop(pid: u32) {
         }
     }
 }
+pub fn kill(pid: u32) {
+    if let Some(pid) = signal_target(pid) {
+        // SAFETY: kill takes plain integers and touches no memory; failure is only returned.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+    }
+}
 pub fn exec(mut command: Command) -> Result<()> {
     Err(command.exec().into())
 }
@@ -70,6 +78,14 @@ pub fn request(home: &Path, request: &Request) -> Result<Value> {
     request_timeout(home, request, Duration::from_secs(20))
 }
 pub fn request_timeout(home: &Path, request: &Request, timeout: Duration) -> Result<Value> {
+    crate::protocol::decode_response(&exchange(home, request, timeout)?)
+}
+/// Whether a supervisor answers on `home`'s socket, whatever its format version. A supervisor
+/// newer than this binary answers with a line this binary refuses to read, but it is running.
+pub fn answers(home: &Path) -> bool {
+    exchange(home, &Request::Wake, Duration::from_secs(5)).is_ok_and(|line| !line.is_empty())
+}
+fn exchange(home: &Path, request: &Request, timeout: Duration) -> Result<String> {
     let mut stream = UnixStream::connect(crate::runtime::socket_path(home, "control.sock")?)
         .with_context(|| {
             // --kitchen can target another kitchen, so name the one whose supervisor is down.
@@ -103,7 +119,7 @@ pub fn request_timeout(home: &Path, request: &Request, timeout: Duration) -> Res
     stream.write_all(b"\n")?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line)?;
-    crate::protocol::decode_response(&line)
+    Ok(line)
 }
 pub fn send(path: &Path, frame: &Value) -> Result<()> {
     crate::runtime::validate(path)?;
@@ -121,6 +137,11 @@ pub struct Endpoint {
     _lock: File,
 }
 impl Endpoint {
+    /// The lock's descriptor, for a test stand-in that hands the lock to another program.
+    #[cfg(feature = "test-host")]
+    pub fn lock_fd(&self) -> std::os::fd::RawFd {
+        self._lock.as_raw_fd()
+    }
     pub fn bind(home: &Path) -> Result<Self> {
         let lock = OpenOptions::new()
             .create(true)
@@ -158,6 +179,109 @@ pub fn supervisor_running(home: &Path) -> bool {
     }
     false
 }
+/// The processes that are provably `home`'s supervisor: a `kitchen supervisor` command whose
+/// KITCHEN_INSTANCE is `home`, as kitchen starts every supervisor. Nothing in the lock file or the
+/// list of processes holding it open is trusted, since either can name an unrelated process.
+pub fn supervisor_pids(home: &Path) -> Vec<u32> {
+    let Ok(home) = fs::canonicalize(home) else {
+        return Vec::new();
+    };
+    processes()
+        .into_iter()
+        .filter(|(pid, argv, env)| {
+            *pid != std::process::id()
+                && is_supervisor_command(argv)
+                && instances(env).any(|instance| instance == home)
+        })
+        .map(|(pid, _, _)| pid)
+        .collect()
+}
+/// The canonical KITCHEN_INSTANCE folders in `env`, whose variables are separated by
+/// ENV_SEPARATOR. Where that is a space a value may contain it too, so the value is the longest
+/// text up to a separator that names an existing folder.
+fn instances(env: &str) -> impl Iterator<Item = PathBuf> + '_ {
+    const NAME: &str = "KITCHEN_INSTANCE=";
+    env.match_indices(NAME)
+        .filter(move |(at, _)| *at == 0 || env[..*at].ends_with(ENV_SEPARATOR))
+        .filter_map(move |(at, _)| {
+            let rest = &env[at + NAME.len()..];
+            let ends = rest.match_indices(ENV_SEPARATOR).map(|(end, _)| end);
+            ends.chain(std::iter::once(rest.len()))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .find_map(|end| fs::canonicalize(&rest[..end]).ok())
+        })
+}
+/// Names a kitchen binary runs under: installed, or as downloaded from a release (release.yml).
+const PROGRAM_NAMES: &[&str] = &[
+    "kitchen",
+    "kitchen-darwin-arm64",
+    "kitchen-darwin-x86_64",
+    "kitchen-linux-x86_64",
+    "kitchen-linux-aarch64",
+];
+fn is_supervisor_command(argv: &[String]) -> bool {
+    matches!(argv, [program, command] if command == "supervisor"
+        && Path::new(program).file_name().is_some_and(|name| PROGRAM_NAMES.iter().any(|n| name == *n)))
+}
+#[cfg(target_os = "linux")]
+const ENV_SEPARATOR: char = '\0';
+#[cfg(not(target_os = "linux"))]
+const ENV_SEPARATOR: char = ' ';
+/// Every visible process as its pid, argv and environment text.
+#[cfg(target_os = "linux")]
+fn processes() -> Vec<(u32, Vec<String>, String)> {
+    let split = |bytes: Vec<u8>| -> Vec<String> {
+        bytes
+            .split(|b| *b == 0)
+            .filter(|part| !part.is_empty())
+            .map(|part| String::from_utf8_lossy(part).into_owned())
+            .collect()
+    };
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse().ok()?;
+            let argv = split(fs::read(entry.path().join("cmdline")).ok()?);
+            let env = String::from_utf8_lossy(&fs::read(entry.path().join("environ")).ok()?)
+                .trim_end_matches('\0')
+                .to_owned();
+            Some((pid, argv, env))
+        })
+        .collect()
+}
+/// Every visible process as its pid, argv and environment text. ps joins argv with spaces, so
+/// only a command ending in ` supervisor` is split back out; its program path may hold spaces.
+#[cfg(not(target_os = "linux"))]
+fn processes() -> Vec<(u32, Vec<String>, String)> {
+    let ps = |args: &[&str]| {
+        Command::new("ps")
+            .args(args)
+            .output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+            .unwrap_or_default()
+    };
+    ps(&["-axww", "-o", "pid=,args="])
+        .lines()
+        .filter_map(|line| {
+            let (pid, args) = line.trim_start().split_once(' ')?;
+            let pid: u32 = pid.parse().ok()?;
+            let program = args.trim_end().strip_suffix(" supervisor")?;
+            // With -E, ps appends the environment to the same args, separated by spaces.
+            let full = ps(&["-E", "-ww", "-o", "args=", "-p", &pid.to_string()]);
+            let env = full.trim_end().strip_prefix(args.trim_end())?.trim_start();
+            Some((
+                pid,
+                vec![program.to_owned(), "supervisor".to_owned()],
+                env.to_owned(),
+            ))
+        })
+        .collect()
+}
 impl Drop for Endpoint {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
@@ -172,6 +296,52 @@ impl Drop for Endpoint {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn instance_values_are_whole_canonical_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let short = root.path().join("foo");
+        let spaced = root.path().join("foo bar");
+        fs::create_dir(&short).unwrap();
+        fs::create_dir(&spaced).unwrap();
+        let canonical = |p: &Path| fs::canonicalize(p).unwrap();
+        let sep = ENV_SEPARATOR;
+        let env = format!("A=1{sep}KITCHEN_INSTANCE={}{sep}B=2", spaced.display());
+        assert_eq!(instances(&env).collect::<Vec<_>>(), [canonical(&spaced)]);
+        let env = format!("KITCHEN_INSTANCE={}", short.display());
+        assert_eq!(instances(&env).collect::<Vec<_>>(), [canonical(&short)]);
+        assert_eq!(instances("XKITCHEN_INSTANCE=/").count(), 0);
+    }
+    #[test]
+    fn only_a_kitchen_supervisor_command_counts() {
+        let argv = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        assert!(is_supervisor_command(&argv(&[
+            "/opt/my tools/kitchen",
+            "supervisor"
+        ])));
+        assert!(is_supervisor_command(&argv(&["kitchen", "supervisor"])));
+        for asset in [
+            "kitchen-darwin-arm64",
+            "kitchen-darwin-x86_64",
+            "kitchen-linux-x86_64",
+            "kitchen-linux-aarch64",
+        ] {
+            let program = format!("/Users/me/Downloads/{asset}");
+            assert!(
+                is_supervisor_command(&argv(&[&program, "supervisor"])),
+                "{asset}"
+            );
+        }
+        for other in [
+            &["python3", "decoy.py", "supervisor"][..],
+            &["/usr/bin/python3", "supervisor"],
+            &["kitchen", "hook"],
+            &["kitchen-old", "supervisor"],
+            &["kitchen-linux-arm64", "supervisor"],
+            &["kitchen-darwin-arm64", "hook"],
+        ] {
+            assert!(!is_supervisor_command(&argv(other)), "{other:?}");
+        }
+    }
     #[test]
     fn endpoint_lock_and_stale_cleanup() {
         let home = tempfile::tempdir_in(

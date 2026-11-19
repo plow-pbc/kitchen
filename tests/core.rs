@@ -21,11 +21,16 @@ struct Kitchen {
 }
 impl Kitchen {
     fn new() -> Self {
+        Self::new_in(
+            &std::env::var_os("KITCHEN_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir),
+        )
+    }
+    fn new_in(base: &Path) -> Self {
         let home = tempfile::Builder::new()
             .prefix("k2-")
-            .tempdir_in(
-                std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| std::env::temp_dir().into()),
-            )
+            .tempdir_in(base)
             .unwrap();
         let cwd = home.path().join("plain folder");
         fs::create_dir(&cwd).unwrap();
@@ -2769,9 +2774,8 @@ fn worktree_kitchens_open_resume_and_close() {
 
 /// A kitchen run from an installed copy of the binary; `update` then swaps
 /// that copy for a signed release served locally.
-fn installed_kitchen() -> (Kitchen, PathBuf) {
+fn installed_kitchen(k: Kitchen) -> (Kitchen, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
-    let k = Kitchen::new();
     let bin = k.home.path().join("bin");
     fs::create_dir(&bin).unwrap();
     let exe = bin.join("kitchen");
@@ -2795,7 +2799,7 @@ fn update(k: &Kitchen, exe: &Path, releases: &release::Releases, build: Option<u
 #[test]
 fn update_restarts_running_supervisors_and_keeps_agents() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let (k, exe) = installed_kitchen();
+    let (k, exe) = installed_kitchen(Kitchen::new());
     let out = k
         .command_with(&exe)
         .args(["open", "--detach"])
@@ -2909,7 +2913,7 @@ fn version_shows_the_build_in_parentheses() {
 
 #[test]
 fn update_refuses_a_local_build_before_downloading() {
-    let (k, exe) = installed_kitchen();
+    let (k, exe) = installed_kitchen(Kitchen::new());
     let releases = release::Releases::new();
     releases.release(42, b"a newer kitchen");
     let original = fs::read(&exe).unwrap();
@@ -3331,6 +3335,190 @@ fn resume_keeps_the_saved_permissions_and_old_agents_resume_as_auto() {
             assert_eq!(r["params"]["approvalPolicy"], "on-request", "{r}");
         }
     }
+}
+
+/// A stand-in supervisor process, killed when the test ends even if it fails.
+struct StandIn(std::process::Child);
+impl Drop for StandIn {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Stops `k`'s supervisor and runs a stand-in from another release in its place: a real
+/// `kitchen supervisor` process for this kitchen that answers every request with `reply`.
+fn replace_supervisor(k: &Kitchen, reply: &str, on_term: Option<(&str, &str)>) -> StandIn {
+    let pid = k.call(&["status", "--full"])["supervisor_pid"]
+        .as_i64()
+        .unwrap() as i32;
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    let start = Instant::now();
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "supervisor did not stop"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let mut command = k.command();
+    command
+        .arg("supervisor")
+        .env("KITCHEN_INSTANCE", k.instance())
+        .env("KITCHEN_TEST_SUPERVISOR_REPLY", reply)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some((key, value)) = on_term {
+        command.env(key, value);
+    }
+    let child = StandIn(command.spawn().unwrap());
+    let socket = runtime::socket_path(&k.instance(), "control.sock").unwrap();
+    while !socket.exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "stand-in did not listen"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    child
+}
+
+#[test]
+fn update_kills_an_older_supervisor_that_refuses_requests_and_ignores_sigterm() {
+    let (k, exe) = installed_kitchen(Kitchen::new());
+    let out = k
+        .command_with(&exe)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let before = k.wait(|s| agent(s, "sous")["ready"] == true);
+    let sous: i32 = agent(&before, "sous")["handle"]["Hosted"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut old = replace_supervisor(
+        &k,
+        r#"{"version":1,"error":"UNSUPPORTED: request uses kitchen format version 2, but this kitchen reads up to version 1"}"#,
+        Some(("KITCHEN_TEST_IGNORE_TERM", "1")),
+    );
+    let refused = k.command().arg("status").output().unwrap();
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("UNSUPPORTED"));
+    // Neither may be signalled: a process that only has the lock file open, under a command
+    // ending in "supervisor" and this kitchen's KITCHEN_INSTANCE, and an unrelated process whose
+    // pid is written in the lock file.
+    let lock = k.instance().join("supervisor.lock");
+    let decoy = StandIn(
+        Command::new("python3")
+            .args([
+                "-c",
+                "import sys, time; f = open(sys.argv[1]); time.sleep(60)",
+            ])
+            .arg(&lock)
+            .arg("supervisor")
+            .env("KITCHEN_INSTANCE", k.instance())
+            .spawn()
+            .unwrap(),
+    );
+    let unrelated = StandIn(Command::new("sleep").arg("60").spawn().unwrap());
+    fs::write(&lock, unrelated.0.id().to_string()).unwrap();
+
+    let releases = release::Releases::new();
+    releases.release(42, &fs::read(&exe).unwrap());
+    let out = update(&k, &exe, &releases, Some(41));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        answer["restarted"],
+        json!([before["kitchen"]["name"]]),
+        "{answer}"
+    );
+    assert!(answer.get("warnings").is_none(), "{answer}");
+    let start = Instant::now();
+    while old.0.try_wait().unwrap().is_none() {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "old supervisor still runs"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let after = k.call(&["status", "--full"]);
+    assert_ne!(after["supervisor_pid"], before["supervisor_pid"]);
+    assert_eq!(unsafe { libc::kill(sous, 0) }, 0, "the sous kept running");
+    for (process, what) in [(decoy, "the decoy"), (unrelated, "the unrelated process")] {
+        let mut process = process;
+        assert!(
+            process.0.try_wait().unwrap().is_none(),
+            "{what} was signalled"
+        );
+    }
+}
+
+#[test]
+fn open_finds_a_newer_supervisor_running_instead_of_starting_another() {
+    let k = Kitchen::new();
+    k.open();
+    let newer = replace_supervisor(&k, r#"{"version":99,"ok":true}"#, None);
+    let out = k.command().args(["open", "--detach"]).output().unwrap();
+    drop(newer);
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(error.contains("format version 99"), "{error}");
+}
+
+#[test]
+fn update_does_not_kill_a_process_that_stops_looking_like_the_supervisor() {
+    let (k, exe) = installed_kitchen(Kitchen::new());
+    let out = k
+        .command_with(&exe)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    k.wait(|s| agent(s, "sous")["ready"] == true);
+    // On SIGTERM it turns into an unrelated program that still holds the lock.
+    let changed = replace_supervisor(
+        &k,
+        r#"{"version":1,"error":"UNSUPPORTED"}"#,
+        Some(("KITCHEN_TEST_TERM_BECOMES", "sleep 60")),
+    );
+    let releases = release::Releases::new();
+    releases.release(42, &fs::read(&exe).unwrap());
+    let out = update(&k, &exe, &releases, Some(41));
+    assert!(out.status.success());
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["restarted"], json!([]), "{answer}");
+    let warning = answer["warnings"][0].as_str().unwrap();
+    assert!(warning.contains("was not killed"), "{warning}");
+    let mut changed = changed;
+    assert!(changed.0.try_wait().unwrap().is_none(), "it was killed");
+}
+
+/// On macOS /tmp is a link to /private/tmp, so a supervisor started with the /tmp spelling must
+/// still be found from the kitchen's canonical path.
+#[test]
+fn update_finds_a_supervisor_started_under_another_spelling_of_its_home() {
+    let (k, exe) = installed_kitchen(Kitchen::new_in(Path::new("/tmp")));
+    let out = k
+        .command_with(&exe)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    k.wait(|s| agent(s, "sous")["ready"] == true);
+    assert!(k.instance().starts_with("/tmp"));
+    let _old = replace_supervisor(&k, r#"{"version":1,"error":"UNSUPPORTED"}"#, None);
+    let releases = release::Releases::new();
+    releases.release(42, &fs::read(&exe).unwrap());
+    let out = update(&k, &exe, &releases, Some(41));
+    assert!(out.status.success());
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["restarted"], json!(["plain folder"]), "{answer}");
 }
 
 #[test]
