@@ -28,6 +28,9 @@ pub trait Host {
     fn alive(&mut self, handle: &str) -> bool;
     fn stop(&mut self, handle: &str) -> Result<()>;
     fn view(&self, handle: &str) -> String;
+    fn attach(&self, _handle: &str) -> Result<Vec<String>> {
+        bail!("UNSUPPORTED: host cannot attach")
+    }
     fn screen(&self, _handle: &str) -> Result<String> {
         bail!("UNSUPPORTED: host has no screen")
     }
@@ -39,26 +42,26 @@ pub trait Host {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Handle {
     Hosted(String),
-    Terminal(u32),
+    Terminal(crate::platform::Process),
 }
 impl Handle {
     pub fn process(&self, host: &dyn Host) -> Option<crate::platform::Process> {
         match self {
             Self::Hosted(h) => host.process(h),
-            Self::Terminal(p) => crate::platform::Process::capture(*p).ok(),
+            Self::Terminal(p) => Some(p.clone()),
         }
     }
     pub fn alive(&self, host: &mut dyn Host) -> bool {
         match self {
             Self::Hosted(h) => host.alive(h),
-            Self::Terminal(p) => crate::platform::alive(*p),
+            Self::Terminal(p) => p.alive(),
         }
     }
     pub fn stop(&self, host: &mut dyn Host) -> Result<()> {
         match self {
             Self::Hosted(h) => host.stop(h),
             Self::Terminal(p) => {
-                crate::platform::stop(*p);
+                p.stop();
                 Ok(())
             }
         }
@@ -66,7 +69,7 @@ impl Handle {
     pub fn view(&self, host: &dyn Host) -> String {
         match self {
             Self::Hosted(h) => host.view(h),
-            Self::Terminal(p) => format!("user terminal (pid {p})"),
+            Self::Terminal(p) => format!("user terminal (pid {})", p.pid),
         }
     }
     pub fn screen(&self, host: &dyn Host) -> Result<String> {

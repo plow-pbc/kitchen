@@ -17,7 +17,7 @@ pub struct Agent {
     #[serde(default)]
     pub paused: Option<String>,
     #[serde(default)]
-    pub awaiting_background: bool,
+    pub ticket_prompt: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Ticket {

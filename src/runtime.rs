@@ -39,15 +39,19 @@ pub fn socket_path(home: &Path, name: &str) -> Result<PathBuf> {
 }
 
 fn socket_name(home: &Path, name: &str) -> String {
-    // FNV-1a over path bytes keeps socket names stable across compiler releases.
-    let hash = home
+    format!("{}-{name}", path_id(home))
+}
+
+pub fn path_id(path: &Path) -> String {
+    // FNV-1a over path bytes keeps identifiers stable across compiler releases.
+    let hash = path
         .as_os_str()
         .as_encoded_bytes()
         .iter()
         .fold(0xcbf29ce484222325u64, |hash, byte| {
             (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
         });
-    format!("{hash:016x}-{name}")
+    format!("{hash:016x}")
 }
 
 pub fn validate(path: &Path) -> Result<()> {

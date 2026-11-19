@@ -19,6 +19,23 @@ impl Multiplexer {
             socket: crate::runtime::socket_path(home, "host.sock")?,
         })
     }
+    fn attach_args(&self, h: &str) -> Vec<String> {
+        [
+            "tmux",
+            "-S",
+            &self.socket.to_string_lossy(),
+            "select-window",
+            "-t",
+            h.split(':').next().unwrap_or(h),
+            ";",
+            "attach-session",
+            "-t",
+            "=kitchen",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect()
+    }
     fn target(&self, handle: &str) -> Result<String> {
         let pane = handle.split(':').next().unwrap_or(handle);
         if self.run(&[
@@ -61,10 +78,15 @@ impl Host for Multiplexer {
             .env
             .get("KITCHEN_EXECUTION")
             .expect("launch execution");
-        let path = PathBuf::from(launch.env.get("KITCHEN_HOME").expect("kitchen directory"))
-            .join("agents")
-            .join(script)
-            .join("launch.sh");
+        let path = PathBuf::from(
+            launch
+                .env
+                .get("KITCHEN_INSTANCE")
+                .expect("kitchen directory"),
+        )
+        .join("agents")
+        .join(script)
+        .join("launch.sh");
         let mut shell = String::from("#!/bin/sh\nexec env -i");
         for (key, value) in &launch.env {
             if ["TMUX", "TMUX_PANE"].contains(&key.as_str()) {
@@ -83,6 +105,11 @@ impl Host for Multiplexer {
         crate::platform::private_write(&path, shell.as_bytes())?;
         let command = format!("exec /bin/sh {}", quote(&path.to_string_lossy()));
         let cwd = launch.cwd.to_string_lossy();
+        let name = launch
+            .env
+            .get("KITCHEN_AGENT")
+            .map(String::as_str)
+            .unwrap_or("agent");
         let result = if self.run(&["has-session", "-t", "=kitchen"]).is_ok() {
             self.run(&[
                 "new-window",
@@ -92,6 +119,8 @@ impl Host for Multiplexer {
                 "#{pane_id}:#{pane_pid}",
                 "-t",
                 "kitchen:",
+                "-n",
+                name,
                 "-c",
                 &cwd,
                 &command,
@@ -109,11 +138,20 @@ impl Host for Multiplexer {
                 "140",
                 "-y",
                 "45",
+                "-n",
+                name,
                 "-c",
                 &cwd,
                 &command,
             ])?
         };
+        self.run(&[
+            "set-window-option",
+            "-t",
+            result.split(':').next().unwrap(),
+            "automatic-rename",
+            "off",
+        ])?;
         Ok(result)
     }
     fn alive(&mut self, h: &str) -> bool {
@@ -126,12 +164,15 @@ impl Host for Multiplexer {
         Ok(())
     }
     fn view(&self, h: &str) -> String {
-        let pane = h.split(':').next().unwrap_or(h);
-        format!(
-            "tmux -S {} select-window -t {} \\; attach-session -t '=kitchen'",
-            quote(&self.socket.to_string_lossy()),
-            quote(pane)
-        )
+        self.attach_args(h)
+            .iter()
+            .map(|s| quote(s))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+    fn attach(&self, h: &str) -> Result<Vec<String>> {
+        self.target(h)?;
+        Ok(self.attach_args(h))
     }
     fn screen(&self, h: &str) -> Result<String> {
         self.run(&["capture-pane", "-p", "-t", &self.target(h)?, "-S", "-100"])
@@ -177,11 +218,20 @@ mod tests {
             env: BTreeMap::from([
                 ("KITCHEN_EXECUTION".into(), execution.into()),
                 ("KITCHEN_HOME".into(), home.path().display().to_string()),
+                ("KITCHEN_AGENT".into(), "cook-name".into()),
             ]),
             cwd: home.path().into(),
         };
         let mut host = Multiplexer::new(home.path()).unwrap();
         let first = host.start(&launch).unwrap();
+        let pane = first.split(':').next().unwrap();
+        let window_name = host
+            .run(&["display-message", "-p", "-t", pane, "#{window_name}"])
+            .unwrap();
+        let automatic = host
+            .run(&["show-window-options", "-v", "-t", pane, "automatic-rename"])
+            .unwrap();
+        assert!(host.attach(&first).unwrap().contains(&pane.to_owned()));
         let active = host
             .run(&["display-message", "-p", "#{window_id}"])
             .unwrap();
@@ -199,6 +249,8 @@ mod tests {
         let old_alive = host.alive(&first);
         host.stop(&next).unwrap();
         host.close().unwrap();
+        assert_eq!(window_name, "cook-name");
+        assert_eq!(automatic, "off");
         assert!(!old_alive, "a recycled pane must not revive an old handle");
     }
 }

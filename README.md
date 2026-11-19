@@ -34,8 +34,8 @@ kitchen reports
 
 ## Attach and stop
 
-`kitchen open --detach` starts the sous in tmux.
-Use the `view` command in `kitchen status` to view a hosted agent.
+`kitchen open --detach` starts the sous in tmux. Use `kitchen attach sous` to view
+it, or `kitchen attach eng` to view a cook. Detach with Ctrl-b, then d.
 
 After the sous exits, `kitchen open` starts a fresh sous conversation, keeps live
 cooks, and replays unacknowledged reports.
@@ -43,6 +43,12 @@ cooks, and replays unacknowledged reports.
 `kitchen close` stops the kitchen and forgets its agents.
 `close` waits up to three seconds for local agent processes to exit
 and lists any survivors in `warnings`.
+
+## Select a project
+
+Each project folder has its own kitchen under the same `KITCHEN_HOME`.
+Use `--kitchen demo` to select a project folder by name, or use the kitchen ID from
+status when names collide.
 
 ## Tickets and reports
 
@@ -73,6 +79,9 @@ in that terminal. See `kitchen press --help` for supported keys.
 Kitchen loads its embedded plugin for each agent without editing global agent
 configuration. Socket files use `/tmp/kitchen-<uid>`. Set `KITCHEN_RUNTIME_DIR` to
 use another short, private directory with mode `0700`.
+
+The Claude Code statusline appends kitchen activity to the user’s configured line.
+If the supervisor is unavailable, the user’s line still prints.
 
 ```sh
 just test
