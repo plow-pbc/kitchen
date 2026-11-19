@@ -45,11 +45,12 @@ pub fn resolve(
     }
     let cwd = fs::canonicalize(cwd)?;
     let top = git(&cwd, &["rev-parse", "--show-toplevel"]).map(PathBuf::from);
+    // Inside git, a subfolder belongs to its repo's kitchen; a plain folder only to its own.
     for parent in cwd.ancestors() {
         if let Some(home) = saved_home(&kitchens, parent)? {
             return Ok((home, false));
         }
-        if top.as_deref() == Some(parent) {
+        if top.as_deref().is_none_or(|top| top == parent) {
             break;
         }
     }
