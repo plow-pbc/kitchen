@@ -1193,6 +1193,34 @@ mod tests {
         assert!(!text.contains("other-cook"));
     }
     #[test]
+    fn sous_never_gets_self_directed_blocked_reports() {
+        for startup in [false, true] {
+            let (_home, mut s) = active();
+            let mut sous = s.state.agents.remove("eng").unwrap();
+            sous.name = "sous".into();
+            sous.active = None;
+            sous.ticket_prompt = None;
+            sous.ready = !startup;
+            sous.startup_deadline = startup.then(|| crate::pause::now() - 31);
+            s.state.agents.insert("sous".into(), sous);
+            s.state.tickets.clear();
+            if !startup {
+                s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"PermissionRequest","prompt_id":"p1"}}));
+            }
+            s.tick().unwrap();
+            if let Some(blocked) = &mut s.state.agents.get_mut("sous").unwrap().blocked {
+                blocked.since -= 2;
+            }
+            s.tick().unwrap();
+            assert!(
+                s.state.reports.is_empty(),
+                "startup={startup}: {:?}",
+                s.state.reports
+            );
+            assert!(s.state.agents["sous"].blocked.is_none());
+        }
+    }
+    #[test]
     fn permission_hooks_match_the_current_turn_and_idle_is_not_blocked() {
         let (_home, mut s) = active();
         for (event, prompt, kind) in [

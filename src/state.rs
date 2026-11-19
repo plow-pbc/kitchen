@@ -92,6 +92,9 @@ impl State {
         }
     }
     pub fn block(&mut self, name: &str, id: String, reason: String) {
+        if name == "sous" {
+            return;
+        }
         let a = self.agents.get_mut(name).unwrap();
         if a.blocked.as_ref().is_some_and(|b| b.id == id) {
             return;
