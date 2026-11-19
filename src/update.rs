@@ -36,7 +36,7 @@ const BUILD: Option<&str> = option_env!("KITCHEN_BUILD_NUMBER");
 
 static VERSION: LazyLock<String> = LazyLock::new(|| version_of(build().as_deref()));
 
-/// `<cargo version>-<build>`, or `<cargo version>-local` for a local build.
+/// `<cargo version> (<build>)`, or `<cargo version> (local)` for a local build.
 pub fn version() -> &'static str {
     &VERSION
 }
@@ -52,7 +52,11 @@ fn build() -> Option<String> {
 }
 
 fn version_of(build: Option<&str>) -> String {
-    format!("{}-{}", env!("CARGO_PKG_VERSION"), build.unwrap_or("local"))
+    format!(
+        "{} ({})",
+        env!("CARGO_PKG_VERSION"),
+        build.unwrap_or("local")
+    )
 }
 
 fn tag_of(build: u64) -> String {
@@ -213,8 +217,8 @@ fn installed_build(exe: &Path) -> Result<u64> {
     out.filter(|out| out.status.success())
         .and_then(|out| {
             let version = String::from_utf8(out.stdout).ok()?;
-            let (_, build) = version.split_whitespace().last()?.rsplit_once('-')?;
-            build.parse().ok()
+            let build = version.split_whitespace().last()?;
+            build.strip_prefix('(')?.strip_suffix(')')?.parse().ok()
         })
         .with_context(|| {
             format!(

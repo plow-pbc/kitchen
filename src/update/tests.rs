@@ -16,7 +16,7 @@ const NEW: &[u8] = b"the new kitchen";
 /// A stand-in kitchen that reports build `build` from `--version`.
 fn stand_in(build: u64) -> Vec<u8> {
     format!(
-        "#!/bin/sh\necho kitchen {}-{build}\n",
+        "#!/bin/sh\necho kitchen {} \\({build}\\)\n",
         env!("CARGO_PKG_VERSION")
     )
     .into_bytes()
@@ -90,8 +90,8 @@ fn error(result: Result<Value>) -> String {
 #[test]
 fn version_shows_the_build_number_or_local() {
     let cargo = env!("CARGO_PKG_VERSION");
-    assert_eq!(version_of(Some("42")), format!("{cargo}-42"));
-    assert_eq!(version_of(None), format!("{cargo}-local"));
+    assert_eq!(version_of(Some("42")), format!("{cargo} (42)"));
+    assert_eq!(version_of(None), format!("{cargo} (local)"));
 }
 
 #[test]

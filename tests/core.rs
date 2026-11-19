@@ -2713,6 +2713,25 @@ fn update_restarts_running_supervisors_and_keeps_agents() {
 }
 
 #[test]
+fn version_shows_the_build_in_parentheses() {
+    let k = Kitchen::new();
+    let cargo = env!("CARGO_PKG_VERSION");
+    for (build, shown) in [(Some("2042"), "2042"), (None, "local")] {
+        let mut command = k.command();
+        command.arg("--version");
+        if let Some(build) = build {
+            command.env("KITCHEN_TEST_BUILD", build);
+        }
+        let out = command.output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            format!("kitchen {cargo} ({shown})\n")
+        );
+    }
+}
+
+#[test]
 fn update_refuses_a_local_build_before_downloading() {
     let (k, exe) = installed_kitchen();
     let releases = release::Releases::new();
