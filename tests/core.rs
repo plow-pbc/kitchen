@@ -2620,3 +2620,25 @@ fn ticket_to_a_closed_kitchen_names_that_kitchen() {
         "{error}"
     );
 }
+
+#[test]
+fn attach_without_a_name_opens_the_whole_kitchen_from_anywhere() {
+    let k = Kitchen::new();
+    k.open();
+    let status = k.call(&["status"]);
+    assert_eq!(status["attach_command"], "'echo' 'whole test kitchen'");
+    let elsewhere = k.home.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let out = k
+        .command()
+        .current_dir(&elsewhere)
+        .args(["attach", "--kitchen", "plain folder"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, b"whole test kitchen\n");
+}

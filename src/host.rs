@@ -147,6 +147,31 @@ impl Host for Multiplexer {
         self.target(h)?;
         Ok(self.attach_args(h))
     }
+    fn attach_kitchen(&self) -> Result<Vec<String>> {
+        if self.run(&["has-session", "-t", "=kitchen"]).is_err() {
+            bail!(
+                "no agent in this kitchen is running in the background yet; hire a cook, or start the kitchen with kitchen open --detach"
+            );
+        }
+        // The status line holds the window list, so turn it on; its look stays the user's own.
+        Ok([
+            "tmux",
+            "-S",
+            &self.socket.to_string_lossy(),
+            "set-option",
+            "-t",
+            "=kitchen:",
+            "status",
+            "on",
+            ";",
+            "attach-session",
+            "-t",
+            "=kitchen",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect())
+    }
     fn screen(&self, h: &str, full: bool) -> Result<String> {
         self.run(&[
             "capture-pane",
@@ -227,6 +252,27 @@ mod tests {
             .unwrap();
         let second = host.start(&launch).unwrap();
         assert_ne!(first, second);
+        // A tmux.conf that hides the status line and styles it.
+        host.run(&["set-option", "-g", "status", "off"]).unwrap();
+        host.run(&["set-option", "-g", "window-status-format", " #W "])
+            .unwrap();
+        let whole = host.attach_kitchen().unwrap();
+        let commands: Vec<_> = whole[3..].split(|a| a == ";").collect();
+        assert_eq!(
+            commands.last().unwrap(),
+            &["attach-session", "-t", "=kitchen"]
+        );
+        for command in &commands[..commands.len() - 1] {
+            host.run(&command.iter().map(String::as_str).collect::<Vec<_>>())
+                .unwrap();
+        }
+        let status = host
+            .run(&["show-options", "-v", "-t", "=kitchen:", "status"])
+            .unwrap();
+        let session_options = host.run(&["show-options", "-t", "=kitchen:"]).unwrap();
+        let windows = host
+            .run(&["list-windows", "-t", "=kitchen", "-F", "#{window_name}"])
+            .unwrap();
         assert_eq!(
             host.run(&["display-message", "-p", "#{window_id}"])
                 .unwrap(),
@@ -234,6 +280,7 @@ mod tests {
         );
         host.close().unwrap();
         assert!(!host.socket.exists());
+        assert!(host.attach_kitchen().is_err());
         std::thread::sleep(std::time::Duration::from_millis(100));
         let next = host.start(&launch).unwrap();
         let old_alive = host.alive(&first);
@@ -247,6 +294,13 @@ mod tests {
             short_screen.lines().count(),
             full_screen.lines().count()
         );
+        assert_eq!(status, "on");
+        assert!(
+            !session_options.contains("status-format")
+                && !session_options.contains("window-status"),
+            "{session_options}"
+        );
+        assert_eq!(windows, "cook-name\ncook-name");
         assert_eq!(window_name, "cook-name");
         assert_eq!(automatic, "off");
         assert!(!old_alive, "a recycled pane must not revive an old handle");

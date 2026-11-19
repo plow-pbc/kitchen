@@ -43,6 +43,9 @@ impl Host for ProcessHost {
         }
         Ok(())
     }
+    fn attach_kitchen(&self) -> Result<Vec<String>> {
+        Ok(vec!["echo".into(), "whole test kitchen".into()])
+    }
     fn view(&self, h: &str) -> String {
         format!("test process {h}")
     }

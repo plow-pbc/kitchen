@@ -20,7 +20,7 @@ terminal unless detached; `attach` takes over the terminal without printing JSON
 - `kitchen ls`: list known kitchens and running supervisors.
 - `kitchen status`: agent state, active tickets, unread reports, and context use. `kitchen status --full` includes history.
 - `kitchen unpause eng`: clear a pause and release queued work.
-- `kitchen attach eng`: view a hosted agent in the user’s terminal.
+- `kitchen attach eng`: view a hosted agent in the user’s terminal. `kitchen attach` with no name shows every agent’s window.
 - `kitchen peek eng`: agent state and screen lines as JSON; `kitchen peek eng --full` includes scrollback.
 - `kitchen reports`: list unacknowledged reports. Acknowledge a report after reading it with `kitchen reports --ack a1b2c3d4`, using its unique displayed ID prefix.
 - `kitchen clock-out eng`: stop a cook and mark outstanding tickets interrupted.

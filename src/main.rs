@@ -111,8 +111,8 @@ enum Action {
     Ls,
     /// Clear a cook’s pause and release queued tickets.
     Unpause { name: String },
-    /// Attach to a hosted agent; Ctrl-b, then d detaches.
-    Attach { name: String },
+    /// Watch an agent, or every agent when no name is given. Press Ctrl-b, then d, to leave.
+    Attach { name: Option<String> },
     /// Show agent state and screen lines as JSON.
     Peek {
         name: String,

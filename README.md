@@ -36,7 +36,10 @@ kitchen reports
 ## Attach and stop
 
 `kitchen open --detach` starts the sous in tmux. Use `kitchen attach sous` to view
-it, or `kitchen attach eng` to view a cook. Detach with Ctrl-b, then d.
+it, or `kitchen attach eng` to view a cook. Plain `kitchen attach` shows every agent's
+window, with tmux's window list; `kitchen attach --kitchen NAME` does the same for another
+kitchen from any folder. `kitchen status` prints the matching tmux command as
+`attach_command`. Detach with Ctrl-b, then d.
 
 Plain `open` refuses when the sous is already running; use `kitchen attach sous`.
 
