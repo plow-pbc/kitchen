@@ -2498,6 +2498,17 @@ fn worktree_kitchens_open_resume_and_close() {
     assert!(git(&main, &["branch", "--list", "feat"]).contains("feat"));
     assert!(scripts().contains(&format!("on-close {id}-gui gui main\n")));
     assert!(scripts().contains(&format!("on-close {id}-feat feat main\n")));
+    // With feat's folder gone, the hint reopens it from the folder it was opened from.
+    let out = run(&main, &["--kitchen", "feat", "ticket", "sous", "hello"]);
+    assert!(!out.status.success());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        error.contains(&format!(
+            "kitchen {id}-feat is not open; run kitchen open feat in {}",
+            fs::canonicalize(&main).unwrap().display()
+        )),
+        "{error}"
+    );
 
     // After removal, a worktree made by hand at the same path isn't kitchen's to remove.
     git(&main, &["worktree", "add", "-q", "../feat", "feat"]);
