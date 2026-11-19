@@ -101,7 +101,7 @@ To turn them off, put `permissions = "yolo"` in `~/.kitchen/config.toml` or in a
 A change applies to agents that start after it: a new kitchen's sous, newly hired cooks, and agents that
 `kitchen open --resume` restarts. Agents already running keep the setting they started with; to apply it to them, run
 `kitchen suspend`, then `kitchen open --resume`. `kitchen config` shows which file set it, and `kitchen status` shows
-any agent running on yolo.
+any agent set to `yolo`.
 
 ## Build from source
 

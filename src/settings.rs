@@ -3,8 +3,10 @@
 //!
 //! The supervisor resolves settings when it starts an agent (opening a kitchen, hiring a cook, or
 //! restarting one with `open --resume`) and saves the result on the agent, so editing a file later
-//! never changes an agent that is still running. Kitchen only reads these files; it never writes
-//! them, and it never writes Claude's or Codex's own settings.
+//! never changes an agent that is still running. When the supervisor starts, it also gives every
+//! stopped agent the current setting, so the agent's next launch, and any Codex resume of its
+//! thread, uses it. Kitchen only reads these files; it never writes them, and it never writes
+//! Claude's or Codex's own settings.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
