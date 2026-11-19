@@ -254,10 +254,7 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     // Notes and the wiki sit outside the project folder. Permission rules let the agent read and
     // write them without a prompt; --add-dir would instead stop the launch at Claude's question
     // about trusting a folder it has not worked in.
-    let allow: Vec<String> = crate::session::shared_dirs(home)?
-        .iter()
-        .flat_map(|dir| ["Read", "Edit"].map(|tool| format!("{tool}(/{}/**)", dir.display())))
-        .collect();
+    let allow = allow_rules(&crate::session::shared_dirs(home)?)?;
     let settings = json!({"crossSessionInbound":"accept", "permissions":{"allow":allow}, "statusLine":{"type":"command","command":format!("{} statusline",platform::quote(&home.join("bin/kitchen").to_string_lossy()))}});
     fs::write(
         dir.join("settings.json"),
@@ -312,6 +309,22 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
         }
     }
     Ok(launch)
+}
+
+/// Read and Edit allow rules for whole folders. Rule paths are gitignore-style patterns, so a
+/// pattern character in a folder's path could match its siblings too; such a path is refused.
+fn allow_rules(dirs: &[PathBuf]) -> Result<Vec<String>> {
+    let mut rules = Vec::new();
+    for dir in dirs {
+        let path = dir.display().to_string();
+        if path.contains(['*', '?', '[', ']', '\\']) {
+            bail!(
+                "kitchen folder path contains * ? [ ] or \\, which Claude permission rules treat as a pattern: {path}; set KITCHEN_HOME to a folder without them"
+            );
+        }
+        rules.extend(["Read", "Edit"].map(|tool| format!("{tool}(/{path}/**)")));
+    }
+    Ok(rules)
 }
 
 // Display the sender without an automatic SendMessage reply route.
@@ -404,6 +417,19 @@ pub fn can_resume(agent: &crate::state::Agent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_folder_rules_refuse_pattern_characters() {
+        let plain = allow_rules(&[PathBuf::from("/k/notes")]).unwrap();
+        assert_eq!(plain, ["Read(//k/notes/**)", "Edit(//k/notes/**)"]);
+        for odd in ["/k*/notes", "/k?/notes", "/k[1]/notes", "/k\\x/notes"] {
+            let error = allow_rules(&[PathBuf::from(odd)]).unwrap_err().to_string();
+            assert!(
+                error.contains(odd) && error.contains("KITCHEN_HOME"),
+                "{error}"
+            );
+        }
+    }
 
     #[test]
     fn named_ticket_has_no_reply_route_and_waits_for_idle() {
