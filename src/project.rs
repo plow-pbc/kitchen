@@ -3,13 +3,19 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 #[derive(Serialize, Deserialize)]
 pub struct Project {
     pub name: String,
     pub cwd: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wiki: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub created_worktree: bool,
 }
 
 pub fn read(home: &Path) -> Result<Project> {
@@ -18,60 +24,208 @@ pub fn read(home: &Path) -> Result<Project> {
     )?)?)
 }
 
-pub fn resolve(root: &Path, name: Option<&str>, cwd: &Path, create: bool) -> Result<PathBuf> {
+/// Finds the kitchen for `cwd`, creating it when `create` is set. Returns the kitchen and whether it is new.
+pub fn resolve(
+    root: &Path,
+    name: Option<&str>,
+    cwd: &Path,
+    create: bool,
+) -> Result<(PathBuf, bool)> {
     let kitchens = root.join("kitchens");
     fs::create_dir_all(&kitchens)?;
     if let Some(name) = name {
-        let mut matches = Vec::new();
-        for entry in fs::read_dir(&kitchens)? {
-            let path = entry?.path();
-            if path.join("project.json").exists()
-                && (read(&path)?.name == name || path.file_name().is_some_and(|id| id == name))
-            {
-                matches.push(path);
-            }
-        }
-        return match matches.len() {
-            0 => bail!("unknown kitchen: {name}; run kitchen open from that project folder first"),
-            1 => Ok(matches.remove(0)),
-            _ => bail!("ambiguous kitchen name: {name}; use the kitchen id from status"),
-        };
+        return select(&kitchens, name, cwd).map(|home| (home, false));
     }
     if let Some(instance) = std::env::var_os("KITCHEN_INSTANCE")
         && let Ok(instance) = fs::canonicalize(instance)
         && instance.parent() == Some(fs::canonicalize(&kitchens)?.as_path())
         && read(&instance).is_ok()
     {
-        return Ok(instance);
+        return Ok((instance, false));
     }
     let cwd = fs::canonicalize(cwd)?;
     let top = git(&cwd, &["rev-parse", "--show-toplevel"]).map(PathBuf::from);
     for parent in cwd.ancestors() {
         if let Some(home) = saved_home(&kitchens, parent)? {
-            return Ok(home);
+            return Ok((home, false));
         }
         if top.as_deref() == Some(parent) {
             break;
         }
     }
     let cwd = top.unwrap_or(cwd);
-    let home = kitchens.join(key(&cwd));
-    if !home.join("project.json").exists() {
-        if !create {
-            bail!("no kitchen for this folder; run kitchen open");
-        }
-        fs::create_dir_all(&home)?;
-        let project = Project {
-            name: cwd
-                .file_name()
-                .context("project folder has no name")?
-                .to_string_lossy()
-                .into_owned(),
-            cwd,
-        };
-        crate::platform::atomic(&home.join("project.json"), &serde_json::to_vec(&project)?)?;
+    if !create {
+        bail!("no kitchen for this folder; run kitchen open");
     }
-    Ok(home)
+    let home = kitchens.join(key(&cwd));
+    let source = cwd.clone();
+    Ok((add(&home, cwd, source, false)?, true))
+}
+
+/// Opens the kitchen of worktree `name` beside the current one, adding the worktree when it is missing.
+pub fn open_worktree(root: &Path, cwd: &Path, name: &str) -> Result<(PathBuf, bool)> {
+    let source = git(cwd, &["rev-parse", "--show-toplevel"])
+        .map(PathBuf::from)
+        .context("kitchen open NAME needs a git work tree; run it inside one")?;
+    let target = source
+        .parent()
+        .context("this work tree has no parent folder")?
+        .join(name);
+    let common = |dir: &Path| {
+        git(
+            dir,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )
+    };
+    let created = if target.exists() {
+        let target = fs::canonicalize(&target)?;
+        if git(&target, &["rev-parse", "--show-toplevel"]).map(PathBuf::from)
+            != Some(target.clone())
+            || common(&target) != common(&source)
+        {
+            bail!(
+                "{} exists but isn't a worktree of this repo; pick another name",
+                target.display()
+            );
+        }
+        false
+    } else {
+        let branch = format!("refs/heads/{name}");
+        let exists = git(&source, &["rev-parse", "--verify", "--quiet", &branch]).is_some();
+        let mut add = Command::new("git");
+        add.arg("-C").arg(&source).args(["worktree", "add"]);
+        if exists {
+            add.arg(&target).arg(name);
+        } else {
+            add.args(["-b", name]).arg(&target);
+        }
+        let out = add.stdin(Stdio::null()).output()?;
+        if !out.status.success() {
+            bail!(
+                "git worktree add failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        true
+    };
+    let target = fs::canonicalize(&target)?;
+    let kitchens = root.join("kitchens");
+    fs::create_dir_all(&kitchens)?;
+    if let Some(home) = saved_home(&kitchens, &target)? {
+        if created {
+            let mut project = read(&home)?;
+            project.created_worktree = true;
+            save(&home, &project)?;
+        }
+        return Ok((home, false));
+    }
+    let home = kitchens.join(key(&target));
+    Ok((add(&home, target, source, created)?, true))
+}
+
+fn add(home: &Path, cwd: PathBuf, source: PathBuf, created_worktree: bool) -> Result<PathBuf> {
+    fs::create_dir_all(home)?;
+    let repo = repo(&cwd);
+    let folder = cwd
+        .file_name()
+        .context("project folder has no name")?
+        .to_string_lossy()
+        .into_owned();
+    let project = Project {
+        name: name(&folder, repo.as_ref().map(|r| r.prefix.as_str())),
+        wiki: Some(repo.map_or_else(|| key(&cwd), |r| r.wiki)),
+        cwd,
+        source: Some(source),
+        created_worktree,
+    };
+    save(home, &project)?;
+    Ok(home.to_owned())
+}
+
+fn save(home: &Path, project: &Project) -> Result<()> {
+    crate::platform::atomic(&home.join("project.json"), &serde_json::to_vec(project)?)
+}
+
+fn select(kitchens: &Path, name: &str, cwd: &Path) -> Result<PathBuf> {
+    let mut all = Vec::new();
+    for entry in fs::read_dir(kitchens)? {
+        let path = entry?.path();
+        if path.join("project.json").exists() {
+            all.push((read(&path)?.name, path));
+        }
+    }
+    let prefixed = repo(cwd).map(|repo| format!("{}-{name}", repo.prefix));
+    for rule in 0..3 {
+        let mut matches: Vec<_> = all
+            .iter()
+            .filter(|(n, path)| match rule {
+                0 => n == name,
+                1 => path.file_name().is_some_and(|id| id == name),
+                _ => prefixed.as_deref() == Some(n.as_str()),
+            })
+            .collect();
+        match matches.len() {
+            0 => continue,
+            1 => return Ok(matches.remove(0).1.clone()),
+            _ => bail!("ambiguous kitchen name: {name}; use the kitchen id from status"),
+        }
+    }
+    bail!("unknown kitchen: {name}; run kitchen open from that project folder first")
+}
+
+pub struct Repo {
+    /// Prefix for kitchen names: the `origin` name, else the name of the folder holding the git directory.
+    pub prefix: String,
+    /// Wiki name: the `origin` name, else that folder's name plus a short hash of its path, so namesakes differ.
+    pub wiki: String,
+}
+
+/// The repo a project folder belongs to. None outside git, including plain folders nested in a `.bare` root.
+pub fn repo(cwd: &Path) -> Option<Repo> {
+    let common = fs::canonicalize(git(
+        cwd,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?)
+    .ok()?;
+    let holder = common.parent()?;
+    if git(cwd, &["rev-parse", "--show-toplevel"]).is_none()
+        && fs::canonicalize(cwd).ok()?.as_path() != holder
+    {
+        return None;
+    }
+    origin(cwd)
+        .map(|name| Repo {
+            prefix: name.clone(),
+            wiki: name,
+        })
+        .or_else(|| {
+            let prefix = holder.file_name()?.to_string_lossy().into_owned();
+            Some(Repo {
+                wiki: format!("{prefix}-{}", &key(holder)[..8]),
+                prefix,
+            })
+        })
+}
+
+fn origin(cwd: &Path) -> Option<String> {
+    git(cwd, &["config", "--get", "remote.origin.url"])
+        .and_then(|url| {
+            url.trim_end_matches('/')
+                .trim_end_matches(".git")
+                .rsplit(['/', ':'])
+                .next()
+                .map(str::to_owned)
+        })
+        .filter(|name| !name.is_empty() && name != "." && name != "..")
+}
+
+fn name(folder: &str, repo: Option<&str>) -> String {
+    match repo {
+        Some(repo) if folder != repo && !folder.starts_with(&format!("{repo}-")) => {
+            format!("{repo}-{folder}")
+        }
+        _ => folder.into(),
+    }
 }
 
 fn key(path: impl AsRef<Path>) -> String {
@@ -98,28 +252,29 @@ fn git(cwd: &Path, args: &[&str]) -> Option<String> {
         .arg("-C")
         .arg(cwd)
         .args(args)
+        .stdin(Stdio::null())
         .output()
         .ok()?;
     let text = String::from_utf8(out.stdout).ok()?.trim().to_owned();
     (out.status.success() && !text.is_empty()).then_some(text)
 }
-pub fn wiki(home: &Path) -> Result<PathBuf> {
-    let cwd = read(home)?.cwd;
-    let id = git(&cwd, &["config", "--get", "remote.origin.url"])
-        .and_then(|url| {
-            url.trim_end_matches('/')
-                .trim_end_matches(".git")
-                .rsplit(['/', ':'])
-                .next()
-                .map(str::to_owned)
-        })
-        .filter(|name| !name.is_empty() && name != "." && name != "..")
-        .unwrap_or_else(|| {
-            key(PathBuf::from(
-                git(&cwd, &["rev-parse", "--show-toplevel"])
-                    .unwrap_or_else(|| cwd.to_string_lossy().into_owned()),
-            ))
-        });
+
+/// The kitchen's wiki folder, and whether this call created it.
+pub fn wiki(home: &Path) -> Result<(PathBuf, bool)> {
+    let mut project = read(home)?;
+    let id = match &project.wiki {
+        Some(id) => id.clone(),
+        None => {
+            // Kitchens saved before wiki names were stored keep the name they always had.
+            let cwd = &project.cwd;
+            let id = origin(cwd).unwrap_or_else(|| {
+                key(git(cwd, &["rev-parse", "--show-toplevel"]).map_or(cwd.clone(), PathBuf::from))
+            });
+            project.wiki = Some(id.clone());
+            save(home, &project)?;
+            id
+        }
+    };
     let path = home
         .parent()
         .and_then(Path::parent)
@@ -131,9 +286,112 @@ pub fn wiki(home: &Path) -> Result<PathBuf> {
         fs::rename(home.join("wiki"), &path)?;
         crate::platform::link(&path, &home.join("wiki"))?;
     }
+    let created = !path.exists();
     fs::create_dir_all(&path)?;
-    Ok(path)
+    Ok((path, created))
 }
+
+/// Runs `<source>/.kitchen/<script>.sh` in the project folder; a failure becomes a warning.
+pub fn script(home: &Path, script: &str) -> Option<String> {
+    let project = read(home).ok()?;
+    let source = project.source.unwrap_or_else(|| project.cwd.clone());
+    let path = source.join(".kitchen").join(format!("{script}.sh"));
+    if !path.is_file() || !project.cwd.is_dir() {
+        return None;
+    }
+    let status = Command::new("bash")
+        .arg(&path)
+        .current_dir(&project.cwd)
+        .env("KITCHEN_NAME", &project.name)
+        .env("KITCHEN_SOURCE", &source)
+        .stdin(Stdio::null())
+        .stdout(std::io::stderr())
+        .status();
+    match status {
+        Ok(status) if status.success() => None,
+        Ok(status) => Some(format!("{} exited with {status}", path.display())),
+        Err(error) => Some(format!("{} could not run: {error}", path.display())),
+    }
+}
+
+/// Removes a worktree kitchen created, unless an agent is still running or it holds work found nowhere else.
+/// Never touches the branch.
+pub fn remove_worktree(home: &Path, stopped: bool) -> Result<Option<serde_json::Value>> {
+    let mut project = read(home)?;
+    if !project.created_worktree || !project.cwd.exists() {
+        return Ok(None);
+    }
+    let cwd = project.cwd.clone();
+    let kept = |reason: String| {
+        Ok(Some(
+            serde_json::json!({"path":cwd,"removed":false,"reason":reason}),
+        ))
+    };
+    if !stopped {
+        return kept(
+            "kept: an agent is still running; stop it, then run git worktree remove".into(),
+        );
+    }
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(&cwd)
+        .args(["status", "--porcelain", "--ignored"])
+        .stdin(Stdio::null())
+        .output()?;
+    let listing = String::from_utf8_lossy(&status.stdout);
+    let paths: Vec<_> = listing
+        .lines()
+        .map(|line| line.get(3..).unwrap_or(line))
+        .collect();
+    if !status.status.success() || !paths.is_empty() {
+        let more = if paths.len() > 3 {
+            format!(" and {} more", paths.len() - 3)
+        } else {
+            String::new()
+        };
+        return kept(format!(
+            "kept: it has uncommitted, untracked or ignored files ({}{more}); commit or delete them, then run git worktree remove",
+            paths[..paths.len().min(3)].join(", ")
+        ));
+    }
+    if git(&cwd, &["symbolic-ref", "-q", "HEAD"]).is_none()
+        && git(
+            &cwd,
+            &[
+                "for-each-ref",
+                "--contains",
+                "HEAD",
+                "refs/heads",
+                "refs/tags",
+            ],
+        )
+        .is_none()
+    {
+        return kept("kept: its detached HEAD is on no branch or tag; create a branch for it, then run git worktree remove".into());
+    }
+    let common = git(
+        &cwd,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .context("cannot find the worktree's repository")?;
+    let out = Command::new("git")
+        .arg("--git-dir")
+        .arg(common)
+        .args(["worktree", "remove"])
+        .arg(&cwd)
+        .stdin(Stdio::null())
+        .output()?;
+    if !out.status.success() {
+        return kept(format!(
+            "kept: git worktree remove failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    project.created_worktree = false;
+    save(home, &project)?;
+    Ok(Some(serde_json::json!({"path":cwd,"removed":true})))
+}
+
 pub fn list(root: &Path) -> Result<serde_json::Value> {
     let mut kitchens = Vec::new();
     if root.join("kitchens").exists() {
@@ -178,6 +436,9 @@ mod tests {
         let project = Project {
             name: "project".into(),
             cwd: fs::canonicalize(&cwd).unwrap(),
+            wiki: None,
+            source: None,
+            created_worktree: false,
         };
         fs::write(
             saved.join("project.json"),
@@ -185,11 +446,252 @@ mod tests {
         )
         .unwrap();
         for create in [false, true] {
-            assert_eq!(resolve(root.path(), None, &cwd, create).unwrap(), saved);
+            assert_eq!(
+                resolve(root.path(), None, &cwd, create).unwrap(),
+                (saved.clone(), false)
+            );
         }
         assert_eq!(
             fs::read_dir(root.path().join("kitchens")).unwrap().count(),
             1
         );
+    }
+
+    fn sh(dir: &Path, args: &[&str]) {
+        let out = Command::new(args[0])
+            .args(&args[1..])
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// A `.bare` layout at `dir` with the given origin and worktrees.
+    fn bare(dir: &Path, origin: Option<&str>, worktrees: &[&str]) {
+        let seed = dir.with_extension("seed");
+        fs::create_dir_all(&seed).unwrap();
+        sh(&seed, &["git", "init", "-q", "-b", "main"]);
+        sh(
+            &seed,
+            &[
+                "git",
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "seed",
+            ],
+        );
+        fs::create_dir_all(dir).unwrap();
+        sh(
+            dir,
+            &[
+                "git",
+                "clone",
+                "-q",
+                "--bare",
+                seed.to_str().unwrap(),
+                ".bare",
+            ],
+        );
+        fs::write(dir.join(".git"), "gitdir: ./.bare\n").unwrap();
+        sh(dir, &["git", "remote", "remove", "origin"]);
+        if let Some(origin) = origin {
+            sh(dir, &["git", "remote", "add", "origin", origin]);
+        }
+        for w in worktrees {
+            if *w == "main" {
+                sh(dir, &["git", "worktree", "add", "-q", "main", "main"]);
+            } else {
+                sh(dir, &["git", "worktree", "add", "-q", "-b", w, w, "main"]);
+            }
+        }
+        fs::remove_dir_all(seed).unwrap();
+    }
+
+    fn plain_repo(dir: &Path, origin: Option<&str>) {
+        fs::create_dir_all(dir).unwrap();
+        sh(dir, &["git", "init", "-q"]);
+        if let Some(origin) = origin {
+            sh(dir, &["git", "remote", "add", "origin", origin]);
+        }
+    }
+
+    fn scratch() -> tempfile::TempDir {
+        tempfile::tempdir_in(
+            std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| std::env::temp_dir().into()),
+        )
+        .unwrap()
+    }
+
+    fn opened(root: &Path, cwd: &Path) -> Project {
+        let (home, created) = resolve(&root.join("home"), None, cwd, true).unwrap();
+        assert!(created);
+        read(&home).unwrap()
+    }
+
+    #[test]
+    fn kitchen_names_follow_the_repo() {
+        let root = scratch();
+        let r = root.path();
+        bare(
+            &r.join("latch-cli"),
+            Some("git@github.com:plow-pbc/latch-cli.git"),
+            &["main", "gui"],
+        );
+        bare(
+            &r.join("swarm"),
+            Some("https://github.com/plow-pbc/swarm.git"),
+            &["main", "swarm-imessage"],
+        );
+        bare(
+            &r.join("kitchen"),
+            Some("git@github.com:plow-pbc/kitchen.git"),
+            &["main"],
+        );
+        plain_repo(
+            &r.join("frontdesk"),
+            Some("git@github.com:plow-pbc/frontdesk.git"),
+        );
+        fs::create_dir(r.join("notes")).unwrap();
+        for (folder, name, wiki) in [
+            ("latch-cli/main", "latch-cli-main", "latch-cli"),
+            ("latch-cli/gui", "latch-cli-gui", "latch-cli"),
+            ("swarm/swarm-imessage", "swarm-imessage", "swarm"),
+            ("frontdesk", "frontdesk", "frontdesk"),
+            ("kitchen/main", "kitchen-main", "kitchen"),
+            ("kitchen", "kitchen", "kitchen"),
+        ] {
+            let project = opened(r, &r.join(folder));
+            assert_eq!(
+                (project.name.as_str(), project.wiki.as_deref()),
+                (name, Some(wiki)),
+                "{folder}"
+            );
+        }
+        let notes = opened(r, &r.join("notes"));
+        assert_eq!(notes.name, "notes");
+        assert_eq!(
+            notes.wiki,
+            Some(key(fs::canonicalize(r.join("notes")).unwrap()))
+        );
+    }
+
+    #[test]
+    fn remote_less_worktrees_share_one_wiki_and_namesakes_do_not() {
+        let root = scratch();
+        let r = root.path();
+        bare(&r.join("proj"), None, &["main", "gui"]);
+        let main = opened(r, &r.join("proj/main"));
+        let gui = opened(r, &r.join("proj/gui"));
+        let id = format!(
+            "proj-{}",
+            &key(fs::canonicalize(r.join("proj")).unwrap())[..8]
+        );
+        assert_eq!(main.wiki.as_deref(), Some(id.as_str()));
+        assert_eq!(gui.wiki, main.wiki);
+        assert_eq!(
+            (main.name.as_str(), gui.name.as_str()),
+            ("proj-main", "proj-gui")
+        );
+        plain_repo(&r.join("a/app"), None);
+        plain_repo(&r.join("b/app"), None);
+        let (a, b) = (opened(r, &r.join("a/app")), opened(r, &r.join("b/app")));
+        assert_eq!((a.name.as_str(), b.name.as_str()), ("app", "app"));
+        assert_ne!(a.wiki, b.wiki);
+        assert!(a.wiki.unwrap().starts_with("app-"));
+        let home = r.join("home");
+        let ambiguous = resolve(&home, Some("app"), r, false).unwrap_err();
+        assert!(ambiguous.to_string().contains("ambiguous kitchen name"));
+        assert_eq!(
+            resolve(&home, Some("gui"), &r.join("proj/main"), false)
+                .unwrap()
+                .0,
+            resolve(&home, None, &r.join("proj/gui"), false).unwrap().0
+        );
+    }
+
+    #[test]
+    fn sibling_worktree_kitchen_resolves_by_short_name() {
+        let root = scratch();
+        let r = root.path();
+        bare(
+            &r.join("latch-cli"),
+            Some("git@github.com:plow-pbc/latch-cli.git"),
+            &["main", "gui"],
+        );
+        let home = r.join("home");
+        let (gui, _) = resolve(&home, None, &r.join("latch-cli/gui"), true).unwrap();
+        resolve(&home, None, &r.join("latch-cli/main"), true).unwrap();
+        for name in [
+            "gui",
+            "latch-cli-gui",
+            gui.file_name().unwrap().to_str().unwrap(),
+        ] {
+            assert_eq!(
+                resolve(&home, Some(name), &r.join("latch-cli/main"), false)
+                    .unwrap()
+                    .0,
+                gui
+            );
+        }
+        assert!(resolve(&home, Some("gui"), &r.join("notes"), false).is_err());
+    }
+
+    #[test]
+    fn close_keeps_a_created_worktree_while_an_agent_runs() {
+        let root = scratch();
+        let r = root.path();
+        bare(&r.join("proj"), None, &["main"]);
+        let home = r.join("home");
+        let (kitchen, _) = open_worktree(&home, &r.join("proj/main"), "gui").unwrap();
+        assert!(read(&kitchen).unwrap().created_worktree);
+        let kept = remove_worktree(&kitchen, false).unwrap().unwrap();
+        assert_eq!(kept["removed"], false);
+        assert!(kept["reason"].as_str().unwrap().contains("still running"));
+        assert!(r.join("proj/gui").is_dir());
+        assert_eq!(
+            remove_worktree(&kitchen, true).unwrap().unwrap()["removed"],
+            true
+        );
+        assert!(!read(&kitchen).unwrap().created_worktree);
+    }
+
+    #[test]
+    fn saved_kitchen_without_a_wiki_name_keeps_its_old_wiki() {
+        let root = scratch();
+        let r = root.path();
+        bare(&r.join("proj"), None, &["main", "gui"]);
+        let gui = fs::canonicalize(r.join("proj/gui")).unwrap();
+        let home = r.join("home/kitchens/old");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(
+            home.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({"name":"gui","cwd":gui})).unwrap(),
+        )
+        .unwrap();
+        let (path, _) = wiki(&home).unwrap();
+        assert_eq!(path, r.join("home/wiki").join(key(&gui)));
+        assert_eq!(read(&home).unwrap().wiki, Some(key(&gui)));
+        bare(
+            &r.join("named"),
+            Some("git@github.com:o/named.git"),
+            &["main"],
+        );
+        let main = fs::canonicalize(r.join("named/main")).unwrap();
+        fs::write(
+            home.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({"name":"main","cwd":main})).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(wiki(&home).unwrap().0, r.join("home/wiki/named"));
     }
 }

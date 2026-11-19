@@ -442,12 +442,12 @@ impl Supervisor {
                         json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":if matches!(a.handle,Handle::Starting) {"starting"} else if !alive {"exited"} else if a.blocked.is_some(){"blocked"} else if a.paused.is_some(){"paused"} else if !a.ready {"starting"} else if a.busy {"busy"} else {"idle"},"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"pause_until":a.pause_until,"blocked":a.blocked})
                     }).collect();
                     return Ok(
-                        json!({"kitchen":crate::project::read(&self.home)?,"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"wiki":crate::project::wiki(&self.home)?,"notes":self.home.join("notes"),"agents":agents,"unread":self.state.reports.iter().filter(|r|!r.acknowledged).count()}),
+                        json!({"kitchen":crate::project::read(&self.home)?,"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"agents":agents,"unread":self.state.reports.iter().filter(|r|!r.acknowledged).count()}),
                     );
                 }
                 let agents:Vec<_>=self.state.agents.values().map(|a|json!({"agent":a,"alive":a.handle.alive(&mut *self.host),"view":a.handle.view(&*self.host)})).collect();
                 Ok(
-                    json!({"kitchen":crate::project::read(&self.home).ok(),"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"wiki":crate::project::wiki(&self.home)?,"notes":self.home.join("notes"),"supervisor_pid":std::process::id(),"agents":agents,"tickets":self.state.tickets.iter().map(crate::state::Ticket::public).collect::<Vec<_>>(),"reports":self.state.reports.iter().map(|r|r.public(&self.state.reports)).collect::<Vec<_>>()}),
+                    json!({"kitchen":crate::project::read(&self.home).ok(),"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"supervisor_pid":std::process::id(),"agents":agents,"tickets":self.state.tickets.iter().map(crate::state::Ticket::public).collect::<Vec<_>>(),"reports":self.state.reports.iter().map(|r|r.public(&self.state.reports)).collect::<Vec<_>>()}),
                 )
             }
             "attach" => {
@@ -516,12 +516,14 @@ impl Supervisor {
                 let suspend = r["op"] == "suspend";
                 self.drain_events()?;
                 let mut warnings = Vec::new();
+                // An unconfirmed Codex retirement may leave a turn running, so close counts it as not stopped.
+                let mut stop_failures = Vec::new();
                 for a in self.state.agents.values() {
-                    warnings.extend(if suspend {
-                        self.codex.interrupt(a)
+                    if suspend {
+                        warnings.extend(self.codex.interrupt(a));
                     } else {
-                        self.codex.retire(a)
-                    });
+                        stop_failures.extend(self.codex.retire(a));
+                    }
                 }
                 self.drain_events()?;
                 let processes: Vec<_> = self
@@ -532,10 +534,12 @@ impl Supervisor {
                     .collect();
                 for a in self.state.agents.values() {
                     if let Err(error) = a.handle.stop(&mut *self.host) {
-                        warnings.push(format!("could not stop agent {}: {error}", a.name));
+                        stop_failures.push(format!("could not stop agent {}: {error}", a.name));
                     }
                 }
-                warnings.extend(crate::session::wait_for_exit(&processes));
+                stop_failures.extend(crate::session::wait_for_exit(&processes));
+                let stopped = stop_failures.is_empty();
+                warnings.extend(stop_failures);
                 self.host.close()?;
                 self.drain_events()?;
                 if suspend {
@@ -561,7 +565,7 @@ impl Supervisor {
                 Ok(if suspend {
                     json!({"suspended":true,"warnings":warnings})
                 } else {
-                    json!({"closed":true,"warnings":warnings})
+                    json!({"closed":true,"stopped":stopped,"warnings":warnings})
                 })
             }
             _ => bail!("unknown command"),
@@ -1246,6 +1250,33 @@ mod tests {
         include!("../tests/support/codex.rs");
     }
     #[test]
+    fn close_is_not_stopped_when_codex_retirement_fails() {
+        for archived in [true, false] {
+            let (home, mut s) = active();
+            let path = home.path().join("codex.sock");
+            let mock = codex_mock::Server::start(&path);
+            if !archived {
+                mock.reject(&["thread/archive"]);
+            }
+            s.codex = codex::Runtime::for_test(&path);
+            let a = s.state.agents.get_mut("eng").unwrap();
+            a.backend = Backend::Codex;
+            a.handle = Handle::Starting;
+            a.session = Some("thread-1".into());
+            a.prompt = None;
+            let response = s.command(&json!({"op":"close"})).unwrap();
+            assert_eq!(response["stopped"], archived, "{response}");
+            if !archived {
+                assert!(
+                    response["warnings"]
+                        .to_string()
+                        .contains("thread/archive failed"),
+                    "{response}"
+                );
+            }
+        }
+    }
+    #[test]
     fn clock_out_stops_the_ui_created_by_buffered_bootstrap() {
         struct RecordingHost(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
         impl Host for RecordingHost {
@@ -1309,7 +1340,7 @@ mod tests {
             serde_json::to_vec(&json!({"name":"test","cwd":s.home})).unwrap(),
         )
         .unwrap();
-        let wiki = crate::project::wiki(&s.home).unwrap();
+        let wiki = crate::project::wiki(&s.home).unwrap().0;
         assert!(wiki.starts_with(home.root.path()));
         assert!(wiki.is_dir());
         drop(s);
@@ -1414,6 +1445,9 @@ mod tests {
             let exited = child.try_wait().unwrap().is_some();
             let _ = child.kill();
             child.wait().unwrap();
+            if operation == "close" {
+                assert_eq!(response["stopped"], !slow);
+            }
             if slow {
                 assert!(start.elapsed() < Duration::from_secs(5));
                 assert!(

@@ -2311,3 +2311,254 @@ fn statusline_context_is_used_for_status_and_report_snapshots() {
         42.5
     );
 }
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+#[test]
+fn worktree_kitchens_open_resume_and_close() {
+    let k = Kitchen::new();
+    let repo = k.home.path().join("repo");
+    let seed = k.home.path().join("seed");
+    fs::create_dir(&seed).unwrap();
+    git(&seed, &["init", "-q", "-b", "main"]);
+    git(&seed, &["commit", "-q", "--allow-empty", "-m", "seed"]);
+    fs::create_dir(&repo).unwrap();
+    git(
+        &repo,
+        &["clone", "-q", "--bare", seed.to_str().unwrap(), ".bare"],
+    );
+    fs::write(repo.join(".git"), "gitdir: ./.bare\n").unwrap();
+    git(&repo, &["remote", "remove", "origin"]);
+    git(&repo, &["worktree", "add", "-q", "main", "main"]);
+    let main = repo.join("main");
+    let log = k.home.path().join("scripts.log");
+    fs::create_dir(main.join(".kitchen")).unwrap();
+    for script in ["on-open", "on-close"] {
+        fs::write(
+            main.join(format!(".kitchen/{script}.sh")),
+            format!("echo \"{script} $KITCHEN_NAME $(basename \"$PWD\") $(basename \"$KITCHEN_SOURCE\")\" >> '{}'\n[ -f \"$KITCHEN_SOURCE/.kitchen/clean\" ] && rm -rf out\ntrue\n", log.display()),
+        )
+        .unwrap();
+    }
+    let run = |dir: &Path, args: &[&str]| k.command().current_dir(dir).args(args).output().unwrap();
+    let call = |dir: &Path, args: &[&str]| {
+        let out = run(dir, args);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let scripts = || fs::read_to_string(&log).unwrap_or_default();
+    let wiki = format!(
+        "repo-{}",
+        &runtime::path_id(&fs::canonicalize(&repo).unwrap())[..8]
+    );
+    let id = "repo";
+
+    // The main kitchen, then gui on a new branch beside it.
+    let opened = call(&main, &["open", "--detach"]);
+    assert!(
+        opened["wiki_created"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("wiki/{wiki}"))
+    );
+    let opened = call(&main, &["open", "gui", "--detach"]);
+    assert!(
+        opened.get("wiki_created").is_none(),
+        "gui shares main's wiki"
+    );
+    let gui = repo.join("gui");
+    assert_eq!(git(&gui, &["branch", "--show-current"]), "gui");
+    let names = |s: &Value| -> Vec<String> {
+        s["kitchens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|k| k["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let listed = names(&call(&main, &["ls"]));
+    assert!(
+        listed.contains(&format!("{id}-main")) && listed.contains(&format!("{id}-gui")),
+        "{listed:?}"
+    );
+    let resumed = call(&main, &["open", "gui", "--resume", "--detach"]);
+    assert_eq!(resumed["already_running"], true);
+    assert_eq!(
+        call(&repo.join("gui"), &["open", "--resume", "--detach"])["already_running"],
+        true
+    );
+    assert_eq!(
+        call(&main, &["--kitchen", "gui", "status"])["kitchen"]["name"],
+        format!("{id}-gui")
+    );
+    assert_eq!(
+        scripts(),
+        format!("on-open {id}-main main main\non-open {id}-gui gui main\n")
+    );
+
+    // An existing branch gets a worktree; an unrelated folder is refused and nothing is created.
+    git(&main, &["branch", "feat"]);
+    call(&main, &["open", "feat", "--detach"]);
+    assert_eq!(
+        git(&repo.join("feat"), &["branch", "--show-current"]),
+        "feat"
+    );
+    fs::create_dir(repo.join("junk")).unwrap();
+    let refused = run(&main, &["open", "junk", "--detach"]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("isn't a worktree of this repo"));
+    assert!(
+        !names(&call(&main, &["ls"]))
+            .iter()
+            .any(|n| n.ends_with("junk"))
+    );
+
+    // A worktree made by hand is never removed by close.
+    git(&main, &["worktree", "add", "-q", "-b", "hand", "../hand"]);
+    call(&main, &["open", "hand", "--detach"]);
+    let closed = call(&main, &["--kitchen", "hand", "close"]);
+    assert!(closed.get("worktree").is_none());
+    assert!(repo.join("hand").is_dir());
+
+    // Inside an agent of the main kitchen, open NAME still opens NAME's kitchen.
+    let main_home = fs::read_dir(k.home.path().join("kitchens"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            fs::read_to_string(p.join("project.json"))
+                .unwrap()
+                .contains(&format!("\"{id}-main\""))
+        })
+        .unwrap();
+    let out = k
+        .command()
+        .current_dir(&main)
+        .env("KITCHEN_INSTANCE", &main_home)
+        .args(["open", "agent", "--detach"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        call(&main, &["--kitchen", "agent", "status"])["kitchen"]["name"],
+        format!("{id}-agent")
+    );
+    assert_eq!(
+        call(&main, &["status"])["kitchen"]["name"],
+        format!("{id}-main")
+    );
+
+    // Close keeps a dirty worktree and removes a clean one with unpushed commits, keeping its branch.
+    fs::write(gui.join("draft.txt"), "work").unwrap();
+    let closed = call(&main, &["--kitchen", "gui", "close"]);
+    assert_eq!(closed["worktree"]["removed"], false);
+    assert!(
+        closed["worktree"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("uncommitted")
+    );
+    assert!(gui.join("draft.txt").exists());
+    let feat = repo.join("feat");
+    git(&feat, &["commit", "-q", "--allow-empty", "-m", "unpushed"]);
+    let closed = call(&main, &["--kitchen", "feat", "close"]);
+    assert_eq!(closed["worktree"]["removed"], true);
+    assert!(!feat.exists());
+    assert!(git(&main, &["branch", "--list", "feat"]).contains("feat"));
+    assert!(scripts().contains(&format!("on-close {id}-gui gui main\n")));
+    assert!(scripts().contains(&format!("on-close {id}-feat feat main\n")));
+
+    // After removal, a worktree made by hand at the same path isn't kitchen's to remove.
+    git(&main, &["worktree", "add", "-q", "../feat", "feat"]);
+    call(&main, &["open", "feat", "--detach"]);
+    let closed = call(&main, &["--kitchen", "feat", "close"]);
+    assert!(closed.get("worktree").is_none(), "{closed}");
+    assert!(feat.is_dir());
+    // Only an open that runs git worktree add makes it kitchen's again.
+    git(&main, &["worktree", "remove", "../feat"]);
+    call(&main, &["open", "feat", "--detach"]);
+    assert_eq!(
+        call(&main, &["--kitchen", "feat", "close"])["worktree"]["removed"],
+        true
+    );
+
+    // Ignored files keep the worktree, unless on-close.sh cleans them up first.
+    call(&main, &["open", "built", "--detach"]);
+    let built = repo.join("built");
+    fs::write(built.join(".gitignore"), "out/\n").unwrap();
+    git(&built, &["add", ".gitignore"]);
+    git(&built, &["commit", "-q", "-m", "ignore out"]);
+    fs::create_dir(built.join("out")).unwrap();
+    fs::write(built.join("out/app.db"), "data").unwrap();
+    let closed = call(&main, &["--kitchen", "built", "close"]);
+    assert_eq!(closed["worktree"]["removed"], false);
+    assert!(
+        closed["worktree"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("out/"),
+        "{closed}"
+    );
+    assert!(built.join("out/app.db").exists());
+    git(&main, &["worktree", "remove", "--force", "../built"]);
+    call(&main, &["open", "built", "--detach"]);
+    fs::create_dir(built.join("out")).unwrap();
+    fs::write(main.join(".kitchen/clean"), "").unwrap();
+    let closed = call(&main, &["--kitchen", "built", "close"]);
+    fs::remove_file(main.join(".kitchen/clean")).unwrap();
+    assert_eq!(closed["worktree"]["removed"], true, "{closed}");
+    assert!(!built.exists());
+
+    // A detached HEAD that no branch or tag contains is kept.
+    call(&main, &["open", "loose", "--detach"]);
+    let loose = repo.join("loose");
+    git(&loose, &["checkout", "-q", "--detach"]);
+    git(
+        &loose,
+        &["commit", "-q", "--allow-empty", "-m", "only here"],
+    );
+    let closed = call(&main, &["--kitchen", "loose", "close"]);
+    assert_eq!(closed["worktree"]["removed"], false);
+    assert!(
+        closed["worktree"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("detached HEAD")
+    );
+    assert!(loose.is_dir());
+
+    // Outside git, open NAME fails and creates nothing.
+    let before = fs::read_dir(k.home.path().join("kitchens"))
+        .unwrap()
+        .count();
+    let refused = run(&k.cwd, &["open", "x", "--detach"]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("needs a git work tree"));
+    assert!(!k.cwd.parent().unwrap().join("x").exists());
+    assert_eq!(
+        fs::read_dir(k.home.path().join("kitchens"))
+            .unwrap()
+            .count(),
+        before
+    );
+}
