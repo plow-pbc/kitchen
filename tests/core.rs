@@ -2364,10 +2364,11 @@ fn worktree_kitchens_open_resume_and_close() {
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
     let scripts = || fs::read_to_string(&log).unwrap_or_default();
-    let id = format!(
+    let wiki = format!(
         "repo-{}",
         &runtime::path_id(&fs::canonicalize(&repo).unwrap())[..8]
     );
+    let id = "repo";
 
     // The main kitchen, then gui on a new branch beside it.
     let opened = call(&main, &["open", "--detach"]);
@@ -2375,7 +2376,7 @@ fn worktree_kitchens_open_resume_and_close() {
         opened["wiki_created"]
             .as_str()
             .unwrap()
-            .ends_with(&format!("wiki/{id}"))
+            .ends_with(&format!("wiki/{wiki}"))
     );
     let opened = call(&main, &["open", "gui", "--detach"]);
     assert!(

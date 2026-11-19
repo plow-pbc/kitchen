@@ -127,8 +127,8 @@ fn add(home: &Path, cwd: PathBuf, source: PathBuf, created_worktree: bool) -> Re
         .to_string_lossy()
         .into_owned();
     let project = Project {
-        name: name(&folder, repo.as_deref()),
-        wiki: Some(repo.unwrap_or_else(|| key(&cwd))),
+        name: name(&folder, repo.as_ref().map(|r| r.prefix.as_str())),
+        wiki: Some(repo.map_or_else(|| key(&cwd), |r| r.wiki)),
         cwd,
         source: Some(source),
         created_worktree,
@@ -145,7 +145,7 @@ fn select(kitchens: &Path, name: &str, cwd: &Path) -> Result<PathBuf> {
             all.push((read(&path)?.name, path));
         }
     }
-    let prefixed = repo(cwd).map(|repo| format!("{repo}-{name}"));
+    let prefixed = repo(cwd).map(|repo| format!("{}-{name}", repo.prefix));
     for rule in 0..3 {
         let mut matches: Vec<_> = all
             .iter()
@@ -164,9 +164,15 @@ fn select(kitchens: &Path, name: &str, cwd: &Path) -> Result<PathBuf> {
     bail!("unknown kitchen: {name}; run kitchen open from that project folder first")
 }
 
-/// The repo a project folder belongs to: its `origin` name, else the folder holding its git directory plus a
-/// short hash of that folder's path. None outside git, including plain folders nested in a `.bare` root.
-pub fn repo(cwd: &Path) -> Option<String> {
+pub struct Repo {
+    /// Prefix for kitchen names: the `origin` name, else the name of the folder holding the git directory.
+    pub prefix: String,
+    /// Wiki name: the `origin` name, else that folder's name plus a short hash of its path, so namesakes differ.
+    pub wiki: String,
+}
+
+/// The repo a project folder belongs to. None outside git, including plain folders nested in a `.bare` root.
+pub fn repo(cwd: &Path) -> Option<Repo> {
     let common = fs::canonicalize(git(
         cwd,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -187,12 +193,16 @@ pub fn repo(cwd: &Path) -> Option<String> {
                 .map(str::to_owned)
         })
         .filter(|name| !name.is_empty() && name != "." && name != "..")
+        .map(|name| Repo {
+            prefix: name.clone(),
+            wiki: name,
+        })
         .or_else(|| {
-            Some(format!(
-                "{}-{}",
-                holder.file_name()?.to_string_lossy(),
-                &key(holder)[..8]
-            ))
+            let prefix = holder.file_name()?.to_string_lossy().into_owned();
+            Some(Repo {
+                wiki: format!("{prefix}-{}", &key(holder)[..8]),
+                prefix,
+            })
         })
 }
 
@@ -241,7 +251,7 @@ pub fn wiki(home: &Path) -> Result<(PathBuf, bool)> {
     let project = read(home)?;
     let id = project
         .wiki
-        .or_else(|| repo(&project.cwd))
+        .or_else(|| repo(&project.cwd).map(|r| r.wiki))
         .unwrap_or_else(|| key(&project.cwd));
     let path = home
         .parent()
@@ -526,14 +536,24 @@ mod tests {
         assert_eq!(main.wiki.as_deref(), Some(id.as_str()));
         assert_eq!(gui.wiki, main.wiki);
         assert_eq!(
-            (main.name, gui.name),
-            (format!("{id}-main"), format!("{id}-gui"))
+            (main.name.as_str(), gui.name.as_str()),
+            ("proj-main", "proj-gui")
         );
         plain_repo(&r.join("a/app"), None);
         plain_repo(&r.join("b/app"), None);
         let (a, b) = (opened(r, &r.join("a/app")), opened(r, &r.join("b/app")));
+        assert_eq!((a.name.as_str(), b.name.as_str()), ("app", "app"));
         assert_ne!(a.wiki, b.wiki);
         assert!(a.wiki.unwrap().starts_with("app-"));
+        let home = r.join("home");
+        let ambiguous = resolve(&home, Some("app"), r, false).unwrap_err();
+        assert!(ambiguous.to_string().contains("ambiguous kitchen name"));
+        assert_eq!(
+            resolve(&home, Some("gui"), &r.join("proj/main"), false)
+                .unwrap()
+                .0,
+            resolve(&home, None, &r.join("proj/gui"), false).unwrap().0
+        );
     }
 
     #[test]
