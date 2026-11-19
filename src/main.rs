@@ -32,7 +32,7 @@ struct Cli {
     /// Indent JSON output; errors are unchanged.
     #[arg(long, global = true)]
     pretty: bool,
-    /// Select a kitchen by name or ID; inside a repo, a worktree folder name also works.
+    /// Select a kitchen by name or ID. Inside a repo, a worktree's folder name also works.
     #[arg(long, global = true)]
     kitchen: Option<String>,
     #[command(subcommand)]
@@ -40,9 +40,9 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
-    /// Start this folder's sous.
+    /// Start the sous of this folder, or of worktree NAME.
     Open {
-        /// Open the worktree NAME beside this one, adding it on branch NAME if needed, and start its own kitchen.
+        /// Worktree folder next to this checkout; if it's missing, it is added on branch NAME.
         name: Option<String>,
         /// Start the sous in tmux; view it with kitchen attach sous.
         #[arg(long)]
@@ -57,7 +57,9 @@ enum Action {
         #[arg(long)]
         effort: Option<String>,
     },
-    /// Stop the kitchen, forget its agents, and clear its notes while keeping its wiki. Removes a worktree that kitchen open NAME added, if it has no uncommitted changes.
+    /// Stop the kitchen, forget its agents, and clear its notes while keeping its wiki.
+    ///
+    /// If kitchen open NAME added this kitchen's worktree, close also removes it unless it has uncommitted changes or untracked files. The branch is kept.
     Close,
     /// Stop the kitchen and save its agents’ conversations, queued tickets, and notes for `kitchen open --resume`.
     Suspend,

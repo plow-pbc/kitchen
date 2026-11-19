@@ -53,37 +53,42 @@ Interrupted work is never resent automatically.
 
 `kitchen close` stops the kitchen and forgets its agents. It clears notes and
 keeps the wiki. Codex threads are archived on close. If `kitchen open NAME` added
-the kitchen’s worktree, close removes it when it has no uncommitted changes; the
-branch is always kept.
+the kitchen’s worktree, close also removes that worktree unless it has uncommitted
+changes or untracked files. The branch is kept, and `worktree` in the output says
+whether the folder was removed.
 `close` and `suspend` wait up to three seconds for local agent processes to exit
 and list any survivors in `warnings`.
 
 ## Select a project
 
 Each project folder has its own kitchen under the same `KITCHEN_HOME`, which
-defaults to `~/.kitchen`. In a Git repository, the project folder is the work tree,
-so each worktree has its own kitchen. A kitchen is named after its folder, prefixed
-with the repository name unless the folder name already starts with it: the `main`
-worktree of `latch-cli` is `latch-cli-main`.
+defaults to `~/.kitchen`. In a Git repository, the project folder is the top folder
+of the checkout, so each Git worktree gets its own kitchen. A kitchen is named after
+its folder. In a repository, the repository’s name and a hyphen go in front: the
+`main` worktree of `myapp` is `myapp-main`. Folders named `myapp` or `myapp-gui`
+keep their names. The repository’s name comes from its `origin` remote or, without
+one, from the folder that holds its Git directory.
 
-Use `--kitchen latch-cli-main` to select a kitchen by name, or use the kitchen ID
-from status when names collide. Inside a repository, the worktree folder name also
-works, such as `--kitchen gui`. From a shell, commands walk up from the current
-folder to the nearest kitchen. Inside agents, the session’s kitchen is selected
-regardless of the working folder. `kitchen ls` lists known kitchens.
+Use `--kitchen myapp-main` to select a kitchen by name, or use the kitchen ID from
+status when names collide. Inside the repository, the folder name alone also
+works: `--kitchen gui` selects `myapp-gui`. From a shell, commands walk up from the
+current folder to the nearest kitchen. Inside agents, the session’s kitchen is
+selected regardless of the working folder. `kitchen ls` lists known kitchens.
 
 ## Worktree kitchens
 
-`kitchen open gui`, run inside a work tree, opens the worktree `gui` next to it and
-starts that worktree’s own kitchen. If the folder doesn’t exist, Kitchen adds it,
-on the existing branch `gui` or on a new branch `gui` from the current commit. A
-folder with that name that isn’t a worktree of the same repository is refused.
-`--detach` and `--resume` work as in the folder itself.
+Run inside a Git checkout, `kitchen open gui` opens the kitchen of the worktree in
+the folder `gui` beside the checkout. If that folder doesn’t exist, Kitchen adds
+the worktree there: on branch `gui` if that branch exists, otherwise on a new
+branch `gui` from the current commit. If the folder exists but isn’t a worktree of
+the same repository, `open` refuses. `--detach` and `--resume` work as they do
+when you run `kitchen open` in that folder.
 
-When a kitchen is first created, Kitchen runs `.kitchen/on-open.sh` from the work
-tree it was opened from, in the new kitchen’s folder, with `KITCHEN_NAME` and
-`KITCHEN_SOURCE` set. `kitchen close` runs `.kitchen/on-close.sh` the same way,
-before stopping agents. A script that fails is reported in `warnings`.
+The first time a kitchen opens, Kitchen runs `.kitchen/on-open.sh` if the checkout
+`open` ran from has one. The script runs with bash in the kitchen’s project folder,
+with `KITCHEN_NAME` set to the kitchen name and `KITCHEN_SOURCE` to the checkout it
+came from. `kitchen close` runs `.kitchen/on-close.sh` the same way, before it stops
+the agents. A script that fails is listed in `warnings`, and the command carries on.
 
 ## Tickets and reports
 
@@ -117,11 +122,12 @@ the sender and ticket ID from the request. That reply ends the exchange; do not
 answer it again.
 
 Agents receive `$KITCHEN_WIKI` and `$KITCHEN_NOTES`. All worktrees of a repository
-share one wiki, keyed by the remote’s repository name; unrelated remotes with the
-same repository name can share a wiki. Without a remote, the key is the name and
-path of the folder holding the repository. Outside Git, it comes from the project
-path. `kitchen open` reports `wiki_created` when it starts a new wiki. The wiki persists across
-closes; notes belong to one kitchen and are cleared on close.
+share one wiki, named after the repository on its `origin` remote, so two unrelated
+repositories with the same name share one too. Without a remote, the wiki is named
+after the folder that holds the Git directory, plus a short hash of its path.
+Outside Git, it is named by a hash of the project path. When `kitchen open` starts
+a new wiki, its output includes `wiki_created` with the wiki’s path. The wiki
+persists across closes; notes belong to one kitchen and are cleared on close.
 
 A cook may reply with exactly `SILENT` only when its ticket explicitly allows it.
 Kitchen saves that report as acknowledged and shows it in `kitchen status --full`,
