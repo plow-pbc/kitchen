@@ -24,7 +24,6 @@ const SETTINGS: &[&[&str]] = &[
     &["-g", "allow-rename", "off"],
     // Escape reaches the agent at once instead of waiting for a key sequence.
     &["-s", "escape-time", "10"],
-    &["-as", "terminal-features", "xterm-ghostty:RGB"],
     // A quiet status bar: kitchen on the left, plain tabs, the current tab bold cyan.
     &["-g", "status-style", "bg=default,fg=white"],
     &["-g", "status-left", "#[bold] #S "],
@@ -279,8 +278,7 @@ mod tests {
         let settings: Vec<_> = SETTINGS
             .iter()
             .map(|setting| {
-                let scope = setting[0].replace('a', "");
-                host.run(&["show-options", "-v", &scope, setting[1]])
+                host.run(&["show-options", "-v", setting[0], setting[1]])
                     .unwrap()
             })
             .collect();
@@ -343,11 +341,7 @@ mod tests {
         );
         assert_eq!(status, "on");
         for (setting, value) in SETTINGS.iter().zip(&settings) {
-            if setting[0].contains('a') {
-                assert!(value.lines().any(|line| line == setting[2]), "{value}");
-            } else {
-                assert_eq!(value, setting[2].trim_end(), "{setting:?}");
-            }
+            assert_eq!(value, setting[2].trim_end(), "{setting:?}");
         }
         assert_eq!(first_window, "1");
         assert!(
