@@ -8,6 +8,7 @@ use std::{
 pub fn socket_path(home: &Path, name: &str) -> Result<PathBuf> {
     let home = fs::canonicalize(home)
         .with_context(|| format!("cannot resolve kitchen directory: {}", home.display()))?;
+    // SAFETY: geteuid takes no arguments, touches no memory we own, and cannot fail.
     let uid = unsafe { libc::geteuid() };
     #[cfg(test)]
     let root = test_runtime();
@@ -55,6 +56,8 @@ pub fn path_id(path: &Path) -> String {
 }
 
 pub fn validate(path: &Path) -> Result<()> {
+    // SAFETY: sockaddr_un is a plain C struct of integers and byte arrays, so all-zero bytes
+    // are a valid value. It is only read for the length of sun_path, never passed to libc.
     let address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
     let maximum = address.sun_path.len() - 1;
     let length = path.as_os_str().as_encoded_bytes().len();
