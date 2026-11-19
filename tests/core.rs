@@ -633,6 +633,52 @@ fn launch_preserves_remote_name_model_and_effort() {
 }
 
 #[test]
+fn claude_cooks_skip_project_mcp_servers_the_sous_keeps() {
+    let k = Kitchen::new();
+    // Claude reads .mcp.json from the working folder and every folder above it.
+    fs::write(
+        k.cwd.join(".mcp.json"),
+        r#"{"mcpServers":{"account":{"command":"true"},"tracker":{"type":"http","url":"http://localhost:1"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        k.home.path().join(".mcp.json"),
+        r#"{"mcpServers":{"outer":{"command":"true"}}}"#,
+    )
+    .unwrap();
+    k.open();
+    k.call(&["hire", "cook"]);
+    let state = k.wait(|s| agent(s, "cook")["ready"] == true);
+    let settings = |name: &str| -> Value {
+        let args: Vec<String> = serde_json::from_slice(
+            &fs::read(
+                k.instance()
+                    .join("agents")
+                    .join(agent(&state, name)["execution"].as_str().unwrap())
+                    .join("launch-args.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(!args.iter().any(|a| a == "--strict-mcp-config"), "{args:?}");
+        let path = &args[args.iter().position(|a| a == "--settings").unwrap() + 1];
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    };
+    let disabled = settings("cook")["disabledMcpjsonServers"].clone();
+    for server in ["account", "tracker", "outer"] {
+        assert!(
+            disabled.as_array().unwrap().contains(&json!(server)),
+            "{disabled}"
+        );
+    }
+    assert!(
+        settings("sous").get("disabledMcpjsonServers").is_none(),
+        "{}",
+        settings("sous")
+    );
+}
+
+#[test]
 fn control_request_can_arrive_after_accept() {
     use std::{io::Read, os::unix::net::UnixStream};
     let k = Kitchen::new();

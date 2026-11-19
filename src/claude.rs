@@ -256,6 +256,11 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     // about trusting a folder it has not worked in.
     let allow = allow_rules(&crate::session::shared_dirs(home)?)?;
     let mut settings = json!({"crossSessionInbound":"accept", "permissions":{"allow":allow}, "statusLine":{"type":"command","command":format!("{} statusline",platform::quote(&home.join("bin/kitchen").to_string_lossy()))}});
+    // A project's MCP servers act as the sous (its accounts and credentials); cooks keep every
+    // other MCP source. --strict-mcp-config would drop those too.
+    if name != "sous" {
+        settings["disabledMcpjsonServers"] = json!(project_mcp_servers(&agent.cwd));
+    }
     let permissions: &[&str] = match agent.permissions {
         Permissions::Auto => &["--permission-mode", "auto"],
         Permissions::Yolo => {
@@ -318,6 +323,26 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
         }
     }
     Ok(launch)
+}
+
+/// Names of the servers in every `.mcp.json` Claude loads for `cwd`: the folder's own and each
+/// one above it. Settings name these servers exactly, with no pattern that would cover them all.
+/// A file Claude cannot parse loads no servers, so it adds none here.
+fn project_mcp_servers(cwd: &Path) -> Vec<String> {
+    let mut names: Vec<String> = cwd
+        .ancestors()
+        .filter_map(|dir| fs::read(dir.join(".mcp.json")).ok())
+        .filter_map(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .filter_map(|config| {
+            config["mcpServers"]
+                .as_object()
+                .map(|servers| servers.keys().cloned().collect::<Vec<_>>())
+        })
+        .flatten()
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// Read and Edit allow rules for whole folders. Rule paths are gitignore-style patterns, so a
