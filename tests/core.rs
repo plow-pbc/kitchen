@@ -590,7 +590,46 @@ fn control_request_can_arrive_after_accept() {
     stream.read_to_string(&mut response).unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&response).unwrap(),
-        json!({"ok":true,"backends":["claude","codex"]})
+        json!({"ok":true,"backends":["claude","codex"],"version":1})
+    );
+}
+
+#[test]
+fn versioned_protocol_and_state_refuse_newer_formats() {
+    use std::{io::Read, os::unix::net::UnixStream};
+    let k = Kitchen::new();
+    k.open();
+    assert_eq!(k.call(&["status"])["version"], 1);
+    let state_path = k.instance().join("state.json");
+    let state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    assert_eq!(state["version"], 1);
+    let send = |line: &str| {
+        let mut stream =
+            UnixStream::connect(runtime::socket_path(&k.instance(), "control.sock").unwrap())
+                .unwrap();
+        writeln!(stream, "{line}").unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        serde_json::from_str::<Value>(&response).unwrap()
+    };
+    assert!(
+        send(r#"{"op":"wake","version":2}"#)["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("UNSUPPORTED: request uses kitchen format version 2")
+    );
+    assert_eq!(send(r#"{"op":"status"}"#)["agents"][0]["name"], "sous");
+
+    k.call(&["close"]);
+    let mut state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    state["version"] = json!(2);
+    fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let out = k.command().args(["open", "--detach"]).output().unwrap();
+    assert!(!out.status.success());
+    let log = fs::read_to_string(k.instance().join("supervisor.log")).unwrap();
+    assert!(
+        log.contains("UNSUPPORTED: state file") && log.contains("uses kitchen format version 2"),
+        "{log}"
     );
 }
 

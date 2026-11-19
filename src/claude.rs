@@ -284,7 +284,7 @@ pub fn hook() -> Result<()> {
         uuid::Uuid::new_v4()
     ));
     platform::atomic(&path, &serde_json::to_vec(&event)?)?;
-    let _ = platform::request(&home, &json!({"op":"wake"}));
+    let _ = platform::request(&home, &crate::protocol::Request::Wake);
     Ok(())
 }
 

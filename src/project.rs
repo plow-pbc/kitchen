@@ -404,7 +404,7 @@ pub fn list(root: &Path) -> Result<serde_json::Value> {
             let project = read(&home)?;
             let running = crate::platform::request_timeout(
                 &home,
-                &serde_json::json!({"op":"wake"}),
+                &crate::protocol::Request::Wake,
                 std::time::Duration::from_millis(200),
             )
             .is_ok();
