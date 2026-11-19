@@ -105,6 +105,16 @@ impl Kitchen {
         self.call(&["open", "--detach"]);
         self.wait(|s| agent(s, "sous")["ready"] == true);
     }
+    fn wait_for_supervisor_exit(&self) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while runtime::socket_path(&self.instance(), "control.sock")
+            .unwrap()
+            .exists()
+        {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 impl Drop for Kitchen {
     fn drop(&mut self) {
@@ -3583,4 +3593,148 @@ fn wait_for_exit(pid: i64) {
         );
         thread::sleep(Duration::from_millis(30));
     }
+}
+
+/// Writes `worker` the way the Python-kitchen migration guide does: not running, no saved turn,
+/// only the Codex thread id to resume.
+fn import_codex_cook(k: &Kitchen, thread: &Value, imported: bool) {
+    let path = k.instance().join("state.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut worker = json!({
+        "name": "worker", "role": "eng", "backend": "codex",
+        "model": null, "effort": null, "permissions": "auto",
+        "cwd": k.cwd,
+        "execution": "0b7c9f52-5f39-4c4e-9d55-3a8f1e0c2d11",
+        "handle": "Starting", "socket": null,
+        "ready": false, "busy": false, "prompt": null, "active": null,
+        "session": thread,
+        "transcript": null
+    });
+    if imported {
+        worker["imported"] = json!(true);
+    }
+    state["agents"]["worker"] = worker;
+    fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+}
+
+#[test]
+fn imported_codex_cook_resumes_its_thread_and_takes_a_ticket() {
+    let k = Kitchen::new();
+    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    k.open();
+    k.call(&["hire", "worker", "--backend", "codex"]);
+    let before = k.wait(|s| agent(s, "worker")["ready"] == true);
+    let thread = agent(&before, "worker")["session"].clone();
+    k.call(&["suspend"]);
+    k.wait_for_supervisor_exit();
+    import_codex_cook(&k, &thread, true);
+    k.call(&["open", "--resume", "--detach"]);
+    let after = k.wait(|s| agent(s, "worker")["ready"] == true);
+    let worker = agent(&after, "worker");
+    assert!(worker["paused"].is_null(), "{worker}");
+    assert_eq!(worker["session"], thread);
+    assert!(
+        mock.requests()
+            .iter()
+            .any(|r| r["method"] == "thread/resume" && r["params"]["threadId"] == thread)
+    );
+    let id = k.call(&["ticket", "worker", "after import"])["ticket"].clone();
+    let done = k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == id)
+    });
+    let report = done["reports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["ticket"] == id)
+        .unwrap();
+    assert_eq!(report["outcome"], "completed", "{report}");
+    assert!(report["text"].as_str().unwrap().contains("after import"));
+    assert_eq!(agent(&done, "worker")["session"], thread);
+}
+
+#[test]
+fn unmarked_codex_cook_without_a_bootstrap_turn_still_pauses_on_resume() {
+    let k = Kitchen::new();
+    let _mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    k.open();
+    k.call(&["hire", "worker", "--backend", "codex"]);
+    let before = k.wait(|s| agent(s, "worker")["ready"] == true);
+    let thread = agent(&before, "worker")["session"].clone();
+    k.call(&["suspend"]);
+    k.wait_for_supervisor_exit();
+    import_codex_cook(&k, &thread, false);
+    k.call(&["open", "--resume", "--detach"]);
+    k.wait(|s| {
+        agent(s, "worker")["paused"]
+            .as_str()
+            .is_some_and(|p| p.contains("interrupted before its turn id was saved"))
+    });
+}
+
+#[test]
+fn release_state_from_version_2_resumes_its_agents() {
+    let k = Kitchen::new();
+    let _mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    k.open();
+    // The fixture's Codex reviewer was the first thread this mock server started.
+    k.call(&[
+        "hire",
+        "reviewer",
+        "--backend",
+        "codex",
+        "--role",
+        "reviewer",
+    ]);
+    let hired = k.wait(|s| agent(s, "reviewer")["ready"] == true);
+    k.call(&["close"]);
+    let mut state: Value = serde_json::from_str(
+        &fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v2/state.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(state["version"], 2);
+    assert_eq!(
+        agent(&hired, "reviewer")["session"],
+        state["agents"]["reviewer"]["session"]
+    );
+    let mut exited = Command::new("true").spawn().unwrap();
+    exited.wait().unwrap();
+    for (_, a) in state["agents"].as_object_mut().unwrap() {
+        assert!(a.get("imported").is_none());
+        a["cwd"] = json!(k.cwd);
+        a["handle"] = json!({"Hosted": exited.id().to_string()});
+        if let Some(session) = a["transcript"].as_str().and(a["session"].as_str()) {
+            let transcript = k.home.path().join(format!("{session}.jsonl"));
+            fs::write(&transcript, "").unwrap();
+            a["transcript"] = json!(transcript);
+        }
+    }
+    fs::write(
+        k.instance().join("state.json"),
+        serde_json::to_vec(&state).unwrap(),
+    )
+    .unwrap();
+    k.call(&["open", "--resume", "--detach"]);
+    let names = ["sous", "worker", "reviewer"];
+    let resumed = k.wait(|s| {
+        names.iter().all(|n| {
+            agent(s, n)["ready"] == true
+                && agent(s, n)["execution"] != state["agents"][n]["execution"]
+        })
+    });
+    for name in names {
+        let a = agent(&resumed, name);
+        assert_eq!(a["session"], state["agents"][name]["session"]);
+        assert!(a["paused"].is_null(), "{name}: {a}");
+    }
+    let saved: Value =
+        serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
+    assert_eq!(saved["version"], 2);
 }
