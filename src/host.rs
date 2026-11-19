@@ -217,7 +217,7 @@ mod tests {
             args: vec!["60".into()],
             env: BTreeMap::from([
                 ("KITCHEN_EXECUTION".into(), execution.into()),
-                ("KITCHEN_HOME".into(), home.path().display().to_string()),
+                ("KITCHEN_INSTANCE".into(), home.path().display().to_string()),
                 ("KITCHEN_AGENT".into(), "cook-name".into()),
             ]),
             cwd: home.path().into(),
