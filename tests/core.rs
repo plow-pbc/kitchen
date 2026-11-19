@@ -983,36 +983,83 @@ fn peer_acceptance_completes_without_report_and_reply_is_a_ticket() {
 fn shell_tickets_the_sous_from_outside_any_kitchen_and_its_own_folder() {
     let k = Kitchen::new();
     k.open();
-    let name = k.call(&["status"])["kitchen"]["name"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let instance = k.instance();
+    // Selected by ID: the alias below shares the kitchen's display name.
+    let name = instance.file_name().unwrap().to_str().unwrap().to_owned();
     let elsewhere = k.home.path().join("no kitchen here");
     fs::create_dir(&elsewhere).unwrap();
-    let ticket = |dir: &Path, text: &str, extra: &[&str], agent: bool| {
+    // An alias of the kitchen's folder selects the same kitchen.
+    let alias = k.home.path().join("kitchens/alias");
+    std::os::unix::fs::symlink(&instance, &alias).unwrap();
+    let stale = k.home.path().join("kitchens/closed-long-ago");
+    let ticket = |dir: &Path, selector: &str, text: &str, extra: &[&str], marker: Option<&Path>| {
         let mut c = k.command();
-        if agent {
-            c.env("KITCHEN_INSTANCE", k.instance());
+        if let Some(marker) = marker {
+            c.env("KITCHEN_INSTANCE", marker);
         }
         c.current_dir(dir)
-            .args(["ticket", "sous", text, "--kitchen", &name])
+            .args(["ticket", "sous", text, "--kitchen", selector])
             .args(extra)
             .output()
             .unwrap()
     };
-    for (dir, text) in [(&elsewhere, "OUTSIDE_PLAIN"), (&k.cwd, "OUTSIDE_OWN")] {
-        let out = ticket(dir, text, &[], false);
+    let sent = [
+        (&elsewhere, name.as_str(), "OUTSIDE_PLAIN", None),
+        (&k.cwd, name.as_str(), "OUTSIDE_OWN", None),
+        (&elsewhere, "alias", "OUTSIDE_ALIAS", None),
+        // A stale or foreign marker follows the shell rules.
+        (
+            &elsewhere,
+            name.as_str(),
+            "OUTSIDE_STALE",
+            Some(stale.as_path()),
+        ),
+        (
+            &k.cwd,
+            name.as_str(),
+            "OUTSIDE_STALE_OWN",
+            Some(stale.as_path()),
+        ),
+        (
+            &k.cwd,
+            name.as_str(),
+            "OUTSIDE_FOREIGN",
+            Some(elsewhere.as_path()),
+        ),
+    ];
+    for (dir, selector, text, marker) in sent {
+        let out = ticket(dir, selector, text, &[], marker);
         assert!(
             out.status.success(),
-            "{}",
+            "{text}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
     }
-    // The sous's own agents still can't ticket it, and a reply needs a kitchen to answer from.
-    let own = ticket(&k.cwd, "FROM_ITSELF", &[], true);
-    assert!(String::from_utf8_lossy(&own.stderr).contains("attach sous"));
-    let reply = ticket(&elsewhere, "ORPHAN_REPLY", &["--reply-to", "abc"], false);
-    assert!(String::from_utf8_lossy(&reply.stderr).contains("--reply-to"));
+    // The kitchen's own agents can't ticket its sous, however the kitchen is named.
+    for (selector, marker) in [
+        (name.as_str(), &instance),
+        ("alias", &instance),
+        (name.as_str(), &alias),
+    ] {
+        let own = ticket(&elsewhere, selector, "FROM_ITSELF", &[], Some(marker));
+        assert!(!own.status.success());
+        assert!(
+            String::from_utf8_lossy(&own.stderr)
+                .contains("Refused: an agent can't ticket its own kitchen's sous."),
+            "{}",
+            String::from_utf8_lossy(&own.stderr)
+        );
+    }
+    let reply = ticket(
+        &elsewhere,
+        &name,
+        "ORPHAN_REPLY",
+        &["--reply-to", "abc"],
+        None,
+    );
+    assert!(
+        String::from_utf8_lossy(&reply.stderr).contains("--reply-to requires a sending kitchen.")
+    );
 
     let state = k.wait(|s| {
         s["tickets"]
@@ -1021,9 +1068,9 @@ fn shell_tickets_the_sous_from_outside_any_kitchen_and_its_own_folder() {
             .iter()
             .filter(|t| t["status"] == "completed")
             .count()
-            == 2
+            == sent.len()
     });
-    assert_eq!(state["tickets"].as_array().unwrap().len(), 2);
+    assert_eq!(state["tickets"].as_array().unwrap().len(), sent.len());
     assert!(
         state["tickets"]
             .as_array()
@@ -1032,19 +1079,24 @@ fn shell_tickets_the_sous_from_outside_any_kitchen_and_its_own_folder() {
             .all(|t| t["origin"].is_null())
     );
     let received = fs::read_to_string(
-        k.instance()
+        instance
             .join("agents")
             .join(agent(&state, "sous")["execution"].as_str().unwrap())
             .join("received.jsonl"),
     )
     .unwrap();
-    for text in ["OUTSIDE_PLAIN", "OUTSIDE_OWN"] {
+    for (_, _, text, _) in sent {
         let frame: Value =
             serde_json::from_str(received.lines().find(|l| l.contains(text)).unwrap()).unwrap();
         let content = frame["message"]["content"].as_str().unwrap();
         assert!(content.contains("from-name=\"outside\""), "{content}");
+        assert!(
+            content.contains("From outside any kitchen (a shell or script). There is no reply route; report the result to the head chef."),
+            "{content}"
+        );
         assert!(!content.contains("Reply when ready"), "{content}");
     }
+    fs::remove_file(alias).unwrap();
 }
 
 #[test]

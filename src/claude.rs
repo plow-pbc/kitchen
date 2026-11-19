@@ -169,10 +169,16 @@ impl Adapter for Claude {
             ),
             _ => String::new(),
         };
+        // A ticket to the sous with no sending kitchen came from a shell or a script.
+        let outside = agent.name == "sous" && t.origin.is_none();
+        let reply = if outside {
+            "\nFrom outside any kitchen (a shell or script). There is no reply route; report the result to the head chef.".into()
+        } else {
+            reply
+        };
         let sender = match sender {
             Some(p) => format!("{}/sous", p.name),
-            // A ticket to the sous with no sending kitchen came from a shell or a script.
-            None if agent.name == "sous" && t.origin.is_none() => "outside".into(),
+            None if outside => "outside".into(),
             None => "sous".into(),
         };
         let body = format!(
