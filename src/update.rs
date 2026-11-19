@@ -146,7 +146,7 @@ pub fn run(root: &Path) -> Result<Value> {
         .is_none()
     {
         bail!(
-            "this kitchen is a local build, not a release, so it cannot update itself; install a release with install.sh"
+            "this kitchen is a local build, not a release, so it cannot update itself; install a release with curl -fsSL https://releases.plow.co/kitchen/install.sh | sh"
         );
     }
     let mut result = update(&Source::releases()?, &exe)?;
@@ -218,7 +218,7 @@ fn installed_build(exe: &Path) -> Result<u64> {
         })
         .with_context(|| {
             format!(
-                "cannot read the build of the installed kitchen from {} --version, so it was not replaced; reinstall a release with install.sh",
+                "cannot read the build of the installed kitchen from {} --version, so it was not replaced; reinstall a release with curl -fsSL https://releases.plow.co/kitchen/install.sh | sh",
                 exe.display()
             )
         })

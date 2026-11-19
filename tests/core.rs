@@ -2698,10 +2698,13 @@ fn update_refuses_a_local_build_before_downloading() {
     let original = fs::read(&exe).unwrap();
     let out = update(&k, &exe, &releases, None);
     assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("local build"), "{stderr}");
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("local build"),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+        stderr
+            .trim_end()
+            .ends_with("with curl -fsSL https://releases.plow.co/kitchen/install.sh | sh"),
+        "{stderr}"
     );
     assert_eq!(*releases.requests.lock().unwrap(), 0);
     assert_eq!(fs::read(&exe).unwrap(), original);

@@ -130,7 +130,7 @@ enum Action {
         #[arg(long)]
         expect: String,
     },
-    /// Replace this kitchen with the newest release and restart running kitchens' supervisors; agents keep running.
+    /// Update kitchen to the newest release. Running kitchens restart on it and their agents keep running.
     Update,
     #[command(hide = true)]
     Hook,

@@ -271,6 +271,10 @@ fn an_installed_kitchen_that_cannot_report_its_build_is_not_replaced() {
     world.install(OLD);
     let message = error(world.update_installed());
     assert!(message.contains("cannot read the build"), "{message}");
+    assert!(
+        message.ends_with("with curl -fsSL https://releases.plow.co/kitchen/install.sh | sh"),
+        "{message}"
+    );
     assert_eq!(world.installed(), OLD);
     assert_eq!(world.others(), Vec::<String>::new(), "no temp file is left");
 }
