@@ -147,6 +147,20 @@ impl Client {
         )?;
         Ok(())
     }
+    pub fn prepare_ui_resume(&mut self, agent: &Agent) -> Result<()> {
+        let thread = self.request(
+            "thread/read",
+            json!({"threadId":agent.session,"includeTurns":false}),
+        )?;
+        if thread["readState"]["firstUnread"].is_null() {
+            let revision = thread["readState"]["revision"]
+                .as_str()
+                .context("Codex returned no read-state revision")?;
+            // A read thread emits no new check-in when its UI opens unless it is first marked unread.
+            self.request("thread/readState/update", json!({"threadId":agent.session,"expectedRevision":revision,"operation":{"type":"unread"}}))?;
+        }
+        Ok(())
+    }
     pub fn turn(&mut self, thread: &str, id: &str) -> Result<Value> {
         Ok(self.turns_through(thread, id)?.pop().unwrap())
     }
@@ -269,27 +283,31 @@ impl Runtime {
             .as_mut()
             .context("Codex control socket unavailable; try again after reconnect")
     }
-    pub fn retire(&mut self, agent: &Agent) -> Vec<String> {
+    pub fn interrupt(&mut self, agent: &Agent) -> Vec<String> {
         let mut warnings = Vec::new();
-        if agent.backend == session::Backend::Codex {
-            if let Some(turn) = &agent.prompt
-                && let Err(error) = self.client().and_then(|c| c.interrupt(agent))
-            {
-                warnings.push(format!(
+        if agent.backend == session::Backend::Codex
+            && let Some(turn) = &agent.prompt
+            && let Err(error) = self.client().and_then(|c| c.interrupt(agent))
+        {
+            warnings.push(format!(
                         "{}: turn/interrupt failed for thread {} turn {turn}: {error:#}. Remote turn may still be running.",
                         agent.name, agent.session.as_deref().unwrap_or("unknown")
                     ));
-            }
-            if let Err(error) = self
+        }
+        warnings
+    }
+    pub fn retire(&mut self, agent: &Agent) -> Vec<String> {
+        let mut warnings = self.interrupt(agent);
+        if agent.backend == session::Backend::Codex
+            && let Err(error) = self
                 .client()
                 .and_then(|c| c.request("thread/archive", json!({"threadId":agent.session})))
-            {
-                warnings.push(format!(
-                    "{}: thread/archive failed for thread {}: {error:#}",
-                    agent.name,
-                    agent.session.as_deref().unwrap_or("unknown")
-                ));
-            }
+        {
+            warnings.push(format!(
+                "{}: thread/archive failed for thread {}: {error:#}",
+                agent.name,
+                agent.session.as_deref().unwrap_or("unknown")
+            ));
         }
         warnings
     }

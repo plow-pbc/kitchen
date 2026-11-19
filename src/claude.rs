@@ -15,6 +15,7 @@ pub struct Event<'a> {
     pub prompt: Option<&'a str>,
     pub owned: bool,
     pub socket: Option<&'a str>,
+    pub transcript: Option<&'a str>,
     pub kind: Lifecycle<'a>,
 }
 pub fn decode<'a>(event: &'a Value, key: &'a str) -> Option<Event<'a>> {
@@ -86,6 +87,7 @@ pub fn decode<'a>(event: &'a Value, key: &'a str) -> Option<Event<'a>> {
         session: p["session_id"].as_str()?,
         owned: event["owned"].as_bool().unwrap_or(false),
         socket: event["socket"].as_str(),
+        transcript: p["transcript_path"].as_str(),
         kind,
     })
 }
@@ -142,15 +144,10 @@ pub fn check_login() -> Result<()> {
     }
     Ok(())
 }
-pub fn launch(
-    home: &Path,
-    name: &str,
-    role: &str,
-    execution: &str,
-    cwd: PathBuf,
-    model: Option<&str>,
-    effort: Option<&str>,
-) -> Result<Launch> {
+pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) -> Result<Launch> {
+    let name = agent.name.as_str();
+    let role = agent.role.as_str();
+    let execution = agent.execution.as_str();
     let project = crate::project::read(home)?;
     let dir = home.join("agents").join(execution);
     fs::create_dir_all(&dir)?;
@@ -175,15 +172,20 @@ pub fn launch(
     let program = env::var("KITCHEN_TEST_AGENT").unwrap_or(program);
     let mut launch = Launch {
         program,
-        cwd,
+        cwd: agent.cwd.clone(),
         env: vars,
         args: vec![
             "--permission-mode".into(),
             "auto".into(),
             "--disallowedTools".into(),
             "AskUserQuestion".into(),
-            "--session-id".into(),
-            execution.into(),
+            if resume.is_some() {
+                "--resume"
+            } else {
+                "--session-id"
+            }
+            .into(),
+            resume.unwrap_or(execution).into(),
             format!("--remote-control={}/{name}", project.name),
             "--name".into(),
             name.into(),
@@ -197,9 +199,9 @@ pub fn launch(
                 .to_string(),
         ],
     };
-    for (flag, value) in [("--model", model), ("--effort", effort)] {
+    for (flag, value) in [("--model", &agent.model), ("--effort", &agent.effort)] {
         if let Some(value) = value {
-            launch.args.extend([flag.into(), value.into()]);
+            launch.args.extend([flag.into(), value.clone()]);
         }
     }
     Ok(launch)
@@ -287,6 +289,10 @@ pub const ROLES: &[(&str, &str)] = &[
     ("qa", include_str!("../plugin/roles/qa.md")),
     ("_default", include_str!("../plugin/roles/_default.md")),
 ];
+
+pub fn can_resume(agent: &crate::state::Agent) -> bool {
+    agent.session.is_some() && agent.transcript.as_ref().is_some_and(|path| path.is_file())
+}
 
 #[cfg(test)]
 mod tests {

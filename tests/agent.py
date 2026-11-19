@@ -21,7 +21,11 @@ def watch_fixture():
 threading.Thread(target=watch_fixture, daemon=True).start()
 
 execution = os.environ['KITCHEN_EXECUTION']
-session = execution
+session = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else execution
+if "--resume" in sys.argv and (home / "exit-resume").exists():
+    sys.exit(1)
+if session == "missing-session":
+    sys.exit(1)
 name = os.environ['KITCHEN_AGENT']
 root = home / 'agents' / execution
 (root / 'launch-args.json').write_text(json.dumps(sys.argv[1:]))
@@ -46,7 +50,9 @@ def hook(event, **fields):
     subprocess.run([binary, 'hook', '--marker'], input=json.dumps(payload), text=True, check=True,
                    env=dict(os.environ, CLAUDE_CODE_CHILD_SESSION='1'))
 
-hook('SessionStart')
+transcript = root / 'saved-transcript.jsonl'
+transcript.touch()
+hook('SessionStart', transcript_path=str(transcript))
 while True:
     connection, _ = server.accept()
     data = b''

@@ -11,6 +11,8 @@ a different binary or home. Status and reports return JSON. `open` uses the user
 terminal unless detached; `attach` takes over the terminal without printing JSON.
 
 - `kitchen open`: start the sous. If it is already running, use `kitchen attach sous`.
+- `kitchen open --resume`: restore saved conversations and restart stopped agents. Check warnings for fresh replacements and interrupted tickets; retry this command if a resumed process exits.
+- `kitchen suspend`: stop agents and keep conversations, queued tickets, reports, and notes for `kitchen open --resume`. Check warnings for processes or remote turns still running.
 - `kitchen close`: stop the kitchen and forget its agents; clear notes and keep the wiki.
 - `kitchen hire eng`: start a cook. Use `kitchen hire --help` for options.
 - `kitchen ticket eng "Implement the assigned change and report the result."`: queue a ticket, even before the cook is ready.

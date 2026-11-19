@@ -137,6 +137,7 @@ impl Supervisor {
             last_observed_turn: None,
             pause_until: None,
             context: None,
+            transcript: None,
         };
         let mut foreground = None;
         if backend == Backend::Codex {
@@ -161,15 +162,7 @@ impl Supervisor {
             agent.busy = true;
         } else {
             claude::check_login()?;
-            let launch = claude::launch(
-                &self.home,
-                name,
-                role,
-                &execution,
-                cwd,
-                agent.model.as_deref(),
-                agent.effort.as_deref(),
-            )?;
+            let launch = claude::launch(&self.home, &agent, None)?;
             agent.handle = match terminal {
                 Some(pid) => Handle::Terminal(platform::Process::capture(pid)?),
                 None => Handle::Hosted(self.host.start(&launch)?),
@@ -183,23 +176,180 @@ impl Supervisor {
         self.save()?;
         Ok(json!({"agent":name,"execution":execution,"view":view,"launch":foreground}))
     }
+    fn resume_agent(&mut self, name: &str, terminal: Option<u32>) -> Result<Value> {
+        self.drain_events()?;
+        let mut a = self.state.agents[name].clone();
+        if a.backend == Backend::Claude {
+            if !claude::can_resume(&a) {
+                return self.fresh_after_resume_failure(
+                    name,
+                    terminal,
+                    "saved transcript file is missing",
+                );
+            }
+        } else {
+            let attempt = self
+                .codex
+                .connect(&self.home, &self.state)
+                .and_then(|events| {
+                    for (name, fact) in events {
+                        self.event(&name, "", None, fact);
+                    }
+                    self.codex.client()?.resume(&a, &self.home)
+                });
+            if let Err(error) = attempt {
+                return self.fresh_after_resume_failure(name, terminal, &format!("{error:#}"));
+            }
+            self.codex.client()?.prepare_ui_resume(&a)?;
+            // Reconciliation may have completed the saved turn.
+            a = self.state.agents[name].clone();
+        }
+        a.execution = uuid::Uuid::new_v4().to_string();
+        a.socket = None;
+        a.ready = false;
+        a.blocked = None;
+        a.startup_deadline = Some(crate::pause::now() + 30);
+        let launch = if a.backend == Backend::Codex {
+            codex::launch(&self.home, &a)?
+        } else {
+            claude::check_login()?;
+            if let Some(ticket) = &a.active {
+                self.state.report(
+                    ticket,
+                    "agent restarted; the interrupted turn was not resent".into(),
+                    "interrupted",
+                );
+            }
+            a.prompt = None;
+            a.ticket_prompt = None;
+            a.active = None;
+            a.busy = false;
+            claude::launch(&self.home, &a, a.session.as_deref())?
+        };
+        a.handle = match terminal {
+            Some(pid) => Handle::Terminal(platform::Process::capture(pid)?),
+            None => Handle::Hosted(self.host.start(&launch)?),
+        };
+        let result = json!({"agent":name,"execution":a.execution,"session":a.session,"resumed":true,"view":a.handle.view(&*self.host),"launch":terminal.map(|_| launch)});
+        self.state.agents.insert(name.into(), a);
+        if name == "sous" {
+            for report in &mut self.state.reports {
+                if !report.acknowledged {
+                    report.sent_to = None;
+                }
+            }
+        }
+        self.save()?;
+        Ok(result)
+    }
+    fn fresh_after_resume_failure(
+        &mut self,
+        name: &str,
+        terminal: Option<u32>,
+        reason: &str,
+    ) -> Result<Value> {
+        self.drain_events()?;
+        let old = self.state.agents[name].clone();
+        self.codex.retire(&old);
+        self.drain_events()?;
+        let old = self.state.agents[name].clone();
+        old.handle.stop(&mut *self.host)?;
+        self.state.agents.remove(name);
+        let fresh = self.add(
+            name,
+            &old.role,
+            old.cwd.clone(),
+            terminal,
+            &json!({"backend":old.backend,"model":old.model,"effort":old.effort}),
+        );
+        match fresh {
+            Ok(result) => {
+                self.interrupt(
+                    name,
+                    "saved conversation could not resume; tickets were not resent",
+                );
+                self.state.untracked(name, format!("{}:resume", old.execution), format!(
+                    "Could not resume {name} conversation {}: {reason}. Started a fresh conversation.",
+                    old.session.as_deref().unwrap_or("unknown")
+                ), "warning");
+                self.save()?;
+                Ok(result)
+            }
+            Err(error) => {
+                self.state.agents.insert(name.into(), old);
+                self.save()?;
+                Err(error.context(format!(
+                    "Could not resume {name}: {reason}; fresh launch also failed"
+                )))
+            }
+        }
+    }
+    fn opened(&mut self, result: Value) -> Result<Value> {
+        self.state.suspended = false;
+        self.save()?;
+        Ok(result)
+    }
     pub fn command(&mut self, r: &Value) -> Result<Value> {
         let arg = |key: &str| r[key].as_str().with_context(|| format!("missing {key}"));
         match arg("op")? {
             "wake" => Ok(json!({"ok":true,"backends":["claude","codex"]})),
             "open" => {
+                let mut warnings = Vec::new();
+                if r["resume"] == true {
+                    let names: Vec<_> = self
+                        .state
+                        .agents
+                        .keys()
+                        .filter(|name| name.as_str() != "sous")
+                        .cloned()
+                        .collect();
+                    for name in names {
+                        if !self.state.agents[&name].handle.alive(&mut *self.host)
+                            && let Err(error) = self.resume_agent(&name, None)
+                        {
+                            let message = format!(
+                                "Could not restore cook {name}: {error:#}. Saved conversation retained; retry kitchen open --resume."
+                            );
+                            self.state.untracked(
+                                &name,
+                                uuid::Uuid::new_v4().to_string(),
+                                message.clone(),
+                                "warning",
+                            );
+                            warnings.push(message);
+                            self.save()?;
+                        }
+                    }
+                }
+
                 if let Some(a) = self.state.agents.get("sous")
                     && a.handle.alive(&mut *self.host)
                 {
+                    if r["resume"] == true {
+                        return self.opened(json!({"agent":"sous","already_running":true,"view":a.handle.view(&*self.host),"warnings":warnings}));
+                    }
                     bail!("kitchen already open; use kitchen attach sous");
                 }
-                self.add(
+                if r["resume"] == true
+                    && self
+                        .state
+                        .agents
+                        .get("sous")
+                        .is_some_and(|a| a.session.is_some())
+                {
+                    let mut result =
+                        self.resume_agent("sous", r["terminal_pid"].as_u64().map(|p| p as u32))?;
+                    result["warnings"] = json!(warnings);
+                    return self.opened(result);
+                }
+                let result = self.add(
                     "sous",
                     "sous",
                     PathBuf::from(arg("cwd")?),
                     r["terminal_pid"].as_u64().map(|p| p as u32),
                     r,
-                )
+                )?;
+                self.opened(result)
             }
             "hire" => {
                 let name = arg("name")?;
@@ -362,11 +512,16 @@ impl Supervisor {
                 self.save()?;
                 Ok(json!({"clocked_out":name,"warnings":warnings}))
             }
-            "close" => {
+            "close" | "suspend" => {
+                let suspend = r["op"] == "suspend";
                 self.drain_events()?;
                 let mut warnings = Vec::new();
                 for a in self.state.agents.values() {
-                    warnings.extend(self.codex.retire(a));
+                    warnings.extend(if suspend {
+                        self.codex.interrupt(a)
+                    } else {
+                        self.codex.retire(a)
+                    });
                 }
                 self.drain_events()?;
                 let processes: Vec<_> = self
@@ -383,17 +538,31 @@ impl Supervisor {
                 warnings.extend(crate::session::wait_for_exit(&processes));
                 self.host.close()?;
                 self.drain_events()?;
-                let names: Vec<_> = self.state.agents.keys().cloned().collect();
-                for name in names {
-                    self.interrupt(&name, "kitchen closed");
+                if suspend {
+                    for a in self.state.agents.values_mut() {
+                        a.ready = false;
+                        a.socket = None;
+                        a.startup_deadline = None;
+                        a.blocked = None;
+                    }
+                } else {
+                    let names: Vec<_> = self.state.agents.keys().cloned().collect();
+                    for name in names {
+                        self.interrupt(&name, "kitchen closed");
+                    }
+                    self.state.agents.clear();
+                    if self.home.join("notes").exists() {
+                        fs::remove_dir_all(self.home.join("notes"))?;
+                    }
                 }
-                self.state.agents.clear();
-                if self.home.join("notes").exists() {
-                    fs::remove_dir_all(self.home.join("notes"))?;
-                }
+                self.state.suspended = suspend;
                 self.closing = true;
                 self.save()?;
-                Ok(json!({"closed":true,"warnings":warnings}))
+                Ok(if suspend {
+                    json!({"suspended":true,"warnings":warnings})
+                } else {
+                    json!({"closed":true,"warnings":warnings})
+                })
             }
             _ => bail!("unknown command"),
         }
@@ -422,6 +591,9 @@ impl Supervisor {
             || (!started && a.socket.is_some() && !same_socket)
         {
             return;
+        }
+        if let Some(path) = e.transcript {
+            a.transcript = Some(path.into());
         }
         if e.prompt.is_some()
             && e.prompt == a.prompt.as_deref()
@@ -791,16 +963,34 @@ impl Supervisor {
                 if matches!(a.handle, Handle::Starting) {
                     continue;
                 }
-                if (a.ready || outstanding) && !a.handle.alive(&mut *self.host) {
+                if (a.ready || outstanding || a.startup_deadline.is_some())
+                    && !a.handle.alive(&mut *self.host)
+                {
                     if a.backend == Backend::Codex {
-                        self.state.agents.get_mut(name).unwrap().ready = false;
+                        let a = self.state.agents.get_mut(name).unwrap();
+                        a.ready = false;
+                        a.startup_deadline = None;
                         self.save()?;
                         continue;
                     }
-                    self.interrupt(name, "agent process exited");
+                    if !a.ready && a.session.is_some() {
+                        if let Some(ticket) = a.active.clone() {
+                            self.state.report(
+                                &ticket,
+                                "agent process exited".into(),
+                                "interrupted",
+                            );
+                        }
+                    } else {
+                        self.interrupt(name, "agent process exited");
+                    }
                     let a = self.state.agents.get_mut(name).unwrap();
                     a.ready = false;
+                    a.startup_deadline = None;
                     a.busy = false;
+                    a.active = None;
+                    a.prompt = None;
+                    a.ticket_prompt = None;
                     a.socket = None;
                     self.save()?;
                 }
@@ -992,7 +1182,9 @@ impl Supervisor {
                 }
                 Err(e) => return Err(e.into()),
             }
-            self.tick()?;
+            if !self.closing && !self.state.suspended {
+                self.tick()?;
+            }
         }
         Ok(())
     }
@@ -1136,6 +1328,29 @@ mod tests {
         assert_eq!(s.state.tickets[0].status, "interrupted");
     }
     #[test]
+    fn dead_resumed_claude_preserves_queue_before_checkin() {
+        let (_home, mut s) = active();
+        let a = s.state.agents.get_mut("eng").unwrap();
+        a.handle = Handle::Hosted("missing".into());
+        a.ready = false;
+        a.session = Some("saved-conversation".into());
+        a.startup_deadline = Some(crate::pause::now() + 30);
+        let mut queued = s.state.tickets[0].clone();
+        queued.id = "queued".into();
+        queued.status = "queued".into();
+        s.state.tickets.push(queued);
+        for _ in 0..2 {
+            s.last_liveness = None;
+            s.tick().unwrap();
+            assert_eq!(s.state.tickets[0].status, "interrupted");
+            assert_eq!(s.state.tickets[1].status, "queued");
+            let a = &s.state.agents["eng"];
+            assert!(!a.ready && !a.busy);
+            assert!(a.active.is_none() && a.prompt.is_none() && a.ticket_prompt.is_none());
+        }
+        assert_eq!(s.state.reports.len(), 1);
+    }
+    #[test]
     fn buffered_completion_survives_clock_out() {
         let (home, mut s) = active();
         s.state.agents.get_mut("eng").unwrap().handle = Handle::Hosted("missing".into());
@@ -1173,7 +1388,12 @@ mod tests {
     }
     #[test]
     fn close_waits_for_agent_exit_and_reports_survivors() {
-        for slow in [false, true] {
+        for (operation, slow) in [
+            ("close", false),
+            ("close", true),
+            ("suspend", false),
+            ("suspend", true),
+        ] {
             let (home, mut s) = active();
             let script = "import pathlib, signal, sys, time\np=pathlib.Path(sys.argv[1])\ndef stop(*args):\n time.sleep(float(sys.argv[2]))\n (p/'finished').touch()\n sys.exit(0)\nsignal.signal(signal.SIGTERM, stop)\n(p/'ready').touch()\ntime.sleep(15)";
             let mut child = std::process::Command::new("python3")
@@ -1189,7 +1409,7 @@ mod tests {
             s.state.agents.get_mut("eng").unwrap().handle =
                 Handle::Terminal(platform::Process::capture(child.id()).unwrap());
             let start = std::time::Instant::now();
-            let response = s.command(&json!({"op":"close"})).unwrap();
+            let response = s.command(&json!({"op":operation})).unwrap();
             let finished = home.path().join("finished").exists();
             let exited = child.try_wait().unwrap().is_some();
             let _ = child.kill();

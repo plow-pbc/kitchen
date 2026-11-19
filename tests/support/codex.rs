@@ -17,6 +17,7 @@ struct State {
     requests: Vec<Value>,
     complete_on_interrupt: bool,
     empty_completion_items: bool,
+    rejected: Vec<String>,
     threads: HashMap<String, Vec<Value>>,
 }
 pub struct Server {
@@ -63,6 +64,9 @@ impl Server {
         let mut state = self.state.lock().unwrap();
         let turns = state.threads.get_mut(thread).unwrap();
         turns.push(json!({"id":format!("{thread}-manual-{}", turns.len()),"status":"completed","items":[{"type":"agentMessage","phase":"final_answer","text":text}]}));
+    }
+    pub fn reject(&self, methods: &[&str]) {
+        self.state.lock().unwrap().rejected = methods.iter().map(|m| m.to_string()).collect();
     }
     pub fn forget(&self, thread: &str, turn: &str) {
         self.state
@@ -141,6 +145,13 @@ fn serve(stream: UnixStream, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>) {
         let method = request["method"].as_str().unwrap();
         let mut state = state.lock().unwrap();
         state.requests.push(request.clone());
+        if state.rejected.iter().any(|m| m == method) {
+            send(
+                &mut ws,
+                json!({"id":request["id"],"error":{"code":-32000,"message":format!("rejected {method}")}}),
+            );
+            continue;
+        }
         let result = match method {
             "initialize" => json!({}),
             "thread/start" => {
@@ -192,6 +203,16 @@ fn serve(stream: UnixStream, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>) {
                 json!({"turn":turn})
             }
             "thread/resume" => json!({"thread":{"id":p["threadId"]}}),
+            "thread/read" => json!({"readState":{"firstUnread":null,"revision":"already-read"}}),
+            "thread/readState/update" => {
+                assert_eq!(p["expectedRevision"], "already-read");
+                assert_eq!(p["operation"]["type"], "unread");
+                checkins.push((
+                    Instant::now() + Duration::from_millis(150),
+                    p["threadId"].as_str().unwrap().into(),
+                ));
+                json!({"readState":{"firstUnread":{"type":"threadStart"},"revision":"unread"}})
+            }
             "thread/turns/list" => {
                 let mut turns = state.threads[p["threadId"].as_str().unwrap()].clone();
                 if p["sortDirection"] != "asc" {

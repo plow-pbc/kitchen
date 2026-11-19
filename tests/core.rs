@@ -1569,6 +1569,404 @@ fn post_tool_use_only_writes_when_blocked_and_never_reads_context() {
     assert!(checks["context"].is_null());
 }
 
+fn kill_hosted_agents(state: &Value, names: &[&str]) {
+    for name in names {
+        let pid = agent(state, name)["handle"]["Hosted"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    }
+    thread::sleep(Duration::from_millis(100));
+}
+
+#[test]
+fn resume_restores_dead_agents_and_leaves_live_cooks_untouched() {
+    for sous_alive in [false, true] {
+        let k = Kitchen::new();
+        let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+        k.open();
+        k.call(&[
+            "hire", "claude", "--role", "qa", "--model", "sonnet", "--effort", "low",
+        ]);
+        k.call(&["hire", "codex", "--backend", "codex", "--role", "reviewer"]);
+        let before =
+            k.wait(|s| agent(s, "claude")["ready"] == true && agent(s, "codex")["ready"] == true);
+        let stopped: &[&str] = if sous_alive {
+            &["claude", "codex"]
+        } else {
+            &["sous", "claude", "codex"]
+        };
+        kill_hosted_agents(&before, stopped);
+        let opened = k.call(&["open", "--resume", "--detach"]);
+        assert_eq!(opened["already_running"] == true, sous_alive);
+        let restored = k.wait(|s| {
+            ["sous", "claude", "codex"].iter().all(|n| {
+                agent(s, n)["ready"] == true
+                    && (!stopped.contains(n)
+                        || agent(s, n)["execution"] != agent(&before, n)["execution"])
+            })
+        });
+        for name in ["sous", "claude", "codex"] {
+            let a = agent(&restored, name);
+            let old = agent(&before, name);
+            for field in ["session", "backend", "role", "model", "effort", "cwd"] {
+                assert_eq!(a[field], old[field], "{name}: {field}");
+            }
+            if name == "sous" && sous_alive {
+                assert_eq!(a["handle"], old["handle"]);
+                assert_eq!(a["execution"], old["execution"]);
+                continue;
+            }
+            assert_ne!(a["handle"], old["handle"]);
+            assert_ne!(a["execution"], old["execution"]);
+            let args: Vec<String> = serde_json::from_slice(
+                &fs::read(
+                    k.instance()
+                        .join("agents")
+                        .join(a["execution"].as_str().unwrap())
+                        .join("launch-args.json"),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            if name == "claude" {
+                assert!(args.windows(2).any(|w| w == ["--model", "sonnet"]));
+                assert!(args.windows(2).any(|w| w == ["--effort", "low"]));
+            }
+            assert!(args.windows(2).any(|w| w[0]
+                == if name == "codex" {
+                    "resume"
+                } else {
+                    "--resume"
+                }
+                && w[1] == a["session"].as_str().unwrap()));
+        }
+        kill_hosted_agents(&restored, &["sous"]);
+        k.call(&["open", "--resume", "--detach"]);
+        let again = k.wait(|s| agent(s, "sous")["ready"] == true);
+        for name in ["claude", "codex"] {
+            assert_eq!(
+                agent(&again, name)["handle"],
+                agent(&restored, name)["handle"]
+            );
+            assert_eq!(
+                agent(&again, name)["execution"],
+                agent(&restored, name)["execution"]
+            );
+            k.call(&["ticket", name, "after resume"]);
+        }
+        k.wait(|s| {
+            s["reports"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["outcome"] == "completed")
+                .count()
+                >= 2
+        });
+        let current = k.call(&["status", "--full"]);
+        unsafe {
+            libc::kill(
+                current["supervisor_pid"].as_i64().unwrap() as i32,
+                libc::SIGKILL,
+            );
+        }
+        k.call(&["open", "--resume", "--detach"]);
+        let after = k.call(&["status", "--full"]);
+        for name in ["sous", "claude", "codex"] {
+            assert_eq!(
+                agent(&after, name)["execution"],
+                agent(&current, name)["execution"]
+            );
+            assert_eq!(
+                agent(&after, name)["handle"],
+                agent(&current, name)["handle"]
+            );
+        }
+        assert_eq!(
+            mock.requests()
+                .iter()
+                .filter(|r| r["method"] == "thread/start")
+                .count(),
+            1
+        );
+        k.call(&["close"]);
+    }
+}
+
+#[test]
+fn failed_claude_resume_starts_fresh_and_reports_the_loss() {
+    let k = Kitchen::new();
+    k.open();
+    let state = k.call(&["status", "--full"]);
+    unsafe {
+        libc::kill(
+            state["supervisor_pid"].as_i64().unwrap() as i32,
+            libc::SIGKILL,
+        );
+        libc::kill(
+            agent(&state, "sous")["handle"]["Hosted"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap(),
+            libc::SIGKILL,
+        );
+    }
+    thread::sleep(Duration::from_millis(100));
+    let path = k.instance().join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    fs::remove_file(saved["agents"]["sous"]["transcript"].as_str().unwrap()).unwrap();
+    saved["agents"]["sous"]["session"] = json!("missing-session");
+    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    k.call(&["open", "--resume", "--detach"]);
+    let after = k.wait(|s| agent(s, "sous")["ready"] == true);
+    assert_ne!(agent(&after, "sous")["session"], "missing-session");
+    assert!(after["reports"].as_array().unwrap().iter().any(|r| {
+        r["text"]
+            .as_str()
+            .unwrap()
+            .contains("Could not resume sous conversation missing-session")
+    }));
+}
+
+#[test]
+fn rejected_codex_resume_starts_fresh_and_reports_the_loss() {
+    let k = Kitchen::new();
+    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    k.open();
+    k.call(&["hire", "worker", "--backend", "codex"]);
+    let before = k.wait(|s| agent(s, "worker")["ready"] == true);
+    let ticket = k.call(&[
+        "ticket",
+        "worker",
+        "sleep=5 finish during resume retirement",
+    ])["ticket"]
+        .clone();
+    k.wait(|s| {
+        s["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == ticket && t["status"] == "delivered")
+    });
+    mock.complete_on_interrupt();
+    kill_hosted_agents(&before, &["sous", "worker"]);
+    mock.reject(&["thread/resume"]);
+    k.call(&["open", "--resume", "--detach"]);
+    let after =
+        k.wait(|s| agent(s, "sous")["ready"] == true && agent(s, "worker")["ready"] == true);
+    assert_ne!(
+        agent(&after, "worker")["session"],
+        agent(&before, "worker")["session"]
+    );
+    assert_eq!(agent(&after, "worker")["backend"], "codex");
+    assert!(after["reports"].as_array().unwrap().iter().any(|r| {
+        r["text"]
+            .as_str()
+            .unwrap()
+            .contains("rejected thread/resume")
+    }));
+    assert!(
+        after["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == ticket && r["outcome"] == "completed")
+    );
+    k.call(&["close"]);
+}
+
+#[test]
+fn exited_resume_keeps_conversation_for_retry() {
+    for terminal in [false, true] {
+        let k = Kitchen::new();
+        k.open();
+        let before = k.call(&["status", "--full"]);
+        let old = agent(&before, "sous");
+        unsafe {
+            libc::kill(
+                old["handle"]["Hosted"].as_str().unwrap().parse().unwrap(),
+                libc::SIGKILL,
+            );
+        }
+        thread::sleep(Duration::from_millis(100));
+        fs::write(k.instance().join("exit-resume"), "").unwrap();
+        let mut command = k.command();
+        command.args(["open", "--resume"]);
+        if !terminal {
+            command.arg("--detach");
+        }
+        let _ = command.output().unwrap();
+        thread::sleep(Duration::from_secs(4));
+        let after = k.call(&["status", "--full"]);
+        assert_eq!(agent(&after, "sous")["session"], old["session"]);
+        assert!(after["reports"].as_array().unwrap().is_empty());
+        assert!(!after["agents"][0]["alive"].as_bool().unwrap());
+        fs::remove_file(k.instance().join("exit-resume")).unwrap();
+        k.call(&["open", "--resume", "--detach"]);
+        let retried = k.wait(|s| agent(s, "sous")["ready"] == true);
+        assert_eq!(agent(&retried, "sous")["session"], old["session"]);
+    }
+}
+
+#[test]
+fn failed_fresh_cook_preserves_record_and_does_not_abort_resume() {
+    for disconnected in [false, true] {
+        let k = Kitchen::new();
+        let mut mock = Some(codex_mock::Server::start(&k.home.path().join("codex.sock")));
+        k.open();
+        k.call(&["hire", "a_codex", "--backend", "codex"]);
+        k.call(&["hire", "z_claude"]);
+        let before = k.wait(|s| {
+            agent(s, "a_codex")["ready"] == true && agent(s, "z_claude")["ready"] == true
+        });
+        kill_hosted_agents(&before, &["sous", "a_codex", "z_claude"]);
+        if disconnected {
+            drop(mock.take());
+        } else {
+            mock.as_ref()
+                .unwrap()
+                .reject(&["thread/resume", "thread/start"]);
+        }
+        let result = k.call(&["open", "--resume", "--detach"]);
+        assert!(!result["warnings"].as_array().unwrap().is_empty());
+        let after = k.wait(|s| {
+            agent(s, "sous")["ready"] == true
+                && agent(s, "z_claude")["ready"] == true
+                && agent(s, "sous")["execution"] != agent(&before, "sous")["execution"]
+        });
+        for field in ["session", "role", "backend", "execution"] {
+            assert_eq!(
+                agent(&after, "a_codex")[field],
+                agent(&before, "a_codex")[field]
+            );
+        }
+        assert!(
+            after["reports"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["cook"] == "a_codex" && r["outcome"] == "warning")
+        );
+        if disconnected {
+            continue;
+        }
+        mock.as_ref().unwrap().reject(&[]);
+        k.call(&["open", "--resume", "--detach"]);
+        let retried = k.wait(|s| agent(s, "a_codex")["ready"] == true);
+        assert_eq!(
+            agent(&retried, "a_codex")["session"],
+            agent(&before, "a_codex")["session"]
+        );
+    }
+}
+
+#[test]
+fn suspend_stops_agents_and_preserves_conversations_notes_and_queue() {
+    let k = Kitchen::new();
+    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    k.open();
+    k.call(&["hire", "claude"]);
+    k.call(&["hire", "codex", "--backend", "codex"]);
+    k.wait(|s| agent(s, "claude")["ready"] == true && agent(s, "codex")["ready"] == true);
+    let first = k.call(&["ticket", "claude", "sleep=5 active before suspend"])["ticket"].clone();
+    let codex = k.call(&["ticket", "codex", "sleep=5 finish during suspend"])["ticket"].clone();
+    k.wait(|s| {
+        [first.clone(), codex.clone()].iter().all(|id| {
+            s["tickets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["id"] == *id && t["status"] == "delivered")
+        })
+    });
+    let queued = k.call(&["ticket", "claude", "queued before suspend"])["ticket"].clone();
+    fs::write(k.instance().join("notes/keep.txt"), "keep me").unwrap();
+    mock.complete_on_interrupt();
+    let before = k.call(&["status", "--full"]);
+    assert_eq!(k.call(&["suspend"])["suspended"], true);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while runtime::socket_path(&k.instance(), "control.sock")
+        .unwrap()
+        .exists()
+    {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(20));
+    }
+    let saved: Value =
+        serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
+    for name in ["sous", "claude", "codex"] {
+        let a = agent(&before, name);
+        assert_eq!(saved["agents"][name]["session"], a["session"]);
+        assert_eq!(saved["agents"][name]["execution"], a["execution"]);
+        assert_eq!(saved["agents"][name]["ready"], false);
+        assert_eq!(
+            unsafe { libc::kill(a["handle"]["Hosted"].as_str().unwrap().parse().unwrap(), 0) },
+            -1
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(k.instance().join("notes/keep.txt")).unwrap(),
+        "keep me"
+    );
+    assert!(saved["tickets"].as_array().unwrap().iter().any(|t| {
+        t["id"]
+            .as_str()
+            .unwrap()
+            .starts_with(queued.as_str().unwrap())
+            && t["status"] == "queued"
+    }));
+    assert!(
+        mock.requests()
+            .iter()
+            .any(|r| r["method"] == "turn/interrupt")
+    );
+    assert!(
+        !mock
+            .requests()
+            .iter()
+            .any(|r| r["method"] == "thread/archive")
+    );
+    k.call(&["open", "--resume", "--detach"]);
+    let after = k.wait(|s| {
+        ["sous", "claude", "codex"]
+            .iter()
+            .all(|n| agent(s, n)["ready"] == true)
+            && s["reports"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["ticket"] == queued && r["outcome"] == "completed")
+    });
+    for name in ["sous", "claude", "codex"] {
+        assert_eq!(
+            agent(&after, name)["session"],
+            agent(&before, name)["session"]
+        );
+        assert_ne!(
+            agent(&after, name)["execution"],
+            agent(&before, name)["execution"]
+        );
+    }
+    assert!(
+        after["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == first && r["outcome"] == "interrupted")
+    );
+    assert!(
+        after["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == codex && r["outcome"] == "completed")
+    );
+}
+
 #[test]
 fn fixture_cleanup_stops_agents_when_supervisor_is_unavailable() {
     let k = Kitchen::new();
@@ -1808,10 +2206,30 @@ fn codex_hire_requires_running_supervisor_capability() {
             assert_eq!(operations, ["wake"]);
             assert!(
                 String::from_utf8_lossy(&output.stderr)
-                    .contains("The running supervisor doesn't support Codex cooks. Restart it with this binary: kitchen close, then kitchen open.")
+                    .contains("The running supervisor doesn't support Codex cooks. Restart it with this binary: kitchen close, then kitchen open. Closing forgets agents.")
             );
         }
     }
+}
+
+#[test]
+fn resume_preserves_claude_rate_limit_pause() {
+    let k = Kitchen::new();
+    k.open();
+    k.call(&["hire", "worker"]);
+    let before = k.wait(|s| agent(s, "worker")["ready"] == true);
+    k.call(&["suspend"]);
+    let path = k.instance().join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    saved["agents"]["worker"]["paused"] = json!("rate limited");
+    saved["agents"]["worker"]["pause_until"] = json!(u64::MAX);
+    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    k.call(&["open", "--resume", "--detach"]);
+    let after = k.wait(|s| agent(s, "worker")["ready"] == true);
+    let worker = agent(&after, "worker");
+    assert_eq!(worker["session"], agent(&before, "worker")["session"]);
+    assert_eq!(worker["paused"], "rate limited");
+    assert_eq!(worker["pause_until"], u64::MAX);
 }
 
 #[test]

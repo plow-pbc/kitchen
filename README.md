@@ -40,13 +40,21 @@ it, or `kitchen attach eng` to view a cook. Detach with Ctrl-b, then d.
 
 Plain `open` refuses when the sous is already running; use `kitchen attach sous`.
 
-After the sous exits, `kitchen open` starts a fresh sous conversation, keeps live
-cooks, and replays unacknowledged reports.
+`kitchen suspend` stops local agents and keeps their conversations, queued tickets,
+reports, wiki, and notes. Check `warnings` for local processes still running or
+Codex turns that could not be interrupted.
+
+`kitchen open --resume` restores saved conversations and restarts stopped agents.
+It keeps running agents in place, including a running sous. If a conversation
+cannot be restored, a fresh replacement warns that it was lost and marks that
+cook’s active and queued tickets interrupted. Check the warning before sending
+new work. If a resumed process exits, retry with `kitchen open --resume`.
+Interrupted work is never resent automatically.
 
 `kitchen close` stops the kitchen and forgets its agents. It clears notes and
 keeps the wiki. Codex threads are archived on close.
-`close` waits up to three seconds for local agent processes to exit
-and lists any survivors in `warnings`.
+`close` and `suspend` wait up to three seconds for local agent processes to exit
+and list any survivors in `warnings`.
 
 ## Select a project
 

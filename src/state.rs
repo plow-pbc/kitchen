@@ -36,6 +36,8 @@ pub struct Agent {
     pub pause_until: Option<u64>,
     #[serde(default)]
     pub context: Option<crate::context::Usage>,
+    #[serde(default)]
+    pub transcript: Option<PathBuf>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Blocked {
@@ -75,6 +77,8 @@ pub struct Report {
 }
 #[derive(Default, Debug, Serialize, Deserialize)]
 pub struct State {
+    #[serde(default)]
+    pub suspended: bool,
     pub agents: BTreeMap<String, Agent>,
     pub tickets: Vec<Ticket>,
     pub reports: Vec<Report>,
