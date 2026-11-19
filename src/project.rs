@@ -197,16 +197,22 @@ fn select(kitchens: &Path, name: &str, cwd: &Path) -> Result<PathBuf> {
             all.push((read(&path)?, path));
         }
     }
-    // A short name is the NAME that kitchen open NAME would take here.
-    let worktree =
-        worktree_folder(cwd, name).map(|folder| fs::canonicalize(&folder).unwrap_or(folder));
+    // A short name is a worktree's NAME, as kitchen open NAME maps it here, or its folder name.
+    let worktrees: Vec<_> = layout(cwd)
+        .map(|(beside, prefix)| {
+            [format!("{prefix}{name}"), name.to_owned()].map(|f| beside.join(f))
+        })
+        .into_iter()
+        .flatten()
+        .map(|folder| fs::canonicalize(&folder).unwrap_or(folder))
+        .collect();
     for rule in 0..3 {
         let mut matches: Vec<_> = all
             .iter()
             .filter(|(project, path)| match rule {
                 0 => project.name == name,
                 1 => path.file_name().is_some_and(|id| id == name),
-                _ => worktree.as_ref() == Some(&project.cwd),
+                _ => worktrees.contains(&project.cwd),
             })
             .collect();
         match matches.len() {

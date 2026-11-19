@@ -2636,10 +2636,14 @@ fn plain_clone_worktree_kitchen_is_named_after_the_clone() {
         call(&from, &[&["open", name][..], args].concat());
         let folder = src.join(format!("app-{name}"));
         assert_eq!(git(&folder, &["branch", "--show-current"]), name);
-        assert_eq!(
-            call(&from, &["--kitchen", name, "status"])["kitchen"]["name"],
-            format!("backend-app-{name}")
-        );
+        let kitchen = format!("backend-app-{name}");
+        for short in [name, &format!("app-{name}"), &kitchen] {
+            assert_eq!(
+                call(&from, &["--kitchen", short, "status"])["kitchen"]["name"],
+                kitchen,
+                "--kitchen {short}"
+            );
+        }
     }
     assert!(!src.join("gui").exists() && !app.join("web").exists());
     let gui = src.join("app-gui");
