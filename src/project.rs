@@ -38,8 +38,12 @@ pub fn resolve(root: &Path, name: Option<&str>, cwd: &Path, create: bool) -> Res
             _ => bail!("ambiguous kitchen name: {name}; use the kitchen id from status"),
         };
     }
-    if let Some(instance) = std::env::var_os("KITCHEN_INSTANCE") {
-        return Ok(PathBuf::from(instance));
+    if let Some(instance) = std::env::var_os("KITCHEN_INSTANCE")
+        && let Ok(instance) = fs::canonicalize(instance)
+        && instance.parent() == Some(fs::canonicalize(&kitchens)?.as_path())
+        && read(&instance).is_ok()
+    {
+        return Ok(instance);
     }
     let cwd = fs::canonicalize(cwd)?;
     let top = git(&cwd, &["rev-parse", "--show-toplevel"]).map(PathBuf::from);

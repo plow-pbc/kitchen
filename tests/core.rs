@@ -898,3 +898,42 @@ fn sous_open_options_and_statusline_survive_unavailable_supervisor() {
         .unwrap();
     assert_eq!(out.stdout, b"user line\n");
 }
+
+#[test]
+fn inherited_instance_cannot_override_a_different_kitchen_home() {
+    let first = Kitchen::new();
+    let mut second = Kitchen::new();
+    second.cwd = first.cwd.clone();
+    first.open();
+    second.open();
+    let expected = second.call(&["status", "--full"]);
+    let sub = second.cwd.join("nested");
+    fs::create_dir(&sub).unwrap();
+    let alias = second.home.path().join("kitchens/foreign");
+    std::os::unix::fs::symlink(first.instance(), &alias).unwrap();
+    for inherited in [
+        first.instance(),
+        alias.clone(),
+        second.home.path().join("missing"),
+    ] {
+        let output = second
+            .command()
+            .current_dir(&sub)
+            .env("KITCHEN_INSTANCE", inherited)
+            .args(["status", "--full"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let actual: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(actual["notes"], expected["notes"]);
+        assert_eq!(
+            agent(&actual, "sous")["execution"],
+            agent(&expected, "sous")["execution"]
+        );
+    }
+    fs::remove_file(alias).unwrap();
+}

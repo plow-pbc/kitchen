@@ -35,7 +35,8 @@ lists known kitchens and whether their supervisors are running.
 Each project folder gets its own kitchen under the same KITCHEN_HOME. From an
 ordinary shell, commands walk up to the nearest project kitchen (Git top-level or
 an opened plain folder). Inside agents, `KITCHEN_INSTANCE` selects the kitchen even
-from subfolders or a cook's `--cwd`. `--kitchen NAME` always overrides that selection and selects
+from subfolders or a cook's `--cwd`. An inherited instance from a different
+`KITCHEN_HOME` is ignored in favor of folder lookup. `--kitchen NAME` always overrides that selection and selects
 another folder by its basename (or the kitchen id printed by status if names
 collide). Window labels are cook names; host targets remain opaque
 pane handles. `open` after a sous exit starts a fresh sous, preserves live
