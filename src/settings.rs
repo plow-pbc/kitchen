@@ -1,10 +1,10 @@
 //! Kitchen settings: `config.toml` in the kitchen root (global) and in the project's `.kitchen`
 //! folder. Each key resolves on its own: project over global over the built-in default.
 //!
-//! The supervisor resolves settings when it launches an agent (a hire or a relaunch by
-//! `open --resume`) and saves the result on the agent, so a file edited later never changes an
-//! agent that is still running. Kitchen only reads these files; it never writes them, and it never
-//! writes Claude's or Codex's own settings.
+//! The supervisor resolves settings when it starts an agent (opening a kitchen, hiring a cook, or
+//! restarting one with `open --resume`) and saves the result on the agent, so editing a file later
+//! never changes an agent that is still running. Kitchen only reads these files; it never writes
+//! them, and it never writes Claude's or Codex's own settings.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};

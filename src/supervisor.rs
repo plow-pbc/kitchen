@@ -189,34 +189,30 @@ impl Supervisor {
         self.save()?;
         Ok(json!({"agent":name,"execution":execution,"view":view,"launch":foreground}))
     }
-    /// Relaunches a stopped agent in its saved conversation, with the `permissions` in effect now.
-    fn resume_agent(
-        &mut self,
-        name: &str,
-        terminal: Option<u32>,
-        permissions: Permissions,
-    ) -> Result<Value> {
+    /// Gives every stopped agent the permissions in effect now, so that its next launch and every
+    /// Codex resume of its thread use them. Running agents keep the mode they started with.
+    fn apply_permissions_to_stopped(&mut self, permissions: Permissions) {
+        for a in self.state.agents.values_mut() {
+            if !a.handle.alive(&mut *self.host) {
+                a.permissions = permissions;
+            }
+        }
+    }
+    fn resume_agent(&mut self, name: &str, terminal: Option<u32>) -> Result<Value> {
         self.drain_events()?;
-        let mut saved = self.state.agents[name].clone();
-        saved.permissions = permissions;
+        let saved = &self.state.agents[name];
         let backend = saved.backend;
         let reopened = adapter(&mut self.claude, &mut self.codex, backend).reopen(
             &self.home,
             &self.state,
-            &saved,
+            saved,
         );
         if let Err(error) = reopened {
-            return self.fresh_after_resume_failure(
-                name,
-                terminal,
-                permissions,
-                &format!("{error:#}"),
-            );
+            return self.fresh_after_resume_failure(name, terminal, &format!("{error:#}"));
         }
         // Reconnecting may have reconciled the saved turn.
         self.drain_events()?;
         let mut a = self.state.agents[name].clone();
-        a.permissions = permissions;
         a.execution = uuid::Uuid::new_v4().to_string();
         a.socket = None;
         a.ready = false;
@@ -257,7 +253,6 @@ impl Supervisor {
         &mut self,
         name: &str,
         terminal: Option<u32>,
-        permissions: Permissions,
         reason: &str,
     ) -> Result<Value> {
         self.drain_events()?;
@@ -276,7 +271,7 @@ impl Supervisor {
                 backend: old.backend,
                 model: old.model.clone(),
                 effort: old.effort.clone(),
-                permissions,
+                permissions: old.permissions,
             },
         );
         match fresh {
@@ -321,6 +316,7 @@ impl Supervisor {
                 let permissions = settings::for_kitchen(&self.home)?.permissions;
                 let mut warnings = Vec::new();
                 if *resume {
+                    self.apply_permissions_to_stopped(permissions);
                     let names: Vec<_> = self
                         .state
                         .agents
@@ -330,7 +326,7 @@ impl Supervisor {
                         .collect();
                     for name in names {
                         if !self.state.agents[&name].handle.alive(&mut *self.host)
-                            && let Err(error) = self.resume_agent(&name, None, permissions)
+                            && let Err(error) = self.resume_agent(&name, None)
                         {
                             let message = format!(
                                 "Could not restore cook {name}: {error:#}. Saved conversation retained; retry kitchen open --resume."
@@ -369,7 +365,7 @@ impl Supervisor {
                         .get("sous")
                         .is_some_and(|a| a.session.is_some())
                 {
-                    let mut result = self.resume_agent("sous", *terminal_pid, permissions)?;
+                    let mut result = self.resume_agent("sous", *terminal_pid)?;
                     result["warnings"] = json!(warnings);
                     return self.opened(result);
                 }
@@ -1151,6 +1147,11 @@ impl Supervisor {
             .to_string_lossy()
             .into_owned();
         claude::install(&self.home, &fs::canonicalize(std::env::current_exe()?)?)?;
+        // Before the first drain reconnects Codex and resumes each saved thread. A broken settings
+        // file is reported by the open that follows, so here it leaves the saved modes.
+        if let Ok(settings) = settings::for_kitchen(&self.home) {
+            self.apply_permissions_to_stopped(settings.permissions);
+        }
         // Hooks may confirm a send or finish a turn while the supervisor is down.
         self.drain_events()?;
         // Only a send without a confirmed prompt has an uncertain outcome.

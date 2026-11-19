@@ -98,8 +98,10 @@ are cleared on close, and every worktree of a repository shares one **wiki**, wh
 
 By default, agents keep their permission checks: Claude runs in auto mode, and Codex in its sandbox with approvals.
 To turn them off, put `permissions = "yolo"` in `~/.kitchen/config.toml` or in a project's `.kitchen/config.toml`.
-Agents opened, hired or relaunched by `kitchen open --resume` after that run with no permission prompts, and Codex
-without its sandbox; agents still running keep their mode. `kitchen config` shows which file set it.
+A change applies to agents that start after it: a new kitchen's sous, newly hired cooks, and agents that
+`kitchen open --resume` restarts. Agents already running keep the setting they started with; to apply it to them, run
+`kitchen suspend`, then `kitchen open --resume`. `kitchen config` shows which file set it, and `kitchen status` shows
+any agent running on yolo.
 
 ## Build from source
 
