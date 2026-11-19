@@ -568,9 +568,22 @@ impl Supervisor {
         let attention_changed = !pending.is_empty();
         for (name, reason) in pending {
             let a = &self.state.agents[&name];
+            let queued: Vec<_> = self
+                .state
+                .tickets
+                .iter()
+                .filter(|t| t.cook == name && t.status == "queued")
+                .map(|t| t.id.as_str())
+                .collect();
             let text = format!(
-                "{reason}\nActive ticket: {}. Use kitchen peek {name} and kitchen press {name} KEY --expect TEXT, or ask the head chef.",
-                a.active.as_deref().unwrap_or("none")
+                "{reason}\nActive ticket: {}. Queued tickets: {} ({}). Use kitchen peek {name} and kitchen press {name} KEY --expect TEXT, or ask the head chef.",
+                a.active.as_deref().unwrap_or("none"),
+                queued.len(),
+                if queued.is_empty() {
+                    "none".into()
+                } else {
+                    queued.join(", ")
+                }
             );
             self.state.untracked(
                 &name,
@@ -1147,6 +1160,37 @@ mod tests {
         assert!(s.state.agents["eng"].ready);
         assert!(s.state.agents["eng"].blocked.is_none());
         assert!(s.state.agents["eng"].startup_deadline.is_none());
+    }
+    #[test]
+    fn startup_attention_includes_only_this_cooks_queued_tickets() {
+        let (_home, mut s) = active();
+        let a = s.state.agents.get_mut("eng").unwrap();
+        a.ready = false;
+        a.active = None;
+        a.startup_deadline = None;
+        s.state.tickets[0].status = "queued".into();
+        let mut second = s.state.tickets[0].clone();
+        second.id = "t2".into();
+        s.state.tickets.push(second.clone());
+        second.id = "other-cook".into();
+        second.cook = "other".into();
+        s.state.tickets.push(second);
+        s.state
+            .block("eng", "startup".into(), "Waiting for startup".into());
+        s.state
+            .agents
+            .get_mut("eng")
+            .unwrap()
+            .blocked
+            .as_mut()
+            .unwrap()
+            .since -= 2;
+        s.tick().unwrap();
+        let text = &s.state.reports[0].text;
+        println!("{text}");
+        assert!(text.contains("Active ticket: none"));
+        assert!(text.contains("Queued tickets: 2 (t1, t2)"));
+        assert!(!text.contains("other-cook"));
     }
     #[test]
     fn permission_hooks_match_the_current_turn_and_idle_is_not_blocked() {
