@@ -68,7 +68,34 @@ while True:
         hook('SessionStart')
         continue
     prompt = str(uuid.uuid4())
-    hook('UserPromptSubmit', prompt_id=prompt, prompt=text)
+    fields = {}
+    if 'CHECK_HOOK_CONTEXT' in text:
+        transcript = root / 'transcript.jsonl'
+        transcript.write_text(json.dumps({'type':'assistant','message':{'usage':{'input_tokens':30}}}) + '\n')
+        fields['transcript_path'] = str(transcript)
+    hook('UserPromptSubmit', prompt_id=prompt, prompt=text, **fields)
+    if 'CHECK_PERMISSION_PROGRESS' in text:
+        def wait_agent(check):
+            deadline = time.monotonic() + 6
+            while True:
+                state = json.loads((home / 'state.json').read_text())
+                agent = state['agents'][name]
+                if check(agent):
+                    return agent
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+        wait_agent(lambda a: a['prompt'] == prompt)
+        transcript = root / 'tool-transcript.jsonl'
+        transcript.write_text(json.dumps({'type':'assistant','message':{'usage':{'input_tokens':777}}}) + '\n')
+        before = (home / 'state.json').stat().st_mtime_ns
+        hook('PostToolUse', prompt_id=prompt, transcript_path=str(transcript))
+        unchanged = before == (home / 'state.json').stat().st_mtime_ns
+        for _ in range(2):
+            hook('PermissionRequest', prompt_id=prompt)
+            wait_agent(lambda a: a.get('blocked') and a['blocked']['reported'])
+            hook('PostToolUse', prompt_id=prompt, transcript_path=str(transcript))
+            wait_agent(lambda a: a.get('blocked') is None)
+        (root / 'progress-check.json').write_text(json.dumps({'unblocked_no_write':unchanged,'context':wait_agent(lambda a: True).get('context')}))
     if 'CHECK_ROUTING' in text:
         for cwd in [Path.cwd(), Path.cwd() / 'nested']:
             cwd.mkdir(exist_ok=True)
@@ -80,4 +107,4 @@ while True:
     if name == 'sous' and 'EXERCISE' in text:
         subprocess.run([binary, 'hire', 'worker'], check=True, stdout=subprocess.DEVNULL)
         subprocess.run([binary, 'ticket', 'worker', 'Write the test result'], check=True, stdout=subprocess.DEVNULL)
-    hook('Stop', prompt_id=prompt, last_assistant_message='Completed by ' + name + ': ' + text)
+    hook('Stop', prompt_id=prompt, last_assistant_message='Completed by ' + name + ': ' + text, **fields)

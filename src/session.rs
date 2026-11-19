@@ -235,6 +235,19 @@ pub enum Lifecycle<'a> {
         text: String,
         reset: Option<u64>,
     },
+    Blocked {
+        prompt: &'a str,
+        text: String,
+    },
+    Progress {
+        prompt: &'a str,
+    },
+    UiRead,
+    RequestResolved(String),
+    Approval {
+        id: String,
+        text: String,
+    },
     Ended,
     Ready(bool),
     TurnStarted(String),

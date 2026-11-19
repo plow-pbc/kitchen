@@ -17,6 +17,10 @@ pub struct Agent {
     pub handle: Handle,
     pub socket: Option<PathBuf>,
     pub ready: bool,
+    #[serde(default)]
+    pub startup_deadline: Option<u64>,
+    #[serde(default)]
+    pub blocked: Option<Blocked>,
     pub busy: bool,
     pub prompt: Option<String>,
     pub active: Option<String>,
@@ -32,6 +36,13 @@ pub struct Agent {
     pub pause_until: Option<u64>,
     #[serde(default)]
     pub context: Option<crate::context::Usage>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Blocked {
+    pub id: String,
+    pub reason: String,
+    pub since: u64,
+    pub reported: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Ticket {
@@ -57,6 +68,8 @@ pub struct Report {
     pub outcome: String,
     pub acknowledged: bool,
     pub sent_to: Option<String>,
+    #[serde(default)]
+    pub screen: Option<String>,
 }
 #[derive(Default, Debug, Serialize, Deserialize)]
 pub struct State {
@@ -65,6 +78,30 @@ pub struct State {
     pub reports: Vec<Report>,
 }
 impl State {
+    pub fn check_in(&mut self, name: &str) {
+        let a = self.agents.get_mut(name).unwrap();
+        a.ready = true;
+        a.startup_deadline = None;
+        if a.blocked.as_ref().is_some_and(|b| b.id == "startup") {
+            a.blocked = None;
+        }
+    }
+    pub fn block(&mut self, name: &str, id: String, reason: String) {
+        if name == "sous" {
+            return;
+        }
+        let a = self.agents.get_mut(name).unwrap();
+        if a.blocked.as_ref().is_some_and(|b| b.id == id) {
+            return;
+        }
+        a.blocked = Some(Blocked {
+            id,
+            reason,
+            since: crate::pause::now(),
+            reported: false,
+        });
+    }
+
     pub fn finish_turn(
         &mut self,
         name: &str,
@@ -80,6 +117,7 @@ impl State {
         if a.prompt.as_deref() == prompt {
             a.busy = false;
             a.prompt = None;
+            a.blocked = None;
         }
         let report_key = format!(
             "{}:{}",
@@ -114,6 +152,7 @@ impl State {
             outcome: outcome.into(),
             acknowledged: false,
             sent_to: None,
+            screen: None,
         });
     }
     pub fn report(&mut self, ticket: &str, text: String, outcome: &str) {
@@ -136,6 +175,7 @@ impl State {
                 outcome: outcome.into(),
                 acknowledged: false,
                 sent_to: None,
+                screen: None,
             });
         }
     }

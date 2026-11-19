@@ -57,6 +57,13 @@ impl Supervisor {
             &serde_json::to_vec_pretty(&self.state)?,
         )
     }
+    fn retirement_warnings(&mut self, name: &str, warnings: &[String]) {
+        if !warnings.is_empty() {
+            let key = format!("{}:retire", self.state.agents[name].execution);
+            self.state
+                .untracked(name, key, warnings.join("\n"), "warning");
+        }
+    }
     fn interrupt(&mut self, name: &str, reason: &str) {
         let ids: Vec<_> = self
             .state
@@ -126,6 +133,8 @@ impl Supervisor {
             handle: Handle::Starting,
             socket: None,
             ready: false,
+            startup_deadline: Some(crate::pause::now() + 30),
+            blocked: None,
             busy: false,
             prompt: None,
             active: None,
@@ -281,6 +290,7 @@ impl Supervisor {
                 let a = self.state.agents.get_mut(name).context(error)?;
                 a.paused = None;
                 a.pause_until = None;
+                a.blocked = None;
                 self.save()?;
                 Ok(json!({"unpaused":name}))
             }
@@ -288,7 +298,7 @@ impl Supervisor {
                 if r["full"] != true {
                     let agents:Vec<_>=self.state.agents.values().map(|a| {
                         let alive=a.handle.alive(&mut *self.host);
-                        json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":if matches!(a.handle,Handle::Starting) {"starting"} else if !alive {"exited"} else if a.paused.is_some(){"paused"} else if !a.ready {"starting"} else if a.busy {"busy"} else {"idle"},"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"pause_until":a.pause_until})
+                        json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":if matches!(a.handle,Handle::Starting) {"starting"} else if !alive {"exited"} else if a.blocked.is_some(){"blocked"} else if a.paused.is_some(){"paused"} else if !a.ready {"starting"} else if a.busy {"busy"} else {"idle"},"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"pause_until":a.pause_until,"blocked":a.blocked})
                     }).collect();
                     return Ok(
                         json!({"kitchen":crate::project::read(&self.home)?,"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"wiki":crate::project::wiki(&self.home)?,"notes":self.home.join("notes"),"agents":agents,"unread":self.state.reports.iter().filter(|r|!r.acknowledged).count()}),
@@ -317,7 +327,7 @@ impl Supervisor {
                     .get(arg("name")?)
                     .with_context(|| self.unknown_agent(r["name"].as_str().unwrap_or("")))?;
                 Ok(
-                    json!({"agent":a.name,"state":if a.busy {"busy"} else {"idle"},"lines":a.handle.screen(&*self.host, r["full"].as_bool().unwrap_or(false))?.lines().collect::<Vec<_>>()}),
+                    json!({"agent":a.name,"state":if a.blocked.is_some() {"blocked"} else if !a.ready {"starting"} else if a.busy {"busy"} else {"idle"},"lines":a.handle.screen(&*self.host, r["full"].as_bool().unwrap_or(false))?.lines().collect::<Vec<_>>()}),
                 )
             }
             "press" => {
@@ -353,19 +363,20 @@ impl Supervisor {
                     .agents
                     .get(name)
                     .with_context(|| self.unknown_agent(name))?;
-                self.codex.retire(a)?;
+                let warnings = self.codex.retire(a);
                 self.drain_events()?;
                 self.state.agents[name].handle.stop(&mut *self.host)?;
+                self.retirement_warnings(name, &warnings);
                 self.interrupt(name, "cook clocked out");
                 self.state.agents.remove(name);
                 self.save()?;
-                Ok(json!({"clocked_out":name}))
+                Ok(json!({"clocked_out":name,"warnings":warnings}))
             }
             "close" => {
                 self.drain_events()?;
                 let mut warnings = Vec::new();
                 for a in self.state.agents.values() {
-                    self.codex.retire(a)?;
+                    warnings.extend(self.codex.retire(a));
                 }
                 self.drain_events()?;
                 let processes: Vec<_> = self
@@ -422,6 +433,12 @@ impl Supervisor {
         {
             return;
         }
+        if e.prompt.is_some()
+            && e.prompt == a.prompt.as_deref()
+            && !matches!(e.kind, Lifecycle::Blocked { .. })
+        {
+            a.blocked = None;
+        }
         self.event(&name, session, e.socket, e.kind);
     }
     fn event(&mut self, name: &str, session: &str, socket: Option<&str>, kind: Lifecycle<'_>) {
@@ -434,6 +451,10 @@ impl Supervisor {
                 a.session = Some(session.into());
                 a.ready = true;
                 a.socket = socket.map(PathBuf::from);
+                a.startup_deadline = None;
+                if a.blocked.as_ref().is_some_and(|b| b.id == "startup") {
+                    a.blocked = None;
+                }
                 if changed {
                     a.busy = false;
                     a.prompt = None;
@@ -445,6 +466,7 @@ impl Supervisor {
                 }
             }
             Lifecycle::Prompt { prompt, tickets } => {
+                a.blocked = None;
                 a.busy = true;
                 a.paused = None;
                 a.pause_until = None;
@@ -464,6 +486,27 @@ impl Supervisor {
                     }
                 }
             }
+            Lifecycle::Blocked { prompt, text } => {
+                if Some(prompt) == a.prompt.as_deref() {
+                    self.state.block(name, prompt.into(), text);
+                }
+            }
+            Lifecycle::Progress { prompt } => {
+                if Some(prompt) == a.prompt.as_deref() {
+                    a.blocked = None;
+                }
+            }
+            Lifecycle::UiRead => {
+                if matches!(a.handle, Handle::Hosted(_)) && a.startup_deadline.is_some() {
+                    self.state.check_in(name);
+                }
+            }
+            Lifecycle::RequestResolved(id) => {
+                if a.blocked.as_ref().is_some_and(|b| b.id == id) {
+                    a.blocked = None;
+                }
+            }
+            Lifecycle::Approval { id, text } => self.state.block(name, id, text),
             Lifecycle::Finished { prompt, text } => {
                 self.state
                     .finish_turn(name, Some(prompt), text, "completed");
@@ -510,7 +553,9 @@ impl Supervisor {
                     self.state.untracked(name, key.into(), text, "paused");
                 }
             }
-            Lifecycle::Ready(true) => a.ready = !matches!(a.handle, Handle::Starting),
+            Lifecycle::Ready(true) => {
+                a.ready = !matches!(a.handle, Handle::Starting) && a.startup_deadline.is_none()
+            }
             Lifecycle::Ready(false) | Lifecycle::Ended => a.ready = false,
             Lifecycle::TurnStarted(id) => {
                 a.busy = true;
@@ -562,7 +607,11 @@ impl Supervisor {
                         }) {
                             Ok(handle) => {
                                 a.handle = Handle::Hosted(handle);
-                                a.ready = true;
+                                a.ready = false;
+                                a.startup_deadline = Some(crate::pause::now() + 30);
+                                if a.blocked.as_ref().is_some_and(|b| b.id == "startup") {
+                                    a.blocked = None;
+                                }
                                 None
                             }
                             Err(error) => Some(format!(
@@ -640,7 +689,88 @@ impl Supervisor {
     }
     fn tick(&mut self) -> Result<()> {
         self.drain_events()?;
-        let mut changed = false;
+        let now = crate::pause::now();
+        let overdue: Vec<_> = self
+            .state
+            .agents
+            .values()
+            .filter(|a| {
+                a.startup_deadline.is_some_and(|deadline| now >= deadline) && a.blocked.is_none()
+            })
+            .map(|a| a.name.clone())
+            .collect();
+        let startup_changed = !overdue.is_empty();
+        for name in overdue {
+            self.state.block(
+                &name,
+                "startup".into(),
+                "No startup check-in within 30 seconds; the agent may be waiting at a popup."
+                    .into(),
+            );
+        }
+        let pending: Vec<_> = self
+            .state
+            .agents
+            .values()
+            .filter_map(|a| {
+                a.blocked
+                    .as_ref()
+                    .filter(|b| !b.reported && now > b.since)
+                    .map(|b| (a.name.clone(), b.reason.clone()))
+            })
+            .collect();
+        let attention_changed = !pending.is_empty();
+        for (name, reason) in pending {
+            let a = &self.state.agents[&name];
+            let queued: Vec<_> = self
+                .state
+                .tickets
+                .iter()
+                .filter(|t| t.cook == name && t.status == "queued")
+                .map(|t| t.id.as_str())
+                .collect();
+            let text = format!(
+                "{reason}\nActive ticket: {}. Queued tickets: {} ({}). Use kitchen peek {name} and kitchen press {name} KEY --expect TEXT, or ask the head chef.",
+                a.active.as_deref().unwrap_or("none"),
+                queued.len(),
+                if queued.is_empty() {
+                    "none".into()
+                } else {
+                    queued.join(", ")
+                }
+            );
+            self.state.untracked(
+                &name,
+                format!("attention:{}", uuid::Uuid::new_v4()),
+                text,
+                "blocked",
+            );
+            self.state
+                .agents
+                .get_mut(&name)
+                .unwrap()
+                .blocked
+                .as_mut()
+                .unwrap()
+                .reported = true;
+        }
+        let mut changed = attention_changed || startup_changed;
+        for report in &mut self.state.reports {
+            if report.outcome == "blocked" && report.screen.is_none() {
+                report.screen = Some(
+                    self.state
+                        .agents
+                        .get(&report.cook)
+                        .map(|a| {
+                            a.handle
+                                .screen(&*self.host, false)
+                                .unwrap_or_else(|e| format!("Screen unavailable: {e:#}"))
+                        })
+                        .unwrap_or_else(|| "Screen unavailable: agent no longer exists".into()),
+                );
+                changed = true;
+            }
+        }
         for a in self.state.agents.values_mut() {
             if a.pause_until
                 .is_some_and(|until| until <= crate::pause::now())
@@ -685,7 +815,8 @@ impl Supervisor {
         }
         for name in names {
             let a = self.state.agents[&name].clone();
-            if !a.ready || a.busy || a.active.is_some() || a.paused.is_some() {
+            if !a.ready || a.busy || a.active.is_some() || a.paused.is_some() || a.blocked.is_some()
+            {
                 continue;
             }
             if a.backend == Backend::Claude && a.socket.is_none() {
@@ -795,7 +926,14 @@ impl Supervisor {
                 ctx,
                 r.prefix(&self.state.reports),
                 r.outcome,
-                r.text,
+                format_args!(
+                    "{}{}",
+                    r.text,
+                    r.screen
+                        .as_ref()
+                        .map(|s| format!("\nScreen snapshot:\n{s}"))
+                        .unwrap_or_default()
+                ),
                 r.prefix(&self.state.reports)
             );
             if platform::send(reply, &claude::frame("kitchen-supervisor", &text)).is_ok() {
@@ -1381,6 +1519,194 @@ mod tests {
             s.hook(&json!({"execution":execution,"payload":{"session_id":session,"hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":"wrong"}}), "test-event");
         }
         assert!(s.state.reports.is_empty());
+        assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t1"));
+    }
+    struct ScreenHost {
+        screen: std::rc::Rc<std::cell::RefCell<String>>,
+        reads: std::rc::Rc<std::cell::Cell<usize>>,
+        presses: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+    impl Host for ScreenHost {
+        fn start(&mut self, _: &crate::session::Launch) -> Result<String> {
+            unreachable!()
+        }
+        fn alive(&mut self, _: &str) -> bool {
+            true
+        }
+        fn stop(&mut self, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn view(&self, _: &str) -> String {
+            "test screen".into()
+        }
+        fn screen(&self, _: &str, _: bool) -> Result<String> {
+            self.reads.set(self.reads.get() + 1);
+            Ok(self.screen.borrow().clone())
+        }
+        fn press(&self, _: &str, _: &str) -> Result<()> {
+            self.presses.set(self.presses.get() + 1);
+            Ok(())
+        }
+        fn close(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+    #[test]
+    fn startup_attention_captures_once_and_stale_press_never_sends_a_key() {
+        let (_home, mut s) = active();
+        let screen = std::rc::Rc::new(std::cell::RefCell::new("Trust this folder?".into()));
+        let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+        let presses = std::rc::Rc::new(std::cell::Cell::new(0));
+        s.host = Box::new(ScreenHost {
+            screen: screen.clone(),
+            reads: reads.clone(),
+            presses: presses.clone(),
+        });
+        let a = s.state.agents.get_mut("eng").unwrap();
+        a.ready = false;
+        a.handle = Handle::Hosted("popup".into());
+        a.startup_deadline = Some(crate::pause::now() - 31);
+        s.tick().unwrap();
+        s.state
+            .agents
+            .get_mut("eng")
+            .unwrap()
+            .blocked
+            .as_mut()
+            .unwrap()
+            .since -= 2;
+        s.tick().unwrap();
+        s.tick().unwrap();
+        assert_eq!(s.state.reports.len(), 1);
+        assert_eq!(reads.get(), 1);
+        assert_eq!(
+            s.state.reports[0].screen.as_deref(),
+            Some("Trust this folder?")
+        );
+        assert!(s.state.agents["eng"].busy);
+        assert!(s.state.agents["eng"].active.is_some());
+        s.command(&json!({"op":"press","name":"eng","key":"Enter","expect":"Trust this folder?"}))
+            .unwrap();
+        *screen.borrow_mut() = "Ready".into();
+        let error = s
+            .command(
+                &json!({"op":"press","name":"eng","key":"Enter","expect":"Trust this folder?"}),
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("STALE_SCREEN"));
+        assert_eq!(presses.get(), 1);
+        s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"SessionStart"}}), "test-event");
+        assert!(s.state.agents["eng"].ready);
+        assert!(s.state.agents["eng"].blocked.is_none());
+        assert!(s.state.agents["eng"].startup_deadline.is_none());
+    }
+    #[test]
+    fn startup_attention_includes_only_this_cooks_queued_tickets() {
+        let (_home, mut s) = active();
+        let a = s.state.agents.get_mut("eng").unwrap();
+        a.ready = false;
+        a.active = None;
+        a.startup_deadline = None;
+        s.state.tickets[0].status = "queued".into();
+        let mut second = s.state.tickets[0].clone();
+        second.id = "t2".into();
+        s.state.tickets.push(second.clone());
+        second.id = "other-cook".into();
+        second.cook = "other".into();
+        s.state.tickets.push(second);
+        s.state
+            .block("eng", "startup".into(), "Waiting for startup".into());
+        s.state
+            .agents
+            .get_mut("eng")
+            .unwrap()
+            .blocked
+            .as_mut()
+            .unwrap()
+            .since -= 2;
+        s.tick().unwrap();
+        let text = &s.state.reports[0].text;
+        println!("{text}");
+        assert!(text.contains("Active ticket: none"));
+        assert!(text.contains("Queued tickets: 2 (t1, t2)"));
+        assert!(!text.contains("other-cook"));
+    }
+    #[test]
+    fn sous_never_gets_self_directed_blocked_reports() {
+        for startup in [false, true] {
+            let (_home, mut s) = active();
+            let mut sous = s.state.agents.remove("eng").unwrap();
+            sous.name = "sous".into();
+            sous.active = None;
+            sous.ticket_prompt = None;
+            sous.ready = !startup;
+            sous.startup_deadline = startup.then(|| crate::pause::now() - 31);
+            s.state.agents.insert("sous".into(), sous);
+            s.state.tickets.clear();
+            if !startup {
+                s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"PermissionRequest","prompt_id":"p1"}}), "test-event");
+            }
+            s.tick().unwrap();
+            if let Some(blocked) = &mut s.state.agents.get_mut("sous").unwrap().blocked {
+                blocked.since -= 2;
+            }
+            s.tick().unwrap();
+            assert!(
+                s.state.reports.is_empty(),
+                "startup={startup}: {:?}",
+                s.state.reports
+            );
+            assert!(s.state.agents["sous"].blocked.is_none());
+        }
+    }
+    #[test]
+    fn permission_hooks_match_the_current_turn_and_idle_is_not_blocked() {
+        let (_home, mut s) = active();
+        for (event, prompt, kind) in [
+            ("Notification", "p1", "idle_prompt"),
+            ("PermissionRequest", "old", ""),
+            ("Notification", "old", "permission_prompt"),
+        ] {
+            s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":event,"prompt_id":prompt,"notification_type":kind}}), "test-event");
+        }
+        assert!(s.state.reports.is_empty());
+        for event in ["PermissionRequest", "Notification"] {
+            s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":event,"prompt_id":"p1","notification_type":"permission_prompt"}}), "test-event");
+        }
+        assert!(s.state.reports.is_empty());
+        assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t1"));
+        s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Notification","notification_type":"idle_prompt","prompt_id":"old"}}), "test-event");
+        assert!(s.state.agents["eng"].blocked.is_some());
+        s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Notification","notification_type":"idle_prompt","prompt_id":"p1"}}), "test-event");
+        assert!(s.state.agents["eng"].blocked.is_none());
+        s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"PermissionRequest","prompt_id":"p1"}}), "test-event");
+        assert!(s.state.reports.is_empty());
+        s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":"finished"}}), "test-event");
+        assert!(s.state.agents["eng"].blocked.is_none());
+        assert_eq!(s.state.reports.len(), 1);
+        assert_eq!(s.state.reports[0].ticket.as_deref(), Some("t1"));
+    }
+    #[test]
+    fn tool_progress_allows_another_permission_alert_in_the_same_turn() {
+        let (_home, mut s) = active();
+        for count in 1..=2 {
+            s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"PermissionRequest","prompt_id":"p1"}}), "test-event");
+            s.state
+                .agents
+                .get_mut("eng")
+                .unwrap()
+                .blocked
+                .as_mut()
+                .unwrap()
+                .since -= 2;
+            s.tick().unwrap();
+            assert_eq!(s.state.reports.len(), count);
+            assert_eq!(s.state.reports[count - 1].outcome, "blocked");
+            s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"PostToolUse","prompt_id":"old"}}), "test-event");
+            assert!(s.state.agents["eng"].blocked.is_some());
+            s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"PostToolUse","prompt_id":"p1"}}), "test-event");
+            assert!(s.state.agents["eng"].blocked.is_none());
+        }
         assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t1"));
     }
 }

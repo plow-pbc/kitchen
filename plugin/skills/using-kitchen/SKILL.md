@@ -38,3 +38,9 @@ persists; `$KITCHEN_NOTES` is cleared on close. Unknown context use stays unknow
 
 Use `kitchen hire reviewer --backend codex --role reviewer` for a Codex cook.
 Tickets can queue while its role is bootstrapping.
+
+Startup and permission alerts show the visible screen when available. For a hosted
+pane, use `kitchen press eng Enter --expect "text shown in the prompt"` with current
+visible text. For a foreground terminal, ask the head chef to handle the prompt
+there. See `kitchen press --help` for keys. Tickets wait for startup check-in and
+remain active during permission blocks.

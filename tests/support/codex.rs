@@ -17,6 +17,7 @@ struct State {
     requests: Vec<Value>,
     complete_on_interrupt: bool,
     empty_completion_items: bool,
+    rejected: Vec<String>,
     threads: HashMap<String, Vec<Value>>,
 }
 pub struct Server {
@@ -64,6 +65,9 @@ impl Server {
         let turns = state.threads.get_mut(thread).unwrap();
         turns.push(json!({"id":format!("{thread}-manual-{}", turns.len()),"status":"completed","items":[{"type":"agentMessage","phase":"final_answer","text":text}]}));
     }
+    pub fn reject(&self, methods: &[&str]) {
+        self.state.lock().unwrap().rejected = methods.iter().map(|m| m.to_string()).collect();
+    }
     pub fn forget(&self, thread: &str, turn: &str) {
         self.state
             .lock()
@@ -97,7 +101,13 @@ fn serve(stream: UnixStream, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>) {
         .unwrap();
     let mut pending: Vec<(Instant, String, String)> = vec![];
     let mut connected = true;
+    let mut checkins: Vec<(Instant, String)> = vec![];
     while !stop.load(Ordering::Relaxed) {
+        checkins.retain(|(at,tid)| {
+            if Instant::now() < *at { return true; }
+            send(&mut ws,json!({"method":"thread/readState/changed","params":{"threadId":tid,"readState":{"firstUnread":null,"revision":"ui-read"}}}));
+            false
+        });
         pending.retain(|(at,tid,id)| {
             if Instant::now()<*at {return true}
             let mut state=state.lock().unwrap();let empty=state.empty_completion_items;let turn=state.threads.get_mut(tid).unwrap().iter_mut().find(|t|t["id"]==*id).unwrap();turn["status"]=json!("completed");
@@ -135,6 +145,13 @@ fn serve(stream: UnixStream, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>) {
         let method = request["method"].as_str().unwrap();
         let mut state = state.lock().unwrap();
         state.requests.push(request.clone());
+        if state.rejected.iter().any(|m| m == method) {
+            send(
+                &mut ws,
+                json!({"id":request["id"],"error":{"code":-32000,"message":format!("rejected {method}")}}),
+            );
+            continue;
+        }
         let result = match method {
             "initialize" => json!({}),
             "thread/start" => {
@@ -155,6 +172,7 @@ fn serve(stream: UnixStream, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>) {
                     json!({"method":"turn/started","params":{"threadId":tid,"turn":{"id":id}}}),
                 );
                 if role {
+                    checkins.push((Instant::now() + Duration::from_millis(150), tid.into()));
                     send(
                         &mut ws,
                         json!({"method":"turn/completed","params":{"threadId":tid,"turn":turn}}),

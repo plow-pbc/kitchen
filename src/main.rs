@@ -111,9 +111,9 @@ enum Action {
     /// Press one key when the expected text is present.
     Press {
         name: String,
-        /// Enter, Escape, Up, Down, Left, Right, or Tab.
+        /// One letter or digit, Enter, Escape, Up, Down, Left, Right, or Tab.
         key: String,
-        /// Text that must be present in the captured screen before pressing the key.
+        /// Text that must be present in the visible pane before pressing the key.
         #[arg(long)]
         expect: String,
     },
