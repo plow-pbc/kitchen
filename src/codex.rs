@@ -128,35 +128,20 @@ impl Client {
         Ok(())
     }
     pub fn turn(&mut self, thread: &str, id: &str) -> Result<Value> {
-        let mut cursor = Value::Null;
-        loop {
-            let page = self.request(
-                "thread/turns/list",
-                json!({"threadId":thread,"cursor":cursor,"itemsView":"full","limit":50}),
-            )?;
-            if let Some(turn) = page["data"]
-                .as_array()
-                .and_then(|turns| turns.iter().find(|t| t["id"] == id))
-            {
-                return Ok(turn.clone());
-            }
-            cursor = page["nextCursor"].clone();
-            if cursor.is_null() {
-                bail!("Codex has no saved outcome for turn {id}");
-            }
-        }
+        self.turns_through(thread, id)?
+            .pop()
+            .context("Codex returned no turn")
     }
-    pub fn turns_since(&mut self, thread: &str, marker: &str) -> Result<Vec<Value>> {
+    fn turns_through(&mut self, thread: &str, marker: &str) -> Result<Vec<Value>> {
         let mut cursor = Value::Null;
         let mut turns = Vec::new();
         loop {
             let page = self.request("thread/turns/list", json!({"threadId":thread,"cursor":cursor,"itemsView":"full","sortDirection":"desc","limit":50}))?;
             for turn in page["data"].as_array().context("Codex returned no turns")? {
+                turns.push(turn.clone());
                 if turn["id"].as_str() == Some(marker) {
-                    turns.reverse();
                     return Ok(turns);
                 }
-                turns.push(turn.clone());
             }
             cursor = page["nextCursor"].clone();
             if cursor.is_null() {
@@ -278,13 +263,17 @@ impl Runtime {
             .filter(|a| a.backend == session::Backend::Codex)
         {
             let mut emit = |fact| events.push((agent.name.clone(), fact));
+            let thread = agent
+                .session
+                .as_deref()
+                .context("missing Codex thread id")?;
             if let Err(error) = self.client()?.resume(agent, home) {
                 emit(self.failed(agent, format!("cannot reconcile Codex thread: {error:#}")));
                 continue;
             }
             emit(Lifecycle::Ready(true));
             if let Some(id) = &agent.prompt {
-                match self.client()?.turn(agent.session.as_deref().unwrap(), id) {
+                match self.client()?.turn(thread, id) {
                     Ok(turn) if turn["status"] != "inProgress" => {
                         emit(Lifecycle::TurnFinished(turn))
                     }
@@ -300,19 +289,12 @@ impl Runtime {
                     "Codex role start was interrupted before its turn id was saved".into(),
                 ));
             }
-            let Some(marker) = agent
-                .last_observed_turn
-                .as_deref()
-                .or(agent.prompt.as_deref())
-            else {
+            let Some(marker) = agent.last_observed_turn.as_deref() else {
                 continue;
             };
-            match self
-                .client()?
-                .turns_since(agent.session.as_deref().unwrap(), marker)
-            {
+            match self.client()?.turns_through(thread, marker) {
                 Ok(turns) => {
-                    for turn in turns {
+                    for turn in turns.into_iter().rev().skip(1) {
                         let Some(id) = turn["id"].as_str() else {
                             continue;
                         };
