@@ -12,6 +12,7 @@ mod statusline;
 mod supervisor;
 #[cfg(feature = "test-host")]
 mod test_host;
+mod update;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -25,7 +26,7 @@ use std::{
 
 #[derive(Parser)]
 #[command(
-    version,
+    version = update::version(),
     about = "Run a team of Claude Code and Codex agents in tmux, led by a Claude Code session you talk to."
 )]
 struct Cli {
@@ -129,6 +130,8 @@ enum Action {
         #[arg(long)]
         expect: String,
     },
+    /// Replace this kitchen with the newest release and restart running kitchens' supervisors; agents keep running.
+    Update,
     #[command(hide = true)]
     Hook,
     #[command(hide = true)]
@@ -141,7 +144,7 @@ fn home() -> Result<PathBuf> {
     fs::create_dir_all(&p)?;
     Ok(fs::canonicalize(p)?)
 }
-fn ensure_supervisor(home: &std::path::Path) -> Result<()> {
+fn ensure_supervisor(home: &std::path::Path, exe: &std::path::Path) -> Result<()> {
     crate::runtime::socket_path(home, "control.sock")?;
     if platform::request(home, &json!({"op":"wake"})).is_ok() {
         return Ok(());
@@ -150,7 +153,7 @@ fn ensure_supervisor(home: &std::path::Path) -> Result<()> {
         .create(true)
         .append(true)
         .open(home.join("supervisor.log"))?;
-    let mut command = Command::new(fs::canonicalize(env::current_exe()?)?);
+    let mut command = Command::new(exe);
     command
         .arg("supervisor")
         .env("KITCHEN_INSTANCE", home)
@@ -186,6 +189,9 @@ fn run(cli: Cli) -> Result<()> {
     let root = home()?;
     if matches!(cli.command, Action::Ls) {
         return output(&project::list(&root)?, cli.pretty);
+    }
+    if matches!(cli.command, Action::Update) {
+        return output(&update::run(&root)?, cli.pretty);
     }
     if matches!(cli.command, Action::Supervisor) {
         return supervisor::run(&PathBuf::from(env::var("KITCHEN_INSTANCE")?));
@@ -223,7 +229,7 @@ fn run(cli: Cli) -> Result<()> {
             if new {
                 extra.insert("wiki_created".into(), json!(wiki));
             }
-            ensure_supervisor(&home)?;
+            ensure_supervisor(&home, &fs::canonicalize(env::current_exe()?)?)?;
             json!({"op":"open","resume":resume,"model":model,"effort":effort,"cwd":project::read(&home)?.cwd,"terminal_pid":if detach{None}else{Some(std::process::id())}})
         }
         Action::Close => {
@@ -281,7 +287,9 @@ fn run(cli: Cli) -> Result<()> {
         Action::Press { name, key, expect } => {
             json!({"op":"press","name":name,"key":key,"expect":expect})
         }
-        Action::Hook | Action::Supervisor | Action::Roles | Action::Ls => unreachable!(),
+        Action::Hook | Action::Supervisor | Action::Roles | Action::Ls | Action::Update => {
+            unreachable!()
+        }
     };
     let closing = request["op"] == "close";
     let mut response = platform::request(&home, &request)?;

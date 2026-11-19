@@ -109,6 +109,19 @@ impl Endpoint {
         })
     }
 }
+/// Whether a supervisor holds `home`'s lock; it holds it until it exits.
+pub fn supervisor_running(home: &Path) -> bool {
+    let Ok(lock) = File::open(home.join("supervisor.lock")) else {
+        return false;
+    };
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return true;
+    }
+    unsafe {
+        libc::flock(lock.as_raw_fd(), libc::LOCK_UN);
+    }
+    false
+}
 impl Drop for Endpoint {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);

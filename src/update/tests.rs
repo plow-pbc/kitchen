@@ -1,0 +1,205 @@
+//! Updates from a local release server, signed with a key made for each
+//! test, into a stand-in executable.
+
+use super::*;
+
+#[allow(dead_code)]
+mod release {
+    include!("../../tests/support/release.rs");
+}
+use release::{Key, Releases};
+
+const OLD: &[u8] = b"the old kitchen";
+const NEW: &[u8] = b"the new kitchen";
+
+/// A release server, the key kitchen trusts, and an installed kitchen.
+struct World {
+    dir: tempfile::TempDir,
+    releases: Releases,
+}
+
+impl World {
+    fn new() -> World {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("kitchen"), OLD).unwrap();
+        fs::set_permissions(
+            dir.path().join("kitchen"),
+            fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        World {
+            dir,
+            releases: Releases::new(),
+        }
+    }
+
+    fn exe(&self) -> std::path::PathBuf {
+        self.dir.path().join("kitchen")
+    }
+
+    fn update(&self, build: u64) -> Result<Value> {
+        let source = Source {
+            url: self.releases.url.clone(),
+            key: PublicKey::from_base64(&self.releases.key.public()).unwrap(),
+        };
+        update(&source, build, &self.exe())
+    }
+
+    fn installed(&self) -> Vec<u8> {
+        fs::read(self.exe()).unwrap()
+    }
+
+    fn untouched(&self) {
+        assert_eq!(self.installed(), OLD);
+        assert_eq!(
+            fs::read_dir(self.dir.path()).unwrap().count(),
+            1,
+            "only the installed kitchen is left"
+        );
+    }
+}
+
+fn error(result: Result<Value>) -> String {
+    format!("{:#}", result.expect_err("the update fails"))
+}
+
+#[test]
+fn version_shows_the_build_number_or_local() {
+    let cargo = env!("CARGO_PKG_VERSION");
+    assert_eq!(version_of(Some("42")), format!("{cargo}-42"));
+    assert_eq!(version_of(None), format!("{cargo}-local"));
+}
+
+#[test]
+fn a_signed_manifest_verifies_and_a_tampered_one_fails() {
+    let key = Key::new();
+    let public = PublicKey::from_base64(&key.public()).unwrap();
+    let manifest = br#"{"tag":"v0.1.0-42","build":42}"#;
+    let signature = key.sign(manifest, "kitchen v0.1.0-42");
+    verify(&public, manifest, &signature, None).unwrap();
+    verify(&public, manifest, &signature, Some("kitchen v0.1.0-42")).unwrap();
+    let tampered = br#"{"tag":"v0.1.0-99","build":99}"#;
+    let refused = verify(&public, tampered, &signature, None).unwrap_err();
+    assert!(refused.to_string().contains("not signed"), "{refused}");
+    let other = Key::new().sign(manifest, "kitchen v0.1.0-42");
+    assert!(verify(&public, manifest, &other, None).is_err());
+    let comment = verify(&public, manifest, &signature, Some("kitchen v0.1.0-41"));
+    assert!(comment.unwrap_err().to_string().contains("another release"));
+    assert!(verify(&public, manifest, b"garbage", None).is_err());
+}
+
+#[test]
+fn update_renames_a_newer_build_over_the_executable() {
+    let world = World::new();
+    let tag = world.releases.release(42, NEW);
+    let before = fs::metadata(world.exe()).unwrap();
+    let answer = world.update(41).unwrap();
+    assert_eq!(
+        answer,
+        json!({"updated": true, "from": tag_of(41), "to": tag})
+    );
+    assert_eq!(world.installed(), NEW);
+    let after = fs::metadata(world.exe()).unwrap();
+    assert_eq!(after.permissions().mode() & 0o777, 0o755);
+    use std::os::unix::fs::MetadataExt;
+    assert_ne!(
+        after.ino(),
+        before.ino(),
+        "renamed over, not written in place"
+    );
+    assert_eq!(
+        fs::read_dir(world.dir.path()).unwrap().count(),
+        1,
+        "no temp file is left beside it"
+    );
+}
+
+#[test]
+fn equal_or_lower_build_is_up_to_date() {
+    let world = World::new();
+    world.releases.release(42, NEW);
+    for current in [42, 43] {
+        let answer = world.update(current).unwrap();
+        assert_eq!(
+            answer,
+            json!({"updated": false, "from": tag_of(current), "to": tag_of(current)})
+        );
+        world.untouched();
+    }
+}
+
+#[test]
+fn latest_json_signed_with_another_key_is_refused() {
+    let world = World::new();
+    let tag = world.releases.release(42, NEW);
+    let latest = world.releases.get("latest.json");
+    world
+        .releases
+        .put_signed("latest.json", &latest, &Key::new(), &tag);
+    assert!(error(world.update(41)).contains("not signed with kitchen's release key"));
+    world.untouched();
+}
+
+#[test]
+fn sha256sums_requires_release_key_and_tag() {
+    let world = World::new();
+    let tag = world.releases.release(42, NEW);
+    let path = format!("releases/{tag}/SHA256SUMS");
+    let sums = world.releases.get(&path);
+    let other = Key::new();
+    for (key, signed_for, expected) in [
+        (&other, tag.as_str(), "not signed"),
+        (&world.releases.key, "v0.1.0-41", "another release"),
+    ] {
+        world.releases.put_signed(&path, &sums, key, signed_for);
+        assert!(error(world.update(41)).contains(expected));
+        world.untouched();
+    }
+}
+
+/// An unsigned SHA256SUMS edit fails its signature; a swapped binary fails
+/// its checksum.
+#[test]
+fn corrupted_release_files_leave_install_untouched() {
+    let asset = asset().unwrap();
+    let sums = format!("{:x}  {asset}\n", Sha256::digest(b"evil"));
+    for (file, body, expected) in [
+        ("SHA256SUMS", sums.as_bytes(), "not signed"),
+        (asset, b"evil".as_slice(), "SHA256SUMS lists"),
+    ] {
+        let world = World::new();
+        let tag = world.releases.release(42, NEW);
+        world
+            .releases
+            .put(&format!("releases/{tag}/{file}"), body.to_vec());
+        assert!(error(world.update(41)).contains(expected));
+        world.untouched();
+    }
+}
+
+#[test]
+fn a_release_without_this_platform_is_refused() {
+    let world = World::new();
+    let tag = world.releases.release(42, NEW);
+    world.releases.put_signed(
+        &format!("releases/{tag}/SHA256SUMS"),
+        b"0000  kitchen-other-platform\n",
+        &world.releases.key,
+        &tag,
+    );
+    assert!(error(world.update(41)).contains("has no kitchen-"));
+    world.untouched();
+}
+
+#[test]
+fn a_missing_release_fails_without_touching_the_install() {
+    let world = World::new();
+    let message = error(world.update(41));
+    assert!(message.contains("could not download"), "{message}");
+    world.untouched();
+}
+
+#[test]
+fn the_asset_names_match_the_release_names() {
+    assert_eq!(asset().unwrap(), release::asset());
+}
