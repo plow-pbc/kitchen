@@ -301,13 +301,28 @@ fn run(cli: Cli) -> Result<()> {
                 bail!("--reply-to is for sous-to-sous answers only");
             }
             let origin = if name == "sous" {
-                Some(project::resolve(&root, None, &env::current_dir()?, false)?.0)
+                // Kitchens are compared canonically, so an alias of the target is the target.
+                let target = fs::canonicalize(&home)?;
+                // An agent sends from its own kitchen. A shell, or an agent whose marker names
+                // no saved kitchen, sends from its folder's kitchen, or from outside when it has
+                // none or it is the target.
+                match project::agent_instance(&root)? {
+                    Some(own) if own == target => bail!(
+                        "Refused: an agent can't ticket its own kitchen's sous. Use --kitchen NAME to ticket another sous."
+                    ),
+                    Some(own) => Some(own),
+                    None => project::resolve(&root, None, &env::current_dir()?, false)
+                        .ok()
+                        .map(|(origin, _)| fs::canonicalize(origin))
+                        .transpose()?
+                        .filter(|origin| *origin != target),
+                }
             } else {
                 None
             };
-            if origin.as_ref() == Some(&home) {
+            if reply_to.is_some() && origin.is_none() {
                 bail!(
-                    "to talk to this sous use kitchen attach sous; use --kitchen NAME to ticket another sous"
+                    "Refused: --reply-to requires a sending kitchen. Run it from the replying kitchen's sous and use --kitchen to name the original sender."
                 );
             }
             Request::Ticket {

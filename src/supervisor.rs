@@ -425,7 +425,18 @@ impl Supervisor {
 
                 if !matches!(a.handle, Handle::Starting) && !a.handle.alive(&mut *self.host) {
                     if name == "sous" {
-                        bail!("agent {name} is not running");
+                        let kitchen = crate::project::read(&self.home)?.name;
+                        let kitchen = if kitchen
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+                        {
+                            kitchen
+                        } else {
+                            platform::quote(&kitchen)
+                        };
+                        bail!(
+                            "The sous isn't running. Start it in the background with kitchen --kitchen {kitchen} open --resume --detach."
+                        );
                     }
                     bail!("Cook {name} isn't running. Hire it again with kitchen hire {name}.");
                 }

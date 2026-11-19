@@ -169,9 +169,18 @@ impl Adapter for Claude {
             ),
             _ => String::new(),
         };
-        let sender = sender
-            .map(|p| format!("{}/sous", p.name))
-            .unwrap_or_else(|| "sous".into());
+        // A ticket to the sous with no sending kitchen came from a shell or a script.
+        let outside = agent.name == "sous" && t.origin.is_none();
+        let reply = if outside {
+            "\nFrom outside any kitchen (a shell or script). There is no reply route; report the result to the head chef.".into()
+        } else {
+            reply
+        };
+        let sender = match sender {
+            Some(p) => format!("{}/sous", p.name),
+            None if outside => "outside".into(),
+            None => "sous".into(),
+        };
         let body = format!(
             "Kitchen ticket {}{reply}\n{}",
             crate::state::short(&t.id),
