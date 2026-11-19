@@ -1158,7 +1158,7 @@ impl Supervisor {
                         Ok(v) => v,
                         Err(e) => json!({"error":format!("{e:#}")}),
                     };
-                    let response = protocol::stamp(&response).unwrap_or(response);
+                    let response = protocol::stamp(&response)?;
                     let _ = writeln!(stream, "{response}");
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
