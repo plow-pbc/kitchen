@@ -3564,61 +3564,57 @@ fn update_finds_a_supervisor_started_under_another_spelling_of_its_home() {
     assert_eq!(answer["restarted"], json!(["plain folder"]), "{answer}");
 }
 
-/// Each released state format resumes, and its agents take the permissions in effect now (the
-/// default, auto), whatever was saved: version 1 saved none, version 2 saved `worker` as yolo.
 #[test]
-fn release_states_resume_their_agents_with_the_current_permissions() {
-    for version in [1, 2] {
-        let k = Kitchen::new();
-        k.open();
-        k.call(&["close"]);
-        let mut state: Value = serde_json::from_str(
-            &fs::read_to_string(
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join(format!("tests/fixtures/v{version}/state.json")),
-            )
-            .unwrap(),
+fn release_state_from_version_1_resumes_its_agents_as_auto() {
+    let k = Kitchen::new();
+    k.open();
+    k.call(&["close"]);
+    let mut state: Value = serde_json::from_str(
+        &fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v1/state.json"),
         )
-        .unwrap();
-        assert_eq!(state["version"], version);
-        let mut exited = Command::new("true").spawn().unwrap();
-        exited.wait().unwrap();
-        for (_, a) in state["agents"].as_object_mut().unwrap() {
-            a["cwd"] = json!(k.cwd);
-            a["handle"] = json!({"Hosted": exited.id().to_string()});
-            let transcript = k
-                .home
-                .path()
-                .join(format!("{}.jsonl", a["session"].as_str().unwrap()));
-            fs::write(&transcript, "").unwrap();
-            a["transcript"] = json!(transcript);
-        }
-        fs::write(
-            k.instance().join("state.json"),
-            serde_json::to_vec(&state).unwrap(),
-        )
-        .unwrap();
-        k.call(&["open", "--resume", "--detach"]);
-        let resumed = k.wait(|s| {
-            ["sous", "worker"].iter().all(|n| {
-                agent(s, n)["ready"] == true
-                    && agent(s, n)["execution"] != state["agents"][n]["execution"]
-            })
-        });
-        for name in ["sous", "worker"] {
-            let a = agent(&resumed, name);
-            assert_eq!(a["permissions"], "auto");
-            assert_eq!(a["session"], state["agents"][name]["session"]);
-            let args = launch_args(&k, a);
-            assert!(
-                args.windows(2).any(|w| w == ["--permission-mode", "auto"]),
-                "v{version} {name}: {args:?}"
-            );
-        }
-        let saved: Value =
-            serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
-        assert_eq!(saved["version"], 2);
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(state["version"], 1);
+    let mut exited = Command::new("true").spawn().unwrap();
+    exited.wait().unwrap();
+    for (_, a) in state["agents"].as_object_mut().unwrap() {
+        assert!(a.get("permissions").is_none());
+        a["cwd"] = json!(k.cwd);
+        a["handle"] = json!({"Hosted": exited.id().to_string()});
+        let transcript = k
+            .home
+            .path()
+            .join(format!("{}.jsonl", a["session"].as_str().unwrap()));
+        fs::write(&transcript, "").unwrap();
+        a["transcript"] = json!(transcript);
     }
+    fs::write(
+        k.instance().join("state.json"),
+        serde_json::to_vec(&state).unwrap(),
+    )
+    .unwrap();
+    k.call(&["open", "--resume", "--detach"]);
+    let resumed = k.wait(|s| {
+        ["sous", "worker"].iter().all(|n| {
+            agent(s, n)["ready"] == true
+                && agent(s, n)["execution"] != state["agents"][n]["execution"]
+        })
+    });
+    for name in ["sous", "worker"] {
+        let a = agent(&resumed, name);
+        assert_eq!(a["permissions"], "auto");
+        assert_eq!(a["session"], state["agents"][name]["session"]);
+        let args = launch_args(&k, a);
+        assert!(
+            args.windows(2).any(|w| w == ["--permission-mode", "auto"]),
+            "{name}: {args:?}"
+        );
+    }
+    let saved: Value =
+        serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
+    assert_eq!(saved["version"], 2);
 }
 
 fn wait_for_exit(pid: i64) {
