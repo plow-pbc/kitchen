@@ -1255,6 +1255,21 @@ fn codex_human_approval_is_reported_without_finishing_the_ticket() {
             .contains("needs approval")
     );
     k.wait(|s| s["reports"][0]["sent_to"].is_string());
+    assert!(
+        !fs::read_to_string(k.instance().join("state.json"))
+            .unwrap()
+            .contains("SECRET_APPROVAL_SENTINEL")
+    );
+    let inbox = k
+        .instance()
+        .join("agents")
+        .join(agent(&s, "sous")["execution"].as_str().unwrap())
+        .join("received.jsonl");
+    assert!(
+        !fs::read_to_string(inbox)
+            .unwrap()
+            .contains("SECRET_APPROVAL_SENTINEL")
+    );
     drop(k);
 }
 

@@ -405,8 +405,8 @@ impl Runtime {
             if event.get("id").is_some() && event["method"].is_string() {
                 let cook = name.as_deref().unwrap_or("sous");
                 let text = format!(
-                    "Codex blocked, needs approval: {} (request {}). Details: {}. Inspect with kitchen attach {cook}; resolve the request there, then kitchen unpause {cook}.",
-                    event["method"], event["id"], p
+                    "Codex blocked, needs approval: {} (request {}). Inspect with kitchen attach {cook}; resolve the request there, then kitchen unpause {cook}.",
+                    event["method"], event["id"]
                 );
                 if let Some(name) = &name {
                     state.agents.get_mut(name).unwrap().paused = Some(text.clone());

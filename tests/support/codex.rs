@@ -148,7 +148,7 @@ fn serve(stream: UnixStream, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>) {
                     );
                     send(
                         &mut ws,
-                        json!({"id":"approval-1","method":"item/commandExecution/requestApproval","params":{"threadId":tid,"turnId":id,"command":"touch /outside","reason":"auto-review deferred to a person"}}),
+                        json!({"id":"approval-1","method":"item/commandExecution/requestApproval","params":{"threadId":tid,"turnId":id,"command":"touch /outside SECRET_APPROVAL_SENTINEL","reason":"auto-review deferred to a person"}}),
                     );
                 } else {
                     pending.push((
