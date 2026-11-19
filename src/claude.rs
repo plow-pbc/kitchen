@@ -251,7 +251,14 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     let project = crate::project::read(home)?;
     let dir = home.join("agents").join(execution);
     fs::create_dir_all(&dir)?;
-    let settings = json!({"crossSessionInbound":"accept", "statusLine":{"type":"command","command":format!("{} statusline",platform::quote(&home.join("bin/kitchen").to_string_lossy()))}});
+    // Notes and the wiki sit outside the project folder. Permission rules let the agent read and
+    // write them without a prompt; --add-dir would instead stop the launch at Claude's question
+    // about trusting a folder it has not worked in.
+    let allow: Vec<String> = crate::session::shared_dirs(home)?
+        .iter()
+        .flat_map(|dir| ["Read", "Edit"].map(|tool| format!("{tool}(/{}/**)", dir.display())))
+        .collect();
+    let settings = json!({"crossSessionInbound":"accept", "permissions":{"allow":allow}, "statusLine":{"type":"command","command":format!("{} statusline",platform::quote(&home.join("bin/kitchen").to_string_lossy()))}});
     fs::write(
         dir.join("settings.json"),
         serde_json::to_vec_pretty(&settings)?,
@@ -299,11 +306,6 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
                 .to_string(),
         ],
     };
-    for dir in crate::session::shared_dirs(home)? {
-        launch
-            .args
-            .extend(["--add-dir".into(), dir.display().to_string()]);
-    }
     for (flag, value) in [("--model", &agent.model), ("--effort", &agent.effort)] {
         if let Some(value) = value {
             launch.args.extend([flag.into(), value.clone()]);
