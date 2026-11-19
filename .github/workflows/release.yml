@@ -1,0 +1,160 @@
+name: release
+run-name: Release (build ${{ github.run_number }})
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+# Releases run one at a time, so two can never mint the same tag.
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    outputs:
+      tag: ${{ steps.mint.outputs.tag }}
+      package: ${{ steps.mint.outputs.package }}
+    steps:
+      - name: Require main for release dispatch
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [[ "$REF" != refs/heads/main ]]; then
+            echo 'Release dispatch is restricted to main.' >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - id: mint
+        run: |
+          package=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+          tag="v$package-${{ github.run_number }}"
+          # Exit 2 is "no such tag"; anything else, the lookup failed.
+          status=0
+          git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null || status=$?
+          if [[ $status -ne 2 ]]; then
+            [[ $status -eq 0 ]] && echo "tag $tag already exists" >&2
+            exit 1
+          fi
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]]
+          {
+            echo "tag=$tag"
+            echo "package=$package"
+            echo "title=kitchen $package (${{ github.run_number }})"
+          } >> "$GITHUB_OUTPUT"
+          echo "Version: $tag"
+      # The draft, with no files yet, is made first, while the built commit is
+      # still main's newest. GitHub refuses this job's token a release on a
+      # commit whose workflow files no tip of a branch or tag has (main moved
+      # on with workflow changes during the build). Adding files to a draft
+      # that already exists is never refused. It has no tag yet: the tag is
+      # made when a person publishes it, which also starts the promote workflow.
+      - name: Create draft release
+        env:
+          TAG: ${{ steps.mint.outputs.tag }}
+          TITLE: ${{ steps.mint.outputs.title }}
+        run: |
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+            --title "$TITLE" --notes "Built from \`main\` @ \`$GITHUB_SHA\`."
+
+  build:
+    needs: version
+    name: ${{ matrix.asset }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, target: aarch64-apple-darwin, asset: kitchen-darwin-arm64 }
+          - { runner: macos-15-intel, target: x86_64-apple-darwin, asset: kitchen-darwin-x86_64 }
+          - { runner: ubuntu-24.04, target: x86_64-unknown-linux-musl, asset: kitchen-linux-x86_64 }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, asset: kitchen-linux-aarch64 }
+    runs-on: ${{ matrix.runner }}
+    env:
+      KITCHEN_BUILD_NUMBER: ${{ github.run_number }}
+      PACKAGE_VERSION: ${{ needs.version.outputs.package }}
+      TARGET: ${{ matrix.target }}
+      ASSET: ${{ matrix.asset }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: package-${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build and check the release binary
+        shell: bash
+        run: |
+          cargo build --release --locked --target "$TARGET"
+          cp "target/$TARGET/release/kitchen" "$ASSET"
+          version=$("./$ASSET" --version)
+          echo "$version"
+          [[ "$version" == "kitchen $PACKAGE_VERSION-$KITCHEN_BUILD_NUMBER" ]]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+
+  stage:
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: kitchen-*
+          path: dist
+          merge-multiple: true
+      - name: Load the release key
+        uses: 1password/load-secrets-action@v2
+        with:
+          export-env: true
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          KITCHEN_MINISIGN_SECRET_KEY: op://terraform/kitchen release signing key/secret_key
+      - name: Sign SHA256SUMS
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "${KITCHEN_MINISIGN_SECRET_KEY:?}" > "$key")
+          cp web/install.sh dist/
+          cd dist
+          sha256sum kitchen-darwin-arm64 kitchen-darwin-x86_64 \
+            kitchen-linux-x86_64 kitchen-linux-aarch64 install.sh > SHA256SUMS
+          minisign -S -s "$key" -m SHA256SUMS -t "kitchen $TAG"
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_KITCHEN_RELEASE_ROLE_ARN }}
+          aws-region: us-west-2
+      - name: Upload the immutable release
+        run: |
+          count=$(aws s3api list-objects-v2 --bucket releases.plow.co --prefix "kitchen/releases/$TAG/" \
+            --max-keys 1 --query KeyCount --output text)
+          if [[ "$count" != 0 ]]; then
+            echo "s3://releases.plow.co/kitchen/releases/$TAG/ already has files" >&2
+            exit 1
+          fi
+          aws s3 cp dist "s3://releases.plow.co/kitchen/releases/$TAG/" --recursive \
+            --cache-control 'public, max-age=31536000, immutable'
+      - name: Add the files to the draft
+        run: gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY"
