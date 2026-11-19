@@ -331,9 +331,13 @@ pub fn remove_worktree(home: &Path, stopped: bool) -> Result<Option<serde_json::
         .map(|line| line.get(3..).unwrap_or(line))
         .collect();
     if !status.status.success() || !paths.is_empty() {
+        let more = if paths.len() > 3 {
+            format!(" and {} more", paths.len() - 3)
+        } else {
+            String::new()
+        };
         return kept(format!(
-            "kept: {} uncommitted or ignored path(s), such as {}; commit or remove them, then run git worktree remove",
-            paths.len(),
+            "kept: it has uncommitted, untracked or ignored files ({}{more}); commit or delete them, then run git worktree remove",
             paths[..paths.len().min(3)].join(", ")
         ));
     }

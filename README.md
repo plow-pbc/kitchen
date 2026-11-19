@@ -53,11 +53,12 @@ Interrupted work is never resent automatically.
 
 `kitchen close` stops the kitchen and forgets its agents. It clears notes and
 keeps the wiki. Codex threads are archived on close. If `kitchen open NAME` added
-the kitchen’s worktree, close also removes that worktree unless it has uncommitted
-changes, untracked files or ignored files such as build output. The branch is kept,
-and `worktree` in the output says whether the folder was removed. To let close
-remove a built worktree, have `.kitchen/on-close.sh` delete the build output; it
-runs before the removal.
+the kitchen’s worktree, close also removes that worktree. It keeps the worktree if
+an agent is still running, if it has uncommitted changes, untracked files or
+ignored files such as build output, or if its detached HEAD is on no branch or tag.
+The branch is never deleted. `worktree` in the output says whether the folder was
+removed and, if not, why. To let close remove a worktree that has build output,
+have `.kitchen/on-close.sh` delete that output; the script runs before the removal.
 `close` and `suspend` wait up to three seconds for local agent processes to exit
 and list any survivors in `warnings`.
 
