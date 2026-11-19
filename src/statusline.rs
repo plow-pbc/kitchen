@@ -95,7 +95,7 @@ pub fn run() -> Result<()> {
     }
     let suffix = crate::platform::request_timeout(
         &home,
-        &json!({"op":"statusline"}),
+        &crate::protocol::Request::Statusline,
         std::time::Duration::from_millis(200),
     )
     .and_then(|state| segment(&state, &name))

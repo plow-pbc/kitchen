@@ -1,3 +1,4 @@
+use crate::protocol::Request;
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::{
@@ -14,12 +15,23 @@ use std::{
     time::Duration,
 };
 
+// kill reads 0 as our own process group and negative values as other groups or every process,
+// so only a positive pid names a single process.
+fn signal_target(pid: u32) -> Option<libc::pid_t> {
+    libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 0)
+}
 pub fn alive(pid: u32) -> bool {
-    unsafe { libc::kill(pid as i32, 0) == 0 }
+    signal_target(pid).is_some_and(|pid| {
+        // SAFETY: kill takes plain integers and touches no memory; signal 0 only checks the pid.
+        unsafe { libc::kill(pid, 0) == 0 }
+    })
 }
 pub fn stop(pid: u32) {
-    unsafe {
-        libc::kill(pid as i32, libc::SIGTERM);
+    if let Some(pid) = signal_target(pid) {
+        // SAFETY: kill takes plain integers and touches no memory; failure is only returned.
+        unsafe {
+            libc::kill(pid, libc::SIGTERM);
+        }
     }
 }
 pub fn exec(mut command: Command) -> Result<()> {
@@ -27,6 +39,8 @@ pub fn exec(mut command: Command) -> Result<()> {
 }
 pub fn detach(command: &mut Command) {
     // The supervisor must outlive the shell that opened the kitchen.
+    // SAFETY: the hook runs in the forked child before exec, so it may only make
+    // async-signal-safe calls. setsid and reading errno are; nothing allocates or takes a lock.
     unsafe {
         command.pre_exec(|| {
             if libc::setsid() < 0 {
@@ -52,23 +66,44 @@ pub fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     fs::rename(tmp, path)?;
     Ok(())
 }
-pub fn request(home: &Path, request: &Value) -> Result<Value> {
+pub fn request(home: &Path, request: &Request) -> Result<Value> {
     request_timeout(home, request, Duration::from_secs(20))
 }
-pub fn request_timeout(home: &Path, request: &Value, timeout: Duration) -> Result<Value> {
+pub fn request_timeout(home: &Path, request: &Request, timeout: Duration) -> Result<Value> {
     let mut stream = UnixStream::connect(crate::runtime::socket_path(home, "control.sock")?)
-        .context("supervisor unavailable; run kitchen open")?;
+        .with_context(|| {
+            // --kitchen can target another kitchen, so name the one whose supervisor is down.
+            match &crate::project::read(home) {
+                // A removed worktree is reopened by its NAME from the tree it came from.
+                Ok(project)
+                    if !project.cwd.exists()
+                        && let Some(source) = &project.source
+                        && let Some(name) = crate::project::worktree_name(source, &project.cwd) =>
+                {
+                    format!(
+                        "supervisor unavailable: kitchen {} is not open; run kitchen open {name} in {}",
+                        project.name,
+                        source.display()
+                    )
+                }
+                Ok(project) => format!(
+                    "supervisor unavailable: kitchen {} is not open; run kitchen open in {}",
+                    project.name,
+                    project.cwd.display()
+                ),
+                Err(_) => format!(
+                    "supervisor unavailable: kitchen {} is not open; run kitchen open",
+                    home.display()
+                ),
+            }
+        })?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout.min(Duration::from_secs(5))))?;
-    serde_json::to_writer(&mut stream, request)?;
+    serde_json::to_writer(&mut stream, &crate::protocol::stamp(request)?)?;
     stream.write_all(b"\n")?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line)?;
-    let response: Value = serde_json::from_str(&line)?;
-    if let Some(error) = response.get("error") {
-        bail!("{}", error.as_str().unwrap_or("request failed"));
-    }
-    Ok(response)
+    crate::protocol::decode_response(&line)
 }
 pub fn send(path: &Path, frame: &Value) -> Result<()> {
     crate::runtime::validate(path)?;
@@ -93,6 +128,7 @@ impl Endpoint {
             .read(true)
             .write(true)
             .open(home.join("supervisor.lock"))?;
+        // SAFETY: the descriptor belongs to `lock`, which stays open for the whole call.
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             bail!("supervisor already running");
         }
@@ -109,10 +145,24 @@ impl Endpoint {
         })
     }
 }
+/// Whether a supervisor holds `home`'s lock; it holds it until it exits.
+pub fn supervisor_running(home: &Path) -> bool {
+    let Ok(lock) = File::open(home.join("supervisor.lock")) else {
+        return false;
+    };
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return true;
+    }
+    unsafe {
+        libc::flock(lock.as_raw_fd(), libc::LOCK_UN);
+    }
+    false
+}
 impl Drop for Endpoint {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
         // A concurrently spawning child can hold an inherited descriptor until exec.
+        // SAFETY: the descriptor belongs to `self._lock`, which is not closed until after drop.
         unsafe {
             libc::flock(self._lock.as_raw_fd(), libc::LOCK_UN);
         }
@@ -172,6 +222,17 @@ mod tests {
         assert!(status.success());
     }
     #[test]
+    fn pids_that_name_a_group_or_every_process_are_never_signalled() {
+        // kill(0, _) targets our own group and kill(-1, _) every process we may signal, so both
+        // would report alive here if they reached kill.
+        for pid in [0, 1 << 31, u32::MAX] {
+            assert!(!alive(pid), "{pid}");
+            assert_eq!(signal_target(pid), None, "{pid}");
+        }
+        assert_eq!(signal_target(1), Some(1));
+        assert_eq!(signal_target(i32::MAX as u32), Some(i32::MAX));
+    }
+    #[test]
     fn mismatched_process_start_cannot_signal_live_pid() {
         let current = Process::capture(std::process::id()).unwrap();
         assert!(current.alive());
@@ -210,6 +271,7 @@ impl Process {
 fn process_info(pid: u32) -> Option<libc::proc_bsdinfo> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    // SAFETY: `info` provides exactly `size` writable bytes, and the kernel writes at most `size`.
     let read = unsafe {
         libc::proc_pidinfo(
             pid as i32,
@@ -222,6 +284,8 @@ fn process_info(pid: u32) -> Option<libc::proc_bsdinfo> {
     if read != size {
         return None;
     }
+    // SAFETY: the kernel reported writing all `size` bytes, and every bit pattern is valid for
+    // proc_bsdinfo's integer and byte-array fields.
     Some(unsafe { info.assume_init() })
 }
 #[cfg(target_os = "macos")]
@@ -252,6 +316,8 @@ extern "C" fn request_termination(_: libc::c_int) {
 
 pub fn watch_termination() -> Result<()> {
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        // SAFETY: the handler is an `extern "C" fn(c_int)` that only stores to an atomic, which
+        // is async-signal-safe.
         if unsafe {
             libc::signal(
                 signal,
@@ -270,6 +336,7 @@ pub fn termination_requested() -> bool {
 }
 
 pub fn parent_pid() -> u32 {
+    // SAFETY: getppid takes no arguments, touches no memory we own, and cannot fail.
     unsafe { libc::getppid() as u32 }
 }
 
@@ -295,6 +362,8 @@ pub fn owned_hook(mut parent: u32, owner: u32) -> bool {
 #[cfg(target_os = "macos")]
 fn process_path(pid: u32) -> Option<PathBuf> {
     let mut bytes = vec![0u8; 4096];
+    // SAFETY: the pointer and length describe `bytes`, which outlives the call; the kernel writes
+    // at most that many bytes.
     let n =
         unsafe { libc::proc_pidpath(pid as i32, bytes.as_mut_ptr().cast(), bytes.len() as u32) };
     if n <= 0 {

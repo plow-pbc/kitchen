@@ -1,0 +1,332 @@
+//! `kitchen update`: replaces this binary with the newest release.
+//!
+//! Releases are published under `RELEASES`.
+//! `latest.json`, signed, names the newest release. Each release's files are
+//! in `releases/<tag>/`: a binary per platform, and `SHA256SUMS` signed with
+//! the trusted comment `kitchen <tag>`. Both are checked against `RELEASE_KEY`
+//! before anything is done with them. An update writes the new binary beside
+//! this one and renames it over it, so the path that kitchens' links name
+//! stays the same. Agents run that path straight away, so every running
+//! supervisor is then restarted on the new binary; agents keep running.
+
+use anyhow::{Context, Result, bail};
+use minisign_verify::{PublicKey, Signature};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::Write,
+    os::unix::{fs::PermissionsExt, io::AsRawFd},
+    path::Path,
+    process::{Command, Stdio},
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
+
+const RELEASES: &str = "https://releases.plow.co/kitchen";
+
+/// The minisign public key (id 4A6D013116C5759E) that releases' `SHA256SUMS` and `latest.json` are
+/// signed with: the base64 line of its public key file. Its secret half is
+/// kept in 1Password, and only the release workflows load it.
+const RELEASE_KEY: &str = "RWSedcUWMQFtSqUudjZcwrlSNZhdpiJg41KYmGVXvc9oR1B8+ww7f4eF";
+
+/// This build's number, set by the release workflow; none for a local build.
+const BUILD: Option<&str> = option_env!("KITCHEN_BUILD_NUMBER");
+
+static VERSION: LazyLock<String> = LazyLock::new(|| version_of(build().as_deref()));
+
+/// `<cargo version> (<build>)`, or `<cargo version> (local)` for a local build.
+pub fn version() -> &'static str {
+    &VERSION
+}
+
+/// This build's number. Test-host builds take it from `KITCHEN_TEST_BUILD`,
+/// so tests can run a stand-in release.
+fn build() -> Option<String> {
+    #[cfg(feature = "test-host")]
+    if let Ok(build) = std::env::var("KITCHEN_TEST_BUILD") {
+        return Some(build);
+    }
+    BUILD.map(str::to_owned)
+}
+
+fn version_of(build: Option<&str>) -> String {
+    format!(
+        "{} ({})",
+        env!("CARGO_PKG_VERSION"),
+        build.unwrap_or("local")
+    )
+}
+
+fn tag_of(build: u64) -> String {
+    format!("v{}-{build}", env!("CARGO_PKG_VERSION"))
+}
+
+#[derive(Deserialize, Debug, PartialEq)]
+struct Release {
+    tag: String,
+    build: u64,
+}
+
+/// Where releases come from, and the key they must be signed with.
+struct Source {
+    url: String,
+    key: PublicKey,
+}
+
+impl Source {
+    fn releases() -> Result<Source> {
+        let (url, key) = (RELEASES.to_owned(), RELEASE_KEY.to_owned());
+        #[cfg(feature = "test-host")]
+        let (url, key) = (
+            std::env::var("KITCHEN_TEST_UPDATE_URL").unwrap_or(url),
+            std::env::var("KITCHEN_TEST_RELEASE_KEY").unwrap_or(key),
+        );
+        Ok(Source {
+            url,
+            key: PublicKey::from_base64(&key)
+                .ok()
+                .context("this kitchen has no valid release key and cannot check releases")?,
+        })
+    }
+
+    fn get(&self, path: &str) -> Result<Vec<u8>> {
+        let url = format!("{}/{path}", self.url);
+        let out = Command::new("curl")
+            .args([
+                "--fail",
+                "--silent",
+                "--show-error",
+                "--location",
+                "--max-time",
+                "300",
+            ])
+            .arg(&url)
+            .stdin(Stdio::null())
+            .output()
+            .with_context(|| format!("could not download {url}: cannot run curl"))?;
+        if !out.status.success() {
+            bail!(
+                "could not download {url}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(out.stdout)
+    }
+
+    /// `path`, once `path.minisig` signs it with the release key and, if
+    /// given, carries the trusted comment `comment`.
+    fn signed(&self, path: &str, comment: Option<&str>) -> Result<Vec<u8>> {
+        let bytes = self.get(path)?;
+        let signature = self.get(&format!("{path}.minisig"))?;
+        verify(&self.key, &bytes, &signature, comment)
+            .with_context(|| format!("{}/{path}", self.url))?;
+        Ok(bytes)
+    }
+}
+
+fn verify(key: &PublicKey, bytes: &[u8], signature: &[u8], comment: Option<&str>) -> Result<()> {
+    let signature = std::str::from_utf8(signature)
+        .ok()
+        .and_then(|text| Signature::decode(text).ok())
+        .context("has a signature that cannot be read")?;
+    if key.verify(bytes, &signature, false).is_err() {
+        bail!("is not signed with kitchen's release key");
+    }
+    if comment.is_some_and(|comment| signature.trusted_comment() != comment) {
+        bail!("is signed for another release");
+    }
+    Ok(())
+}
+
+/// `kitchen update`: replaces the running executable, then restarts the
+/// supervisors of the kitchens under `root`.
+pub fn run(root: &Path) -> Result<Value> {
+    let exe = fs::canonicalize(std::env::current_exe()?)
+        .context("cannot find this kitchen executable")?;
+    if build()
+        .and_then(|build| build.parse::<u64>().ok())
+        .is_none()
+    {
+        bail!(
+            "this kitchen is a local build, not a release, so it cannot update itself; install a release with curl -fsSL https://releases.plow.co/kitchen/install.sh | sh"
+        );
+    }
+    let mut result = update(&Source::releases()?, &exe)?;
+    let (restarted, warnings) = if result["updated"] == true {
+        restart_supervisors(root, &exe)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    result["restarted"] = json!(restarted);
+    if !warnings.is_empty() {
+        result["warnings"] = json!(warnings);
+    }
+    Ok(result)
+}
+
+fn update(source: &Source, exe: &Path) -> Result<Value> {
+    // Held from the check to the rename, so a concurrent update can't put an
+    // older build over one that just landed. The build compared is the
+    // installed binary's, which such an update may have replaced since this
+    // process started.
+    let _lock = lock(exe)?;
+    let build = installed_build(exe)?;
+    let latest = source.signed("latest.json", None)?;
+    let latest: Release = serde_json::from_slice(&latest)
+        .with_context(|| format!("{}/latest.json is not valid", source.url))?;
+    let from = tag_of(build);
+    if latest.build <= build {
+        return Ok(json!({"updated":false,"from":from,"to":from}));
+    }
+    install(source, &latest, exe)?;
+    Ok(json!({"updated":true,"from":from,"to":latest.tag}))
+}
+
+/// An exclusive lock on a file beside `exe`, released when dropped. The file
+/// stays: removing it would let two updaters lock different files.
+fn lock(exe: &Path) -> Result<fs::File> {
+    let dir = exe.parent().unwrap_or(Path::new("."));
+    let name = exe.file_name().unwrap_or_default().to_string_lossy();
+    let path = dir.join(format!(".{name}.update.lock"));
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("cannot open {}", path.display()))?;
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        bail!(
+            "cannot lock {}: {}",
+            path.display(),
+            std::io::Error::last_os_error()
+        );
+    }
+    Ok(file)
+}
+
+/// The build number the binary at `exe` reports with `--version`.
+fn installed_build(exe: &Path) -> Result<u64> {
+    let out = Command::new(exe)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok();
+    out.filter(|out| out.status.success())
+        .and_then(|out| {
+            let version = String::from_utf8(out.stdout).ok()?;
+            let build = version.split_whitespace().last()?;
+            build.strip_prefix('(')?.strip_suffix(')')?.parse().ok()
+        })
+        .with_context(|| {
+            format!(
+                "cannot read the build of the installed kitchen from {} --version, so it was not replaced; reinstall a release with curl -fsSL https://releases.plow.co/kitchen/install.sh | sh",
+                exe.display()
+            )
+        })
+}
+
+/// Downloads `release`'s binary for this platform, checks it against the
+/// signed `SHA256SUMS`, and renames it over `exe`.
+fn install(source: &Source, release: &Release, exe: &Path) -> Result<()> {
+    let asset = asset()?;
+    let folder = format!("releases/{}", release.tag);
+    let comment = format!("kitchen {}", release.tag);
+    let sums = source.signed(&format!("{folder}/SHA256SUMS"), Some(&comment))?;
+    let listed = String::from_utf8_lossy(&sums)
+        .lines()
+        .find_map(|line| {
+            let (hash, file) = line.split_once("  ")?;
+            (file == asset).then(|| hash.to_owned())
+        })
+        .with_context(|| format!("release {} has no {asset}", release.tag))?;
+    let binary = source.get(&format!("{folder}/{asset}"))?;
+    if format!("{:x}", Sha256::digest(&binary)) != listed {
+        bail!(
+            "the downloaded {asset} is not the one {}'s SHA256SUMS lists",
+            release.tag
+        );
+    }
+    let dir = exe.parent().unwrap_or(Path::new("."));
+    let written = (|| -> std::io::Result<()> {
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        file.write_all(&binary)?;
+        file.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o755))?;
+        file.as_file().sync_all()?;
+        file.persist(exe).map_err(|err| err.error)?;
+        Ok(())
+    })();
+    written.with_context(|| format!("cannot replace {}", exe.display()))?;
+    Ok(())
+}
+
+/// The release asset for this platform.
+fn asset() -> Result<&'static str> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => Ok("kitchen-darwin-arm64"),
+        ("macos", "x86_64") => Ok("kitchen-darwin-x86_64"),
+        ("linux", "x86_64") => Ok("kitchen-linux-x86_64"),
+        ("linux", "aarch64") => Ok("kitchen-linux-aarch64"),
+        (os, arch) => bail!("kitchen has no release for {os} on {arch}"),
+    }
+}
+
+/// Stops each running supervisor under `root` and starts it again from
+/// `exe`. Agents are left running; the new supervisor picks them up from
+/// saved state. Returns the restarted kitchens' names, and warnings for any
+/// that could not be restarted.
+fn restart_supervisors(root: &Path, exe: &Path) -> (Vec<String>, Vec<String>) {
+    let (mut restarted, mut warnings) = (Vec::new(), Vec::new());
+    let Ok(entries) = fs::read_dir(root.join("kitchens")) else {
+        return (restarted, warnings);
+    };
+    let mut homes: Vec<_> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|home| home.join("project.json").exists())
+        .collect();
+    homes.sort();
+    for home in homes {
+        let name = crate::project::read(&home)
+            .map(|project| project.name)
+            .unwrap_or_else(|_| home.display().to_string());
+        let status = match crate::platform::request_timeout(
+            &home,
+            &crate::protocol::Request::Status { full: true },
+            Duration::from_secs(5),
+        ) {
+            Ok(status) => status,
+            Err(err) if crate::platform::supervisor_running(&home) => {
+                warnings.push(format!(
+                    "{name}: supervisor did not answer, so it still runs the old build: {err:#}"
+                ));
+                continue;
+            }
+            Err(_) => continue,
+        };
+        let Some(pid) = status["supervisor_pid"].as_u64().map(|pid| pid as u32) else {
+            warnings.push(format!("{name}: supervisor did not report its process"));
+            continue;
+        };
+        crate::platform::stop(pid);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while crate::platform::supervisor_running(&home) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if crate::platform::supervisor_running(&home) {
+            warnings.push(format!("{name}: supervisor did not stop"));
+            continue;
+        }
+        match crate::ensure_supervisor(&home, exe) {
+            Ok(()) => restarted.push(name),
+            Err(err) => warnings.push(format!("{name}: {err:#}")),
+        }
+    }
+    (restarted, warnings)
+}
+
+#[cfg(test)]
+mod tests;

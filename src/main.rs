@@ -5,6 +5,7 @@ mod host;
 mod pause;
 mod platform;
 mod project;
+mod protocol;
 mod runtime;
 mod session;
 mod state;
@@ -12,12 +13,15 @@ mod statusline;
 mod supervisor;
 #[cfg(feature = "test-host")]
 mod test_host;
+mod update;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use protocol::Request;
 use serde_json::{Value, json};
 use std::{
     env, fs,
+    io::IsTerminal,
     path::PathBuf,
     process::{Command, Stdio},
     time::Duration,
@@ -25,14 +29,14 @@ use std::{
 
 #[derive(Parser)]
 #[command(
-    version,
+    version = update::version(),
     about = "Run a team of Claude Code and Codex agents in tmux, led by a Claude Code session you talk to."
 )]
 struct Cli {
     /// Indent JSON output; errors are unchanged.
     #[arg(long, global = true)]
     pretty: bool,
-    /// Select a kitchen by name or ID. Inside a repo, a worktree's folder name also works.
+    /// Select a kitchen by name or ID. Inside a repo, the NAME you'd give kitchen open also works.
     #[arg(long, global = true)]
     kitchen: Option<String>,
     #[command(subcommand)]
@@ -42,7 +46,7 @@ struct Cli {
 enum Action {
     /// Start the sous of this folder, or of worktree NAME.
     Open {
-        /// Worktree folder next to this checkout; if it's missing, it is added on branch NAME.
+        /// Worktree to open: the folder NAME beside this checkout, or CLONE-NAME beside a plain clone. A missing one is added on branch NAME.
         name: Option<String>,
         /// Start the sous in tmux; view it with kitchen attach sous.
         #[arg(long)]
@@ -111,8 +115,8 @@ enum Action {
     Ls,
     /// Clear a cook’s pause and release queued tickets.
     Unpause { name: String },
-    /// Attach to a hosted agent; Ctrl-b, then d detaches.
-    Attach { name: String },
+    /// Watch an agent, or every agent when no name is given. Press Ctrl-b, then d, to leave.
+    Attach { name: Option<String> },
     /// Show agent state and screen lines as JSON.
     Peek {
         name: String,
@@ -129,6 +133,8 @@ enum Action {
         #[arg(long)]
         expect: String,
     },
+    /// Update kitchen to the newest release. Running kitchens restart on it and their agents keep running.
+    Update,
     #[command(hide = true)]
     Hook,
     #[command(hide = true)]
@@ -141,16 +147,16 @@ fn home() -> Result<PathBuf> {
     fs::create_dir_all(&p)?;
     Ok(fs::canonicalize(p)?)
 }
-fn ensure_supervisor(home: &std::path::Path) -> Result<()> {
+fn ensure_supervisor(home: &std::path::Path, exe: &std::path::Path) -> Result<()> {
     crate::runtime::socket_path(home, "control.sock")?;
-    if platform::request(home, &json!({"op":"wake"})).is_ok() {
+    if platform::request(home, &Request::Wake).is_ok() {
         return Ok(());
     }
     let log = fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(home.join("supervisor.log"))?;
-    let mut command = Command::new(fs::canonicalize(env::current_exe()?)?);
+    let mut command = Command::new(exe);
     command
         .arg("supervisor")
         .env("KITCHEN_INSTANCE", home)
@@ -160,7 +166,7 @@ fn ensure_supervisor(home: &std::path::Path) -> Result<()> {
     platform::detach(&mut command);
     let mut child = command.spawn()?;
     for _ in 0..100 {
-        if platform::request(home, &json!({"op":"wake"})).is_ok() {
+        if platform::request(home, &Request::Wake).is_ok() {
             return Ok(());
         }
         if let Some(status) = child.try_wait()? {
@@ -186,6 +192,9 @@ fn run(cli: Cli) -> Result<()> {
     let root = home()?;
     if matches!(cli.command, Action::Ls) {
         return output(&project::list(&root)?, cli.pretty);
+    }
+    if matches!(cli.command, Action::Update) {
+        return output(&update::run(&root)?, cli.pretty);
     }
     if matches!(cli.command, Action::Supervisor) {
         return supervisor::run(&PathBuf::from(env::var("KITCHEN_INSTANCE")?));
@@ -223,14 +232,23 @@ fn run(cli: Cli) -> Result<()> {
             if new {
                 extra.insert("wiki_created".into(), json!(wiki));
             }
-            ensure_supervisor(&home)?;
-            json!({"op":"open","resume":resume,"model":model,"effort":effort,"cwd":project::read(&home)?.cwd,"terminal_pid":if detach{None}else{Some(std::process::id())}})
+            ensure_supervisor(&home, &fs::canonicalize(env::current_exe()?)?)?;
+            // From a terminal, a kitchen that is already running shows its sous instead of an answer.
+            let attach = !detach && std::io::stdin().is_terminal();
+            Request::Open {
+                resume,
+                attach,
+                model,
+                effort,
+                cwd: project::read(&home)?.cwd,
+                terminal_pid: (!detach).then(std::process::id),
+            }
         }
         Action::Close => {
             warnings.extend(project::script(&home, "on-close"));
-            json!({"op":"close"})
+            Request::Close
         }
-        Action::Suspend => json!({"op":"suspend"}),
+        Action::Suspend => Request::Suspend,
         Action::Hire {
             backend,
             name,
@@ -240,7 +258,7 @@ fn run(cli: Cli) -> Result<()> {
             effort,
         } => {
             if backend == session::Backend::Codex {
-                let capabilities = platform::request(&home, &json!({"op":"wake"}))?;
+                let capabilities = platform::request(&home, &Request::Wake)?;
                 if !capabilities["backends"]
                     .as_array()
                     .is_some_and(|backends| backends.contains(&json!("codex")))
@@ -250,9 +268,20 @@ fn run(cli: Cli) -> Result<()> {
                     );
                 }
             }
-            json!({"op":"hire","backend":backend,"name":name,"role":role,"cwd":cwd.map(|path| env::current_dir().map(|cwd| cwd.join(path))).transpose()?.unwrap_or(project::read(&home)?.cwd),"model":model,"effort":effort})
+            let cwd = match cwd {
+                Some(path) => env::current_dir()?.join(path),
+                None => project::read(&home)?.cwd,
+            };
+            Request::Hire {
+                backend,
+                name,
+                role,
+                cwd,
+                model,
+                effort,
+            }
         }
-        Action::ClockOut { name } => json!({"op":"clock-out","name":name}),
+        Action::ClockOut { name } => Request::ClockOut { name },
         Action::Ticket {
             name,
             text,
@@ -271,19 +300,24 @@ fn run(cli: Cli) -> Result<()> {
                     "to talk to this sous use kitchen attach sous; use --kitchen NAME to ticket another sous"
                 );
             }
-            json!({"op":"ticket","name":name,"text":text,"origin":origin,"reply_to":reply_to})
+            Request::Ticket {
+                name,
+                text,
+                origin,
+                reply_to,
+            }
         }
-        Action::Reports { ack } => json!({"op":"reports","ack":ack}),
-        Action::Attach { name } => json!({"op":"attach","name":name}),
-        Action::Status { full } => json!({"op":"status","full":full}),
-        Action::Unpause { name } => json!({"op":"unpause","name":name}),
-        Action::Peek { name, full } => json!({"op":"peek","name":name,"full":full}),
-        Action::Press { name, key, expect } => {
-            json!({"op":"press","name":name,"key":key,"expect":expect})
+        Action::Reports { ack } => Request::Reports { ack },
+        Action::Attach { name } => Request::Attach { name },
+        Action::Status { full } => Request::Status { full },
+        Action::Unpause { name } => Request::Unpause { name },
+        Action::Peek { name, full } => Request::Peek { name, full },
+        Action::Press { name, key, expect } => Request::Press { name, key, expect },
+        Action::Hook | Action::Supervisor | Action::Roles | Action::Ls | Action::Update => {
+            unreachable!()
         }
-        Action::Hook | Action::Supervisor | Action::Roles | Action::Ls => unreachable!(),
     };
-    let closing = request["op"] == "close";
+    let closing = request == Request::Close;
     let mut response = platform::request(&home, &request)?;
     if closing
         && let Some(worktree) =
@@ -306,6 +340,9 @@ fn run(cli: Cli) -> Result<()> {
     }
     if let Some(args) = response.get("attach") {
         let args: Vec<String> = serde_json::from_value(args.clone())?;
+        if let Some(warnings) = response["warnings"].as_array().filter(|w| !w.is_empty()) {
+            output(&json!({ "warnings": warnings }), cli.pretty)?;
+        }
         let mut command = Command::new(&args[0]);
         command.args(&args[1..]);
         return platform::exec(command);

@@ -39,6 +39,27 @@ pub struct Agent {
     #[serde(default)]
     pub transcript: Option<PathBuf>,
 }
+impl Agent {
+    /// The lifecycle label shown by `status` and `peek`; `alive` is the host's
+    /// view of whether the session process is still running.
+    pub fn state(&self, alive: bool) -> &'static str {
+        if matches!(self.handle, Handle::Starting) {
+            "starting"
+        } else if !alive {
+            "exited"
+        } else if self.blocked.is_some() {
+            "blocked"
+        } else if self.paused.is_some() {
+            "paused"
+        } else if !self.ready {
+            "starting"
+        } else if self.busy {
+            "busy"
+        } else {
+            "idle"
+        }
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Blocked {
     pub id: String,

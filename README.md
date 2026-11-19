@@ -11,8 +11,9 @@ reads their **reports** when they finish.
 curl -fsSL https://releases.plow.co/kitchen/install.sh | sh
 ```
 
-The installer downloads the right build for your machine, checks its checksum, and puts `kitchen` on your PATH.
-Or download the binary for your platform from the latest release.
+The installer downloads the right build for your machine, checks its checksum, and puts `kitchen` in
+`~/.local/bin`. It tells you if that folder isn't on your PATH. Or download the binary for your platform from the
+latest release.
 
 You need macOS or Linux, tmux, and Claude Code, installed and logged in. Codex is only needed for Codex cooks.
 
@@ -37,8 +38,10 @@ cook, sends the ticket and reads the report.
 | `kitchen suspend` | Stops the kitchen and saves every conversation and queued ticket. `kitchen open --resume` brings it back. |
 | `kitchen close` | Stops the kitchen and forgets its cooks. |
 
-Every kitchen command works on the kitchen for the folder you run it in. To be explicit, or to reach a kitchen from
-any folder, add `--kitchen NAME`; `kitchen ls` lists the names.
+Commands work on the kitchen for the folder you run them in. In a Git repository, that is the kitchen of the
+checkout you're in, from any folder inside it. Outside Git, it is only the current folder's own kitchen. To be
+explicit, or to reach a kitchen from anywhere, add `--kitchen` with the kitchen's name or ID; `kitchen ls` lists
+them. Inside a repository, `--kitchen gui` also finds the worktree kitchen that `kitchen open gui` would open.
 
 ## Commands your sous runs for you
 
@@ -60,10 +63,16 @@ You rarely need these. Each prints JSON; add `--pretty` to indent it.
 
 ## Worktrees
 
-Each folder has its own kitchen, and in a Git repository each worktree does. Inside a checkout, `kitchen open gui`
-opens a kitchen in a worktree next to that checkout, adding it on branch `gui` if it doesn't exist yet. From a plain
-clone at `~/src/myapp` it uses `~/src/myapp-gui`, and from `~/src/myapp/main`, where worktrees already share a
-folder, it uses `~/src/myapp/gui`. It works the same from any worktree of the repository.
+Each Git worktree gets its own kitchen. Inside a checkout, `kitchen open gui` opens the kitchen of the worktree
+`gui`, adding it on branch `gui` if it doesn't exist yet. Where the worktree goes depends on the layout:
+
+- In a plain clone at `~/src/myapp`, it is `~/src/myapp-gui`, beside the clone.
+- Where checkouts share a bare repository, such as `~/src/myapp/.bare` with `~/src/myapp/main`, it is
+  `~/src/myapp/gui`, beside the checkout.
+
+It works the same from any worktree of the repository. The name must be a single folder name, so a branch such as
+`feat/x` can't be opened this way.
+
 `kitchen close` removes a worktree it added, unless a cook is still running there or it has files Git isn't tracking
 or hasn't committed. The branch is always kept.
 
@@ -77,7 +86,8 @@ If the checkout has `.kitchen/on-open.sh`, it runs in a new kitchen's folder the
 kitchen update
 ```
 
-This replaces `kitchen` with the newest release and restarts running kitchens on it. Your cooks keep running.
+This replaces `kitchen` with the newest release and restarts running kitchens on it. Your cooks keep running. A
+`kitchen` you built from source can't update itself; install a release instead.
 
 ## Where things live
 
@@ -93,3 +103,4 @@ just test
 ```
 
 The binary is `target/debug/kitchen`. `cargo test --all-features -- --ignored` also runs the tests that need tmux.
+CI runs the same checks as `just test` on Linux and macOS for every pull request.
