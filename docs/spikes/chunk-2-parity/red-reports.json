@@ -1,0 +1,118 @@
+[
+  {
+    "acknowledged": true,
+    "context": {
+      "input": 32537,
+      "max": 1000000,
+      "percent": 3
+    },
+    "cook": "eng",
+    "id": "b89a810f",
+    "outcome": "completed",
+    "prompt": null,
+    "sent_to": "58bb279f-e442-4a3f-84fd-c9f9a1eb387c",
+    "text": "Ticket c7820420: `first.txt` is created and verified.\n\n- **Path:** `/Users/plucas/.kitchen-poc/k2par2/red/first.txt`\n- **Contents:** `before-clear`, with no trailing newline.\n- **Verification:** I wrote the file with `printf` and read it back with `cat`, which printed `before-clear`.\n\nSTATUS: DONE",
+    "ticket": "c7820420"
+  },
+  {
+    "acknowledged": true,
+    "context": null,
+    "cook": "blue/sous",
+    "id": "8be9418c",
+    "outcome": "completed",
+    "prompt": null,
+    "sent_to": "58bb279f-e442-4a3f-84fd-c9f9a1eb387c",
+    "text": "PEER_OK",
+    "ticket": "00442a97"
+  },
+  {
+    "acknowledged": true,
+    "context": {
+      "input": 32792,
+      "max": 1000000,
+      "percent": 3
+    },
+    "cook": "eng",
+    "id": "aca06f3c",
+    "outcome": "completed",
+    "prompt": null,
+    "sent_to": "58bb279f-e442-4a3f-84fd-c9f9a1eb387c",
+    "text": "DONE: I created `after.txt` in `/Users/plucas/.kitchen-poc/k2par2/red` and checked it by reading it back with `cat`.\n\nContents: `after-clear` (no trailing newline).\n\nSTATUS: DONE",
+    "ticket": "7bd6b8ea"
+  },
+  {
+    "acknowledged": true,
+    "context": {
+      "input": 44939,
+      "max": 1000000,
+      "percent": 4
+    },
+    "cook": "eng",
+    "id": "80ca7830",
+    "outcome": "completed",
+    "prompt": "c9287685-21ec-4734-b5a4-070aceaa8761:925f9d55-de75-40b1-8460-75e0eba35e70",
+    "sent_to": "58bb279f-e442-4a3f-84fd-c9f9a1eb387c",
+    "text": "MANUAL_OK\n\nSTATUS: DONE",
+    "ticket": null
+  },
+  {
+    "acknowledged": true,
+    "context": {
+      "input": 45072,
+      "max": 1000000,
+      "percent": 4
+    },
+    "cook": "eng",
+    "id": "32a1d224",
+    "outcome": "paused",
+    "prompt": "c9287685-21ec-4734-b5a4-070aceaa8761:failed",
+    "sent_to": "58bb279f-e442-4a3f-84fd-c9f9a1eb387c",
+    "text": "staged-test: Staged parity pause; the test observer will release it. No action needed.",
+    "ticket": null
+  },
+  {
+    "acknowledged": true,
+    "context": {
+      "input": 45072,
+      "max": 1000000,
+      "percent": 4
+    },
+    "cook": "eng",
+    "id": "ccd9b631",
+    "outcome": "completed",
+    "prompt": null,
+    "sent_to": "58bb279f-e442-4a3f-84fd-c9f9a1eb387c",
+    "text": "AUTO_UNPAUSED\n\nSTATUS: DONE",
+    "ticket": "b26db185"
+  },
+  {
+    "acknowledged": true,
+    "context": {
+      "input": 45339,
+      "max": 1000000,
+      "percent": 4
+    },
+    "cook": "eng",
+    "id": "d9ee0064",
+    "outcome": "completed",
+    "prompt": null,
+    "sent_to": "58bb279f-e442-4a3f-84fd-c9f9a1eb387c",
+    "text": "MANUAL_UNPAUSED\n\nSTATUS: DONE",
+    "ticket": "6cd033dd"
+  },
+  {
+    "acknowledged": true,
+    "context": {
+      "input": 45614,
+      "max": 1000000,
+      "percent": 4
+    },
+    "cook": "eng",
+    "id": "36cbe55d",
+    "outcome": "completed",
+    "prompt": null,
+    "sent_to": "23cd0a8a-8a23-48ed-98e2-7efbe5bedeab",
+    "text": "AFTER_SOUS_CLEAR\n\nSTATUS: DONE",
+    "ticket": "75bd11ab"
+  }
+]

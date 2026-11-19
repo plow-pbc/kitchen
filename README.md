@@ -21,9 +21,10 @@ queues the ticket, receives its final report and acknowledges it. Tickets show
 From another terminal with the same PATH and KITCHEN_HOME:
 
 ```sh
-kitchen status
+kitchen status             # compact agent state and context usage
+kitchen status --full      # ticket/report history
 kitchen attach eng  # detach with Ctrl-b, then d
-kitchen peek eng
+kitchen peek eng --full
 kitchen reports
 kitchen close
 ```
@@ -39,9 +40,10 @@ yet. The host's keyboard/screen operations are manual; automatic popup detection
 is not implemented yet. A first-run trust prompt can be handled in the displayed
 pane or with `kitchen press NAME Enter --expect 'text visible on screen'`.
 
-Other commands: `hire NAME --role eng|review --cwd PATH --model MODEL --effort EFFORT`,
+Other commands: `hire NAME --role eng|reviewer|qa|_default --cwd PATH --model MODEL --effort EFFORT`,
 `ticket NAME "TEXT"`,
-`reports --ack ID`, `clock-out NAME`. Successful commands return JSON; failures
+`reports --ack ID`, `unpause NAME`, `roles`, `clock-out NAME`. Roles default to
+`_default`; every role shares one cook contract. Successful commands return JSON; failures
 return one coded error line. `attach` execs the host without printing JSON; attaching
 to a foreground terminal or screenless backend returns an explicit error. `hook`
 is always silent and successful.
@@ -61,8 +63,8 @@ before forwarding them, and never silently resends an uncertain delivery after a
 crash. Confirmed delivered tickets and durable hooks survive a supervisor restart.
 A completed turn is not a guarantee of successful work: read the report's
 STATUS and evidence. A Stop with background work completes the turn, notes the remaining tasks in
-the report, and releases the queue. A StopFailure pauses delivery and preserves Claude's error/reset details;
-manual intervention is required. `reports` is the fallback if inbox delivery fails.
+the report, and releases the queue. A StopFailure pauses delivery until its known reset time or `kitchen unpause NAME`.
+Unrecognized reset text stays paused rather than guessing a time. `reports` is the fallback if inbox delivery fails.
 
 ```sh
 just test
@@ -72,8 +74,24 @@ cargo build
 
 Normal tests use a test-only process host with deterministic fake agents; the
 ignored test exercises the real host in a disposable server. Build without features
-for normal use. Recorded real-Claude validation: [Chunk 2 evidence](docs/spikes/chunk-2-evidence.md)
-and [review-fix evidence](docs/spikes/chunk-2-fixes.md).
+for normal use. Recorded real-Claude validation: [Chunk 2 evidence](docs/spikes/chunk-2-evidence.md),
+[review-fix evidence](docs/spikes/chunk-2-fixes.md), and
+[parity evidence](docs/spikes/chunk-2-parity.md).
 
 State now lives under `KITCHEN_HOME/kitchens/ID`. The earlier single-kitchen root
 layout is not migrated; close an older running build before switching.
+
+`/clear` changes the agent's conversation, not its kitchen identity. Hook ownership
+is checked against its process, so nested Claude processes cannot finish its ticket.
+Direct head-chef turns appear as untracked reports; they do not discard a ticket
+already in flight. A failed inbox send is reported as interrupted and frees the cook.
+
+`kitchen ticket sous --kitchen OTHER "full task text"` sends work from the current
+kitchen to another sous. Its report returns automatically to the origin; do not send
+a new ticket just to answer. Ticket and report IDs are eight characters.
+
+Agents receive `$KITCHEN_WIKI` and `$KITCHEN_NOTES` under their project's state folder.
+The wiki persists across closes; notes are cleared on close. Reports and compact
+status show transcript context usage (including input cache tokens). Missing usage
+or capacity is shown as unknown, not estimated. `peek` prints readable JSON lines
+and a busy/idle verdict; `--full` requests all available host scrollback.

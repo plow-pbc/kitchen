@@ -32,7 +32,7 @@ pub fn resolve(root: &Path, name: Option<&str>, cwd: &Path, create: bool) -> Res
             }
         }
         return match matches.len() {
-            0 => bail!("unknown kitchen: {name}"),
+            0 => bail!("unknown kitchen: {name}; run kitchen open from that project folder first"),
             1 => Ok(matches.remove(0)),
             _ => bail!("ambiguous kitchen name: {name}; use the kitchen id from status"),
         };

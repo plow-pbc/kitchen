@@ -63,6 +63,18 @@ pub fn run() -> Result<()> {
     let name = env::var("KITCHEN_AGENT")?;
     let mut input = Vec::new();
     std::io::stdin().read_to_end(&mut input)?;
+    if let Ok(payload) = serde_json::from_slice::<Value>(&input)
+        && let Some(max) = payload["context_window"]["context_window_size"].as_u64()
+        && let Ok(execution) = env::var("KITCHEN_EXECUTION")
+    {
+        crate::platform::atomic(
+            &home
+                .join("agents")
+                .join(execution)
+                .join("context-window.json"),
+            &serde_json::to_vec(&json!({"max":max}))?,
+        )?;
+    }
     let mut prefix = String::new();
     if let Ok(command) = env::var("KITCHEN_USER_STATUSLINE") {
         let mut child = Command::new("/bin/sh")

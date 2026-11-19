@@ -142,6 +142,23 @@ mod tests {
         assert!(!home.path().join("control.sock").exists());
     }
     #[test]
+    fn owning_process_rejects_nested_clone() {
+        if let Ok(owner) = std::env::var("KITCHEN_TEST_OWNER") {
+            assert!(!owned_hook(std::process::id(), owner.parse().unwrap()));
+            return;
+        }
+        assert!(owned_hook(std::process::id(), std::process::id()));
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "platform::tests::owning_process_rejects_nested_clone",
+            ])
+            .env("KITCHEN_TEST_OWNER", std::process::id().to_string())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    #[test]
     fn mismatched_process_start_cannot_signal_live_pid() {
         let current = Process::capture(std::process::id()).unwrap();
         assert!(current.alive());
@@ -202,6 +219,74 @@ fn process_start(pid: u32) -> Option<u64> {
         .1
         .split_whitespace()
         .nth(19)?
+        .parse()
+        .ok()
+}
+
+pub fn parent_pid() -> u32 {
+    unsafe { libc::getppid() as u32 }
+}
+
+// A nested agent shares the launch environment but is the closest matching executable.
+pub fn owned_hook(mut parent: u32, owner: u32) -> bool {
+    let Some(executable) = process_path(owner) else {
+        return false;
+    };
+    while parent > 1 {
+        if process_path(parent).as_ref() == Some(&executable) {
+            return parent == owner;
+        }
+        let Some(next) = process_parent(parent) else {
+            return false;
+        };
+        if next == parent {
+            return false;
+        }
+        parent = next;
+    }
+    false
+}
+#[cfg(target_os = "macos")]
+fn process_path(pid: u32) -> Option<PathBuf> {
+    let mut bytes = vec![0u8; 4096];
+    let n =
+        unsafe { libc::proc_pidpath(pid as i32, bytes.as_mut_ptr().cast(), bytes.len() as u32) };
+    if n <= 0 {
+        return None;
+    }
+    bytes.truncate(bytes.iter().position(|b| *b == 0).unwrap_or(n as usize));
+    use std::os::unix::ffi::OsStringExt;
+    Some(std::ffi::OsString::from_vec(bytes).into())
+}
+#[cfg(target_os = "macos")]
+fn process_parent(pid: u32) -> Option<u32> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    if unsafe {
+        libc::proc_pidinfo(
+            pid as i32,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    } != size
+    {
+        return None;
+    }
+    Some(unsafe { info.assume_init() }.pbi_ppid)
+}
+#[cfg(target_os = "linux")]
+fn process_path(pid: u32) -> Option<PathBuf> {
+    fs::read_link(format!("/proc/{pid}/exe")).ok()
+}
+#[cfg(target_os = "linux")]
+fn process_parent(pid: u32) -> Option<u32> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(1)?
         .parse()
         .ok()
 }

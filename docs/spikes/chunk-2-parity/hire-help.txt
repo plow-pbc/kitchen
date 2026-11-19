@@ -1,0 +1,14 @@
+Launch a cook; use roles to list role choices
+
+Usage: kitchen hire [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Agent name (use status to see running agents)
+
+Options:
+      --kitchen <KITCHEN>  Select a kitchen by project name or the id printed by status
+      --role <ROLE>        Cook contract: eng, reviewer, qa or _default [default: _default]
+      --cwd <CWD>          Working folder; defaults to the selected project
+      --model <MODEL>      Pass a model name through to Claude
+      --effort <EFFORT>    Pass a reasoning effort through to Claude
+  -h, --help               Print help

@@ -1,0 +1,126 @@
+{
+  "auto-paused": {
+    "agent": {
+      "name": "eng",
+      "paused": "staged-test: Staged parity pause; the test observer will release it. No action needed.",
+      "pause_until": 1795056895,
+      "busy": false,
+      "active": null
+    },
+    "ticket": {
+      "cook": "eng",
+      "id": "b26db185",
+      "origin": null,
+      "status": "queued",
+      "text": "Reply AUTO_UNPAUSED with your usual status. No tools or additional work needed."
+    },
+    "report": {
+      "acknowledged": false,
+      "context": {
+        "input": 45072,
+        "max": 1000000,
+        "percent": 4
+      },
+      "cook": "eng",
+      "id": "32a1d224",
+      "outcome": "paused",
+      "prompt": "c9287685-21ec-4734-b5a4-070aceaa8761:failed",
+      "sent_to": "58bb279f-e442-4a3f-84fd-c9f9a1eb387c",
+      "text": "staged-test: Staged parity pause; the test observer will release it. No action needed.",
+      "ticket": null
+    }
+  },
+  "auto-unpaused": {
+    "agent": {
+      "name": "eng",
+      "paused": null,
+      "pause_until": null,
+      "busy": false,
+      "active": null
+    },
+    "ticket": {
+      "cook": "eng",
+      "id": "b26db185",
+      "origin": null,
+      "status": "completed",
+      "text": "Reply AUTO_UNPAUSED with your usual status. No tools or additional work needed."
+    },
+    "report": {
+      "acknowledged": false,
+      "context": {
+        "input": 45072,
+        "max": 1000000,
+        "percent": 4
+      },
+      "cook": "eng",
+      "id": "ccd9b631",
+      "outcome": "completed",
+      "prompt": null,
+      "sent_to": "58bb279f-e442-4a3f-84fd-c9f9a1eb387c",
+      "text": "AUTO_UNPAUSED\n\nSTATUS: DONE",
+      "ticket": "b26db185"
+    }
+  },
+  "manual-paused": {
+    "agent": {
+      "name": "eng",
+      "paused": "staged-test: Staged parity pause; the test observer will release it. No action needed.",
+      "pause_until": null,
+      "busy": false,
+      "active": null
+    },
+    "ticket": {
+      "cook": "eng",
+      "id": "6cd033dd",
+      "origin": null,
+      "status": "queued",
+      "text": "Reply MANUAL_UNPAUSED with your usual status. No tools or additional work needed."
+    },
+    "report": {
+      "acknowledged": false,
+      "context": {
+        "input": 45072,
+        "max": 1000000,
+        "percent": 4
+      },
+      "cook": "eng",
+      "id": "ccd9b631",
+      "outcome": "completed",
+      "prompt": null,
+      "sent_to": "58bb279f-e442-4a3f-84fd-c9f9a1eb387c",
+      "text": "AUTO_UNPAUSED\n\nSTATUS: DONE",
+      "ticket": "b26db185"
+    }
+  },
+  "manual-unpaused": {
+    "agent": {
+      "name": "eng",
+      "paused": null,
+      "pause_until": null,
+      "busy": false,
+      "active": null
+    },
+    "ticket": {
+      "cook": "eng",
+      "id": "6cd033dd",
+      "origin": null,
+      "status": "completed",
+      "text": "Reply MANUAL_UNPAUSED with your usual status. No tools or additional work needed."
+    },
+    "report": {
+      "acknowledged": false,
+      "context": {
+        "input": 45339,
+        "max": 1000000,
+        "percent": 4
+      },
+      "cook": "eng",
+      "id": "d9ee0064",
+      "outcome": "completed",
+      "prompt": null,
+      "sent_to": "58bb279f-e442-4a3f-84fd-c9f9a1eb387c",
+      "text": "MANUAL_UNPAUSED\n\nSTATUS: DONE",
+      "ticket": "6cd033dd"
+    }
+  }
+}

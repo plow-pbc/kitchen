@@ -151,6 +151,11 @@ impl Host for Multiplexer {
     fn alive(&mut self, h: &str) -> bool {
         self.target(h).is_ok()
     }
+    fn owns_hook(&self, h: &str, parent: u32) -> bool {
+        h.split_once(':')
+            .and_then(|(_, pid)| pid.parse().ok())
+            .is_some_and(|pid| crate::platform::owned_hook(parent, pid))
+    }
     fn stop(&mut self, h: &str) -> Result<()> {
         if let Ok(pane) = self.target(h) {
             self.run(&["kill-pane", "-t", &pane])?;
@@ -168,12 +173,19 @@ impl Host for Multiplexer {
         self.target(h)?;
         Ok(self.attach_args(h))
     }
-    fn screen(&self, h: &str) -> Result<String> {
-        self.run(&["capture-pane", "-p", "-t", &self.target(h)?, "-S", "-100"])
+    fn screen(&self, h: &str, full: bool) -> Result<String> {
+        self.run(&[
+            "capture-pane",
+            "-p",
+            "-t",
+            &self.target(h)?,
+            "-S",
+            if full { "-" } else { "-100" },
+        ])
     }
     fn press(&self, h: &str, key: &str) -> Result<()> {
         if !["Enter", "Escape", "Up", "Down", "Left", "Right", "Tab"].contains(&key) {
-            bail!("unsupported key");
+            bail!("unsupported key; choose Enter, Escape, Up, Down, Left, Right or Tab");
         }
         self.run(&["send-keys", "-t", &self.target(h)?, key])?;
         Ok(())
@@ -205,8 +217,12 @@ mod tests {
         let execution = "test";
         fs::create_dir_all(home.path().join("agents").join(execution)).unwrap();
         let launch = Launch {
-            program: "/bin/sleep".into(),
-            args: vec!["60".into()],
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "i=0; while [ $i -lt 250 ]; do echo line-$i; i=$((i + 1)); done; exec sleep 60"
+                    .into(),
+            ],
             env: BTreeMap::from([
                 ("KITCHEN_EXECUTION".into(), execution.into()),
                 ("KITCHEN_AGENT".into(), "cook-name".into()),
@@ -215,6 +231,9 @@ mod tests {
         };
         let mut host = Multiplexer::new(home.path());
         let first = host.start(&launch).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let short_screen = host.screen(&first, false).unwrap();
+        let full_screen = host.screen(&first, true).unwrap();
         let pane = first.split(':').next().unwrap();
         let window_name = host
             .run(&["display-message", "-p", "-t", pane, "#{window_name}"])
@@ -240,6 +259,14 @@ mod tests {
         let old_alive = host.alive(&first);
         host.stop(&next).unwrap();
         host.close().unwrap();
+        assert!(full_screen.contains("line-0\n"));
+        assert!(!short_screen.contains("line-0\n"));
+        assert!(full_screen.lines().count() > short_screen.lines().count());
+        println!(
+            "screen lines: recent={} full={}",
+            short_screen.lines().count(),
+            full_screen.lines().count()
+        );
         assert_eq!(window_name, "cook-name");
         assert_eq!(automatic, "off");
         assert!(!old_alive, "a recycled pane must not revive an old handle");

@@ -1,0 +1,18 @@
+ ▐▛███▛█   Claude Code v2.1.328
+▝▜██████▀  Opus 5.5 · Claude Ultra
+ ▝▝   ▝▝   ~/.kitchen-poc/k2par2/blue
+
+
+  /remote-control is active · Continue here, on your phone, or at https://claude.ai/code/session_016fmbWtk7pD8fGrVsGZXwY1
+
+› Message from @red-sous: Kitchen ticket 00442a97 (ctrl+o to expand)
+
+⏺ PEER_OK
+
+✻ Baked for 1s · done 6:53 PM
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── sous ─
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ██░░░░░░░░░░ 4%  claude-opus-5-5 | blue | cooks 0/0 | unread 0                                                                       /rc
+  ⏵⏵ auto mode on (shift+tab to cycle)

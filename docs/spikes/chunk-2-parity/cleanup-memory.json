@@ -1,0 +1,17 @@
+{
+  "checked_pids_exited": [
+    87833,
+    88317,
+    87986,
+    71532,
+    88149
+  ],
+  "remaining_sockets": [],
+  "wiki_preserved": "/Users/plucas/.kitchen-poc/k2par2/kitchens/2d1ce5459ff81b18/wiki/keep-parity.md",
+  "notes_removed": "/Users/plucas/.kitchen-poc/k2par2/kitchens/2d1ce5459ff81b18/notes",
+  "unchanged_sha256": {
+    "/Users/plucas/.claude/settings.json": "ab7a09ae5e4757b9169b6444bc5ce6671fac82093d8767b400ec581fe6d8eba3",
+    "/Users/plucas/.claude/statusline-command.sh": "02dc6f7d5783b4ed97fa333d21ac69bed3f3fb57fbca2cdab6a9a2ae557b0c55",
+    "/Users/plucas/.codex/config.toml": "6313995b8e1c454a991e6936cea2b990a3a5857a345538ca9df084c7142dbfdc"
+  }
+}

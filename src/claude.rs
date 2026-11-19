@@ -31,14 +31,14 @@ pub fn install(home: &Path, binary: &Path) -> Result<()> {
         fs::create_dir_all(p.parent().unwrap())?;
         fs::write(p, content)?;
     }
-    for (role, extra) in [
-        ("eng", include_str!("../plugin/roles/eng.md")),
-        ("review", include_str!("../plugin/roles/review.md")),
-    ] {
+    for (role, extra) in ROLES {
         fs::write(
             root.join(format!("roles/{role}.md")),
             format!("{}\n{}", include_str!("../plugin/roles/cook.md"), extra),
         )?;
+    }
+    if root.join("roles/review.md").exists() {
+        fs::remove_file(root.join("roles/review.md"))?;
     }
     fs::create_dir_all(home.join("bin"))?;
     platform::link(binary, &home.join("bin/kitchen"))?;
@@ -53,9 +53,9 @@ pub fn check_login() -> Result<()> {
     let out = Command::new("claude")
         .args(["auth", "status"])
         .output()
-        .context("Claude is not installed")?;
-    let v: Value =
-        serde_json::from_slice(&out.stdout).context("cannot read Claude login status")?;
+        .context("Claude is not installed; install Claude Code and sign in first")?;
+    let v: Value = serde_json::from_slice(&out.stdout)
+        .context("cannot read Claude login status; check claude auth status")?;
     if !out.status.success() || v["loggedIn"] != true {
         bail!("Claude is not logged in; sign in before opening a kitchen");
     }
@@ -68,8 +68,8 @@ pub fn launch(
     execution: &str,
     cwd: PathBuf,
 ) -> Result<Launch> {
-    if !["sous", "eng", "review"].contains(&role) {
-        bail!("unknown role: {role}");
+    if role != "sous" && !ROLES.iter().any(|(name, _)| *name == role) {
+        bail!("unknown role: {role}; choose eng, reviewer, qa or _default (kitchen roles)");
     }
     let dir = home.join("agents").join(execution);
     fs::create_dir_all(&dir)?;
@@ -81,6 +81,24 @@ pub fn launch(
     let mut vars: BTreeMap<String, String> = env::vars().collect();
     for k in [
         "CLAUDECODE",
+        "CLAUDE_CODE_CHILD_SESSION",
+        "CLAUDE_CODE_CHILD_NOTES_DIR",
+        "CLAUDE_CODE_PARENT_SESSION_ID",
+        "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS",
+        "CLAUDE_CODE_SESSION_LOG",
+        "CLAUDE_CODE_SESSION_NAME",
+        "CLAUDE_CODE_SESSION_KIND",
+        "CLAUDE_CODE_SESSION_ORIGIN",
+        "CLAUDE_CODE_SESSION_CREATED_AT_MS",
+        "CLAUDE_CODE_SESSION_BEGAN_AS_COPY",
+        "CLAUDE_CODE_SESSION_ATTENDED",
+        "CLAUDE_CODE_SESSION_ACCESS_TOKEN",
+        "CLAUDE_CODE_RESUME_FROM_SESSION",
+        "CLAUDE_CODE_REMOTE_SESSION_ID",
+        "CLAUDE_CODE_REMOTE_SESSION_UUID",
+        "CLAUDE_CODE_REMOTE_SESSION_ORIGIN",
+        "CLAUDE_CODE_HOST_SESSION_ID",
+        "CLAUDE_CODE_BRIDGE_SESSION_ID",
         "CLAUDE_CODE_SESSION_ID",
         "CLAUDE_CODE_MESSAGING_SOCKET",
         "CLAUDE_CODE_MESSAGING_TOKEN",
@@ -104,6 +122,10 @@ pub fn launch(
     vars.insert("KITCHEN_INSTANCE".into(), home.display().to_string());
     let project = crate::project::read(home)?;
     vars.insert("KITCHEN_NAME".into(), project.name.clone());
+    for (key, dir) in [("KITCHEN_WIKI", "wiki"), ("KITCHEN_NOTES", "notes")] {
+        fs::create_dir_all(home.join(dir))?;
+        vars.insert(key.into(), home.join(dir).display().to_string());
+    }
     if let Some(command) = crate::statusline::user_command() {
         vars.insert("KITCHEN_USER_STATUSLINE".into(), command);
     } else {
@@ -166,10 +188,6 @@ pub fn hook() -> Result<()> {
     let mut text = String::new();
     std::io::stdin().read_to_string(&mut text)?;
     let payload: Value = serde_json::from_str(&text)?;
-    // Child sessions inherit the environment but have their own conversation IDs.
-    if payload["session_id"].as_str() != Some(&execution) {
-        return Ok(());
-    }
     if payload["hook_event_name"] == "SessionStart"
         && let Ok(path) = env::var("CLAUDE_ENV_FILE")
     {
@@ -180,7 +198,11 @@ pub fn hook() -> Result<()> {
             .open(path)?;
         writeln!(f, "export PATH={}", platform::quote(&env::var("PATH")?))?;
     }
-    let event = json!({"execution":execution,"payload":payload,"socket":env::var("CLAUDE_CODE_MESSAGING_SOCKET").ok(),"binary":env::current_exe()?.display().to_string()});
+    let max = crate::context::capacity(&home, &execution);
+    let context = payload["transcript_path"]
+        .as_str()
+        .and_then(|p| crate::context::read(Path::new(p), max));
+    let event = json!({"parent_pid":crate::platform::parent_pid(),"context":context,"execution":execution,"payload":payload,"socket":env::var("CLAUDE_CODE_MESSAGING_SOCKET").ok(),"binary":env::current_exe()?.display().to_string()});
     let path = home.join("events").join(format!(
         "{:020}-{}.json",
         std::time::SystemTime::now()
@@ -192,6 +214,13 @@ pub fn hook() -> Result<()> {
     let _ = platform::request(&home, &json!({"op":"wake"}));
     Ok(())
 }
+
+pub const ROLES: &[(&str, &str)] = &[
+    ("eng", include_str!("../plugin/roles/eng.md")),
+    ("reviewer", include_str!("../plugin/roles/reviewer.md")),
+    ("qa", include_str!("../plugin/roles/qa.md")),
+    ("_default", include_str!("../plugin/roles/_default.md")),
+];
 
 #[cfg(test)]
 mod tests {

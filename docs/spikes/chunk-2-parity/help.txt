@@ -1,0 +1,24 @@
+An isolated local kitchen for Claude cooks
+
+Usage: kitchen [OPTIONS] <COMMAND>
+
+Commands:
+  open       Start this folder's sous (use --detach to host it)
+  close      Stop this kitchen; keep its wiki, clear its notes
+  hire       Launch a cook; use roles to list role choices
+  clock-out  Stop a cook and report its outstanding work as interrupted
+  ticket     Queue the full task text for a cook, or another kitchen's sous
+  reports    List unread reports, or acknowledge one by its short ID
+  status     Show compact agent state; --full includes tickets and report history
+  roles      List the shipped cook roles
+  unpause    Clear a cook's pause and allow queued tickets to continue
+  attach     Attach this terminal to a hosted agent (Ctrl-b d detaches)
+  peek       Read an agent's screen and busy/idle state; --full includes scrollback
+  press      Press a key only if the expected text is still visible
+  hook       Internal silent lifecycle hook; unmarked calls do nothing
+  help       Print this message or the help of the given subcommand(s)
+
+Options:
+      --kitchen <KITCHEN>  Select a kitchen by project name or the id printed by status
+  -h, --help               Print help
+  -V, --version            Print version

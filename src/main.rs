@@ -1,5 +1,7 @@
 mod claude;
+mod context;
 mod host;
+mod pause;
 mod platform;
 mod project;
 mod session;
@@ -22,6 +24,7 @@ use std::{
 #[derive(Parser)]
 #[command(version, about = "An isolated local kitchen for Claude cooks")]
 struct Cli {
+    /// Select a kitchen by project name or the id printed by status.
     #[arg(long, global = true)]
     kitchen: Option<String>,
     #[command(subcommand)]
@@ -29,46 +32,69 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Start this folder's sous (use --detach to host it).
     Open {
+        /// Run the sous in a separate hosted window.
         #[arg(long)]
         detach: bool,
     },
+    /// Stop this kitchen; keep its wiki, clear its notes.
     Close,
+    /// Launch a cook; use roles to list role choices.
     Hire {
+        /// Agent name (use status to see running agents).
         name: String,
-        #[arg(long, default_value = "eng")]
+        /// Cook contract: eng, reviewer, qa or _default.
+        #[arg(long, default_value = "_default")]
         role: String,
+        /// Working folder; defaults to the selected project.
         #[arg(long)]
         cwd: Option<PathBuf>,
+        /// Pass a model name through to Claude.
         #[arg(long)]
         model: Option<String>,
+        /// Pass a reasoning effort through to Claude.
         #[arg(long)]
         effort: Option<String>,
     },
-    ClockOut {
-        name: String,
-    },
-    Ticket {
-        name: String,
-        text: String,
-    },
+    /// Stop a cook and report its outstanding work as interrupted.
+    ClockOut { name: String },
+    /// Queue the full task text for a cook, or another kitchen's sous.
+    Ticket { name: String, text: String },
+    /// List unread reports, or acknowledge one by its short ID.
     Reports {
+        /// Acknowledge this short report ID after reading it.
         #[arg(long)]
         ack: Option<String>,
     },
-    Status,
-    Attach {
-        name: String,
+    /// Show compact agent state; --full includes tickets and report history.
+    Status {
+        #[arg(long)]
+        full: bool,
     },
+    /// List the shipped cook roles.
+    Roles,
+    /// Clear a cook's pause and allow queued tickets to continue.
+    Unpause { name: String },
+    /// Attach this terminal to a hosted agent (Ctrl-b d detaches).
+    Attach { name: String },
+    /// Read an agent's screen and busy/idle state; --full includes scrollback.
     Peek {
+        /// Agent name (use status to see running agents).
         name: String,
+        #[arg(long)]
+        full: bool,
     },
+    /// Press a key only if the expected text is still visible.
     Press {
+        /// Agent name (use status to see running agents).
         name: String,
         key: String,
+        /// Text that must still be visible before pressing the key.
         #[arg(long)]
         expect: String,
     },
+    /// Internal silent lifecycle hook; unmarked calls do nothing.
     Hook,
     #[command(hide = true)]
     Supervisor,
@@ -115,6 +141,13 @@ fn ensure_supervisor(home: &std::path::Path) -> Result<()> {
     )
 }
 fn run(cli: Cli) -> Result<()> {
+    if matches!(cli.command, Action::Roles) {
+        println!(
+            "{}",
+            json!({"roles":claude::ROLES.iter().map(|(name,_)|name).collect::<Vec<_>>()})
+        );
+        return Ok(());
+    }
     let root = home()?;
     if matches!(cli.command, Action::Supervisor) {
         return supervisor::run(&PathBuf::from(env::var("KITCHEN_INSTANCE")?));
@@ -141,15 +174,28 @@ fn run(cli: Cli) -> Result<()> {
             json!({"op":"hire","name":name,"role":role,"cwd":cwd.map(|path| env::current_dir().map(|cwd| cwd.join(path))).transpose()?.unwrap_or(project::read(&home)?.cwd),"model":model,"effort":effort})
         }
         Action::ClockOut { name } => json!({"op":"clock-out","name":name}),
-        Action::Ticket { name, text } => json!({"op":"ticket","name":name,"text":text}),
+        Action::Ticket { name, text } => {
+            let origin = if name == "sous" {
+                Some(project::resolve(&root, None, &env::current_dir()?, false)?)
+            } else {
+                None
+            };
+            if origin.as_ref() == Some(&home) {
+                bail!(
+                    "to talk to this sous use kitchen attach sous; use --kitchen NAME to ticket another sous"
+                );
+            }
+            json!({"op":"ticket","name":name,"text":text,"origin":origin})
+        }
         Action::Reports { ack } => json!({"op":"reports","ack":ack}),
         Action::Attach { name } => json!({"op":"attach","name":name}),
-        Action::Status => json!({"op":"status"}),
-        Action::Peek { name } => json!({"op":"peek","name":name}),
+        Action::Status { full } => json!({"op":"status","full":full}),
+        Action::Unpause { name } => json!({"op":"unpause","name":name}),
+        Action::Peek { name, full } => json!({"op":"peek","name":name,"full":full}),
         Action::Press { name, key, expect } => {
             json!({"op":"press","name":name,"key":key,"expect":expect})
         }
-        Action::Hook | Action::Supervisor => unreachable!(),
+        Action::Hook | Action::Supervisor | Action::Roles => unreachable!(),
     };
     let response = platform::request(&home, &request)?;
     if let Some(args) = response.get("attach") {
@@ -167,7 +213,11 @@ fn run(cli: Cli) -> Result<()> {
     if let Value::Object(ref mut obj) = response {
         obj.remove("launch");
     }
-    println!("{response}");
+    if response.get("lines").is_some() {
+        println!("{}", serde_json::to_string_pretty(&response)?);
+    } else {
+        println!("{response}");
+    }
     Ok(())
 }
 fn main() {
@@ -199,7 +249,10 @@ fn main() {
         }
     };
     if let Err(e) = run(cli) {
-        eprintln!("ERR_KITCHEN {}", format!("{e:#}").replace('\n', " "));
+        eprintln!(
+            "ERR_KITCHEN {}. Run kitchen --help for commands and options.",
+            format!("{e:#}").replace('\n', " ")
+        );
         std::process::exit(1);
     }
 }

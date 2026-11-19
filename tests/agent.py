@@ -12,9 +12,11 @@ import uuid
 
 home = Path(os.environ['KITCHEN_INSTANCE'])
 execution = os.environ['KITCHEN_EXECUTION']
+session = execution
 name = os.environ['KITCHEN_AGENT']
 root = home / 'agents' / execution
 (root / 'launch-args.json').write_text(json.dumps(sys.argv[1:]))
+(root / 'launch-env.json').write_text(json.dumps({k:os.environ.get(k) for k in ['CLAUDE_CODE_CHILD_SESSION','CLAUDE_CODE_PARENT_SESSION_ID','CLAUDE_CODE_MAX_OUTPUT_TOKENS']}))
 import tempfile
 import signal
 socket_dir = tempfile.TemporaryDirectory(prefix='ki-', dir='/tmp')
@@ -27,8 +29,9 @@ os.environ['CLAUDE_CODE_MESSAGING_SOCKET'] = str(address)
 binary = str(home / 'bin/kitchen')
 
 def hook(event, **fields):
-    payload = dict(session_id=execution, hook_event_name=event, **fields)
-    subprocess.run([binary, 'hook', '--marker'], input=json.dumps(payload), text=True, check=True)
+    payload = dict(session_id=session, hook_event_name=event, **fields)
+    subprocess.run([binary, 'hook', '--marker'], input=json.dumps(payload), text=True, check=True,
+                   env=dict(os.environ, CLAUDE_CODE_CHILD_SESSION='1'))
 
 hook('SessionStart')
 while True:
@@ -46,6 +49,11 @@ while True:
     text = frame['message']['content']
     with (root / 'received.jsonl').open('a') as f:
         f.write(json.dumps(frame) + '\n')
+    if text == 'CLEAR':
+        hook('SessionEnd', reason='clear')
+        session = str(uuid.uuid4())
+        hook('SessionStart')
+        continue
     prompt = str(uuid.uuid4())
     hook('UserPromptSubmit', prompt_id=prompt, prompt=text)
     delay = re.search(r'sleep=([\d.]+)', text)

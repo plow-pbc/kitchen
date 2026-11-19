@@ -1,0 +1,86 @@
+{
+  "before-clear": [
+    {
+      "name": "eng",
+      "execution": "d7a0f1b1-b20e-473d-8328-8a02a3dec3fe",
+      "session": "d7a0f1b1-b20e-473d-8328-8a02a3dec3fe",
+      "ready": true,
+      "busy": false,
+      "context": {
+        "input": 45004,
+        "max": 1000000,
+        "percent": 4
+      },
+      "transcript": "/Users/plucas/.claude/projects/-Users-plucas--kitchen-poc-k2par2-red/d7a0f1b1-b20e-473d-8328-8a02a3dec3fe.jsonl"
+    },
+    {
+      "name": "sous",
+      "execution": "58bb279f-e442-4a3f-84fd-c9f9a1eb387c",
+      "session": "58bb279f-e442-4a3f-84fd-c9f9a1eb387c",
+      "ready": true,
+      "busy": false,
+      "context": {
+        "input": 48590,
+        "max": 1000000,
+        "percent": 4
+      },
+      "transcript": "/Users/plucas/.claude/projects/-Users-plucas--kitchen-poc-k2par2-red/58bb279f-e442-4a3f-84fd-c9f9a1eb387c.jsonl"
+    }
+  ],
+  "after-clear": [
+    {
+      "name": "eng",
+      "execution": "d7a0f1b1-b20e-473d-8328-8a02a3dec3fe",
+      "session": "c9287685-21ec-4734-b5a4-070aceaa8761",
+      "ready": true,
+      "busy": false,
+      "context": {
+        "input": 44939,
+        "max": 1000000,
+        "percent": 4
+      },
+      "transcript": "/Users/plucas/.claude/projects/-Users-plucas--kitchen-poc-k2par2-red/c9287685-21ec-4734-b5a4-070aceaa8761.jsonl"
+    },
+    {
+      "name": "sous",
+      "execution": "58bb279f-e442-4a3f-84fd-c9f9a1eb387c",
+      "session": "58bb279f-e442-4a3f-84fd-c9f9a1eb387c",
+      "ready": true,
+      "busy": false,
+      "context": {
+        "input": 49233,
+        "max": 1000000,
+        "percent": 4
+      },
+      "transcript": "/Users/plucas/.claude/projects/-Users-plucas--kitchen-poc-k2par2-red/58bb279f-e442-4a3f-84fd-c9f9a1eb387c.jsonl"
+    }
+  ],
+  "final": [
+    {
+      "name": "eng",
+      "execution": "d7a0f1b1-b20e-473d-8328-8a02a3dec3fe",
+      "session": "c9287685-21ec-4734-b5a4-070aceaa8761",
+      "ready": true,
+      "busy": false,
+      "context": {
+        "input": 45890,
+        "max": 1000000,
+        "percent": 4
+      },
+      "transcript": "/Users/plucas/.claude/projects/-Users-plucas--kitchen-poc-k2par2-red/c9287685-21ec-4734-b5a4-070aceaa8761.jsonl"
+    },
+    {
+      "name": "sous",
+      "execution": "58bb279f-e442-4a3f-84fd-c9f9a1eb387c",
+      "session": "23cd0a8a-8a23-48ed-98e2-7efbe5bedeab",
+      "ready": true,
+      "busy": false,
+      "context": {
+        "input": 48697,
+        "max": 1000000,
+        "percent": 4
+      },
+      "transcript": "/Users/plucas/.claude/projects/-Users-plucas--kitchen-poc-k2par2-red/23cd0a8a-8a23-48ed-98e2-7efbe5bedeab.jsonl"
+    }
+  ]
+}

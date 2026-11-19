@@ -1,0 +1,13 @@
+[
+  {
+    "acknowledged": true,
+    "context": null,
+    "cook": "sous",
+    "id": "8be9418c",
+    "outcome": "completed",
+    "prompt": null,
+    "sent_to": null,
+    "text": "PEER_OK",
+    "ticket": "00442a97"
+  }
+]

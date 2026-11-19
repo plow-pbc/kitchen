@@ -22,6 +22,8 @@ pub struct Supervisor {
 impl Supervisor {
     pub fn new(home: PathBuf, host: Box<dyn Host>) -> Result<Self> {
         fs::create_dir_all(home.join("events"))?;
+        fs::create_dir_all(home.join("wiki"))?;
+        fs::create_dir_all(home.join("notes"))?;
         let path = home.join("state.json");
         let state = if path.exists() {
             serde_json::from_slice(&fs::read(path)?)?
@@ -35,6 +37,17 @@ impl Supervisor {
             closing: false,
             last_liveness: None,
         })
+    }
+    fn unknown_agent(&self, name: &str) -> String {
+        format!(
+            "unknown cook {name}; available: {}. Use kitchen hire NAME --role ROLE",
+            self.state
+                .agents
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
     }
     fn save(&self) -> Result<()> {
         platform::atomic(
@@ -74,17 +87,20 @@ impl Supervisor {
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
         {
-            bail!("invalid agent name");
+            bail!("invalid agent name; use letters, digits, underscore or hyphen");
         }
         if let Some(a) = self.state.agents.get(name) {
             if a.handle.alive(&mut *self.host) {
-                bail!("agent already running: {name}");
+                bail!(
+                    "agent already running: {name}; send a ticket or clock it out before rehiring"
+                );
             }
             self.interrupt(name, "agent replaced before completing its tickets");
         }
-        let cwd = fs::canonicalize(cwd).context("working directory does not exist")?;
+        let cwd = fs::canonicalize(cwd)
+            .context("working directory does not exist; pass --cwd with an existing folder")?;
         if !cwd.is_dir() {
-            bail!("working directory is not a folder");
+            bail!("working directory is not a folder; choose a directory with --cwd");
         }
         claude::check_login()?;
         let execution = uuid::Uuid::new_v4().to_string();
@@ -116,6 +132,10 @@ impl Supervisor {
                 binary: None,
                 paused: None,
                 ticket_prompt: None,
+                session: Some(execution.clone()),
+                pause_until: None,
+                context: None,
+                transcript: None,
             },
         );
         self.save()?;
@@ -163,19 +183,22 @@ impl Supervisor {
             }
             "ticket" => {
                 let name = arg("name")?;
-                let a = self.state.agents.get(name).context("unknown cook")?;
-                if name == "sous" {
-                    bail!("tickets are for cooks");
-                }
+                let a = self
+                    .state
+                    .agents
+                    .get(name)
+                    .with_context(|| self.unknown_agent(name))?;
+
                 if !a.handle.alive(&mut *self.host) {
-                    bail!("cook is not running");
+                    bail!("cook {name} is not running; use kitchen hire {name} --role ROLE");
                 }
-                let id = uuid::Uuid::new_v4().to_string();
+                let id = crate::state::short_id();
                 self.state.tickets.push(Ticket {
                     id: id.clone(),
                     cook: name.into(),
                     text: arg("text")?.into(),
                     status: "queued".into(),
+                    origin: r["origin"].as_str().map(PathBuf::from),
                 });
                 self.save()?;
                 Ok(json!({"ticket":id,"status":"queued"}))
@@ -186,14 +209,16 @@ impl Supervisor {
                         .state
                         .reports
                         .iter_mut()
-                        .find(|x| x.id == id)
-                        .context("unknown report")?;
+                        .find(|x| x.id == id || crate::state::short(&x.id) == id)
+                        .context(
+                            "unknown report; run kitchen reports and use a listed report id",
+                        )?;
                     report.acknowledged = true;
                     self.save()?;
                     return Ok(json!({"acknowledged":id}));
                 }
                 Ok(
-                    json!({"reports":self.state.reports.iter().filter(|x|!x.acknowledged).collect::<Vec<_>>()}),
+                    json!({"reports":self.state.reports.iter().filter(|x|!x.acknowledged).map(crate::state::Report::public).collect::<Vec<_>>()}),
                 )
             }
             "statusline" => {
@@ -207,10 +232,41 @@ impl Supervisor {
                     json!({"kitchen":crate::project::read(&self.home)?,"agents":agents,"reports":self.state.reports}),
                 )
             }
+            "unpause" => {
+                let name = arg("name")?;
+                let error = self.unknown_agent(name);
+                let a = self.state.agents.get_mut(name).context(error)?;
+                a.paused = None;
+                a.pause_until = None;
+                self.save()?;
+                Ok(json!({"unpaused":name}))
+            }
             "status" => {
+                for a in self.state.agents.values_mut() {
+                    if let Some(path) = &a.transcript
+                        && let Some(usage) = crate::context::read(
+                            path,
+                            a.context
+                                .as_ref()
+                                .and_then(|c| c.max)
+                                .or_else(|| crate::context::capacity(&self.home, &a.execution)),
+                        )
+                    {
+                        a.context = Some(usage);
+                    }
+                }
+                if r["full"] != true {
+                    let agents:Vec<_>=self.state.agents.values().map(|a| {
+                        let alive=a.handle.alive(&mut *self.host);
+                        json!({"name":a.name,"role":a.role,"state":if !alive {"exited"} else if a.paused.is_some(){"paused"} else if !a.ready {"starting"} else if a.busy {"busy"} else {"idle"},"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"pause_until":a.pause_until})
+                    }).collect();
+                    return Ok(
+                        json!({"kitchen":crate::project::read(&self.home)?,"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"wiki":self.home.join("wiki"),"notes":self.home.join("notes"),"agents":agents,"unread":self.state.reports.iter().filter(|r|!r.acknowledged).count()}),
+                    );
+                }
                 let agents:Vec<_>=self.state.agents.values().map(|a|json!({"agent":a,"alive":a.handle.alive(&mut *self.host),"view":a.handle.view(&*self.host)})).collect();
                 Ok(
-                    json!({"kitchen":crate::project::read(&self.home).ok(),"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"supervisor_pid":std::process::id(),"agents":agents,"tickets":self.state.tickets,"reports":self.state.reports}),
+                    json!({"kitchen":crate::project::read(&self.home).ok(),"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"wiki":self.home.join("wiki"),"notes":self.home.join("notes"),"supervisor_pid":std::process::id(),"agents":agents,"tickets":self.state.tickets.iter().map(crate::state::Ticket::public).collect::<Vec<_>>(),"reports":self.state.reports.iter().map(crate::state::Report::public).collect::<Vec<_>>()}),
                 )
             }
             "attach" => {
@@ -218,7 +274,7 @@ impl Supervisor {
                     .state
                     .agents
                     .get(arg("name")?)
-                    .context("unknown agent")?;
+                    .with_context(|| self.unknown_agent(r["name"].as_str().unwrap_or("")))?;
                 let Handle::Hosted(h) = &a.handle else {
                     bail!("UNSUPPORTED: agent already runs in a user terminal");
                 };
@@ -229,19 +285,25 @@ impl Supervisor {
                     .state
                     .agents
                     .get(arg("name")?)
-                    .context("unknown agent")?;
-                Ok(json!({"agent":a.name,"screen":a.handle.screen(&*self.host)?}))
+                    .with_context(|| self.unknown_agent(r["name"].as_str().unwrap_or("")))?;
+                Ok(
+                    json!({"agent":a.name,"state":if a.busy {"busy"} else {"idle"},"lines":a.handle.screen(&*self.host, r["full"].as_bool().unwrap_or(false))?.lines().collect::<Vec<_>>()}),
+                )
             }
             "press" => {
                 let a = self
                     .state
                     .agents
                     .get(arg("name")?)
-                    .context("unknown agent")?;
-                let screen = a.handle.screen(&*self.host)?;
+                    .with_context(|| self.unknown_agent(r["name"].as_str().unwrap_or("")))?;
+                let screen = a
+                    .handle
+                    .screen(&*self.host, r["full"].as_bool().unwrap_or(false))?;
                 let expect = arg("expect")?;
                 if expect.is_empty() || !screen.contains(expect) {
-                    bail!("STALE_SCREEN: expected text is no longer on screen");
+                    bail!(
+                        "STALE_SCREEN: expected text is no longer on screen; run kitchen peek and retry with current text"
+                    );
                 }
                 if let Handle::Hosted(h) = &a.handle {
                     self.host.press(h, arg("key")?)?;
@@ -255,7 +317,11 @@ impl Supervisor {
                 if name == "sous" {
                     bail!("use close to stop the sous");
                 }
-                let a = self.state.agents.get(name).context("unknown cook")?;
+                let a = self
+                    .state
+                    .agents
+                    .get(name)
+                    .with_context(|| self.unknown_agent(name))?;
                 a.handle.stop(&mut *self.host)?;
                 self.interrupt(name, "cook clocked out");
                 self.state.agents.remove(name);
@@ -272,6 +338,9 @@ impl Supervisor {
                     self.interrupt(&name, "kitchen closed");
                 }
                 self.state.agents.clear();
+                if self.home.join("notes").exists() {
+                    fs::remove_dir_all(self.home.join("notes"))?;
+                }
                 self.closing = true;
                 self.save()?;
                 Ok(json!({"closed":true}))
@@ -284,9 +353,6 @@ impl Supervisor {
             return;
         };
         let p = &e["payload"];
-        if p["session_id"].as_str() != Some(exec) {
-            return;
-        }
         let Some(name) = self
             .state
             .agents
@@ -297,62 +363,101 @@ impl Supervisor {
             return;
         };
         let a = self.state.agents.get_mut(&name).unwrap();
-        match p["hook_event_name"].as_str().unwrap_or("") {
+        let owned = e["parent_pid"]
+            .as_u64()
+            .map(|pid| a.handle.owns_hook(&*self.host, pid as u32));
+        if owned == Some(false) {
+            return;
+        }
+        let Some(session) = p["session_id"].as_str() else {
+            return;
+        };
+        let event = p["hook_event_name"].as_str().unwrap_or("");
+        let same_socket = a
+            .socket
+            .as_ref()
+            .is_some_and(|s| e["socket"].as_str() == s.to_str());
+        let current = a.session.as_deref().unwrap_or(exec);
+        if (event == "SessionStart" && owned != Some(true) && !same_socket && session != current)
+            || (event != "SessionStart" && session != current)
+            || (event != "SessionStart" && a.socket.is_some() && !same_socket)
+        {
+            return;
+        }
+        if let Some(path) = p["transcript_path"].as_str() {
+            a.transcript = Some(path.into());
+        }
+        if let Ok(usage) = serde_json::from_value(e["context"].clone()) {
+            a.context = Some(usage);
+        }
+        match event {
             "SessionStart" => {
+                let changed = current != session;
+                a.session = Some(session.into());
                 a.ready = true;
                 a.socket = e["socket"].as_str().map(PathBuf::from);
                 a.binary = e["binary"].as_str().map(String::from);
+                if changed {
+                    a.busy = false;
+                    a.prompt = None;
+                    a.ticket_prompt = None;
+                    a.context = None;
+                    if let Some(id) = a.active.take() {
+                        self.state.report(&id,"conversation switched before the ticket finished; send a new ticket if needed".into(),"interrupted");
+                    }
+                }
             }
             "UserPromptSubmit" => {
                 a.busy = true;
                 a.paused = None;
+                a.pause_until = None;
                 a.prompt = p["prompt_id"].as_str().map(String::from);
-                if let Some(id) = &a.active {
-                    let marker = format!("Kitchen ticket {id}\n");
-                    if p["prompt"].as_str().unwrap_or("").contains(&marker) {
-                        a.ticket_prompt = a.prompt.clone();
-                        if let Some(ticket) = self.state.tickets.iter_mut().find(|t| t.id == *id) {
-                            ticket.status = "delivered".into();
-                        }
-                    } else if a.ticket_prompt.take().is_some() {
-                        let id = a.active.take().unwrap();
-                        self.state.report(
-                            &id,
-                            "another prompt replaced the ticket turn".into(),
-                            "interrupted",
-                        );
+                if let Some(id) = &a.active
+                    && p["prompt"].as_str().unwrap_or("").lines().any(|line| {
+                        line.strip_prefix("Kitchen ticket ")
+                            .is_some_and(|marker| marker == id || marker == crate::state::short(id))
+                    })
+                {
+                    a.ticket_prompt = a.prompt.clone();
+                    if let Some(t) = self.state.tickets.iter_mut().find(|t| t.id == *id) {
+                        t.status = "delivered".into();
                     }
                 }
             }
             "Stop" => {
-                if a.prompt.as_deref() != p["prompt_id"].as_str() || a.prompt.is_none() {
+                let Some(prompt) = p["prompt_id"].as_str() else {
+                    return;
+                };
+                let tracked = a.ticket_prompt.as_deref() == Some(prompt);
+                if !tracked && a.prompt.as_deref() != Some(prompt) {
                     return;
                 }
-                a.busy = false;
-                a.prompt = None;
-                if a.ticket_prompt.as_deref() != p["prompt_id"].as_str() {
-                    return;
+                if a.prompt.as_deref() == Some(prompt) {
+                    a.busy = false;
+                    a.prompt = None;
                 }
-                a.ticket_prompt = None;
-                if let Some(id) = a.active.take() {
-                    let mut report = p["last_assistant_message"]
-                        .as_str()
-                        .unwrap_or("turn finished without a report")
-                        .to_owned();
-                    if let Some(tasks) = p["background_tasks"]
-                        .as_array()
-                        .filter(|tasks| !tasks.is_empty())
-                    {
-                        report.push_str(&format!("\n\nBackground work remains: {}. The turn has finished; these tasks are not awaited.", serde_json::to_string(tasks).unwrap()));
+                let mut text = p["last_assistant_message"]
+                    .as_str()
+                    .unwrap_or("turn finished without a report")
+                    .to_owned();
+                if let Some(tasks) = p["background_tasks"].as_array().filter(|t| !t.is_empty()) {
+                    text.push_str(&format!("\n\nBackground work remains: {}. The turn has finished; these tasks are not awaited.",serde_json::to_string(tasks).unwrap()));
+                }
+                if tracked {
+                    a.ticket_prompt = None;
+                    if let Some(id) = a.active.take() {
+                        self.state.report(&id, text, "completed");
                     }
-                    self.state.report(&id, report, "completed");
+                } else if name != "sous" {
+                    self.state
+                        .untracked(&name, format!("{session}:{prompt}"), text, "completed");
                 }
             }
             "StopFailure" => {
                 if p["prompt_id"].is_string() && p["prompt_id"].as_str() != a.prompt.as_deref() {
                     return;
                 }
-                let detail = format!(
+                let text = format!(
                     "{}: {}",
                     p["error"].as_str().unwrap_or("turn failed"),
                     p["error_details"]
@@ -360,20 +465,27 @@ impl Supervisor {
                         .or(p["last_assistant_message"].as_str())
                         .unwrap_or("no details supplied")
                 );
-                let owns_ticket = a.ticket_prompt.is_some();
-                a.ticket_prompt = None;
-                a.paused = Some(detail.clone());
+                let tracked = a.ticket_prompt.is_some() && a.ticket_prompt == a.prompt;
+                a.pause_until = crate::pause::reset(p, crate::pause::now());
+                a.paused = Some(text.clone());
                 a.busy = false;
                 a.prompt = None;
-                if owns_ticket && let Some(id) = a.active.take() {
-                    self.state.report(&id, detail, "paused");
+                if tracked {
+                    a.ticket_prompt = None;
+                    if let Some(id) = a.active.take() {
+                        self.state.report(&id, text, "paused");
+                    }
+                } else if name != "sous" {
+                    self.state.untracked(
+                        &name,
+                        format!("{session}:{}", p["prompt_id"].as_str().unwrap_or("failed")),
+                        text,
+                        "paused",
+                    );
                 }
             }
             "SessionEnd" => {
                 a.ready = false;
-                a.busy = false;
-                a.socket = None;
-                self.interrupt(&name, "agent session ended");
             }
             _ => {}
         }
@@ -392,7 +504,17 @@ impl Supervisor {
         // Files may be enumerated out of order. Hooks carry their submission order in the spool name.
         events.sort_by(|(a, _), (b, _)| a.cmp(b));
         for (path, e) in events {
-            self.event(&e);
+            if let Some(report) = e.get("peer_report") {
+                let mut report: crate::state::Report = serde_json::from_value(report.clone())?;
+                if !self.state.reports.iter().any(|old| old.id == report.id) {
+                    report.cook = format!("{}/sous", e["sender"].as_str().unwrap_or("peer"));
+                    report.sent_to = None;
+                    report.acknowledged = false;
+                    self.state.reports.push(report);
+                }
+            } else {
+                self.event(&e);
+            }
             self.save()?;
             fs::remove_file(path)?;
         }
@@ -400,6 +522,19 @@ impl Supervisor {
     }
     fn tick(&mut self) -> Result<()> {
         self.drain_events()?;
+        let mut changed = false;
+        for a in self.state.agents.values_mut() {
+            if a.pause_until
+                .is_some_and(|until| until <= crate::pause::now())
+            {
+                a.paused = None;
+                a.pause_until = None;
+                changed = true;
+            }
+        }
+        if changed {
+            self.save()?;
+        }
         let names: Vec<_> = self.state.agents.keys().cloned().collect();
         if self
             .last_liveness
@@ -422,7 +557,7 @@ impl Supervisor {
                 }
             }
         }
-        for name in names.into_iter().filter(|n| n != "sous") {
+        for name in names {
             let a = self.state.agents[&name].clone();
             if !a.ready || a.busy || a.active.is_some() || a.paused.is_some() {
                 continue;
@@ -441,17 +576,53 @@ impl Supervisor {
             self.state.agents.get_mut(&name).unwrap().active = Some(t.id.clone());
             self.state.agents.get_mut(&name).unwrap().busy = true;
             self.save()?;
-            let frame = claude::frame("sous", &format!("Kitchen ticket {}\n{}", t.id, t.text));
+            let sender = t
+                .origin
+                .as_ref()
+                .and_then(|p| crate::project::read(p).ok())
+                .map(|p| format!("{}/sous", p.name))
+                .unwrap_or_else(|| "sous".into());
+            let frame = claude::frame(
+                &sender,
+                &format!("Kitchen ticket {}\n{}", crate::state::short(&t.id), t.text),
+            );
             match platform::send(&socket, &frame) {
                 Ok(()) => self.state.tickets[index].status = "delivered".into(),
                 Err(e) => {
                     self.state
                         .report(&t.id, format!("delivery interrupted: {e}"), "interrupted");
                     let a = self.state.agents.get_mut(&name).unwrap();
-                    a.active = None; /* Keep busy: a partial write may have reached the cook. */
+                    a.active = None;
+                    a.busy = false;
+                    a.prompt = None;
+                    a.ticket_prompt = None;
                 }
             }
             self.save()?;
+        }
+        for index in 0..self.state.reports.len() {
+            let report = self.state.reports[index].clone();
+            let origin = report
+                .ticket
+                .as_ref()
+                .and_then(|id| self.state.tickets.iter().find(|t| t.id == *id))
+                .and_then(|t| t.origin.clone());
+            if !report.acknowledged
+                && let Some(origin) = origin
+            {
+                let sender = crate::project::read(&self.home)?.name;
+                if platform::atomic(
+                    &origin
+                        .join("events")
+                        .join(format!("peer-{}.json", report.id)),
+                    &serde_json::to_vec(&json!({"sender":sender,"peer_report":report}))?,
+                )
+                .is_ok()
+                {
+                    self.state.reports[index].acknowledged = true;
+                    self.save()?;
+                }
+            }
         }
         let Some(sous) = self.state.agents.get("sous").cloned() else {
             return Ok(());
@@ -464,15 +635,44 @@ impl Supervisor {
         };
         for index in 0..self.state.reports.len() {
             let r = self.state.reports[index].clone();
-            if r.acknowledged || r.sent_to.as_deref() == Some(&sous.execution) {
+            if r.ticket.as_ref().is_some_and(|id| {
+                self.state
+                    .tickets
+                    .iter()
+                    .any(|t| t.id == *id && t.origin.is_some())
+            }) {
                 continue;
             }
+            if r.acknowledged
+                || r.sent_to.as_deref() == Some(sous.session.as_deref().unwrap_or(&sous.execution))
+            {
+                continue;
+            }
+            let ctx = r
+                .context
+                .as_ref()
+                .and_then(|c| c.percent)
+                .map(|n| format!("{n}%"))
+                .unwrap_or("unknown".into());
             let text = format!(
-                "Cook {} · ticket {}\nReport {} ({})\n{}\nAcknowledge with: kitchen reports --ack {}",
-                r.cook, r.ticket, r.id, r.outcome, r.text, r.id
+                "Cook {} · ticket {} · ctx={}\nReport {} ({})\n{}\nAcknowledge with: kitchen reports --ack {}",
+                r.cook,
+                r.ticket
+                    .as_deref()
+                    .map(crate::state::short)
+                    .unwrap_or("untracked"),
+                ctx,
+                crate::state::short(&r.id),
+                r.outcome,
+                r.text,
+                crate::state::short(&r.id)
             );
             if platform::send(reply, &claude::frame("kitchen-supervisor", &text)).is_ok() {
-                self.state.reports[index].sent_to = Some(sous.execution.clone());
+                self.state.reports[index].sent_to = Some(
+                    sous.session
+                        .clone()
+                        .unwrap_or_else(|| sous.execution.clone()),
+                );
                 self.save()?;
             }
         }
@@ -565,6 +765,7 @@ mod tests {
             cook: "eng".into(),
             text: "work".into(),
             status: "delivered".into(),
+            origin: None,
         });
         (home, s)
     }
@@ -615,12 +816,53 @@ mod tests {
         assert_eq!(calls.get(), 2);
     }
     #[test]
-    fn another_prompt_cannot_orphan_an_active_ticket() {
+    fn manual_turn_reports_without_discarding_ticket() {
         let (_home, mut s) = active();
-        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"p2","prompt":"unrelated manual message"}}));
-        assert_eq!(s.state.reports.len(), 1);
+        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"manual","prompt":"head chef request"}}));
+        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"manual","last_assistant_message":"manual answer"}}));
+        assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t1"));
+        assert_eq!(s.state.reports[0].text, "manual answer");
+        s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":"ticket answer"}}));
+        assert_eq!(s.state.reports.len(), 2);
+        assert_eq!(s.state.reports[1].text, "ticket answer");
+    }
+    #[test]
+    fn session_switch_preserves_queued_work() {
+        let (_home, mut s) = active();
+        s.state.agents.get_mut("eng").unwrap().socket = Some("/tmp/owner.sock".into());
+        s.state.agents.get_mut("eng").unwrap().active = None;
+        s.state.tickets[0].status = "queued".into();
+        s.event(&json!({"execution":"main-session","socket":"/tmp/owner.sock","payload":{"session_id":"main-session","hook_event_name":"SessionEnd","reason":"clear"}}));
+        s.event(&json!({"execution":"main-session","socket":"/tmp/owner.sock","payload":{"session_id":"new-session","hook_event_name":"SessionStart"}}));
+        assert!(s.state.agents["eng"].ready);
+        assert_eq!(s.state.tickets[0].status, "queued");
+    }
+    #[test]
+    fn failed_send_frees_cook_for_later_work() {
+        let (_home, mut s) = active();
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+        s.host = Box::new(CountingHost(calls, true));
+        let a = s.state.agents.get_mut("eng").unwrap();
+        a.handle = Handle::Hosted("live".into());
+        a.busy = false;
+        a.active = None;
+        a.socket = Some(s.home.join("missing.sock"));
+        s.state.tickets[0].status = "queued".into();
+        s.tick().unwrap();
+        assert!(!s.state.agents["eng"].busy);
         assert_eq!(s.state.reports[0].outcome, "interrupted");
-        assert!(s.state.agents["eng"].busy);
+    }
+    #[test]
+    fn expired_pause_releases_cook() {
+        let (_home, mut s) = active();
+        let mut value = serde_json::to_value(&s.state.agents["eng"]).unwrap();
+        value["paused"] = json!("limit");
+        value["pause_until"] = json!(1);
+        s.state
+            .agents
+            .insert("eng".into(), serde_json::from_value(value).unwrap());
+        s.tick().unwrap();
+        assert!(s.state.agents["eng"].paused.is_none());
     }
     #[test]
     fn failure_pauses_queue_and_preserves_reset_message() {
@@ -647,11 +889,12 @@ mod tests {
         s.state.agents.get_mut("eng").unwrap().ticket_prompt = None;
         s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"other","prompt":"unrelated"}}));
         s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"other","last_assistant_message":"not the ticket"}}));
-        assert!(s.state.reports.is_empty());
+        assert_eq!(s.state.reports.len(), 1);
+        assert!(s.state.reports[0].ticket.is_none());
         assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t1"));
         s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"ticket","prompt":"Kitchen ticket t1\nwork"}}));
         s.event(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"ticket","last_assistant_message":"real report"}}));
-        assert_eq!(s.state.reports[0].text, "real report");
+        assert_eq!(s.state.reports[1].text, "real report");
     }
     #[test]
     fn nested_and_replaced_sessions_cannot_complete_ticket() {

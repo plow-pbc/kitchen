@@ -1,0 +1,1 @@
+ERR_KITCHEN unknown cook nobody; available: eng, sous. Use kitchen hire NAME --role ROLE. Run kitchen --help for commands and options.

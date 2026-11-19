@@ -52,7 +52,7 @@ impl Kitchen {
     fn wait(&self, check: impl Fn(&Value) -> bool) -> Value {
         let start = Instant::now();
         loop {
-            let v = self.call(&["status"]);
+            let v = self.call(&["status", "--full"]);
             if check(&v) {
                 return v;
             }
@@ -102,7 +102,7 @@ fn agent<'a>(s: &'a Value, name: &str) -> &'a Value {
 fn plain_process_roundtrip_queue_replay_and_nested_hooks() {
     let k = Kitchen::new();
     k.open();
-    let state = k.call(&["status"]);
+    let state = k.call(&["status", "--full"]);
     k.send(agent(&state, "sous"), "EXERCISE");
     let state = k.wait(|s| !s["reports"].as_array().unwrap().is_empty());
     assert!(!k.cwd.join(".git").exists());
@@ -133,7 +133,7 @@ fn plain_process_roundtrip_queue_replay_and_nested_hooks() {
         .as_str()
         .unwrap()
         .to_owned();
-    let state = k.call(&["status"]);
+    let state = k.call(&["status", "--full"]);
     assert_eq!(
         state["tickets"]
             .as_array()
@@ -252,7 +252,7 @@ fn supervisor_outlives_opening_process_group() {
         libc::kill(-group, libc::SIGHUP);
     }
     thread::sleep(Duration::from_millis(100));
-    k.call(&["status"]);
+    k.call(&["status", "--full"]);
 }
 
 #[test]
@@ -364,7 +364,7 @@ fn confirmed_delivery_survives_restart_and_reopen_works_via_agent_path() {
 fn one_home_hosts_two_project_folders() {
     let k = Kitchen::new();
     k.open();
-    let first = k.call(&["status"]);
+    let first = k.call(&["status", "--full"]);
     let other = k.home.path().join("second-project");
     fs::create_dir(&other).unwrap();
     let out = k
@@ -377,7 +377,7 @@ fn one_home_hosts_two_project_folders() {
     let out = k
         .command()
         .current_dir(&other)
-        .arg("status")
+        .args(["status", "--full"])
         .output()
         .unwrap();
     let second: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -387,7 +387,7 @@ fn one_home_hosts_two_project_folders() {
     );
     let out = k
         .command()
-        .args(["--kitchen", "second-project", "status"])
+        .args(["--kitchen", "second-project", "status", "--full"])
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -404,7 +404,7 @@ fn one_home_hosts_two_project_folders() {
         ".",
     ]);
     assert_eq!(hired["agent"], "separate");
-    let second_state = k.call(&["--kitchen", "second-project", "status"]);
+    let second_state = k.call(&["--kitchen", "second-project", "status", "--full"]);
     assert_eq!(
         agent(&second_state, "separate")["cwd"],
         fs::canonicalize(&k.cwd).unwrap().to_string_lossy().as_ref()
@@ -418,7 +418,7 @@ fn one_home_hosts_two_project_folders() {
             .success()
     );
     assert_eq!(
-        k.call(&["status"])["supervisor_pid"],
+        k.call(&["status", "--full"])["supervisor_pid"],
         first["supervisor_pid"]
     );
 }
@@ -466,7 +466,7 @@ fn uncertain_send_is_interrupted_without_resending() {
     k.open();
     k.call(&["hire", "worker"]);
     k.wait(|s| agent(s, "worker")["ready"] == true);
-    let state = k.call(&["status"]);
+    let state = k.call(&["status", "--full"]);
     unsafe {
         libc::kill(
             state["supervisor_pid"].as_i64().unwrap() as i32,
@@ -561,5 +561,121 @@ fn control_request_can_arrive_after_accept() {
     assert_eq!(
         serde_json::from_str::<Value>(&response).unwrap(),
         json!({"ok":true})
+    );
+}
+
+#[test]
+fn child_session_markers_do_not_reach_launched_agents() {
+    let k = Kitchen::new();
+    let output = k
+        .command()
+        .env("CLAUDE_CODE_CHILD_SESSION", "1")
+        .env("CLAUDE_CODE_PARENT_SESSION_ID", "parent")
+        .env("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "1234")
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let state = k.wait(|s| agent(s, "sous")["ready"] == true);
+    let path = k
+        .instance()
+        .join("agents")
+        .join(agent(&state, "sous")["execution"].as_str().unwrap())
+        .join("launch-env.json");
+    let vars: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert!(vars["CLAUDE_CODE_CHILD_SESSION"].is_null());
+    assert!(vars["CLAUDE_CODE_PARENT_SESSION_ID"].is_null());
+    assert_eq!(vars["CLAUDE_CODE_MAX_OUTPUT_TOKENS"], "1234");
+}
+
+#[test]
+fn clear_manual_reports_compact_status_and_project_memory() {
+    let k = Kitchen::new();
+    k.open();
+    assert_eq!(
+        k.call(&["roles"])["roles"],
+        json!(["eng", "reviewer", "qa", "_default"])
+    );
+    k.call(&["hire", "worker", "--role", "qa"]);
+    let state = k.wait(|s| agent(s, "worker")["ready"] == true);
+    k.send(agent(&state, "worker"), "CLEAR");
+    let state = k.wait(|s| {
+        agent(s, "worker")["session"] != agent(s, "worker")["execution"]
+            && agent(s, "worker")["ready"] == true
+    });
+    k.send(agent(&state, "worker"), "manual head-chef turn");
+    let state = k.wait(|s| !s["reports"].as_array().unwrap().is_empty());
+    assert!(state["reports"][0]["ticket"].is_null());
+    let id = k.call(&["ticket", "worker", "after clear"])["ticket"].clone();
+    assert_eq!(id.as_str().unwrap().len(), 8);
+    k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == id)
+    });
+    let compact = k.call(&["status"]);
+    assert!(compact.get("tickets").is_none() && compact.get("reports").is_none());
+    assert!(compact["agents"][0].get("state").is_some());
+    let full = k.call(&["status", "--full"]);
+    let wiki = PathBuf::from(full["wiki"].as_str().unwrap());
+    let notes = PathBuf::from(full["notes"].as_str().unwrap());
+    fs::write(wiki.join("keep.md"), "keep").unwrap();
+    fs::write(notes.join("discard.md"), "discard").unwrap();
+    k.call(&["close"]);
+    k.open();
+    assert!(wiki.join("keep.md").exists());
+    assert!(!notes.join("discard.md").exists());
+    let error = k
+        .command()
+        .args(["ticket", "nobody", "task"])
+        .output()
+        .unwrap();
+    let error = String::from_utf8(error.stderr).unwrap();
+    assert!(error.contains("available:") && error.contains("kitchen hire"));
+}
+
+#[test]
+fn sous_to_sous_ticket_returns_one_report_to_origin() {
+    let k = Kitchen::new();
+    k.open();
+    let other = k.home.path().join("peer");
+    fs::create_dir(&other).unwrap();
+    assert!(
+        k.command()
+            .current_dir(&other)
+            .args(["open", "--detach"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let id = k.call(&["ticket", "sous", "peer work", "--kitchen", "peer"])["ticket"].clone();
+    let state = k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == id)
+    });
+    assert_eq!(state["reports"][0]["cook"], "peer/sous");
+    assert!(
+        state["reports"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("peer work")
+    );
+    k.call(&[
+        "reports",
+        "--ack",
+        state["reports"][0]["id"].as_str().unwrap(),
+    ]);
+    thread::sleep(Duration::from_millis(150));
+    assert_eq!(
+        k.call(&["status", "--full"])["reports"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
     );
 }
