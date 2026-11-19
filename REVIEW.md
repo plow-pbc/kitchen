@@ -132,8 +132,8 @@ Covers the saved state file, socket requests and status JSON.
   older reader must not ignore. The bump ships with the code that reads the previous version, in the same PR.
 - **Release N reads release N-1's state.** Each released state format has a saved fixture in `tests/`, and
   `just test` loads every one. Older formats stay readable as long as their fixtures stay in `tests/`.
-- **A supervisor refuses a request with a newer version than its own,** and an unknown `op`, with an error
-  naming both versions and how to restart the kitchen. At its own version it ignores unknown fields.
+- **A supervisor refuses a newer request with an error naming both versions and how to restart the
+  kitchen, and an unknown `op` by name.** At its own version it ignores unknown fields.
 - **`kitchen update` must restart supervisors by signal, never by a socket request.** It may signal or
   wait for a process; it must not need an old supervisor to understand a new request, because after a
   bump an old supervisor refuses every request from the new binary.
