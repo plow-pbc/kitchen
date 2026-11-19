@@ -42,7 +42,7 @@ struct Cli {
 enum Action {
     /// Start the sous of this folder, or of worktree NAME.
     Open {
-        /// Worktree folder next to this checkout: NAME, or CLONE-NAME beside a plain clone. If it's missing, it is added on branch NAME.
+        /// Worktree to open: the folder NAME beside this checkout, or CLONE-NAME beside a plain clone. A missing one is added on branch NAME.
         name: Option<String>,
         /// Start the sous in tmux; view it with kitchen attach sous.
         #[arg(long)]
