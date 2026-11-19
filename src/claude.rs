@@ -251,7 +251,11 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     let project = crate::project::read(home)?;
     let dir = home.join("agents").join(execution);
     fs::create_dir_all(&dir)?;
-    let mut settings = json!({"crossSessionInbound":"accept", "statusLine":{"type":"command","command":format!("{} statusline",platform::quote(&home.join("bin/kitchen").to_string_lossy()))}});
+    // Notes and the wiki sit outside the project folder. Permission rules let the agent read and
+    // write them without a prompt; --add-dir would instead stop the launch at Claude's question
+    // about trusting a folder it has not worked in.
+    let allow = allow_rules(&crate::session::shared_dirs(home)?)?;
+    let mut settings = json!({"crossSessionInbound":"accept", "permissions":{"allow":allow}, "statusLine":{"type":"command","command":format!("{} statusline",platform::quote(&home.join("bin/kitchen").to_string_lossy()))}});
     let permissions: &[&str] = match agent.permissions {
         Permissions::Auto => &["--permission-mode", "auto"],
         Permissions::Yolo => {
@@ -308,17 +312,28 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     launch
         .args
         .extend(permissions.iter().map(|arg| arg.to_string()));
-    for dir in crate::session::shared_dirs(home)? {
-        launch
-            .args
-            .extend(["--add-dir".into(), dir.display().to_string()]);
-    }
     for (flag, value) in [("--model", &agent.model), ("--effort", &agent.effort)] {
         if let Some(value) = value {
             launch.args.extend([flag.into(), value.clone()]);
         }
     }
     Ok(launch)
+}
+
+/// Read and Edit allow rules for whole folders. Rule paths are gitignore-style patterns, so a
+/// pattern character in a folder's path could match its siblings too; such a path is refused.
+fn allow_rules(dirs: &[PathBuf]) -> Result<Vec<String>> {
+    let mut rules = Vec::new();
+    for dir in dirs {
+        let path = dir.display().to_string();
+        if path.contains(['*', '?', '[', ']', '\\']) {
+            bail!(
+                "kitchen folder path contains * ? [ ] or \\, which Claude permission rules treat as a pattern: {path}; set KITCHEN_HOME to a folder without them"
+            );
+        }
+        rules.extend(["Read", "Edit"].map(|tool| format!("{tool}(/{path}/**)")));
+    }
+    Ok(rules)
 }
 
 // Display the sender without an automatic SendMessage reply route.
@@ -422,6 +437,19 @@ pub fn can_resume(agent: &crate::state::Agent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_folder_rules_refuse_pattern_characters() {
+        let plain = allow_rules(&[PathBuf::from("/k/notes")]).unwrap();
+        assert_eq!(plain, ["Read(//k/notes/**)", "Edit(//k/notes/**)"]);
+        for odd in ["/k*/notes", "/k?/notes", "/k[1]/notes", "/k\\x/notes"] {
+            let error = allow_rules(&[PathBuf::from(odd)]).unwrap_err().to_string();
+            assert!(
+                error.contains(odd) && error.contains("KITCHEN_HOME"),
+                "{error}"
+            );
+        }
+    }
 
     #[test]
     fn named_ticket_has_no_reply_route_and_waits_for_idle() {

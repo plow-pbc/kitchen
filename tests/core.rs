@@ -612,12 +612,17 @@ fn launch_preserves_remote_name_model_and_effort() {
         assert!(args.contains(&format!("--remote-control=plain folder/{name}")));
         assert!(args.windows(2).any(|pair| pair == ["--model", "sonnet"]));
         assert!(args.windows(2).any(|pair| pair == ["--effort", expected]));
+        // --add-dir would stop the launch at Claude's trust question for an untrusted folder.
+        assert!(!args.iter().any(|a| a == "--add-dir"), "{args:?}");
+        let settings = args[args.iter().position(|a| a == "--settings").unwrap() + 1].clone();
+        let settings: Value = serde_json::from_slice(&fs::read(settings).unwrap()).unwrap();
+        let allowed = &settings["permissions"]["allow"];
         for dir in [&state["notes"], &state["wiki"]] {
-            let dir = dir.as_str().unwrap().to_owned();
-            assert!(
-                args.windows(2).any(|pair| pair == ["--add-dir", &dir]),
-                "{args:?}"
-            );
+            let dir = dir.as_str().unwrap();
+            for tool in ["Read", "Edit"] {
+                let rule = json!(format!("{tool}(/{dir}/**)"));
+                assert!(allowed.as_array().unwrap().contains(&rule), "{allowed}");
+            }
         }
     }
 }
