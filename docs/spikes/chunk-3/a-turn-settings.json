@@ -1,0 +1,93 @@
+[
+  {
+    "turn_id": "01a1f1e8-3a3d-78b0-acdf-81a119800467",
+    "model": "gpt-6.2-sol",
+    "effort": "low",
+    "approval_policy": "on-request",
+    "approvals_reviewer": "auto_review",
+    "sandbox_policy": {
+      "type": "workspace-write",
+      "network_access": false,
+      "exclude_tmpdir_env_var": false,
+      "exclude_slash_tmp": false
+    }
+  },
+  {
+    "turn_id": "01a1f1e9-506c-74e3-accc-17253b1ae508",
+    "model": "gpt-6.2-sol",
+    "effort": "low",
+    "approval_policy": "on-request",
+    "approvals_reviewer": "auto_review",
+    "sandbox_policy": {
+      "type": "workspace-write",
+      "network_access": false,
+      "exclude_tmpdir_env_var": false,
+      "exclude_slash_tmp": false
+    }
+  },
+  {
+    "turn_id": "01a1f1e9-6dee-7020-afdd-c39d8584e506",
+    "model": "gpt-6.2-sol",
+    "effort": "low",
+    "approval_policy": "on-request",
+    "approvals_reviewer": "auto_review",
+    "sandbox_policy": {
+      "type": "workspace-write",
+      "network_access": false,
+      "exclude_tmpdir_env_var": false,
+      "exclude_slash_tmp": false
+    }
+  },
+  {
+    "turn_id": "01a1f1ea-818a-7dc0-90c7-f4ce9d7c8a13",
+    "model": "gpt-6.2-sol",
+    "effort": "low",
+    "approval_policy": "on-request",
+    "approvals_reviewer": "auto_review",
+    "sandbox_policy": {
+      "type": "workspace-write",
+      "network_access": false,
+      "exclude_tmpdir_env_var": false,
+      "exclude_slash_tmp": false
+    }
+  },
+  {
+    "turn_id": "01a1f1ee-2dd2-7ad0-a5f2-1a07b976d955",
+    "model": "gpt-6.2-sol",
+    "effort": "low",
+    "approval_policy": "on-request",
+    "approvals_reviewer": "auto_review",
+    "sandbox_policy": {
+      "type": "workspace-write",
+      "network_access": false,
+      "exclude_tmpdir_env_var": false,
+      "exclude_slash_tmp": false
+    }
+  },
+  {
+    "turn_id": "01a1f1ee-4dc3-7fa3-9862-3e7089ca4928",
+    "model": "gpt-6.2-sol",
+    "effort": "low",
+    "approval_policy": "on-request",
+    "approvals_reviewer": "auto_review",
+    "sandbox_policy": {
+      "type": "workspace-write",
+      "network_access": false,
+      "exclude_tmpdir_env_var": false,
+      "exclude_slash_tmp": false
+    }
+  },
+  {
+    "turn_id": "01a1f1f2-32db-7a12-8a63-4433a99b0fa7",
+    "model": "gpt-6.2-sol",
+    "effort": "low",
+    "approval_policy": "on-request",
+    "approvals_reviewer": "auto_review",
+    "sandbox_policy": {
+      "type": "workspace-write",
+      "network_access": false,
+      "exclude_tmpdir_env_var": false,
+      "exclude_slash_tmp": false
+    }
+  }
+]

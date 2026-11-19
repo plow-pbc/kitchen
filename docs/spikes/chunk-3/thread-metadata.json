@@ -1,0 +1,16 @@
+[
+  {
+    "cook": "a",
+    "id": "01a1f1e8-3a2c-7d72-a697-3447db8d17c6",
+    "path": "/Users/plucas/.codex/sessions/2026/11/18/rollout-2026-11-18T19-44-50-01a1f1e8-3a2c-7d72-a697-3447db8d17c6.jsonl",
+    "model": "gpt-6.2-sol",
+    "effort": "low"
+  },
+  {
+    "cook": "b",
+    "id": "01a1f1e9-4392-7fd1-9327-6c0b1a279b2a",
+    "path": "/Users/plucas/.codex/sessions/2026/11/18/rollout-2026-11-18T19-45-58-01a1f1e9-4392-7fd1-9327-6c0b1a279b2a.jsonl",
+    "model": "gpt-6.1-sol",
+    "effort": "high"
+  }
+]

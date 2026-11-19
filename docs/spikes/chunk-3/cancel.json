@@ -1,0 +1,58 @@
+{
+  "ticket": "4a2671b9",
+  "clock_out": {
+    "clocked_out": "a"
+  },
+  "events": [
+    {
+      "method": "item/started",
+      "params": {
+        "item": {
+          "type": "commandExecution",
+          "id": "exec-6dd5500c-8096-4001-be7d-634eb921c782",
+          "pluginId": null,
+          "scriptPath": null,
+          "command": "/bin/zsh -lc 'sleep 30 && printf %s SHOULD_NOT_RUN > cancelled.txt'",
+          "cwd": "/Users/plucas/.kitchen-poc/k3/work",
+          "processId": "40122",
+          "source": "unifiedExecStartup",
+          "status": "inProgress",
+          "commandActions": [
+            {
+              "type": "unknown",
+              "command": "sleep 30 && printf %s SHOULD_NOT_RUN > cancelled.txt"
+            }
+          ],
+          "aggregatedOutput": null,
+          "exitCode": null,
+          "durationMs": null,
+          "startedAtMs": 1795060547180,
+          "completedAtMs": null
+        },
+        "threadId": "01a1f1e8-3a2c-7d72-a697-3447db8d17c6",
+        "turnId": "01a1f1f2-32db-7a12-8a63-4433a99b0fa7",
+        "startedAtMs": 1795060547180
+      },
+      "emittedAtMs": 1795060547180
+    },
+    {
+      "method": "turn/completed",
+      "params": {
+        "threadId": "01a1f1e8-3a2c-7d72-a697-3447db8d17c6",
+        "turn": {
+          "id": "01a1f1f2-32db-7a12-8a63-4433a99b0fa7",
+          "rootTurnId": "01a1f1f2-32db-7a12-8a63-4433a99b0fa7",
+          "items": [],
+          "itemsView": "notLoaded",
+          "status": "interrupted",
+          "error": null,
+          "startedAt": 1795060544,
+          "completedAt": 1795060547,
+          "durationMs": 2994
+        }
+      },
+      "emittedAtMs": 1795060547225
+    }
+  ],
+  "file_absent": true
+}

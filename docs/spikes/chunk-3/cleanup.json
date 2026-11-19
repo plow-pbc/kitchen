@@ -1,0 +1,16 @@
+{
+  "global_config_unchanged": {
+    "/Users/plucas/.claude/settings.json": true,
+    "/Users/plucas/.codex/config.toml": true
+  },
+  "scratch_processes_exited": {
+    "36040": true,
+    "36041": true,
+    "38273": true,
+    "69988": true,
+    "74891": true
+  },
+  "scratch_host_socket_removed": true,
+  "shared_codex_socket_still_exists": true,
+  "cancelled_file_absent": false
+}

@@ -1,0 +1,5 @@
+  PID  PPID COMMAND
+36041 36040 claude --permission-mode auto --disallowedTools AskUserQuestion --session-id 8a1c33c9-8425-4836-8e22-43759d4a67c3 --remote-control=work/sous --name sous --settings /Users/plucas/.kitchen-poc/k3/kitchens/82cf3f577abd17bb/agents/8a1c33c9-8425-4836-8e22-43759d4a67c3/settings.json --plugin-dir /Users/plucas/.kitchen-poc/k3/kitchens/82cf3f577abd17bb/plugin --append-system-prompt-file /Users/plucas/.kitchen-poc/k3/kitchens/82cf3f577abd17bb/plugin/roles/sous.md --model sonnet --effort low
+38273 36040 codex resume 01a1f1e8-3a2c-7d72-a697-3447db8d17c6
+69988 36040 codex
+74891 36040 codex resume 01a1f1e9-4392-7fd1-9327-6c0b1a279b2a

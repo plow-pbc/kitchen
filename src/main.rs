@@ -1,4 +1,5 @@
 mod claude;
+mod codex;
 mod context;
 mod host;
 mod pause;
@@ -48,6 +49,9 @@ enum Action {
     Close,
     /// Launch a cook; use roles to list role choices.
     Hire {
+        /// Agent runtime (the sous always uses Claude).
+        #[arg(long, value_enum, default_value = "claude")]
+        backend: session::Backend,
         /// Agent name (use status to see running agents).
         name: String,
         /// Cook contract: eng, reviewer, qa or _default.
@@ -56,10 +60,10 @@ enum Action {
         /// Working folder; defaults to the selected project.
         #[arg(long)]
         cwd: Option<PathBuf>,
-        /// Pass a model name through to Claude.
+        /// Select the cook's model (sent on each Codex turn).
         #[arg(long)]
         model: Option<String>,
-        /// Pass a reasoning effort through to Claude.
+        /// Select the cook's effort (sent on each Codex turn).
         #[arg(long)]
         effort: Option<String>,
     },
@@ -187,13 +191,14 @@ fn run(cli: Cli) -> Result<()> {
         }
         Action::Close => json!({"op":"close"}),
         Action::Hire {
+            backend,
             name,
             role,
             cwd,
             model,
             effort,
         } => {
-            json!({"op":"hire","name":name,"role":role,"cwd":cwd.map(|path| env::current_dir().map(|cwd| cwd.join(path))).transpose()?.unwrap_or(project::read(&home)?.cwd),"model":model,"effort":effort})
+            json!({"op":"hire","backend":backend,"name":name,"role":role,"cwd":cwd.map(|path| env::current_dir().map(|cwd| cwd.join(path))).transpose()?.unwrap_or(project::read(&home)?.cwd),"model":model,"effort":effort})
         }
         Action::ClockOut { name } => json!({"op":"clock-out","name":name}),
         Action::Ticket {

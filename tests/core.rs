@@ -1,4 +1,6 @@
 #![cfg(feature = "test-host")]
+#[path = "support/codex.rs"]
+mod codex_mock;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -39,6 +41,10 @@ impl Kitchen {
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/agent.py"),
             )
             .current_dir(&self.cwd);
+        let socket = self.home.path().join("codex.sock");
+        if socket.exists() {
+            c.env("KITCHEN_TEST_CODEX_SOCKET", socket);
+        }
         c
     }
     fn call(&self, args: &[&str]) -> Value {
@@ -1035,4 +1041,150 @@ fn peer_reply_uses_instance_id_when_project_names_collide() {
         "{}",
         String::from_utf8_lossy(&reply.stderr)
     );
+}
+
+#[test]
+fn codex_threads_queue_and_report_through_control_socket() {
+    let k = Kitchen::new();
+    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    k.open();
+    for (name, model, effort) in [("a", "model-a", "low"), ("b", "model-b", "high")] {
+        k.call(&[
+            "hire",
+            name,
+            "--backend",
+            "codex",
+            "--model",
+            model,
+            "--effort",
+            effort,
+        ]);
+    }
+    let a1 = k.call(&["ticket", "a", "FIRST sleep=0.6"])["ticket"].clone();
+    let a2 = k.call(&["ticket", "a", "SECOND"])["ticket"].clone();
+    let b = k.call(&["ticket", "b", "OTHER"])["ticket"].clone();
+    let state = k.wait(|s| s["reports"].as_array().unwrap().len() == 3);
+    for (id, name, text) in [(a1, "a", "FIRST"), (a2, "a", "SECOND"), (b, "b", "OTHER")] {
+        let report = state["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["ticket"] == id)
+            .unwrap();
+        assert_eq!(report["cook"], name);
+        assert!(report["text"].as_str().unwrap().contains(text));
+    }
+    assert_ne!(agent(&state, "a")["session"], agent(&state, "b")["session"]);
+    for name in ["a", "b"] {
+        let a = agent(&state, name);
+        assert_eq!(a["context"]["percent"], 10);
+        let args: Value = serde_json::from_slice(
+            &fs::read(
+                k.instance()
+                    .join("agents")
+                    .join(a["execution"].as_str().unwrap())
+                    .join("launch-args.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(args, json!(["resume", a["session"]]));
+    }
+    let requests = mock.requests();
+    let turns: Vec<_> = requests
+        .iter()
+        .filter(|r| r["method"] == "turn/start")
+        .collect();
+    assert_eq!(turns.len(), 5); // two roles, three tickets
+    for request in turns {
+        let p = &request["params"];
+        assert_eq!(p["approvalPolicy"], "on-request");
+        assert_eq!(p["approvalsReviewer"], "auto_review");
+        assert_eq!(p["sandboxPolicy"]["type"], "workspaceWrite");
+        assert_eq!(p["sandboxPolicy"]["networkAccess"], false);
+        let name = if p["threadId"] == agent(&state, "a")["session"] {
+            "a"
+        } else {
+            "b"
+        };
+        assert_eq!(p["model"], format!("model-{name}"));
+        assert_eq!(p["effort"], if name == "a" { "low" } else { "high" });
+    }
+    assert!(
+        !requests
+            .iter()
+            .any(|r| r["params"]["threadId"] == "unrelated-user-thread")
+    );
+}
+
+#[test]
+fn codex_reconciles_a_turn_completed_while_supervisor_was_down() {
+    let k = Kitchen::new();
+    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    k.open();
+    k.call(&["hire", "worker", "--backend", "codex"]);
+    let id = k.call(&["ticket", "worker", "DURABLE sleep=0.6"])["ticket"].clone();
+    let state = k.wait(|s| agent(s, "worker")["ticket_prompt"].is_string());
+    unsafe {
+        libc::kill(
+            state["supervisor_pid"].as_i64().unwrap() as i32,
+            libc::SIGKILL,
+        );
+    }
+    thread::sleep(Duration::from_millis(850));
+    let output = k.command().args(["open", "--detach"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&output.stderr).contains("attach sous"));
+    let state = k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == id)
+    });
+    let report = state["reports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["ticket"] == id)
+        .unwrap();
+    assert_eq!(report["outcome"], "completed");
+    assert!(report["text"].as_str().unwrap().contains("DURABLE"));
+    assert!(agent(&state, "worker")["active"].is_null());
+    let missing = k.call(&["ticket", "worker", "UNKNOWN sleep=0.6"])["ticket"].clone();
+    let active = k.wait(|s| agent(s, "worker")["ticket_prompt"].is_string());
+    unsafe {
+        libc::kill(
+            active["supervisor_pid"].as_i64().unwrap() as i32,
+            libc::SIGKILL,
+        );
+    }
+    thread::sleep(Duration::from_millis(850));
+    mock.forget(
+        agent(&active, "worker")["session"].as_str().unwrap(),
+        agent(&active, "worker")["ticket_prompt"].as_str().unwrap(),
+    );
+    let _ = k.command().args(["open", "--detach"]).output().unwrap();
+    let state = k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == missing)
+    });
+    let report = state["reports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["ticket"] == missing)
+        .unwrap();
+    assert_eq!(report["outcome"], "interrupted");
+    assert!(!agent(&state, "worker")["busy"].as_bool().unwrap());
+    assert_eq!(
+        mock.requests()
+            .iter()
+            .filter(|r| r["method"] == "turn/start")
+            .count(),
+        3
+    );
+    drop(k);
 }

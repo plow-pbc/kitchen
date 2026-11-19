@@ -1,0 +1,68 @@
+cargo fmt --check
+cargo clippy --all-targets --all-features -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.07s
+cargo test --all-features
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s
+     Running unittests src/main.rs (target/debug/deps/kitchen-61010724dcef5840)
+
+running 20 tests
+test host::tests::handles_windows_and_socket_cleanup ... ignored, live host check: requires the installed session host
+test platform::tests::mismatched_process_start_cannot_signal_live_pid ... ok
+test claude::tests::named_ticket_has_no_reply_route_and_waits_for_idle ... ok
+test pause::tests::reset_time_is_explicit_or_parsed_with_timezone ... ok
+test statusline::tests::sous_and_cook_segments ... ok
+test context::tests::latest_assistant_context_includes_cache_not_output ... ok
+test supervisor::tests::background_work_does_not_hold_the_queue ... ok
+test supervisor::tests::manual_turn_reports_without_discarding_ticket ... ok
+test supervisor::tests::failure_pauses_queue_and_preserves_reset_message ... ok
+test platform::tests::endpoint_lock_and_stale_cleanup ... ok
+test supervisor::tests::nested_and_replaced_sessions_cannot_complete_ticket ... ok
+test supervisor::tests::replay_uses_recorded_reset_time ... ok
+test supervisor::tests::unrelated_prompt_before_ticket_marker_does_not_bind_or_cancel ... ok
+test supervisor::tests::dead_cook_before_checkin_reports_queued_work ... ok
+test supervisor::tests::session_switch_preserves_queued_work ... ok
+test supervisor::tests::report_prefixes_are_unambiguous_and_ids_remain_full ... ok
+test supervisor::tests::expired_pause_releases_cook ... ok
+test supervisor::tests::failed_send_frees_cook_for_later_work ... ok
+test supervisor::tests::liveness_checks_run_on_slow_beat ... ok
+
+running 1 test
+test platform::tests::owning_process_rejects_nested_clone ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 0.00s
+
+test platform::tests::owning_process_rejects_nested_clone ... ok
+
+test result: ok. 19 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/core.rs (target/debug/deps/core-c0010cd2f0270947)
+
+running 20 tests
+test hooks_are_silent_even_when_unmarked_or_broken ... ok
+{"agent":"sous","execution":"39417815-cbd3-4dc4-8d87-1b0d54ff120e","view":"test process 4174"}
+test child_session_markers_do_not_reach_launched_agents ... ok
+test supervisor_outlives_opening_process_group ... ok
+{"agent":"sous","execution":"320017e6-2dad-4084-b71e-e47087d113a1","view":"test process 6473"}
+test statusline_composes_user_command_and_is_silent_on_error ... ok
+test launch_preserves_remote_name_model_and_effort ... ok
+test control_request_can_arrive_after_accept ... ok
+test sous_open_options_and_statusline_survive_unavailable_supervisor ... ok
+{"agent":"sous","execution":"e7e30ea6-8f7a-41d7-a3d5-e847820d82c0","view":"test process 7820"}
+test inherited_instance_cannot_override_a_different_kitchen_home ... ok
+{"closed":true}
+{"agent":"sous","execution":"6b017767-7ebc-4d3b-8ba1-7c013a4b964c","view":"test process 8948"}
+test agent_routes_by_instance_from_subfolder_and_custom_cwd ... ok
+test one_home_hosts_two_project_folders ... ok
+test codex_threads_queue_and_report_through_control_socket ... ok
+test outside_agent_walks_up_plain_and_git_projects_and_lists_kitchens ... ok
+test uncertain_send_is_interrupted_without_resending ... ok
+test report_while_sous_is_down_replays_on_reopen ... ok
+test clear_manual_reports_compact_status_and_project_memory ... ok
+test durable_stop_is_replayed_before_recovery ... ok
+test peer_acceptance_completes_without_report_and_reply_is_a_ticket ... ok
+test plain_process_roundtrip_queue_replay_and_nested_hooks ... ok
+test confirmed_delivery_survives_restart_and_reopen_works_via_agent_path ... ok
+test codex_reconciles_a_turn_completed_while_supervisor_was_down ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.04s
+

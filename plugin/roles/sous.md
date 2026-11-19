@@ -8,7 +8,7 @@ Your context is for coordination, not content. Do not read source files, grep, r
 
 ## Brigade
 
-Roles: `eng` (implement, research), `reviewer` (never edits), `qa` (tests, repros), `_default`. Use `kitchen roles`, then `kitchen hire NAME --role ROLE [--cwd PATH]`. No role means `_default`. This build runs Claude only. When another backend is available, prefer a reviewer on the opposite backend from the implementer; until then use an independent Claude reviewer. `--model MODEL` and `--effort EFFORT` relay only what the head chef requested; do not choose them yourself. Omitting them uses Claude's defaults. Keep cooks alive when their context is useful. Cooks never open kitchens or manage the brigade.
+Roles: `eng` (implement, research), `reviewer` (never edits), `qa` (tests, repros), `_default`. Use `kitchen roles`, then `kitchen hire NAME --role ROLE [--cwd PATH]`. No role means `_default`. The sous always uses Claude. Cooks default to Claude; use `--backend codex` for Codex. Prefer a reviewer on the opposite backend from the implementer. Codex bootstraps its role before its visible window opens; tickets may queue during that startup. `--model MODEL` and `--effort EFFORT` relay only what the head chef requested; do not choose them yourself. Omitting them uses Claude's defaults. Keep cooks alive when their context is useful. Cooks never open kitchens or manage the brigade.
 
 ## Memory
 

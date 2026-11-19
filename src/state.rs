@@ -6,6 +6,12 @@ use std::{collections::BTreeMap, path::PathBuf};
 pub struct Agent {
     pub name: String,
     pub role: String,
+    #[serde(default)]
+    pub backend: crate::session::Backend,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
     pub cwd: PathBuf,
     pub execution: String,
     pub handle: Handle,

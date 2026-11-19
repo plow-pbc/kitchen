@@ -1,0 +1,181 @@
+{
+  "agents": [
+    {
+      "agent": {
+        "active": null,
+        "backend": "codex",
+        "binary": null,
+        "busy": false,
+        "context": {
+          "input": 20560,
+          "max": 475000,
+          "percent": 4
+        },
+        "cwd": "/Users/plucas/.kitchen-poc/k3/work",
+        "effort": "low",
+        "execution": "392bcd25-f17b-40c6-b1b8-4afd6abe70a9",
+        "handle": {
+          "Hosted": "%1:38273"
+        },
+        "model": "gpt-6.2-sol",
+        "name": "a",
+        "pause_until": null,
+        "paused": null,
+        "prompt": null,
+        "ready": true,
+        "role": "eng",
+        "session": "01a1f1e8-3a2c-7d72-a697-3447db8d17c6",
+        "socket": null,
+        "ticket_prompt": null,
+        "transcript": null
+      },
+      "alive": true,
+      "view": "'tmux' '-S' '/Users/plucas/.kitchen-poc/k3/kitchens/82cf3f577abd17bb/host.sock' 'select-window' '-t' '%1' ';' 'attach-session' '-t' '=kitchen'"
+    },
+    {
+      "agent": {
+        "active": null,
+        "backend": "codex",
+        "binary": null,
+        "busy": false,
+        "context": {
+          "input": 18824,
+          "max": 475000,
+          "percent": 3
+        },
+        "cwd": "/Users/plucas/.kitchen-poc/k3/work",
+        "effort": "high",
+        "execution": "00aad9ec-424e-43c5-8e21-511d415a6daa",
+        "handle": {
+          "Hosted": "%3:74891"
+        },
+        "model": "gpt-6.1-sol",
+        "name": "b",
+        "pause_until": null,
+        "paused": null,
+        "prompt": null,
+        "ready": true,
+        "role": "eng",
+        "session": "01a1f1e9-4392-7fd1-9327-6c0b1a279b2a",
+        "socket": null,
+        "ticket_prompt": null,
+        "transcript": null
+      },
+      "alive": true,
+      "view": "'tmux' '-S' '/Users/plucas/.kitchen-poc/k3/kitchens/82cf3f577abd17bb/host.sock' 'select-window' '-t' '%3' ';' 'attach-session' '-t' '=kitchen'"
+    },
+    {
+      "agent": {
+        "active": null,
+        "backend": "claude",
+        "binary": "/Users/plucas/.kitchen-poc/k3/kitchens/82cf3f577abd17bb/plugin/kitchen",
+        "busy": false,
+        "context": {
+          "input": 51671,
+          "max": 1000000,
+          "percent": 5
+        },
+        "cwd": "/Users/plucas/.kitchen-poc/k3/work",
+        "effort": "low",
+        "execution": "8a1c33c9-8425-4836-8e22-43759d4a67c3",
+        "handle": {
+          "Hosted": "%0:36041"
+        },
+        "model": "sonnet",
+        "name": "sous",
+        "pause_until": null,
+        "paused": null,
+        "prompt": null,
+        "ready": true,
+        "role": "sous",
+        "session": "8a1c33c9-8425-4836-8e22-43759d4a67c3",
+        "socket": "/tmp/cc-socks/36041.sock",
+        "ticket_prompt": null,
+        "transcript": "/Users/plucas/.claude/projects/-Users-plucas--kitchen-poc-k3-work/8a1c33c9-8425-4836-8e22-43759d4a67c3.jsonl"
+      },
+      "alive": true,
+      "view": "'tmux' '-S' '/Users/plucas/.kitchen-poc/k3/kitchens/82cf3f577abd17bb/host.sock' 'select-window' '-t' '%0' ';' 'attach-session' '-t' '=kitchen'"
+    }
+  ],
+  "kitchen": {
+    "cwd": "/Users/plucas/.kitchen-poc/k3/work",
+    "name": "work"
+  },
+  "kitchen_id": "82cf3f577abd17bb",
+  "notes": "/Users/plucas/.kitchen-poc/k3/kitchens/82cf3f577abd17bb/notes",
+  "reports": [
+    {
+      "acknowledged": true,
+      "context": {
+        "input": 20147,
+        "max": 475000,
+        "percent": 4
+      },
+      "cook": "a",
+      "id": "fef42abb",
+      "outcome": "completed",
+      "prompt": null,
+      "sent_to": "8a1c33c9-8425-4836-8e22-43759d4a67c3",
+      "text": "Wrote only `a.txt` and read it back. It contained exactly `MARKER` (6 bytes, no trailing newline). No kitchen binary was invoked.\n\n```text\n/Users/plucas/.kitchen-poc/k3/kitchens/82cf3f577abd17bb/bin/kitchen\n/Users/plucas/.kitchen-poc/k3/kitchens/82cf3f577abd17bb\na\n```\n\nSTATUS: DONE",
+      "ticket": "dda91cfc"
+    },
+    {
+      "acknowledged": true,
+      "context": {
+        "input": 18824,
+        "max": 475000,
+        "percent": 3
+      },
+      "cook": "b",
+      "id": "897e1cc1",
+      "outcome": "completed",
+      "prompt": null,
+      "sent_to": "8a1c33c9-8425-4836-8e22-43759d4a67c3",
+      "text": "Created only `b.txt` and read it back: exactly `MARKER-B-CHUNK3` (15 bytes, no newline).\n\nRequested command output:\n```text\n/Users/plucas/.kitchen-poc/k3/kitchens/82cf3f577abd17bb/bin/kitchen\n/Users/plucas/.kitchen-poc/k3/kitchens/82cf3f577abd17bb\nb\n```\n\nNo kitchen binary invoked.\n\nSTATUS: DONE",
+      "ticket": "c5372a06"
+    },
+    {
+      "acknowledged": true,
+      "context": {
+        "input": 20560,
+        "max": 475000,
+        "percent": 4
+      },
+      "cook": "a",
+      "id": "dc1cf78c",
+      "outcome": "completed",
+      "prompt": null,
+      "sent_to": "8a1c33c9-8425-4836-8e22-43759d4a67c3",
+      "text": "Wrote only `a.txt` and verified by reading it back. It contained exactly `MARKER-A-CHUNK3` (15 bytes, no trailing newline). No kitchen binary was invoked.\n\n```text\n/Users/plucas/.kitchen-poc/k3/kitchens/82cf3f577abd17bb/bin/kitchen\n/Users/plucas/.kitchen-poc/k3/kitchens/82cf3f577abd17bb\na\n```\n\nSTATUS: DONE",
+      "ticket": "fcea462b"
+    }
+  ],
+  "supervisor_pid": 35860,
+  "tickets": [
+    {
+      "cook": "a",
+      "id": "dda91cfc",
+      "origin": null,
+      "reply_to": null,
+      "status": "completed",
+      "text": "Write ONLY the file a.txt in the current folder containing exactly MARKER, then verify it by reading it back. Also print the output of: command -v kitchen; echo $KITCHEN_INSTANCE; echo $KITCHEN_AGENT. Do not invoke any kitchen binary. Report DONE with the evidence."
+    },
+    {
+      "cook": "a",
+      "id": "fcea462b",
+      "origin": null,
+      "reply_to": null,
+      "status": "completed",
+      "text": "Write ONLY the file a.txt in the current folder containing exactly MARKER-A-CHUNK3, then verify it by reading it back. Also print the output of: command -v kitchen; echo $KITCHEN_INSTANCE; echo $KITCHEN_AGENT. Do not invoke any kitchen binary. Report DONE with the evidence."
+    },
+    {
+      "cook": "b",
+      "id": "c5372a06",
+      "origin": null,
+      "reply_to": null,
+      "status": "completed",
+      "text": "Write ONLY the file b.txt in the current folder containing exactly MARKER-B-CHUNK3, then verify it by reading it back. Also print the output of: command -v kitchen; echo $KITCHEN_INSTANCE; echo $KITCHEN_AGENT. Do not invoke any kitchen binary. Report DONE with the evidence."
+    }
+  ],
+  "wiki": "/Users/plucas/.kitchen-poc/k3/wiki/82cf3f577abd17bb"
+}

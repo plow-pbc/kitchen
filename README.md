@@ -1,8 +1,9 @@
 # Kitchen POC
 
-A Rust CLI running a Claude sous and Claude cooks. Requires Rust, `tmux`, and an
-installed, logged-in Claude Code with cross-session messaging (validated with
-2.1.328). Kitchen does not perform login or require a git repository.
+A Rust CLI running a Claude sous with Claude or Codex cooks. Requires Rust, `tmux`,
+and installed, logged-in Claude Code (validated with 2.1.328). Codex cooks additionally
+require logged-in Codex with its shared control socket (validated with 0.170.0).
+Kitchen does not perform login or require a git repository.
 
 ```sh
 cargo build
@@ -45,7 +46,7 @@ yet. The host's keyboard/screen operations are manual; automatic popup detection
 is not implemented yet. A first-run trust prompt can be handled in the displayed
 pane or with `kitchen press NAME Enter --expect 'text visible on screen'`.
 
-Other commands: `hire NAME --role eng|reviewer|qa|_default --cwd PATH --model MODEL --effort EFFORT`,
+Other commands: `hire NAME --backend claude|codex --role eng|reviewer|qa|_default --cwd PATH --model MODEL --effort EFFORT`,
 `ticket NAME "TEXT"`,
 `reports --ack ID`, `unpause NAME`, `roles`, `clock-out NAME`. Roles default to
 `_default`; every role shares one cook contract. Successful commands return JSON; failures
@@ -109,3 +110,24 @@ and a busy/idle verdict; `--full` requests all available host scrollback.
 Latest validation: [Chunk 2 re-review evidence](docs/spikes/chunk-2-rereview.md).
 
 Peer answers carry `--reply-to` and no reply invitation; do not answer an answer.
+
+Codex cooks use `kitchen hire NAME --backend codex [--role eng] [--model MODEL]
+[--effort EFFORT]`. Kitchen creates and saves their thread IDs through the shared
+control socket, sends the standing role as the first turn, then opens each visible
+session with `codex resume ID` (no flags). Status is `starting` during bootstrap;
+tickets may queue before the window exists. Each cook has an explicit thread ID,
+even when other cooks and unrelated user sessions share its folder.
+
+Every Codex role/ticket turn sends `on-request`, `auto_review`, workspace-write,
+and the selected model/effort. Per-thread shell settings preserve the POC binary
+path and kitchen identity inside the shared daemon; global config is unchanged.
+The supervisor holds the subscription and matches `turn/completed` to the saved
+turn ID. On reconnect it checks that turn's persisted history; an unconfirmable
+outcome is reported interrupted and never resent. Clocking out an active Codex cook
+interrupts its turn before closing its visible session. The shared daemon remains
+running when the kitchen closes. Full kitchen resume and automatic popup handling
+remain later chunks.
+
+Live Codex validation: [Chunk 3 evidence](docs/spikes/chunk-3-codex.md).
+The native turn interrupt can leave an already-running shell command alive;
+clock-out is not a guarantee that its subprocesses have stopped.

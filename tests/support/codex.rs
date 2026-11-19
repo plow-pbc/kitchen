@@ -1,0 +1,167 @@
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    io::ErrorKind,
+    os::unix::net::{UnixListener, UnixStream},
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use tungstenite::{Message, WebSocket};
+#[derive(Default)]
+struct State {
+    requests: Vec<Value>,
+    threads: HashMap<String, Vec<Value>>,
+}
+pub struct Server {
+    state: Arc<Mutex<State>>,
+    stop: Arc<AtomicBool>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+impl Server {
+    pub fn start(path: &Path) -> Self {
+        let listener = UnixListener::bind(path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let state = Arc::new(Mutex::new(State::default()));
+        state
+            .lock()
+            .unwrap()
+            .threads
+            .insert("unrelated-user-thread".into(), vec![]);
+        let stop = Arc::new(AtomicBool::new(false));
+        let s = state.clone();
+        let stopped = stop.clone();
+        let worker = thread::spawn(move || {
+            while !stopped.load(Ordering::Relaxed) {
+                if let Ok((stream, _)) = listener.accept() {
+                    let s = s.clone();
+                    let stop = stopped.clone();
+                    thread::spawn(move || serve(stream, s, stop));
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+        Self {
+            state,
+            stop,
+            worker: Some(worker),
+        }
+    }
+    pub fn forget(&self, thread: &str, turn: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .threads
+            .get_mut(thread)
+            .unwrap()
+            .retain(|t| t["id"] != turn);
+    }
+    pub fn requests(&self) -> Vec<Value> {
+        self.state.lock().unwrap().requests.clone()
+    }
+}
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.worker.take().unwrap().join().unwrap();
+    }
+}
+fn send(ws: &mut WebSocket<UnixStream>, v: Value) {
+    let _ = ws.send(Message::Text(v.to_string().into()));
+}
+fn serve(stream: UnixStream, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>) {
+    stream
+        .set_read_timeout(Some(Duration::from_millis(20)))
+        .unwrap();
+    let mut ws = tungstenite::accept(stream).unwrap();
+    let mut pending: Vec<(Instant, String, String)> = vec![];
+    let mut connected = true;
+    while !stop.load(Ordering::Relaxed) {
+        pending.retain(|(at,tid,id)| {
+            if Instant::now()<*at {return true}
+            let mut state=state.lock().unwrap();let turn=state.threads.get_mut(tid).unwrap().iter_mut().find(|t|t["id"]==*id).unwrap();turn["status"]=json!("completed");
+            if connected {
+                send(&mut ws,json!({"method":"thread/tokenUsage/updated","params":{"threadId":tid,"turnId":id,"tokenUsage":{"last":{"inputTokens":100},"modelContextWindow":1000}}}));
+                send(&mut ws,json!({"method":"turn/completed","params":{"threadId":tid,"turn":turn}}));
+            }
+            false
+        });
+        if !connected {
+            if pending.is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        let request = match ws.read() {
+            Ok(Message::Text(text)) => serde_json::from_str::<Value>(&text).unwrap(),
+            Err(tungstenite::Error::Io(e))
+                if [ErrorKind::WouldBlock, ErrorKind::TimedOut].contains(&e.kind()) =>
+            {
+                continue;
+            }
+            Ok(_) => continue,
+            Err(_) => {
+                connected = false;
+                continue;
+            }
+        };
+        if request.get("id").is_none() {
+            continue;
+        }
+        let p = &request["params"];
+        let method = request["method"].as_str().unwrap();
+        let mut state = state.lock().unwrap();
+        state.requests.push(request.clone());
+        let result = match method {
+            "initialize" => json!({}),
+            "thread/start" => {
+                let id = format!("thread-{}", state.threads.len());
+                state.threads.insert(id.clone(), vec![]);
+                json!({"thread":{"id":id}})
+            }
+            "turn/start" => {
+                let tid = p["threadId"].as_str().unwrap();
+                let turns = state.threads.get_mut(tid).unwrap();
+                let id = format!("{tid}-turn-{}", turns.len());
+                let text = p["input"][0]["text"].as_str().unwrap();
+                let role = turns.is_empty();
+                let turn = json!({"id":id,"status":if role{"completed"}else{"inProgress"},"items":[{"type":"agentMessage","phase":"final_answer","text":format!("DONE: {text}")}]});
+                turns.push(turn.clone());
+                send(
+                    &mut ws,
+                    json!({"method":"turn/started","params":{"threadId":tid,"turn":{"id":id}}}),
+                );
+                if role {
+                    send(
+                        &mut ws,
+                        json!({"method":"turn/completed","params":{"threadId":tid,"turn":turn}}),
+                    );
+                } else {
+                    pending.push((
+                        Instant::now()
+                            + Duration::from_millis(if text.contains("sleep=0.6") {
+                                600
+                            } else {
+                                50
+                            }),
+                        tid.into(),
+                        id,
+                    ));
+                }
+                json!({"turn":turn})
+            }
+            "thread/resume" => json!({"thread":{"id":p["threadId"]}}),
+            "thread/turns/list" => {
+                json!({"data":state.threads[p["threadId"].as_str().unwrap()],"nextCursor":null})
+            }
+            "turn/interrupt" => json!({}),
+            _ => panic!("unexpected method: {method}"),
+        };
+        send(&mut ws, json!({"id":request["id"],"result":result}));
+    }
+}

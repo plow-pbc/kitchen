@@ -1,0 +1,28 @@
+{
+  "thread": "01a1f1e9-4392-7fd1-9327-6c0b1a279b2a",
+  "turn": {
+    "id": "01a1f1ec-261d-7d12-9da0-27a9858144d2",
+    "rootTurnId": "01a1f1ec-261d-7d12-9da0-27a9858144d2",
+    "items": [
+      {
+        "type": "agentMessage",
+        "moderation": null,
+        "id": "msg_0fd627faa8c0b55b016afe71bbfb1487d198bd83b7208d264b",
+        "text": "Ran `sleep 3` in the foreground. Wrote and read back `recovery.txt`: exactly `RECONCILED-CHUNK3` (17 bytes, no newline). No other files changed.\n\nSTATUS: DONE",
+        "phase": "final_answer",
+        "memoryCitation": null,
+        "delivery": null,
+        "questions": null,
+        "startedAtMs": 1795060156033,
+        "completedAtMs": 1795060156731
+      }
+    ],
+    "itemsView": "summary",
+    "status": "completed",
+    "error": null,
+    "startedAt": 1795060147,
+    "completedAt": 1795060156,
+    "durationMs": 9000
+  },
+  "supervisor_exited": true
+}

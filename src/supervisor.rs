@@ -1,6 +1,6 @@
 use crate::{
-    claude, platform,
-    session::{Handle, Host},
+    claude, codex, platform,
+    session::{Backend, Handle, Host},
     state::{Agent, State, Ticket},
 };
 use anyhow::{Context, Result, bail};
@@ -18,6 +18,8 @@ pub struct Supervisor {
     host: Box<dyn Host>,
     closing: bool,
     last_liveness: Option<std::time::Instant>,
+    codex: Option<codex::Client>,
+    last_codex_connect: Option<std::time::Instant>,
 }
 impl Supervisor {
     pub fn new(home: PathBuf, host: Box<dyn Host>) -> Result<Self> {
@@ -36,6 +38,8 @@ impl Supervisor {
             host,
             closing: false,
             last_liveness: None,
+            codex: None,
+            last_codex_connect: None,
         })
     }
     fn unknown_agent(&self, name: &str) -> String {
@@ -79,8 +83,7 @@ impl Supervisor {
         role: &str,
         cwd: PathBuf,
         terminal: Option<u32>,
-        model: Option<&str>,
-        effort: Option<&str>,
+        request: &Value,
     ) -> Result<Value> {
         if name.is_empty()
             || !name
@@ -90,7 +93,7 @@ impl Supervisor {
             bail!("invalid agent name; use letters, digits, underscore or hyphen");
         }
         if let Some(a) = self.state.agents.get(name) {
-            if a.handle.alive(&mut *self.host) {
+            if (matches!(a.handle, Handle::Starting) && a.busy) || a.handle.alive(&mut *self.host) {
                 bail!(
                     "agent already running: {name}; send a ticket or clock it out before rehiring"
                 );
@@ -103,46 +106,74 @@ impl Supervisor {
         if !cwd.is_dir() {
             bail!("working directory is not a folder; choose a directory with --cwd");
         }
-        claude::check_login()?;
+        let backend: Backend =
+            serde_json::from_value(request.get("backend").cloned().unwrap_or(json!("claude")))?;
+        if role != "sous" && !claude::ROLES.iter().any(|(r, _)| *r == role) {
+            bail!("unknown role: {role}; choose eng, reviewer, qa or _default (kitchen roles)");
+        }
+        if name == "sous" && backend != Backend::Claude {
+            bail!("the sous must use Claude");
+        }
         let execution = uuid::Uuid::new_v4().to_string();
-        let mut launch = claude::launch(&self.home, name, role, &execution, cwd.clone())?;
-        for (flag, value) in [("--model", model), ("--effort", effort)] {
-            if let Some(value) = value {
-                launch.args.extend([flag.into(), value.into()]);
+        let mut agent = Agent {
+            name: name.into(),
+            role: role.into(),
+            cwd: cwd.clone(),
+            execution: execution.clone(),
+            backend,
+            model: request["model"].as_str().map(String::from),
+            effort: request["effort"].as_str().map(String::from),
+            handle: Handle::Starting,
+            socket: None,
+            ready: false,
+            busy: false,
+            prompt: None,
+            active: None,
+            binary: None,
+            paused: None,
+            ticket_prompt: None,
+            session: Some(execution.clone()),
+            pause_until: None,
+            context: None,
+            transcript: None,
+        };
+        let mut foreground = None;
+        if backend == Backend::Codex {
+            codex::check_login()?;
+            self.connect_codex()?;
+            agent.session = Some(
+                self.codex
+                    .as_mut()
+                    .unwrap()
+                    .start_thread(&cwd, codex::environment(&self.home, &agent)?)?,
+            );
+            self.state.agents.insert(name.into(), agent.clone());
+            self.save()?;
+            let role = fs::read_to_string(self.home.join(format!("plugin/roles/{role}.md")))?;
+            let turn = self.codex.as_mut().unwrap().start_turn(&agent,&format!("{role}\nAcknowledge these standing instructions briefly, then wait for your first ticket. Do no work yet."))?;
+            agent.prompt = Some(turn);
+            agent.busy = true;
+        } else {
+            claude::check_login()?;
+            let mut launch = claude::launch(&self.home, name, role, &execution, cwd)?;
+            for (flag, value) in [("--model", &agent.model), ("--effort", &agent.effort)] {
+                if let Some(value) = value {
+                    launch.args.extend([flag.into(), value.clone()]);
+                }
+            }
+            self.host.prepare(&mut launch);
+            agent.handle = match terminal {
+                Some(pid) => Handle::Terminal(platform::Process::capture(pid)?),
+                None => Handle::Hosted(self.host.start(&launch)?),
+            };
+            if terminal.is_some() {
+                foreground = Some(launch);
             }
         }
-        self.host.prepare(&mut launch);
-        let handle = match terminal {
-            Some(pid) => Handle::Terminal(platform::Process::capture(pid)?),
-            None => Handle::Hosted(self.host.start(&launch)?),
-        };
-        let view = handle.view(&*self.host);
-        self.state.agents.insert(
-            name.into(),
-            Agent {
-                name: name.into(),
-                role: role.into(),
-                cwd,
-                execution: execution.clone(),
-                handle,
-                socket: None,
-                ready: false,
-                busy: false,
-                prompt: None,
-                active: None,
-                binary: None,
-                paused: None,
-                ticket_prompt: None,
-                session: Some(execution.clone()),
-                pause_until: None,
-                context: None,
-                transcript: None,
-            },
-        );
+        let view = agent.handle.view(&*self.host);
+        self.state.agents.insert(name.into(), agent);
         self.save()?;
-        Ok(
-            json!({"agent":name,"execution":execution,"view":view,"launch":if terminal.is_some(){Some(launch)}else{None}}),
-        )
+        Ok(json!({"agent":name,"execution":execution,"view":view,"launch":foreground}))
     }
     pub fn command(&mut self, r: &Value) -> Result<Value> {
         let arg = |key: &str| r[key].as_str().with_context(|| format!("missing {key}"));
@@ -159,8 +190,7 @@ impl Supervisor {
                     "sous",
                     PathBuf::from(arg("cwd")?),
                     r["terminal_pid"].as_u64().map(|p| p as u32),
-                    r["model"].as_str(),
-                    r["effort"].as_str(),
+                    r,
                 )
             }
             "hire" => {
@@ -171,14 +201,7 @@ impl Supervisor {
                 if !self.state.agents.contains_key("sous") {
                     bail!("open the kitchen first");
                 }
-                self.add(
-                    name,
-                    arg("role")?,
-                    PathBuf::from(arg("cwd")?),
-                    None,
-                    r["model"].as_str(),
-                    r["effort"].as_str(),
-                )
+                self.add(name, arg("role")?, PathBuf::from(arg("cwd")?), None, r)
             }
             "ticket" => {
                 let name = arg("name")?;
@@ -188,7 +211,7 @@ impl Supervisor {
                     .get(name)
                     .with_context(|| self.unknown_agent(name))?;
 
-                if !a.handle.alive(&mut *self.host) {
+                if !matches!(a.handle, Handle::Starting) && !a.handle.alive(&mut *self.host) {
                     bail!("cook {name} is not running; use kitchen hire {name} --role ROLE");
                 }
                 let id = crate::state::short_id();
@@ -268,7 +291,7 @@ impl Supervisor {
                 if r["full"] != true {
                     let agents:Vec<_>=self.state.agents.values().map(|a| {
                         let alive=a.handle.alive(&mut *self.host);
-                        json!({"name":a.name,"role":a.role,"state":if !alive {"exited"} else if a.paused.is_some(){"paused"} else if !a.ready {"starting"} else if a.busy {"busy"} else {"idle"},"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"pause_until":a.pause_until})
+                        json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":if matches!(a.handle,Handle::Starting) {"starting"} else if !alive {"exited"} else if a.paused.is_some(){"paused"} else if !a.ready {"starting"} else if a.busy {"busy"} else {"idle"},"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"pause_until":a.pause_until})
                     }).collect();
                     return Ok(
                         json!({"kitchen":crate::project::read(&self.home)?,"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"wiki":crate::project::wiki(&self.home)?,"notes":self.home.join("notes"),"agents":agents,"unread":self.state.reports.iter().filter(|r|!r.acknowledged).count()}),
@@ -332,6 +355,12 @@ impl Supervisor {
                     .agents
                     .get(name)
                     .with_context(|| self.unknown_agent(name))?;
+                if a.backend == Backend::Codex && a.prompt.is_some() {
+                    self.codex
+                        .as_mut()
+                        .context("Codex control socket unavailable; try again after reconnect")?
+                        .interrupt(a)?;
+                }
                 a.handle.stop(&mut *self.host)?;
                 self.drain_events()?;
                 self.interrupt(name, "cook clocked out");
@@ -341,6 +370,12 @@ impl Supervisor {
             }
             "close" => {
                 for a in self.state.agents.values() {
+                    if a.backend == Backend::Codex && a.prompt.is_some() {
+                        self.codex
+                            .as_mut()
+                            .context("Codex control socket unavailable; try again after reconnect")?
+                            .interrupt(a)?;
+                    }
                     a.handle.stop(&mut *self.host)?;
                 }
                 self.drain_events()?;
@@ -479,6 +514,196 @@ impl Supervisor {
             }
         }
     }
+    fn connect_codex(&mut self) -> Result<()> {
+        if self.codex.is_some() {
+            return Ok(());
+        }
+        self.last_codex_connect = Some(std::time::Instant::now());
+        self.codex = Some(codex::Client::connect()?);
+        let agents: Vec<_> = self
+            .state
+            .agents
+            .values()
+            .filter(|a| a.backend == Backend::Codex)
+            .cloned()
+            .collect();
+        for agent in agents {
+            let result = self.codex.as_mut().unwrap().resume(&agent, &self.home);
+            if let Err(error) = result {
+                self.codex_failed(
+                    &agent.name,
+                    format!("cannot reconcile Codex thread: {error:#}"),
+                );
+                continue;
+            }
+            if !matches!(agent.handle, Handle::Starting) {
+                self.state.agents.get_mut(&agent.name).unwrap().ready = true;
+            }
+            if matches!(agent.handle, Handle::Starting) && agent.prompt.is_none() {
+                self.codex_failed(
+                    &agent.name,
+                    "Codex role start was interrupted before its turn id was saved".into(),
+                );
+            }
+            if let Some(id) = &agent.prompt {
+                match self
+                    .codex
+                    .as_mut()
+                    .unwrap()
+                    .turn(agent.session.as_deref().unwrap(), id)
+                {
+                    Ok(turn) if turn["status"] != "inProgress" => {
+                        self.codex_finished(&agent.name, &turn)?
+                    }
+                    Ok(_) => {}
+                    Err(error) => self.codex_failed(
+                        &agent.name,
+                        format!("Codex turn outcome could not be confirmed: {error:#}"),
+                    ),
+                }
+            }
+        }
+        self.save()
+    }
+    fn codex_failed(&mut self, name: &str, text: String) {
+        let text =
+            format!("{text}\nClock out and rehire {name} to continue; the turn was not resent.");
+        let a = self.state.agents.get_mut(name).unwrap();
+        let prompt = format!("{}:recovery", a.execution);
+        a.ready = false;
+        a.busy = false;
+        a.prompt = None;
+        a.ticket_prompt = None;
+        a.paused = Some(text.clone());
+        if let Some(id) = a.active.take() {
+            self.state.report(&id, text, "interrupted");
+        } else {
+            self.state.untracked(name, prompt, text, "interrupted");
+        }
+    }
+    fn codex_finished(&mut self, name: &str, turn: &Value) -> Result<()> {
+        let Some(id) = turn["id"].as_str() else {
+            return Ok(());
+        };
+        let a = self.state.agents.get_mut(name).unwrap();
+        let tracked = a.ticket_prompt.as_deref() == Some(id);
+        if !tracked && a.prompt.as_deref() != Some(id) {
+            return Ok(());
+        }
+        if a.prompt.as_deref() == Some(id) {
+            a.busy = false;
+            a.prompt = None;
+        }
+        let text = codex::report(turn);
+        let outcome = turn["status"].as_str().unwrap_or("interrupted");
+        if matches!(a.handle, Handle::Starting) {
+            if outcome == "completed" {
+                let mut launch = codex::launch(&self.home, a)?;
+                self.host.prepare(&mut launch);
+                match self.host.start(&launch) {
+                    Ok(handle) => {
+                        a.handle = Handle::Hosted(handle);
+                        a.ready = true;
+                    }
+                    Err(error) => self.codex_failed(
+                        name,
+                        format!("Codex role finished but UI launch failed: {error:#}"),
+                    ),
+                }
+            } else {
+                self.codex_failed(name, format!("Codex role bootstrap {outcome}: {text}"));
+            }
+        } else {
+            if outcome == "failed" {
+                a.paused = Some(text.clone());
+            }
+            if tracked {
+                a.ticket_prompt = None;
+                if let Some(ticket) = a.active.take() {
+                    self.state.report(&ticket, text, outcome);
+                }
+            } else {
+                self.state.untracked(name, id.into(), text, outcome);
+            }
+        }
+        self.save()
+    }
+    fn tick_codex(&mut self) -> Result<()> {
+        if !self
+            .state
+            .agents
+            .values()
+            .any(|a| a.backend == Backend::Codex)
+        {
+            return Ok(());
+        }
+        if self.codex.is_none()
+            && self
+                .last_codex_connect
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(3))
+            && let Err(e) = self.connect_codex()
+        {
+            eprintln!("Codex reconnect: {e:#}");
+        }
+        loop {
+            let event = match self.codex.as_mut().map(codex::Client::poll) {
+                Some(Ok(Some(event))) => event,
+                Some(Err(error)) => {
+                    eprintln!("Codex disconnected: {error:#}");
+                    self.codex = None;
+                    for a in self
+                        .state
+                        .agents
+                        .values_mut()
+                        .filter(|a| a.backend == Backend::Codex)
+                    {
+                        a.ready = false;
+                    }
+                    self.save()?;
+                    break;
+                }
+                _ => break,
+            };
+            let p = &event["params"];
+            let Some(name) = self
+                .state
+                .agents
+                .values()
+                .find(|a| {
+                    a.backend == Backend::Codex && a.session.as_deref() == p["threadId"].as_str()
+                })
+                .map(|a| a.name.clone())
+            else {
+                continue;
+            };
+            match event["method"].as_str().unwrap_or("") {
+                "turn/started" => {
+                    let a = self.state.agents.get_mut(&name).unwrap();
+                    a.busy = true;
+                    a.prompt = p["turn"]["id"].as_str().map(String::from);
+                    self.save()?;
+                }
+                "turn/completed" => self.codex_finished(&name, &p["turn"])?,
+                "thread/tokenUsage/updated" => {
+                    let usage = &p["tokenUsage"];
+                    if let Some(input) = usage["last"]["inputTokens"].as_u64() {
+                        let max = usage["modelContextWindow"].as_u64();
+                        self.state.agents.get_mut(&name).unwrap().context =
+                            Some(crate::context::Usage {
+                                input,
+                                max,
+                                percent: max
+                                    .filter(|m| *m > 0)
+                                    .map(|m| input.saturating_mul(100) / m),
+                            });
+                        self.save()?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
     fn drain_events(&mut self) -> Result<()> {
         // Events are durable until the state change has been saved.
         let mut events = Vec::new();
@@ -501,6 +726,7 @@ impl Supervisor {
     }
     fn tick(&mut self) -> Result<()> {
         self.drain_events()?;
+        self.tick_codex()?;
         let mut changed = false;
         for a in self.state.agents.values_mut() {
             if a.pause_until
@@ -526,7 +752,15 @@ impl Supervisor {
                     t.cook == *name
                         && ["queued", "delivering", "delivered"].contains(&t.status.as_str())
                 });
+                if matches!(a.handle, Handle::Starting) {
+                    continue;
+                }
                 if (a.ready || outstanding) && !a.handle.alive(&mut *self.host) {
+                    if a.backend == Backend::Codex {
+                        self.state.agents.get_mut(name).unwrap().ready = false;
+                        self.save()?;
+                        continue;
+                    }
                     self.interrupt(name, "agent process exited");
                     let a = self.state.agents.get_mut(name).unwrap();
                     a.ready = false;
@@ -541,7 +775,9 @@ impl Supervisor {
             if !a.ready || a.busy || a.active.is_some() || a.paused.is_some() {
                 continue;
             }
-            let Some(socket) = a.socket else { continue };
+            if a.backend == Backend::Claude && a.socket.is_none() {
+                continue;
+            }
             let Some(index) = self
                 .state
                 .tickets
@@ -583,7 +819,22 @@ impl Supervisor {
                     t.text
                 ),
             );
-            match platform::send(&socket, &frame) {
+            let delivered = if a.backend == Backend::Codex {
+                self.codex
+                    .as_mut()
+                    .context("Codex control socket unavailable")
+                    .and_then(|client| {
+                        client.start_turn(&a, &format!("Kitchen ticket {}\n{}", t.id, t.text))
+                    })
+                    .map(|turn| {
+                        let a = self.state.agents.get_mut(&name).unwrap();
+                        a.prompt = Some(turn.clone());
+                        a.ticket_prompt = Some(turn);
+                    })
+            } else {
+                platform::send(a.socket.as_ref().unwrap(), &frame)
+            };
+            match delivered {
                 Ok(()) => self.state.tickets[index].status = "delivered".into(),
                 Err(e) => {
                     self.state
@@ -648,6 +899,15 @@ impl Supervisor {
         claude::install(&self.home, &fs::canonicalize(std::env::current_exe()?)?)?;
         // Hooks may confirm a send or finish a turn while the supervisor is down.
         self.drain_events()?;
+        if self
+            .state
+            .agents
+            .values()
+            .any(|a| a.backend == Backend::Codex)
+            && let Err(e) = self.connect_codex()
+        {
+            eprintln!("Codex reconnect: {e:#}");
+        }
         // Only a send without a confirmed prompt has an uncertain outcome.
         let active: Vec<_> = self
             .state

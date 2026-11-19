@@ -5,7 +5,7 @@ description: Use the isolated kitchen CLI to hire cooks, queue tickets, inspect 
 The kitchen binary on PATH belongs to this session's KITCHEN_HOME. Never substitute
 a different binary or home. Commands return JSON; failures return an error code.
 
-- `kitchen hire NAME [--role eng|reviewer|qa|_default] [--cwd PATH] [--model MODEL] [--effort EFFORT]`: start a Claude cook.
+- `kitchen hire NAME [--backend claude|codex] [--role eng|reviewer|qa|_default] [--cwd PATH] [--model MODEL] [--effort EFFORT]`: start a cook. Codex sends its role before opening the visible window; tickets can queue meanwhile.
 - `kitchen ticket NAME "TEXT"`: queue a ticket, even before the cook is ready.
 - `kitchen ls`: list known kitchens and running supervisors.
 - `kitchen open [--detach] [--model MODEL] [--effort EFFORT]`: start the sous; if already open, use `attach sous`.
