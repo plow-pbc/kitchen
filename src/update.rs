@@ -308,11 +308,17 @@ fn restart_supervisors(root: &Path, exe: &Path) -> (Vec<String>, Vec<String>) {
                 continue;
             }
         };
-        // Ask it to exit, then kill it if it is still holding the lock.
+        // Ask it to exit, then kill it if it is still holding the lock. Each signal waits until
+        // the pid is again proven to be this kitchen's only supervisor.
+        let mut proven = true;
         for (signal, wait) in [
             (crate::platform::stop as fn(u32), 5),
             (crate::platform::kill, 2),
         ] {
+            if crate::platform::supervisor_pids(&home) != [pid] {
+                proven = false;
+                break;
+            }
             signal(pid);
             let deadline = Instant::now() + Duration::from_secs(wait);
             while crate::platform::supervisor_running(&home) && Instant::now() < deadline {
@@ -321,6 +327,13 @@ fn restart_supervisors(root: &Path, exe: &Path) -> (Vec<String>, Vec<String>) {
             if !crate::platform::supervisor_running(&home) {
                 break;
             }
+        }
+        if !proven && crate::platform::supervisor_running(&home) {
+            warnings.push(format!(
+                "{name}: process {pid} stopped looking like its supervisor before it exited, so it was not killed and the kitchen still runs the old build; stop the `kitchen supervisor` process whose KITCHEN_INSTANCE is {}, then run kitchen open in that kitchen",
+                home.display()
+            ));
+            continue;
         }
         if crate::platform::supervisor_running(&home) {
             warnings.push(format!("{name}: supervisor did not stop"));

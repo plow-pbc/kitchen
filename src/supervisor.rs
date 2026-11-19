@@ -1211,7 +1211,8 @@ pub fn run(home: &Path) -> Result<()> {
 }
 
 /// A supervisor from another release, for tests: it holds the lock and answers every request
-/// with `reply`, and with KITCHEN_TEST_IGNORE_TERM it also ignores SIGTERM.
+/// with `reply`. On SIGTERM it keeps running with KITCHEN_TEST_IGNORE_TERM, or with
+/// KITCHEN_TEST_TERM_BECOMES turns into that program while still holding the lock.
 #[cfg(feature = "test-host")]
 fn stand_in(home: &Path, reply: &str) -> Result<()> {
     if std::env::var_os("KITCHEN_TEST_IGNORE_TERM").is_some() {
@@ -1220,15 +1221,35 @@ fn stand_in(home: &Path, reply: &str) -> Result<()> {
             libc::signal(libc::SIGTERM, libc::SIG_IGN);
         }
     }
-    let endpoint = platform::Endpoint::bind(home)?;
-    endpoint.listener.set_nonblocking(false)?;
-    for stream in endpoint.listener.incoming() {
-        let mut stream = stream?;
-        let mut line = String::new();
-        BufReader::new(&stream).read_line(&mut line)?;
-        writeln!(stream, "{reply}")?;
+    let becomes = std::env::var("KITCHEN_TEST_TERM_BECOMES").ok();
+    if becomes.is_some() {
+        platform::watch_termination()?;
     }
-    Ok(())
+    let endpoint = platform::Endpoint::bind(home)?;
+    loop {
+        if let Some(program) = &becomes
+            && platform::termination_requested()
+        {
+            // SAFETY: fcntl only changes the descriptor's flags, so the lock survives exec.
+            unsafe { libc::fcntl(endpoint.lock_fd(), libc::F_SETFD, 0) };
+            let mut words = program.split(' ');
+            let mut command = std::process::Command::new(words.next().unwrap());
+            command.args(words);
+            return platform::exec(command);
+        }
+        match endpoint.listener.accept() {
+            Ok((mut stream, _)) => {
+                stream.set_nonblocking(false)?;
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line)?;
+                writeln!(stream, "{reply}")?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
 }
 
 #[cfg(test)]

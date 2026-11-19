@@ -3283,7 +3283,7 @@ impl Drop for StandIn {
 
 /// Stops `k`'s supervisor and runs a stand-in from another release in its place: a real
 /// `kitchen supervisor` process for this kitchen that answers every request with `reply`.
-fn replace_supervisor(k: &Kitchen, reply: &str, ignore_term: bool) -> StandIn {
+fn replace_supervisor(k: &Kitchen, reply: &str, on_term: Option<(&str, &str)>) -> StandIn {
     let pid = k.call(&["status", "--full"])["supervisor_pid"]
         .as_i64()
         .unwrap() as i32;
@@ -3303,8 +3303,8 @@ fn replace_supervisor(k: &Kitchen, reply: &str, ignore_term: bool) -> StandIn {
         .env("KITCHEN_TEST_SUPERVISOR_REPLY", reply)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    if ignore_term {
-        command.env("KITCHEN_TEST_IGNORE_TERM", "1");
+    if let Some((key, value)) = on_term {
+        command.env(key, value);
     }
     let child = StandIn(command.spawn().unwrap());
     let socket = runtime::socket_path(&k.instance(), "control.sock").unwrap();
@@ -3336,7 +3336,7 @@ fn update_kills_an_older_supervisor_that_refuses_requests_and_ignores_sigterm() 
     let mut old = replace_supervisor(
         &k,
         r#"{"version":1,"error":"UNSUPPORTED: request uses kitchen format version 2, but this kitchen reads up to version 1"}"#,
-        true,
+        Some(("KITCHEN_TEST_IGNORE_TERM", "1")),
     );
     let refused = k.command().arg("status").output().unwrap();
     assert!(String::from_utf8_lossy(&refused.stderr).contains("UNSUPPORTED"));
@@ -3398,10 +3398,38 @@ fn update_kills_an_older_supervisor_that_refuses_requests_and_ignores_sigterm() 
 fn open_finds_a_newer_supervisor_running_instead_of_starting_another() {
     let k = Kitchen::new();
     k.open();
-    let newer = replace_supervisor(&k, r#"{"version":99,"ok":true}"#, false);
+    let newer = replace_supervisor(&k, r#"{"version":99,"ok":true}"#, None);
     let out = k.command().args(["open", "--detach"]).output().unwrap();
     drop(newer);
     let error = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success());
     assert!(error.contains("format version 99"), "{error}");
+}
+
+#[test]
+fn update_does_not_kill_a_process_that_stops_looking_like_the_supervisor() {
+    let (k, exe) = installed_kitchen();
+    let out = k
+        .command_with(&exe)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    k.wait(|s| agent(s, "sous")["ready"] == true);
+    // On SIGTERM it turns into an unrelated program that still holds the lock.
+    let changed = replace_supervisor(
+        &k,
+        r#"{"version":1,"error":"UNSUPPORTED"}"#,
+        Some(("KITCHEN_TEST_TERM_BECOMES", "sleep 60")),
+    );
+    let releases = release::Releases::new();
+    releases.release(42, &fs::read(&exe).unwrap());
+    let out = update(&k, &exe, &releases, Some(41));
+    assert!(out.status.success());
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["restarted"], json!([]), "{answer}");
+    let warning = answer["warnings"][0].as_str().unwrap();
+    assert!(warning.contains("was not killed"), "{warning}");
+    let mut changed = changed;
+    assert!(changed.0.try_wait().unwrap().is_none(), "it was killed");
 }

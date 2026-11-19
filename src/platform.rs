@@ -137,6 +137,11 @@ pub struct Endpoint {
     _lock: File,
 }
 impl Endpoint {
+    /// The lock's descriptor, for a test stand-in that hands the lock to another program.
+    #[cfg(feature = "test-host")]
+    pub fn lock_fd(&self) -> std::os::fd::RawFd {
+        self._lock.as_raw_fd()
+    }
     pub fn bind(home: &Path) -> Result<Self> {
         let lock = OpenOptions::new()
             .create(true)
