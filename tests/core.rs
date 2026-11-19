@@ -657,11 +657,18 @@ fn clear_manual_reports_compact_status_and_project_memory() {
 #[test]
 fn agent_routes_by_instance_from_subfolder_and_custom_cwd() {
     let k = Kitchen::new();
-    k.open();
+    let opened = k
+        .command()
+        .env("KITCHEN_HOME", "..")
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(opened.status.success());
+    k.wait(|s| agent(s, "sous")["ready"] == true);
     let sub = k.cwd.join("sub");
-    let other = k.home.path().join("elsewhere");
+    let other = k.home.path().join("elsewhere/deep");
     fs::create_dir(&sub).unwrap();
-    fs::create_dir(&other).unwrap();
+    fs::create_dir_all(&other).unwrap();
     k.call(&["hire", "worker", "--cwd", other.to_str().unwrap()]);
     k.wait(|s| agent(s, "worker")["ready"] == true);
     for cwd in [&sub, &other] {
@@ -964,4 +971,68 @@ fn inherited_instance_cannot_override_a_different_kitchen_home() {
         );
     }
     fs::remove_file(alias).unwrap();
+}
+
+#[test]
+fn peer_reply_uses_instance_id_when_project_names_collide() {
+    let k = Kitchen::new();
+    k.open();
+    let origin = k.instance();
+    let selector = origin.file_name().unwrap().to_str().unwrap();
+    let duplicate = k.home.path().join("another/plain folder");
+    fs::create_dir_all(&duplicate).unwrap();
+    let opened = k
+        .command()
+        .current_dir(&duplicate)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(opened.status.success());
+    let status = k
+        .command()
+        .current_dir(&duplicate)
+        .args(["status", "--full"])
+        .output()
+        .unwrap();
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    let peer = Path::new(status["notes"].as_str().unwrap())
+        .parent()
+        .unwrap();
+    let peer_id = peer.file_name().unwrap().to_str().unwrap();
+    k.call(&[
+        "ticket",
+        "sous",
+        "test duplicate name reply",
+        "--kitchen",
+        peer_id,
+    ]);
+    let start = Instant::now();
+    let received = loop {
+        let path = peer
+            .join("agents")
+            .join(agent(&status, "sous")["execution"].as_str().unwrap())
+            .join("received.jsonl");
+        if let Ok(text) = fs::read_to_string(path) {
+            break text;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(20));
+    };
+    let frame: Value = serde_json::from_str(received.lines().next().unwrap()).unwrap();
+    let text = frame["message"]["content"].as_str().unwrap();
+    assert!(
+        text.contains(&format!("--kitchen '{selector}' --reply-to")),
+        "{text}"
+    );
+    let reply = k
+        .command()
+        .current_dir(&duplicate)
+        .args(["ticket", "sous", "answer", "--kitchen", selector])
+        .output()
+        .unwrap();
+    assert!(
+        reply.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reply.stderr)
+    );
 }

@@ -581,13 +581,18 @@ impl Supervisor {
             self.state.agents.get_mut(&name).unwrap().busy = true;
             self.save()?;
             let sender = t.origin.as_ref().and_then(|p| crate::project::read(p).ok());
-            let reply = match (&t.reply_to, &sender) {
+            let selector = t
+                .origin
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|id| id.to_string_lossy());
+            let reply = match (&t.reply_to, &selector) {
                 (Some(id), _) => format!(
                     "\nAnswer to your ticket {id}. This is not a new work ticket; do not answer it."
                 ),
                 (None, Some(p)) => format!(
                     "\nReply when ready: kitchen ticket sous --kitchen {} --reply-to {} \"your answer\"",
-                    platform::quote(&p.name),
+                    platform::quote(p),
                     t.id
                 ),
                 _ => String::new(),

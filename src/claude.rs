@@ -119,6 +119,15 @@ pub fn launch(
             env::var("PATH").unwrap_or_default()
         ),
     );
+    vars.insert(
+        "KITCHEN_HOME".into(),
+        fs::canonicalize(home)?
+            .parent()
+            .and_then(Path::parent)
+            .context("invalid kitchen instance path")?
+            .display()
+            .to_string(),
+    );
     vars.insert("KITCHEN_INSTANCE".into(), home.display().to_string());
     let project = crate::project::read(home)?;
     vars.insert("KITCHEN_NAME".into(), project.name.clone());
