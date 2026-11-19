@@ -516,12 +516,14 @@ impl Supervisor {
                 let suspend = r["op"] == "suspend";
                 self.drain_events()?;
                 let mut warnings = Vec::new();
+                // An unconfirmed Codex retirement may leave a turn running, so close counts it as not stopped.
+                let mut running = Vec::new();
                 for a in self.state.agents.values() {
-                    warnings.extend(if suspend {
-                        self.codex.interrupt(a)
+                    if suspend {
+                        warnings.extend(self.codex.interrupt(a));
                     } else {
-                        self.codex.retire(a)
-                    });
+                        running.extend(self.codex.retire(a));
+                    }
                 }
                 self.drain_events()?;
                 let processes: Vec<_> = self
@@ -530,7 +532,6 @@ impl Supervisor {
                     .values()
                     .filter_map(|a| a.handle.process(&*self.host).map(|p| (a.name.clone(), p)))
                     .collect();
-                let mut running = Vec::new();
                 for a in self.state.agents.values() {
                     if let Err(error) = a.handle.stop(&mut *self.host) {
                         running.push(format!("could not stop agent {}: {error}", a.name));
@@ -1247,6 +1248,37 @@ mod tests {
     #[allow(dead_code)]
     mod codex_mock {
         include!("../tests/support/codex.rs");
+    }
+    #[test]
+    fn close_is_not_stopped_when_codex_retirement_fails() {
+        for reachable in [true, false] {
+            let (home, mut s) = active();
+            let path = home.path().join("codex.sock");
+            // An unreachable daemon: connected, then the server goes away.
+            let mock = codex_mock::Server::start(&path);
+            s.codex = codex::Runtime::for_test(&path);
+            let _mock = if reachable {
+                Some(mock)
+            } else {
+                drop(mock);
+                None
+            };
+            let a = s.state.agents.get_mut("eng").unwrap();
+            a.backend = Backend::Codex;
+            a.handle = Handle::Starting;
+            a.session = Some("thread-1".into());
+            a.prompt = None;
+            let response = s.command(&json!({"op":"close"})).unwrap();
+            assert_eq!(response["stopped"], reachable, "{response}");
+            if !reachable {
+                assert!(
+                    response["warnings"]
+                        .to_string()
+                        .contains("thread/archive failed"),
+                    "{response}"
+                );
+            }
+        }
     }
     #[test]
     fn clock_out_stops_the_ui_created_by_buffered_bootstrap() {

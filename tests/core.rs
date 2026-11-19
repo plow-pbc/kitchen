@@ -2349,7 +2349,7 @@ fn worktree_kitchens_open_resume_and_close() {
     for script in ["on-open", "on-close"] {
         fs::write(
             main.join(format!(".kitchen/{script}.sh")),
-            format!("echo \"{script} $KITCHEN_NAME $(basename \"$PWD\") $(basename \"$KITCHEN_SOURCE\")\" >> '{}'\n", log.display()),
+            format!("echo \"{script} $KITCHEN_NAME $(basename \"$PWD\") $(basename \"$KITCHEN_SOURCE\")\" >> '{}'\n[ -f \"$KITCHEN_SOURCE/.kitchen/clean\" ] && rm -rf out\ntrue\n", log.display()),
         )
         .unwrap();
     }
@@ -2501,6 +2501,33 @@ fn worktree_kitchens_open_resume_and_close() {
         call(&main, &["--kitchen", "feat", "close"])["worktree"]["removed"],
         true
     );
+
+    // Ignored files keep the worktree, unless on-close.sh cleans them up first.
+    call(&main, &["open", "built", "--detach"]);
+    let built = repo.join("built");
+    fs::write(built.join(".gitignore"), "out/\n").unwrap();
+    git(&built, &["add", ".gitignore"]);
+    git(&built, &["commit", "-q", "-m", "ignore out"]);
+    fs::create_dir(built.join("out")).unwrap();
+    fs::write(built.join("out/app.db"), "data").unwrap();
+    let closed = call(&main, &["--kitchen", "built", "close"]);
+    assert_eq!(closed["worktree"]["removed"], false);
+    assert!(
+        closed["worktree"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("out/"),
+        "{closed}"
+    );
+    assert!(built.join("out/app.db").exists());
+    git(&main, &["worktree", "remove", "--force", "../built"]);
+    call(&main, &["open", "built", "--detach"]);
+    fs::create_dir(built.join("out")).unwrap();
+    fs::write(main.join(".kitchen/clean"), "").unwrap();
+    let closed = call(&main, &["--kitchen", "built", "close"]);
+    fs::remove_file(main.join(".kitchen/clean")).unwrap();
+    assert_eq!(closed["worktree"]["removed"], true, "{closed}");
+    assert!(!built.exists());
 
     // A detached HEAD that no branch or tag contains is kept.
     call(&main, &["open", "loose", "--detach"]);

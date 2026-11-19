@@ -322,13 +322,19 @@ pub fn remove_worktree(home: &Path, stopped: bool) -> Result<Option<serde_json::
     let status = Command::new("git")
         .arg("-C")
         .arg(&cwd)
-        .args(["status", "--porcelain"])
+        .args(["status", "--porcelain", "--ignored"])
         .stdin(Stdio::null())
         .output()?;
-    let changes = String::from_utf8_lossy(&status.stdout).lines().count();
-    if !status.status.success() || changes > 0 {
+    let listing = String::from_utf8_lossy(&status.stdout);
+    let paths: Vec<_> = listing
+        .lines()
+        .map(|line| line.get(3..).unwrap_or(line))
+        .collect();
+    if !status.status.success() || !paths.is_empty() {
         return kept(format!(
-            "kept: {changes} uncommitted change(s); commit or remove them, then run git worktree remove"
+            "kept: {} uncommitted or ignored path(s), such as {}; commit or remove them, then run git worktree remove",
+            paths.len(),
+            paths[..paths.len().min(3)].join(", ")
         ));
     }
     if git(&cwd, &["symbolic-ref", "-q", "HEAD"]).is_none()
