@@ -1615,7 +1615,7 @@ fn codex_hire_requires_running_supervisor_capability() {
             assert_eq!(operations, ["wake"]);
             assert!(
                 String::from_utf8_lossy(&output.stderr)
-                    .contains("running supervisor does not support codex")
+                    .contains("The running supervisor doesn't support Codex cooks. Restart it with this binary: kitchen suspend, then kitchen open --resume.")
             );
         }
     }

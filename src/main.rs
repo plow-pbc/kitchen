@@ -211,7 +211,7 @@ fn run(cli: Cli) -> Result<()> {
                     .is_some_and(|backends| backends.contains(&json!("codex")))
                 {
                     bail!(
-                        "running supervisor does not support codex; restart it with this kitchen binary"
+                        "The running supervisor doesn't support Codex cooks. Restart it with this binary: kitchen suspend, then kitchen open --resume."
                     );
                 }
             }
