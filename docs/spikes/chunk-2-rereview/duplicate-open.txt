@@ -1,0 +1,1 @@
+ERR_KITCHEN kitchen already open; use kitchen attach sous. Run kitchen --help for commands and options.

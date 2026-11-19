@@ -58,7 +58,10 @@ Reviewers: the bar is simplicity. Judge whether the model works and stays small;
 - **Agent adapter**, one each for Claude and Codex: how to launch it, how to deliver a ticket, how to read its hooks.
 - **Supervisor**: one small background process per kitchen, started by `kitchen open`. It is the only thing that
   delivers tickets, sends reports to the sous, and writes kitchen state.
-- **Kitchen state**: one folder, `KITCHEN_HOME` (default `~/.kitchen-poc`), holding everything kitchen writes.
+- **Kitchen state**: one folder, `KITCHEN_HOME` (default `~/.kitchen-poc`), holding everything kitchen writes. It holds
+  many kitchens, one per project folder (as today), each with its own supervisor. Agents carry `KITCHEN_INSTANCE`, and
+  commands run inside an agent target that kitchen; outside one, the current folder's kitchen or `--kitchen NAME`.
+  Each project has a wiki (`$KITCHEN_WIKI`, survives close) and each kitchen notes (`$KITCHEN_NOTES`), as today.
 
 Kitchen's Claude-side pieces ship as a Claude Code plugin built into the binary: the hooks, the sous's prompt, the
 cook roles, and a skill teaching how to use the `kitchen` commands. Kitchen writes it under `KITCHEN_HOME` and loads
@@ -75,6 +78,12 @@ replaces those modules later instead of touching the core.
   ticket, saves it, then tells the sous. Each message to the sous names the cook and ticket on its first line.
 - `kitchen reports` lists reports the sous hasn't acknowledged; the sous acks them by id. Unacked reports are sent
   again when the sous restarts. This is also the fallback if pushing to the sous's inbox proves unreliable.
+- A turn not started by a ticket (the head chef typing to a cook) still reaches the sous as an untracked report.
+- A cook paused by a usage limit or API failure unpauses on its own at the reset time; the sous can also clear it
+  (`kitchen unpause`).
+- Reports and status carry the cook's context usage (ctx %), so the sous can rotate cooks.
+- `kitchen ticket sous --kitchen NAME` reaches another kitchen's sous. It completes once accepted; the other sous
+  answers with its own `kitchen ticket sous --kitchen <sender>`.
 - `kitchen hook` never fails and prints nothing: in Claude Code a failing hook can keep a cook from finishing its
   turn, and hook output is fed to the model. It only acts when called with kitchen's own marker, so the user's
   existing global `kitchen hook` entry (the Python kitchen's) does nothing for the new binary.
@@ -111,8 +120,11 @@ ask the head chef. Where a backend gives no "blocked" signal, the POC says so in
 
 ### 4.5 Commands
 Every command prints JSON, failures print one error line with a code, except interactive `kitchen open` and
-`kitchen hook`. Commands: `open` (`--resume`, `--detach` to run the sous in tmux), `close`, `hire`, `clock-out`,
-`ticket`, `reports`, `status` (replaces `brigade`), `peek`, `press`, `hook`.
+`kitchen hook`. Commands: `open` (`--resume`, `--detach` to run the sous in tmux), `close`, `hire` (`--role`,
+`--model`, `--effort`, `--cwd`), `clock-out`, `ticket`, `reports` (`--ack`), `status` (compact, `--full`; replaces
+`brigade`), `peek` (`--full`), `attach`, `press`, `unpause`, `roles`, `statusline`, `hook`. Roles: eng, reviewer, qa,
+_default. Claude agents keep today's `--remote-control=<kitchen>/<cook>` naming; tmux windows are named after their
+cook. Each Claude agent's status line is the user's own plus a short kitchen segment.
 
 ### 4.6 Resume
 Kitchen remembers each cook's backend, role and its own conversation id. `kitchen open --resume` resumes the sous's

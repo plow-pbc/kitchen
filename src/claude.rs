@@ -122,10 +122,14 @@ pub fn launch(
     vars.insert("KITCHEN_INSTANCE".into(), home.display().to_string());
     let project = crate::project::read(home)?;
     vars.insert("KITCHEN_NAME".into(), project.name.clone());
-    for (key, dir) in [("KITCHEN_WIKI", "wiki"), ("KITCHEN_NOTES", "notes")] {
-        fs::create_dir_all(home.join(dir))?;
-        vars.insert(key.into(), home.join(dir).display().to_string());
-    }
+    vars.insert(
+        "KITCHEN_WIKI".into(),
+        crate::project::wiki(home)?.display().to_string(),
+    );
+    vars.insert(
+        "KITCHEN_NOTES".into(),
+        home.join("notes").display().to_string(),
+    );
     if let Some(command) = crate::statusline::user_command() {
         vars.insert("KITCHEN_USER_STATUSLINE".into(), command);
     } else {
@@ -167,7 +171,7 @@ pub fn launch(
     })
 }
 
-// Display the sender without a reply route: the Stop hook is the reporting channel.
+// Display the sender without an automatic SendMessage reply route.
 pub fn frame(name: &str, body: &str) -> Value {
     let name = name.replace(['"', '<', '>'], "");
     let body = body
@@ -188,6 +192,29 @@ pub fn hook() -> Result<()> {
     let mut text = String::new();
     std::io::stdin().read_to_string(&mut text)?;
     let payload: Value = serde_json::from_str(&text)?;
+    // The launching process may still be saving its handle when SessionStart fires.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        let state = fs::read(home.join("state.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<crate::state::State>(&bytes).ok());
+        if let Some(agent) = state
+            .as_ref()
+            .and_then(|s| s.agents.values().find(|a| a.execution == execution))
+        {
+            if !agent
+                .handle
+                .owns_hook(&*crate::supervisor::host(&home), platform::parent_pid())
+            {
+                return Ok(());
+            }
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     if payload["hook_event_name"] == "SessionStart"
         && let Ok(path) = env::var("CLAUDE_ENV_FILE")
     {
@@ -202,7 +229,7 @@ pub fn hook() -> Result<()> {
     let context = payload["transcript_path"]
         .as_str()
         .and_then(|p| crate::context::read(Path::new(p), max));
-    let event = json!({"parent_pid":crate::platform::parent_pid(),"context":context,"execution":execution,"payload":payload,"socket":env::var("CLAUDE_CODE_MESSAGING_SOCKET").ok(),"binary":env::current_exe()?.display().to_string()});
+    let event = json!({"owned":true,"recorded_at":crate::pause::now(),"context":context,"execution":execution,"payload":payload,"socket":env::var("CLAUDE_CODE_MESSAGING_SOCKET").ok(),"binary":env::current_exe()?.display().to_string()});
     let path = home.join("events").join(format!(
         "{:020}-{}.json",
         std::time::SystemTime::now()

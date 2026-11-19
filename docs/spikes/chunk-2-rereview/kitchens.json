@@ -1,0 +1,16 @@
+{
+  "kitchens": [
+    {
+      "cwd": "/Users/plucas/.kitchen-poc/k2r3/blue",
+      "id": "b1b181362fac213f",
+      "name": "blue",
+      "running": true
+    },
+    {
+      "cwd": "/Users/plucas/.kitchen-poc/k2r3/red",
+      "id": "bb18697db5c8edd6",
+      "name": "red",
+      "running": true
+    }
+  ]
+}

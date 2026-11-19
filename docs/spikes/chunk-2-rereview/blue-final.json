@@ -1,0 +1,58 @@
+{
+  "agents": [
+    {
+      "agent": {
+        "active": null,
+        "binary": "/Users/plucas/.kitchen-poc/k2r3/kitchens/b1b181362fac213f/plugin/kitchen",
+        "busy": false,
+        "context": {
+          "input": 48448,
+          "max": 1000000,
+          "percent": 4
+        },
+        "cwd": "/Users/plucas/.kitchen-poc/k2r3/blue",
+        "execution": "9343a0ee-1b30-4cd7-9d89-16b3607c0f0c",
+        "handle": {
+          "Hosted": "%0:17958"
+        },
+        "name": "sous",
+        "pause_until": null,
+        "paused": null,
+        "prompt": null,
+        "ready": true,
+        "role": "sous",
+        "session": "9343a0ee-1b30-4cd7-9d89-16b3607c0f0c",
+        "socket": "/tmp/cc-socks/17958.sock",
+        "ticket_prompt": null,
+        "transcript": "/Users/plucas/.claude/projects/-Users-plucas--kitchen-poc-k2r3-blue/9343a0ee-1b30-4cd7-9d89-16b3607c0f0c.jsonl"
+      },
+      "alive": true,
+      "view": "'tmux' '-S' '/Users/plucas/.kitchen-poc/k2r3/kitchens/b1b181362fac213f/host.sock' 'select-window' '-t' '%0' ';' 'attach-session' '-t' '=kitchen'"
+    }
+  ],
+  "kitchen": {
+    "cwd": "/Users/plucas/.kitchen-poc/k2r3/blue",
+    "name": "blue"
+  },
+  "kitchen_id": "b1b181362fac213f",
+  "notes": "/Users/plucas/.kitchen-poc/k2r3/kitchens/b1b181362fac213f/notes",
+  "reports": [],
+  "supervisor_pid": 22806,
+  "tickets": [
+    {
+      "cook": "sous",
+      "id": "5aee77ec",
+      "origin": "/Users/plucas/.kitchen-poc/k2r3/kitchens/bb18697db5c8edd6",
+      "status": "completed",
+      "text": "Transport test only. Answer by running kitchen ticket sous --kitchen red \"PEER_REPLY: blue accepted the transport test. This is an answer; no further reply is needed.\" Do not hire cooks, delegate work, or use SendMessage. Then finish your turn."
+    },
+    {
+      "cook": "sous",
+      "id": "f237837d",
+      "origin": "/Users/plucas/.kitchen-poc/k2r3/kitchens/bb18697db5c8edd6",
+      "status": "completed",
+      "text": "Transport follow-up only. Use the reply command supplied in this ticket to send this answer: FINAL_PEER_REPLY: received; no further reply needed. No hiring, delegation or other work. Then finish."
+    }
+  ],
+  "wiki": "/Users/plucas/.kitchen-poc/k2r3/wiki/review-shared"
+}

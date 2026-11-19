@@ -1,0 +1,28 @@
+{
+  "binary": "/Users/plucas/.kitchen-poc/k2r3/kitchens/bb18697db5c8edd6/plugin/kitchen",
+  "context": {
+    "input": 46241,
+    "max": 1000000,
+    "percent": 4
+  },
+  "execution": "08b2200b-3680-4750-8c3b-a84eeee8c58f",
+  "owned": true,
+  "payload": {
+    "background_tasks": [],
+    "cwd": "/Users/plucas/.kitchen-poc/k2r3/external",
+    "effort": {
+      "level": "low"
+    },
+    "hook_event_name": "Stop",
+    "last_assistant_message": "LIVE_REPLAY_OK\n\n`sleep 2` ran and exited 0. I did no other work.\n\nSTATUS: DONE",
+    "permission_mode": "auto",
+    "prompt_id": "36937dc8-126f-4877-a27f-a246454e6c74",
+    "scratchpad_dir": "/private/tmp/claude-501/-Users-plucas--kitchen-poc-k2r3-external/08b2200b-3680-4750-8c3b-a84eeee8c58f/scratchpad",
+    "session_crons": [],
+    "session_id": "08b2200b-3680-4750-8c3b-a84eeee8c58f",
+    "stop_hook_active": false,
+    "transcript_path": "/Users/plucas/.claude/projects/-Users-plucas--kitchen-poc-k2r3-external/08b2200b-3680-4750-8c3b-a84eeee8c58f.jsonl"
+  },
+  "recorded_at": 1795058461,
+  "socket": "/tmp/cc-socks/28997.sock"
+}

@@ -67,7 +67,7 @@ impl State {
             return;
         }
         self.reports.push(Report {
-            id: short_id(),
+            id: uuid::Uuid::new_v4().simple().to_string(),
             cook: cook.into(),
             ticket: None,
             prompt: Some(prompt),
@@ -89,7 +89,7 @@ impl State {
         if let Some(t) = self.tickets.iter_mut().find(|t| t.id == ticket) {
             t.status = outcome.into();
             self.reports.push(Report {
-                id: short_id(),
+                id: uuid::Uuid::new_v4().simple().to_string(),
                 cook: t.cook.clone(),
                 ticket: Some(t.id.clone()),
                 prompt: None,
@@ -111,9 +111,26 @@ pub fn short(id: &str) -> &str {
 }
 
 impl Report {
-    pub fn public(&self) -> serde_json::Value {
+    pub fn prefix<'a>(&'a self, reports: &[Report]) -> &'a str {
+        let len = reports
+            .iter()
+            .filter(|r| r.id != self.id)
+            .map(|r| {
+                r.id.bytes()
+                    .zip(self.id.bytes())
+                    .take_while(|(a, b)| a == b)
+                    .count()
+                    + 1
+            })
+            .max()
+            .unwrap_or(0)
+            .max(8)
+            .min(self.id.len());
+        &self.id[..len]
+    }
+    pub fn public(&self, reports: &[Report]) -> serde_json::Value {
         let mut value = serde_json::to_value(self).unwrap();
-        value["id"] = serde_json::json!(short(&self.id));
+        value["id"] = serde_json::json!(self.prefix(reports));
         value["ticket"] = serde_json::json!(self.ticket.as_deref().map(short));
         value
     }

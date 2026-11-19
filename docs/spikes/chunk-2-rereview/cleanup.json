@@ -1,0 +1,37 @@
+{
+  "red": {
+    "wiki": "/Users/plucas/.kitchen-poc/k2r3/wiki/review-shared",
+    "notes": "/Users/plucas/.kitchen-poc/k2r3/kitchens/bb18697db5c8edd6/notes",
+    "notes_removed": true,
+    "wiki_preserved": true
+  },
+  "blue": {
+    "wiki": "/Users/plucas/.kitchen-poc/k2r3/wiki/review-shared",
+    "notes": "/Users/plucas/.kitchen-poc/k2r3/kitchens/b1b181362fac213f/notes",
+    "notes_removed": true,
+    "wiki_preserved": true
+  },
+  "remaining_sockets": [],
+  "processes": {
+    "25667": 1,
+    "17718": 1,
+    "22806": 1,
+    "17958": 1
+  },
+  "kitchens_after_close": {
+    "kitchens": [
+      {
+        "cwd": "/Users/plucas/.kitchen-poc/k2r3/blue",
+        "id": "b1b181362fac213f",
+        "name": "blue",
+        "running": false
+      },
+      {
+        "cwd": "/Users/plucas/.kitchen-poc/k2r3/red",
+        "id": "bb18697db5c8edd6",
+        "name": "red",
+        "running": false
+      }
+    ]
+  }
+}

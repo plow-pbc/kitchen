@@ -4,6 +4,7 @@ use std::{
     fs,
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
+    process::Command,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -37,10 +38,22 @@ pub fn resolve(root: &Path, name: Option<&str>, cwd: &Path, create: bool) -> Res
             _ => bail!("ambiguous kitchen name: {name}; use the kitchen id from status"),
         };
     }
+    if let Some(instance) = std::env::var_os("KITCHEN_INSTANCE") {
+        return Ok(PathBuf::from(instance));
+    }
     let cwd = fs::canonicalize(cwd)?;
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    cwd.hash(&mut hash);
-    let home = kitchens.join(format!("{:016x}", hash.finish()));
+    let top = git(&cwd, &["rev-parse", "--show-toplevel"]).map(PathBuf::from);
+    for parent in cwd.ancestors() {
+        let home = kitchens.join(key(parent));
+        if home.join("project.json").exists() {
+            return Ok(home);
+        }
+        if top.as_deref() == Some(parent) {
+            break;
+        }
+    }
+    let cwd = top.unwrap_or(cwd);
+    let home = kitchens.join(key(&cwd));
     if !home.join("project.json").exists() {
         if !create {
             bail!("no kitchen for this folder; run kitchen open");
@@ -57,4 +70,72 @@ pub fn resolve(root: &Path, name: Option<&str>, cwd: &Path, create: bool) -> Res
         crate::platform::atomic(&home.join("project.json"), &serde_json::to_vec(&project)?)?;
     }
     Ok(home)
+}
+
+fn key(value: impl Hash) -> String {
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    value.hash(&mut hash);
+    format!("{:016x}", hash.finish())
+}
+fn git(cwd: &Path, args: &[&str]) -> Option<String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args(args)
+        .output()
+        .ok()?;
+    let text = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+    (out.status.success() && !text.is_empty()).then_some(text)
+}
+pub fn wiki(home: &Path) -> Result<PathBuf> {
+    let cwd = read(home)?.cwd;
+    let id = git(&cwd, &["config", "--get", "remote.origin.url"])
+        .and_then(|url| {
+            url.trim_end_matches('/')
+                .trim_end_matches(".git")
+                .rsplit(['/', ':'])
+                .next()
+                .map(str::to_owned)
+        })
+        .filter(|name| !name.is_empty() && name != "." && name != "..")
+        .unwrap_or_else(|| {
+            key(PathBuf::from(
+                git(&cwd, &["rev-parse", "--show-toplevel"])
+                    .unwrap_or_else(|| cwd.to_string_lossy().into_owned()),
+            ))
+        });
+    let path = home
+        .parent()
+        .and_then(Path::parent)
+        .context("invalid kitchen home")?
+        .join("wiki")
+        .join(id);
+    fs::create_dir_all(path.parent().unwrap())?;
+    if !path.exists() && home.join("wiki").is_dir() {
+        fs::rename(home.join("wiki"), &path)?;
+        crate::platform::link(&path, &home.join("wiki"))?;
+    }
+    fs::create_dir_all(&path)?;
+    Ok(path)
+}
+pub fn list(root: &Path) -> Result<serde_json::Value> {
+    let mut kitchens = Vec::new();
+    if root.join("kitchens").exists() {
+        for entry in fs::read_dir(root.join("kitchens"))? {
+            let home = entry?.path();
+            if !home.join("project.json").exists() {
+                continue;
+            }
+            let project = read(&home)?;
+            let running = crate::platform::request_timeout(
+                &home,
+                &serde_json::json!({"op":"wake"}),
+                std::time::Duration::from_millis(200),
+            )
+            .is_ok();
+            kitchens.push(serde_json::json!({"id":home.file_name().map(|id|id.to_string_lossy()),"name":project.name,"cwd":project.cwd,"running":running}));
+        }
+    }
+    kitchens.sort_by_key(|k| k["id"].as_str().unwrap_or("").to_owned());
+    Ok(serde_json::json!({"kitchens":kitchens}))
 }

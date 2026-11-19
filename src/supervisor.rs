@@ -22,7 +22,7 @@ pub struct Supervisor {
 impl Supervisor {
     pub fn new(home: PathBuf, host: Box<dyn Host>) -> Result<Self> {
         fs::create_dir_all(home.join("events"))?;
-        fs::create_dir_all(home.join("wiki"))?;
+
         fs::create_dir_all(home.join("notes"))?;
         let path = home.join("state.json");
         let state = if path.exists() {
@@ -151,17 +151,15 @@ impl Supervisor {
                 if let Some(a) = self.state.agents.get("sous")
                     && a.handle.alive(&mut *self.host)
                 {
-                    return Ok(
-                        json!({"agent":"sous","already_running":true,"view":a.handle.view(&*self.host)}),
-                    );
+                    bail!("kitchen already open; use kitchen attach sous");
                 }
                 self.add(
                     "sous",
                     "sous",
                     PathBuf::from(arg("cwd")?),
                     r["terminal_pid"].as_u64().map(|p| p as u32),
-                    None,
-                    None,
+                    r["model"].as_str(),
+                    r["effort"].as_str(),
                 )
             }
             "hire" => {
@@ -205,20 +203,30 @@ impl Supervisor {
             }
             "reports" => {
                 if let Some(id) = r["ack"].as_str() {
-                    let report = self
+                    let matches: Vec<_> = self
                         .state
                         .reports
-                        .iter_mut()
-                        .find(|x| x.id == id || crate::state::short(&x.id) == id)
-                        .context(
-                            "unknown report; run kitchen reports and use a listed report id",
-                        )?;
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, r)| r.id.starts_with(id))
+                        .map(|(i, _)| i)
+                        .collect();
+                    let index = match matches.as_slice() {
+                        [index] => *index,
+                        [] => {
+                            bail!("unknown report; run kitchen reports and use a listed report id")
+                        }
+                        _ => bail!(
+                            "ambiguous report id; run kitchen reports and use a longer prefix"
+                        ),
+                    };
+                    let report = &mut self.state.reports[index];
                     report.acknowledged = true;
                     self.save()?;
                     return Ok(json!({"acknowledged":id}));
                 }
                 Ok(
-                    json!({"reports":self.state.reports.iter().filter(|x|!x.acknowledged).map(crate::state::Report::public).collect::<Vec<_>>()}),
+                    json!({"reports":self.state.reports.iter().filter(|x|!x.acknowledged).map(|r|r.public(&self.state.reports)).collect::<Vec<_>>()}),
                 )
             }
             "statusline" => {
@@ -261,12 +269,12 @@ impl Supervisor {
                         json!({"name":a.name,"role":a.role,"state":if !alive {"exited"} else if a.paused.is_some(){"paused"} else if !a.ready {"starting"} else if a.busy {"busy"} else {"idle"},"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"pause_until":a.pause_until})
                     }).collect();
                     return Ok(
-                        json!({"kitchen":crate::project::read(&self.home)?,"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"wiki":self.home.join("wiki"),"notes":self.home.join("notes"),"agents":agents,"unread":self.state.reports.iter().filter(|r|!r.acknowledged).count()}),
+                        json!({"kitchen":crate::project::read(&self.home)?,"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"wiki":crate::project::wiki(&self.home)?,"notes":self.home.join("notes"),"agents":agents,"unread":self.state.reports.iter().filter(|r|!r.acknowledged).count()}),
                     );
                 }
                 let agents:Vec<_>=self.state.agents.values().map(|a|json!({"agent":a,"alive":a.handle.alive(&mut *self.host),"view":a.handle.view(&*self.host)})).collect();
                 Ok(
-                    json!({"kitchen":crate::project::read(&self.home).ok(),"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"wiki":self.home.join("wiki"),"notes":self.home.join("notes"),"supervisor_pid":std::process::id(),"agents":agents,"tickets":self.state.tickets.iter().map(crate::state::Ticket::public).collect::<Vec<_>>(),"reports":self.state.reports.iter().map(crate::state::Report::public).collect::<Vec<_>>()}),
+                    json!({"kitchen":crate::project::read(&self.home).ok(),"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"wiki":crate::project::wiki(&self.home)?,"notes":self.home.join("notes"),"supervisor_pid":std::process::id(),"agents":agents,"tickets":self.state.tickets.iter().map(crate::state::Ticket::public).collect::<Vec<_>>(),"reports":self.state.reports.iter().map(|r|r.public(&self.state.reports)).collect::<Vec<_>>()}),
                 )
             }
             "attach" => {
@@ -363,12 +371,7 @@ impl Supervisor {
             return;
         };
         let a = self.state.agents.get_mut(&name).unwrap();
-        let owned = e["parent_pid"]
-            .as_u64()
-            .map(|pid| a.handle.owns_hook(&*self.host, pid as u32));
-        if owned == Some(false) {
-            return;
-        }
+        let owned = e["owned"].as_bool().unwrap_or(false);
         let Some(session) = p["session_id"].as_str() else {
             return;
         };
@@ -378,7 +381,7 @@ impl Supervisor {
             .as_ref()
             .is_some_and(|s| e["socket"].as_str() == s.to_str());
         let current = a.session.as_deref().unwrap_or(exec);
-        if (event == "SessionStart" && owned != Some(true) && !same_socket && session != current)
+        if (event == "SessionStart" && !owned && !same_socket && session != current)
             || (event != "SessionStart" && session != current)
             || (event != "SessionStart" && a.socket.is_some() && !same_socket)
         {
@@ -417,10 +420,14 @@ impl Supervisor {
                         line.strip_prefix("Kitchen ticket ")
                             .is_some_and(|marker| marker == id || marker == crate::state::short(id))
                     })
+                    && let Some(t) = self.state.tickets.iter_mut().find(|t| t.id == *id)
                 {
-                    a.ticket_prompt = a.prompt.clone();
-                    if let Some(t) = self.state.tickets.iter_mut().find(|t| t.id == *id) {
+                    if name == "sous" {
+                        t.status = "completed".into();
+                        a.active = None;
+                    } else {
                         t.status = "delivered".into();
+                        a.ticket_prompt = a.prompt.clone();
                     }
                 }
             }
@@ -466,7 +473,10 @@ impl Supervisor {
                         .unwrap_or("no details supplied")
                 );
                 let tracked = a.ticket_prompt.is_some() && a.ticket_prompt == a.prompt;
-                a.pause_until = crate::pause::reset(p, crate::pause::now());
+                a.pause_until = crate::pause::reset(
+                    p,
+                    e["recorded_at"].as_u64().unwrap_or_else(crate::pause::now),
+                );
                 a.paused = Some(text.clone());
                 a.busy = false;
                 a.prompt = None;
@@ -504,17 +514,7 @@ impl Supervisor {
         // Files may be enumerated out of order. Hooks carry their submission order in the spool name.
         events.sort_by(|(a, _), (b, _)| a.cmp(b));
         for (path, e) in events {
-            if let Some(report) = e.get("peer_report") {
-                let mut report: crate::state::Report = serde_json::from_value(report.clone())?;
-                if !self.state.reports.iter().any(|old| old.id == report.id) {
-                    report.cook = format!("{}/sous", e["sender"].as_str().unwrap_or("peer"));
-                    report.sent_to = None;
-                    report.acknowledged = false;
-                    self.state.reports.push(report);
-                }
-            } else {
-                self.event(&e);
-            }
+            self.event(&e);
             self.save()?;
             fs::remove_file(path)?;
         }
@@ -576,15 +576,27 @@ impl Supervisor {
             self.state.agents.get_mut(&name).unwrap().active = Some(t.id.clone());
             self.state.agents.get_mut(&name).unwrap().busy = true;
             self.save()?;
-            let sender = t
+            let (sender, reply) = t
                 .origin
                 .as_ref()
                 .and_then(|p| crate::project::read(p).ok())
-                .map(|p| format!("{}/sous", p.name))
-                .unwrap_or_else(|| "sous".into());
+                .map(|p| {
+                    (
+                        format!("{}/sous", p.name),
+                        format!(
+                            "\nReply when ready: kitchen ticket sous --kitchen {} \"your answer\"",
+                            platform::quote(&p.name)
+                        ),
+                    )
+                })
+                .unwrap_or_else(|| ("sous".into(), String::new()));
             let frame = claude::frame(
                 &sender,
-                &format!("Kitchen ticket {}\n{}", crate::state::short(&t.id), t.text),
+                &format!(
+                    "Kitchen ticket {}{reply}\n{}",
+                    crate::state::short(&t.id),
+                    t.text
+                ),
             );
             match platform::send(&socket, &frame) {
                 Ok(()) => self.state.tickets[index].status = "delivered".into(),
@@ -600,30 +612,6 @@ impl Supervisor {
             }
             self.save()?;
         }
-        for index in 0..self.state.reports.len() {
-            let report = self.state.reports[index].clone();
-            let origin = report
-                .ticket
-                .as_ref()
-                .and_then(|id| self.state.tickets.iter().find(|t| t.id == *id))
-                .and_then(|t| t.origin.clone());
-            if !report.acknowledged
-                && let Some(origin) = origin
-            {
-                let sender = crate::project::read(&self.home)?.name;
-                if platform::atomic(
-                    &origin
-                        .join("events")
-                        .join(format!("peer-{}.json", report.id)),
-                    &serde_json::to_vec(&json!({"sender":sender,"peer_report":report}))?,
-                )
-                .is_ok()
-                {
-                    self.state.reports[index].acknowledged = true;
-                    self.save()?;
-                }
-            }
-        }
         let Some(sous) = self.state.agents.get("sous").cloned() else {
             return Ok(());
         };
@@ -635,14 +623,6 @@ impl Supervisor {
         };
         for index in 0..self.state.reports.len() {
             let r = self.state.reports[index].clone();
-            if r.ticket.as_ref().is_some_and(|id| {
-                self.state
-                    .tickets
-                    .iter()
-                    .any(|t| t.id == *id && t.origin.is_some())
-            }) {
-                continue;
-            }
             if r.acknowledged
                 || r.sent_to.as_deref() == Some(sous.session.as_deref().unwrap_or(&sous.execution))
             {
@@ -662,10 +642,10 @@ impl Supervisor {
                     .map(crate::state::short)
                     .unwrap_or("untracked"),
                 ctx,
-                crate::state::short(&r.id),
+                r.prefix(&self.state.reports),
                 r.outcome,
                 r.text,
-                crate::state::short(&r.id)
+                r.prefix(&self.state.reports)
             );
             if platform::send(reply, &claude::frame("kitchen-supervisor", &text)).is_ok() {
                 self.state.reports[index].sent_to = Some(
@@ -707,6 +687,9 @@ impl Supervisor {
             for a in self.state.agents.values_mut() {
                 if a.active.as_deref() == Some(&id) {
                     a.active = None;
+                    if a.prompt.is_none() {
+                        a.busy = false;
+                    }
                 }
             }
         }
@@ -714,10 +697,10 @@ impl Supervisor {
         while !self.closing {
             match endpoint.listener.accept() {
                 Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false)?;
-                    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
                     let mut line = String::new();
                     let result = (|| -> Result<Value> {
+                        stream.set_nonblocking(false)?;
+                        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
                         BufReader::new(&stream).read_line(&mut line)?;
                         let r: Value = serde_json::from_str(&line)?;
                         self.command(&r)
@@ -738,7 +721,7 @@ impl Supervisor {
         Ok(())
     }
 }
-pub fn run(home: &Path) -> Result<()> {
+pub fn host(home: &Path) -> Box<dyn Host> {
     let host: Box<dyn Host> = Box::new(crate::host::Multiplexer::new(home));
     #[cfg(feature = "test-host")]
     let host: Box<dyn Host> = if std::env::var_os("KITCHEN_TEST_AGENT").is_some() {
@@ -746,7 +729,10 @@ pub fn run(home: &Path) -> Result<()> {
     } else {
         host
     };
-    Supervisor::new(home.to_owned(), host)?.run()
+    host
+}
+pub fn run(home: &Path) -> Result<()> {
+    Supervisor::new(home.to_owned(), host(home))?.run()
 }
 
 #[cfg(test)]
@@ -768,6 +754,34 @@ mod tests {
             origin: None,
         });
         (home, s)
+    }
+    #[test]
+    fn replay_uses_recorded_reset_time() {
+        let (_home, mut s) = active();
+        s.event(&json!({"execution":"main-session","recorded_at":1795017600u64,"payload":{"session_id":"main-session","hook_event_name":"StopFailure","prompt_id":"p1","error_details":"resets at 17:00 UTC"}}));
+        assert_eq!(s.state.agents["eng"].pause_until, Some(1795021200));
+    }
+    #[test]
+    fn report_prefixes_are_unambiguous_and_ids_remain_full() {
+        let (_home, mut s) = active();
+        s.state.report("t1", "first".into(), "completed");
+        assert_eq!(s.state.reports[0].id.len(), 32);
+        s.state.reports[0].id = "12345678a00000000000000000000000".into();
+        let mut second = s.state.reports[0].clone();
+        second.id = "12345678b00000000000000000000000".into();
+        s.state.reports.push(second);
+        assert_eq!(
+            s.state.reports[0].public(&s.state.reports)["id"],
+            "12345678a"
+        );
+        assert!(
+            s.command(&json!({"op":"reports","ack":"12345678"}))
+                .is_err()
+        );
+        s.command(&json!({"op":"reports","ack":"12345678b000"}))
+            .unwrap();
+        assert!(!s.state.reports[0].acknowledged);
+        assert!(s.state.reports[1].acknowledged);
     }
     struct CountingHost(std::rc::Rc<std::cell::Cell<usize>>, bool);
     impl Host for CountingHost {

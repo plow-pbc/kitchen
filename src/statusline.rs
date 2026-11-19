@@ -67,13 +67,13 @@ pub fn run() -> Result<()> {
         && let Some(max) = payload["context_window"]["context_window_size"].as_u64()
         && let Ok(execution) = env::var("KITCHEN_EXECUTION")
     {
-        crate::platform::atomic(
+        let _ = crate::platform::atomic(
             &home
                 .join("agents")
                 .join(execution)
                 .join("context-window.json"),
             &serde_json::to_vec(&json!({"max":max}))?,
-        )?;
+        );
     }
     let mut prefix = String::new();
     if let Ok(command) = env::var("KITCHEN_USER_STATUSLINE") {
@@ -96,12 +96,20 @@ pub fn run() -> Result<()> {
         }
         prefix = String::from_utf8(output.stdout)?.trim_end().to_owned();
     }
-    let state = crate::platform::request(&home, &json!({"op":"statusline"}))?;
-    let segment = segment(&state, &name)?;
-    if prefix.is_empty() {
-        println!("{segment}");
-    } else {
-        println!("{prefix} | {segment}");
+    let suffix = crate::platform::request_timeout(
+        &home,
+        &json!({"op":"statusline"}),
+        std::time::Duration::from_millis(200),
+    )
+    .and_then(|state| segment(&state, &name))
+    .unwrap_or_default();
+    let line = [prefix, suffix]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    if !line.is_empty() {
+        println!("{line}");
     }
     Ok(())
 }

@@ -56,6 +56,11 @@ while True:
         continue
     prompt = str(uuid.uuid4())
     hook('UserPromptSubmit', prompt_id=prompt, prompt=text)
+    if 'CHECK_ROUTING' in text:
+        for cwd in [Path.cwd(), Path.cwd() / 'nested']:
+            cwd.mkdir(exist_ok=True)
+            subprocess.run([binary, 'status'], cwd=cwd, check=True, stdout=subprocess.DEVNULL)
+        (root / 'routing-ok').touch()
     delay = re.search(r'sleep=([\d.]+)', text)
     if delay:
         time.sleep(float(delay.group(1)))

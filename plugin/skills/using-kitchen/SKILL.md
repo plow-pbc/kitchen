@@ -7,6 +7,8 @@ a different binary or home. Commands return JSON; failures return an error code.
 
 - `kitchen hire NAME [--role eng|reviewer|qa|_default] [--cwd PATH] [--model MODEL] [--effort EFFORT]`: start a Claude cook.
 - `kitchen ticket NAME "TEXT"`: queue a ticket, even before the cook is ready.
+- `kitchen ls`: list known kitchens and running supervisors.
+- `kitchen open [--detach] [--model MODEL] [--effort EFFORT]`: start the sous; if already open, use `attach sous`.
 - `kitchen roles`: available roles; the default is `_default`.
 - `kitchen status [--full]`: compact state, active ticket, unread count and ctx %; full includes history.
 - `kitchen unpause NAME`: clear a pause and release queued work.
@@ -21,12 +23,13 @@ Only the sous manages the brigade. Cooks work on tickets and report via their
 finish hook. Do not paste tickets into panes or send duplicate completion messages.
 Use `kitchen attach NAME` to view a hosted agent. A foreground sous is already in
 the user's terminal. From an ordinary shell, commands select the current project
-folder; `--kitchen NAME` (or the kitchen id from status) selects another kitchen
+folder by walking up from cwd. Inside agents, `KITCHEN_INSTANCE` selects the kitchen
+regardless of cwd; `--kitchen NAME` (or the kitchen id from status) selects another kitchen
 under the same KITCHEN_HOME.
 
 `kitchen ticket sous --kitchen NAME "TEXT"` sends work to another project's sous.
-Its final report returns automatically; never send a new ticket just to answer.
-Ticket and report IDs are short. Head-chef turns sent directly to a cook arrive as
+It completes on acceptance, without a Stop report. Answer with `kitchen ticket sous --kitchen <sender> "your answer"`.
+Report IDs display an unambiguous prefix; acknowledge by that prefix or the full ID. Head-chef turns sent directly to a cook arrive as
 untracked reports. `$KITCHEN_WIKI` persists for this project; `$KITCHEN_NOTES` is
 cleared on close. Reports and status include context usage from the transcript;
 unknown usage stays unknown rather than being guessed.

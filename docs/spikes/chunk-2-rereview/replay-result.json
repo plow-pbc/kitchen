@@ -1,0 +1,44 @@
+{
+  "ticket": "3d24c237",
+  "report": {
+    "acknowledged": false,
+    "context": {
+      "input": 46241,
+      "max": 1000000,
+      "percent": 4
+    },
+    "cook": "eng",
+    "id": "3ba47949",
+    "outcome": "completed",
+    "prompt": null,
+    "sent_to": "d9f5e339-8569-4de9-b780-2c876868ae29",
+    "text": "LIVE_REPLAY_OK\n\n`sleep 2` ran and exited 0. I did no other work.\n\nSTATUS: DONE",
+    "ticket": "3d24c237"
+  },
+  "stored_report_id": "3ba479492cc74c09bf511146a5b3ba4a",
+  "agent": {
+    "active": null,
+    "binary": "/Users/plucas/.kitchen-poc/k2r3/kitchens/bb18697db5c8edd6/plugin/kitchen",
+    "busy": false,
+    "context": {
+      "input": 46339,
+      "max": 1000000,
+      "percent": 4
+    },
+    "cwd": "/Users/plucas/.kitchen-poc/k2r3/external",
+    "execution": "08b2200b-3680-4750-8c3b-a84eeee8c58f",
+    "handle": {
+      "Hosted": "%1:28997"
+    },
+    "name": "eng",
+    "pause_until": null,
+    "paused": null,
+    "prompt": null,
+    "ready": false,
+    "role": "eng",
+    "session": "08b2200b-3680-4750-8c3b-a84eeee8c58f",
+    "socket": null,
+    "ticket_prompt": null,
+    "transcript": "/Users/plucas/.claude/projects/-Users-plucas--kitchen-poc-k2r3-external/08b2200b-3680-4750-8c3b-a84eeee8c58f.jsonl"
+  }
+}

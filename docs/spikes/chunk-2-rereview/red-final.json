@@ -1,0 +1,132 @@
+{
+  "agents": [
+    {
+      "agent": {
+        "active": null,
+        "binary": "/Users/plucas/.kitchen-poc/k2r3/kitchens/bb18697db5c8edd6/plugin/kitchen",
+        "busy": false,
+        "context": {
+          "input": 46339,
+          "max": 1000000,
+          "percent": 4
+        },
+        "cwd": "/Users/plucas/.kitchen-poc/k2r3/external",
+        "execution": "08b2200b-3680-4750-8c3b-a84eeee8c58f",
+        "handle": {
+          "Hosted": "%1:28997"
+        },
+        "name": "eng",
+        "pause_until": null,
+        "paused": null,
+        "prompt": null,
+        "ready": false,
+        "role": "eng",
+        "session": "08b2200b-3680-4750-8c3b-a84eeee8c58f",
+        "socket": null,
+        "ticket_prompt": null,
+        "transcript": "/Users/plucas/.claude/projects/-Users-plucas--kitchen-poc-k2r3-external/08b2200b-3680-4750-8c3b-a84eeee8c58f.jsonl"
+      },
+      "alive": false,
+      "view": "'tmux' '-S' '/Users/plucas/.kitchen-poc/k2r3/kitchens/bb18697db5c8edd6/host.sock' 'select-window' '-t' '%1' ';' 'attach-session' '-t' '=kitchen'"
+    },
+    {
+      "agent": {
+        "active": null,
+        "binary": "/Users/plucas/.kitchen-poc/k2r3/kitchens/bb18697db5c8edd6/plugin/kitchen",
+        "busy": false,
+        "context": {
+          "input": 49502,
+          "max": 1000000,
+          "percent": 4
+        },
+        "cwd": "/Users/plucas/.kitchen-poc/k2r3/red",
+        "execution": "d9f5e339-8569-4de9-b780-2c876868ae29",
+        "handle": {
+          "Hosted": "%0:17718"
+        },
+        "name": "sous",
+        "pause_until": null,
+        "paused": null,
+        "prompt": null,
+        "ready": true,
+        "role": "sous",
+        "session": "d9f5e339-8569-4de9-b780-2c876868ae29",
+        "socket": "/tmp/cc-socks/17718.sock",
+        "ticket_prompt": null,
+        "transcript": "/Users/plucas/.claude/projects/-Users-plucas--kitchen-poc-k2r3-red/d9f5e339-8569-4de9-b780-2c876868ae29.jsonl"
+      },
+      "alive": true,
+      "view": "'tmux' '-S' '/Users/plucas/.kitchen-poc/k2r3/kitchens/bb18697db5c8edd6/host.sock' 'select-window' '-t' '%0' ';' 'attach-session' '-t' '=kitchen'"
+    }
+  ],
+  "kitchen": {
+    "cwd": "/Users/plucas/.kitchen-poc/k2r3/red",
+    "name": "red"
+  },
+  "kitchen_id": "bb18697db5c8edd6",
+  "notes": "/Users/plucas/.kitchen-poc/k2r3/kitchens/bb18697db5c8edd6/notes",
+  "reports": [
+    {
+      "acknowledged": true,
+      "context": {
+        "input": 32743,
+        "max": 1000000,
+        "percent": 3
+      },
+      "cook": "eng",
+      "id": "221e8be5",
+      "outcome": "completed",
+      "prompt": null,
+      "sent_to": "d9f5e339-8569-4de9-b780-2c876868ae29",
+      "text": "Both `kitchen status` runs report the kitchen name `red`, so routing is the same from both directories.\n\n- **cwd (external):** `cwd-status.json` has `kitchen.name = \"red\"`.\n- **nested:** `nested-status.json` has `kitchen.name = \"red\"`.\n- **My cwd:** `/Users/plucas/.kitchen-poc/k2r3/external`. The nested directory was `/Users/plucas/.kitchen-poc/k2r3/external/nested`.\n\nBoth commands exited 0, and both JSON files were written. Both runs also returned the same `kitchen_id`, `bb18697db5c8edd6`. The `kitchen.cwd` field in the JSON is `/Users/plucas/.kitchen-poc/k2r3/red`, not the directory I ran from. So `kitchen status` resolves to the red kitchen regardless of where it is run.\n\nThe two files differ only in my own `ctx_percent`, which is `null` in the first and `3` in the second. I did no hiring, opening or other work.\n\nSTATUS: DONE",
+      "ticket": "43be165c"
+    },
+    {
+      "acknowledged": true,
+      "context": {
+        "input": 46241,
+        "max": 1000000,
+        "percent": 4
+      },
+      "cook": "eng",
+      "id": "3ba47949",
+      "outcome": "completed",
+      "prompt": null,
+      "sent_to": "d9f5e339-8569-4de9-b780-2c876868ae29",
+      "text": "LIVE_REPLAY_OK\n\n`sleep 2` ran and exited 0. I did no other work.\n\nSTATUS: DONE",
+      "ticket": "3d24c237"
+    }
+  ],
+  "supervisor_pid": 25667,
+  "tickets": [
+    {
+      "cook": "eng",
+      "id": "43be165c",
+      "origin": null,
+      "status": "completed",
+      "text": "Routing validation only. Run kitchen status from your current working directory (external), save JSON to cwd-status.json. Create a nested directory, run kitchen status from there and save JSON to ../nested-status.json. Verify both kitchen names are red. Report the two names and your cwd. No hiring, opening, or other work."
+    },
+    {
+      "cook": "sous",
+      "id": "2f544ec5",
+      "origin": "/Users/plucas/.kitchen-poc/k2r3/kitchens/b1b181362fac213f",
+      "status": "completed",
+      "text": "PEER_REPLY: blue accepted the transport test. This is an answer; no further reply is needed."
+    },
+    {
+      "cook": "eng",
+      "id": "3d24c237",
+      "origin": null,
+      "status": "completed",
+      "text": "Recovery validation only. Run sleep 2, then respond LIVE_REPLAY_OK with your usual final status. No other work."
+    },
+    {
+      "cook": "sous",
+      "id": "e8b35ac2",
+      "origin": "/Users/plucas/.kitchen-poc/k2r3/kitchens/b1b181362fac213f",
+      "status": "completed",
+      "text": "FINAL_PEER_REPLY: received; no further reply needed."
+    }
+  ],
+  "wiki": "/Users/plucas/.kitchen-poc/k2r3/wiki/review-shared"
+}

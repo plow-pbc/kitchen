@@ -37,6 +37,12 @@ enum Action {
         /// Run the sous in a separate hosted window.
         #[arg(long)]
         detach: bool,
+        /// Pass a model name through to the sous.
+        #[arg(long)]
+        model: Option<String>,
+        /// Pass a reasoning effort through to the sous.
+        #[arg(long)]
+        effort: Option<String>,
     },
     /// Stop this kitchen; keep its wiki, clear its notes.
     Close,
@@ -74,6 +80,8 @@ enum Action {
     },
     /// List the shipped cook roles.
     Roles,
+    /// List known kitchens and whether their supervisors are running.
+    Ls,
     /// Clear a cook's pause and allow queued tickets to continue.
     Unpause { name: String },
     /// Attach this terminal to a hosted agent (Ctrl-b d detaches).
@@ -149,6 +157,10 @@ fn run(cli: Cli) -> Result<()> {
         return Ok(());
     }
     let root = home()?;
+    if matches!(cli.command, Action::Ls) {
+        println!("{}", project::list(&root)?);
+        return Ok(());
+    }
     if matches!(cli.command, Action::Supervisor) {
         return supervisor::run(&PathBuf::from(env::var("KITCHEN_INSTANCE")?));
     }
@@ -159,9 +171,13 @@ fn run(cli: Cli) -> Result<()> {
         matches!(cli.command, Action::Open { .. }),
     )?;
     let request = match cli.command {
-        Action::Open { detach } => {
+        Action::Open {
+            detach,
+            model,
+            effort,
+        } => {
             ensure_supervisor(&home)?;
-            json!({"op":"open","cwd":project::read(&home)?.cwd,"terminal_pid":if detach{None}else{Some(std::process::id())}})
+            json!({"op":"open","model":model,"effort":effort,"cwd":project::read(&home)?.cwd,"terminal_pid":if detach{None}else{Some(std::process::id())}})
         }
         Action::Close => json!({"op":"close"}),
         Action::Hire {
@@ -195,7 +211,7 @@ fn run(cli: Cli) -> Result<()> {
         Action::Press { name, key, expect } => {
             json!({"op":"press","name":name,"key":key,"expect":expect})
         }
-        Action::Hook | Action::Supervisor | Action::Roles => unreachable!(),
+        Action::Hook | Action::Supervisor | Action::Roles | Action::Ls => unreachable!(),
     };
     let response = platform::request(&home, &request)?;
     if let Some(args) = response.get("attach") {

@@ -53,10 +53,13 @@ pub fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 pub fn request(home: &Path, request: &Value) -> Result<Value> {
+    request_timeout(home, request, Duration::from_secs(20))
+}
+pub fn request_timeout(home: &Path, request: &Value, timeout: Duration) -> Result<Value> {
     let mut stream = UnixStream::connect(home.join("control.sock"))
         .context("supervisor unavailable; run kitchen open")?;
-    stream.set_read_timeout(Some(Duration::from_secs(20)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout.min(Duration::from_secs(5))))?;
     serde_json::to_writer(&mut stream, request)?;
     stream.write_all(b"\n")?;
     let mut line = String::new();
@@ -108,6 +111,10 @@ impl Endpoint {
 impl Drop for Endpoint {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
+        // A concurrently spawning child can hold an inherited descriptor until exec.
+        unsafe {
+            libc::flock(self._lock.as_raw_fd(), libc::LOCK_UN);
+        }
     }
 }
 
@@ -133,11 +140,13 @@ mod tests {
         let first = Endpoint::bind(home.path()).unwrap();
         assert!(Endpoint::bind(home.path()).is_err());
         assert!(UnixStream::connect(home.path().join("control.sock")).is_ok());
+        let inherited = first._lock.try_clone().unwrap();
         drop(first);
         assert!(!home.path().join("control.sock").exists());
         let stale = UnixListener::bind(home.path().join("control.sock")).unwrap();
         drop(stale);
         let restarted = Endpoint::bind(home.path()).unwrap();
+        drop(inherited);
         drop(restarted);
         assert!(!home.path().join("control.sock").exists());
     }

@@ -29,9 +29,13 @@ kitchen reports
 kitchen close
 ```
 
-Use `kitchen open --detach` to host the sous too, then `kitchen attach sous`.
+Use `kitchen open --detach [--model MODEL] [--effort EFFORT]` to host the sous too,
+then `kitchen attach sous`. A second open refuses and points to attach. `kitchen ls`
+lists known kitchens and whether their supervisors are running.
 Each project folder gets its own kitchen under the same KITCHEN_HOME. From an
-ordinary shell, commands target the current folder; `--kitchen NAME` selects
+ordinary shell, commands walk up to the nearest project kitchen (Git top-level or
+an opened plain folder). Inside agents, `KITCHEN_INSTANCE` selects the kitchen even
+from subfolders or a cook's `--cwd`. `--kitchen NAME` always overrides that selection and selects
 another folder by its basename (or the kitchen id printed by status if names
 collide). Window labels are cook names; host targets remain opaque
 pane handles. `open` after a sous exit starts a fresh sous, preserves live
@@ -54,7 +58,8 @@ and absolute hook commands select this binary. Global Claude/Codex settings are
 not edited. Per-launch `kitchen statusline` runs the user's configured Claude
 statusline command and appends the kitchen name, busy/total cooks and unread reports
 for the sous; cooks see kitchen/name, role and the active ticket prefix (or idle).
-Errors are silent. Legacy `statusline-segment` calls are silent no-ops. Remote
+The supervisor lookup times out after 200ms; if it is unavailable, the user's line
+still prints. Errors are silent. Legacy `statusline-segment` calls are silent no-ops. Remote
 Control sessions are named kitchen/cook; optional model and effort flags pass
 through to Claude.
 
@@ -82,16 +87,22 @@ State now lives under `KITCHEN_HOME/kitchens/ID`. The earlier single-kitchen roo
 layout is not migrated; close an older running build before switching.
 
 `/clear` changes the agent's conversation, not its kitchen identity. Hook ownership
-is checked against its process, so nested Claude processes cannot finish its ticket.
+is checked against its process when the hook is recorded, so nested Claude
+processes cannot finish its ticket and saved events remain replayable after exit.
 Direct head-chef turns appear as untracked reports; they do not discard a ticket
 already in flight. A failed inbox send is reported as interrupted and frees the cook.
 
 `kitchen ticket sous --kitchen OTHER "full task text"` sends work from the current
-kitchen to another sous. Its report returns automatically to the origin; do not send
-a new ticket just to answer. Ticket and report IDs are eight characters.
+kitchen to another sous. It completes on acceptance, without a Stop report. The receiving sous answers
+with `kitchen ticket sous --kitchen <sender> "your answer"`. Ticket IDs are eight characters. Report IDs remain full in state; output uses an
+unambiguous prefix of at least eight characters, and acknowledgement accepts a unique prefix.
 
-Agents receive `$KITCHEN_WIKI` and `$KITCHEN_NOTES` under their project's state folder.
-The wiki persists across closes; notes are cleared on close. Reports and compact
+Agents receive `$KITCHEN_WIKI` and `$KITCHEN_NOTES`. Wiki directories under
+`KITCHEN_HOME/wiki` use the remote repository name, or the Git top-level/plain-project
+path when no remote exists; separate checkouts of the same remote share a wiki.
+The wiki persists across closes; notes remain instance-local and are cleared on close. Reports and compact
 status show transcript context usage (including input cache tokens). Missing usage
 or capacity is shown as unknown, not estimated. `peek` prints readable JSON lines
 and a busy/idle verdict; `--full` requests all available host scrollback.
+
+Latest validation: [Chunk 2 re-review evidence](docs/spikes/chunk-2-rereview.md).
