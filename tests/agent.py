@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""A deterministic inbox agent for exercising the real supervisor and hook CLI."""
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import sys
+import time
+import threading
+import uuid
+
+home = Path(os.environ['KITCHEN_HOME'])
+# The fixture owns these processes even if its supervisor dies before teardown.
+fixture = Path(os.environ['KITCHEN_HOME'])
+def watch_fixture():
+    while fixture.is_dir():
+        time.sleep(0.05)
+    os._exit(0)
+threading.Thread(target=watch_fixture, daemon=True).start()
+
+execution = os.environ['KITCHEN_EXECUTION']
+name = os.environ['KITCHEN_AGENT']
+root = home / 'agents' / execution
+import tempfile
+socket_dir = tempfile.TemporaryDirectory(prefix='ki-', dir=os.environ.get('KITCHEN_RUNTIME_DIR', tempfile.gettempdir()))
+address = Path(socket_dir.name) / 'inbox.sock'
+server = socket.socket(socket.AF_UNIX)
+server.bind(str(address))
+server.listen()
+os.environ['CLAUDE_CODE_MESSAGING_SOCKET'] = str(address)
+binary = str(home / 'bin/kitchen')
+
+def hook(event, **fields):
+    payload = dict(session_id=execution, hook_event_name=event, **fields)
+    subprocess.run([binary, 'hook', '--marker'], input=json.dumps(payload), text=True, check=True)
+
+hook('SessionStart')
+while True:
+    connection, _ = server.accept()
+    data = b''
+    while b'\n' not in data:
+        part = connection.recv(65536)
+        if not part:
+            break
+        data += part
+    connection.close()
+    if not data:
+        continue
+    frame = json.loads(data.split(b'\n')[0])
+    text = frame['message']['content']
+    with (root / 'received.jsonl').open('a') as f:
+        f.write(json.dumps(frame) + '\n')
+    prompt = str(uuid.uuid4())
+    hook('UserPromptSubmit', prompt_id=prompt, prompt=text)
+    delay = re.search(r'sleep=([\d.]+)', text)
+    if delay:
+        time.sleep(float(delay.group(1)))
+    if name == 'sous' and 'EXERCISE' in text:
+        subprocess.run([binary, 'hire', 'worker'], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run([binary, 'ticket', 'worker', 'Write the test result'], check=True, stdout=subprocess.DEVNULL)
+    hook('Stop', prompt_id=prompt, last_assistant_message='Completed by ' + name + ': ' + text)

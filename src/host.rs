@@ -1,0 +1,210 @@
+//! The tmux backend owns all server, pane, and key details.
+use crate::{
+    platform::quote,
+    session::{Host, Launch},
+};
+use anyhow::{Result, bail};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+pub struct Multiplexer {
+    socket: PathBuf,
+}
+impl Multiplexer {
+    pub fn new(home: &Path) -> Result<Self> {
+        Ok(Self {
+            socket: crate::runtime::socket_path(home, "host.sock")?,
+        })
+    }
+    fn target(&self, handle: &str) -> Result<String> {
+        let pane = handle.split(':').next().unwrap_or(handle);
+        if self.run(&[
+            "display-message",
+            "-p",
+            "-t",
+            pane,
+            "#{pane_id}:#{pane_pid}:#{pane_dead}",
+        ])? != format!("{handle}:0")
+        {
+            bail!("stale session handle");
+        }
+        Ok(pane.to_owned())
+    }
+    fn run(&self, args: &[&str]) -> Result<String> {
+        let output = Command::new("tmux")
+            .args(["-S"])
+            .arg(&self.socket)
+            .args(args)
+            .output()?;
+        if !output.status.success() {
+            bail!("tmux: {}", String::from_utf8_lossy(&output.stderr).trim());
+        }
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .trim_end()
+            .to_owned())
+    }
+}
+impl Host for Multiplexer {
+    fn process(&self, handle: &str) -> Option<crate::platform::Process> {
+        self.target(handle).ok()?;
+        crate::platform::Process::capture(handle.split_once(':')?.1.parse().ok()?).ok()
+    }
+    fn prepare(&self, launch: &mut Launch) {
+        launch.env.remove("TMUX");
+        launch.env.remove("TMUX_PANE");
+    }
+    fn start(&mut self, launch: &Launch) -> Result<String> {
+        let script = launch
+            .env
+            .get("KITCHEN_EXECUTION")
+            .expect("launch execution");
+        let path = PathBuf::from(
+            launch
+                .env
+                .get("KITCHEN_INSTANCE")
+                .or_else(|| launch.env.get("KITCHEN_HOME"))
+                .expect("kitchen directory"),
+        )
+        .join("agents")
+        .join(script)
+        .join("launch.sh");
+        let mut shell = String::from("#!/bin/sh\nexec env -i");
+        for (key, value) in &launch.env {
+            if ["TMUX", "TMUX_PANE"].contains(&key.as_str()) {
+                continue;
+            }
+            shell.push(' ');
+            shell.push_str(&quote(&format!("{key}={value}")));
+        }
+        shell.push(' ');
+        shell.push_str(&quote(&launch.program));
+        for arg in &launch.args {
+            shell.push(' ');
+            shell.push_str(&quote(arg));
+        }
+        shell.push('\n');
+        crate::platform::private_write(&path, shell.as_bytes())?;
+        let command = format!("exec /bin/sh {}", quote(&path.to_string_lossy()));
+        let cwd = launch.cwd.to_string_lossy();
+        let result = if self.run(&["has-session", "-t", "=kitchen"]).is_ok() {
+            self.run(&[
+                "new-window",
+                "-d",
+                "-P",
+                "-F",
+                "#{pane_id}:#{pane_pid}",
+                "-t",
+                "kitchen:",
+                "-c",
+                &cwd,
+                &command,
+            ])?
+        } else {
+            self.run(&[
+                "new-session",
+                "-d",
+                "-P",
+                "-F",
+                "#{pane_id}:#{pane_pid}",
+                "-s",
+                "kitchen",
+                "-x",
+                "140",
+                "-y",
+                "45",
+                "-c",
+                &cwd,
+                &command,
+            ])?
+        };
+        Ok(result)
+    }
+    fn alive(&mut self, h: &str) -> bool {
+        self.target(h).is_ok()
+    }
+    fn stop(&mut self, h: &str) -> Result<()> {
+        if let Ok(pane) = self.target(h) {
+            self.run(&["kill-pane", "-t", &pane])?;
+        }
+        Ok(())
+    }
+    fn view(&self, h: &str) -> String {
+        let pane = h.split(':').next().unwrap_or(h);
+        format!(
+            "tmux -S {} select-window -t {} \\; attach-session -t '=kitchen'",
+            quote(&self.socket.to_string_lossy()),
+            quote(pane)
+        )
+    }
+    fn screen(&self, h: &str) -> Result<String> {
+        self.run(&["capture-pane", "-p", "-t", &self.target(h)?, "-S", "-100"])
+    }
+    fn press(&self, h: &str, key: &str) -> Result<()> {
+        if !["Enter", "Escape", "Up", "Down", "Left", "Right", "Tab"].contains(&key) {
+            bail!("unsupported key");
+        }
+        self.run(&["send-keys", "-t", &self.target(h)?, key])?;
+        Ok(())
+    }
+    fn close(&mut self) -> Result<()> {
+        if self.run(&["has-session", "-t", "=kitchen"]).is_ok() {
+            self.run(&["kill-server"])?;
+        }
+        if self.socket.exists() {
+            fs::remove_file(&self.socket)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    #[test]
+    #[ignore = "live host check: requires the installed session host"]
+    fn handles_windows_and_socket_cleanup() {
+        let root = PathBuf::from(
+            std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| std::env::temp_dir().into()),
+        );
+        fs::create_dir_all(&root).unwrap();
+        let home = tempfile::Builder::new()
+            .prefix(&format!("host-test-{}", "x".repeat(100)))
+            .tempdir_in(root)
+            .unwrap();
+        let execution = "test";
+        fs::create_dir_all(home.path().join("agents").join(execution)).unwrap();
+        let launch = Launch {
+            program: "/bin/sleep".into(),
+            args: vec!["60".into()],
+            env: BTreeMap::from([
+                ("KITCHEN_EXECUTION".into(), execution.into()),
+                ("KITCHEN_HOME".into(), home.path().display().to_string()),
+            ]),
+            cwd: home.path().into(),
+        };
+        let mut host = Multiplexer::new(home.path()).unwrap();
+        let first = host.start(&launch).unwrap();
+        let active = host
+            .run(&["display-message", "-p", "#{window_id}"])
+            .unwrap();
+        let second = host.start(&launch).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(
+            host.run(&["display-message", "-p", "#{window_id}"])
+                .unwrap(),
+            active
+        );
+        host.close().unwrap();
+        assert!(!host.socket.exists());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let next = host.start(&launch).unwrap();
+        let old_alive = host.alive(&first);
+        host.stop(&next).unwrap();
+        host.close().unwrap();
+        assert!(!old_alive, "a recycled pane must not revive an old handle");
+    }
+}
