@@ -73,11 +73,12 @@ keep their names. The repository’s name comes from its `origin` remote or, wit
 one, from the folder that holds its Git directory.
 
 Use `--kitchen myapp-main` to select a kitchen by name, or use the kitchen ID from
-status when names collide. Inside the repository, the folder name alone also
-works: `--kitchen gui` selects `myapp-gui`. From a shell inside a git repository,
-commands walk up from the current folder to the nearest kitchen, stopping at the
-repository's top folder; outside git, only the current folder's own kitchen counts. Inside agents, the session’s kitchen is
-selected regardless of the working folder. `kitchen ls` lists known kitchens.
+status when names collide. Inside the repository, the folder name alone also works:
+`--kitchen gui` selects `myapp-gui`. From a shell in a Git repository, commands use
+the nearest kitchen at or above the current folder, up to the repository’s top
+folder. Outside Git, they use only the current folder’s own kitchen. Inside agents,
+the session’s kitchen is selected regardless of the working folder. `kitchen ls`
+lists known kitchens.
 
 ## Worktree kitchens
 
