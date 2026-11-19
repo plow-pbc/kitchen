@@ -26,10 +26,10 @@ use std::{
 
 const RELEASES: &str = "https://releases.plow.co/kitchen";
 
-/// The minisign public key that releases' `SHA256SUMS` and `latest.json` are
+/// The minisign public key (id 4A6D013116C5759E) that releases' `SHA256SUMS` and `latest.json` are
 /// signed with: the base64 line of its public key file. Its secret half is
 /// kept in 1Password, and only the release workflows load it.
-const RELEASE_KEY: &str = "";
+const RELEASE_KEY: &str = "RWSedcUWMQFtSqUudjZcwrlSNZhdpiJg41KYmGVXvc9oR1B8+ww7f4eF";
 
 /// This build's number, set by the release workflow; none for a local build.
 const BUILD: Option<&str> = option_env!("KITCHEN_BUILD_NUMBER");

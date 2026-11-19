@@ -203,3 +203,8 @@ fn a_missing_release_fails_without_touching_the_install() {
 fn the_asset_names_match_the_release_names() {
     assert_eq!(asset().unwrap(), release::asset());
 }
+
+#[test]
+fn the_compiled_in_release_key_is_a_minisign_public_key() {
+    PublicKey::from_base64(RELEASE_KEY).expect("RELEASE_KEY parses");
+}
