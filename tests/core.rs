@@ -2713,9 +2713,8 @@ fn worktree_kitchens_open_resume_and_close() {
 
 /// A kitchen run from an installed copy of the binary; `update` then swaps
 /// that copy for a signed release served locally.
-fn installed_kitchen() -> (Kitchen, PathBuf) {
+fn installed_kitchen(k: Kitchen) -> (Kitchen, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
-    let k = Kitchen::new();
     let bin = k.home.path().join("bin");
     fs::create_dir(&bin).unwrap();
     let exe = bin.join("kitchen");
@@ -2739,7 +2738,7 @@ fn update(k: &Kitchen, exe: &Path, releases: &release::Releases, build: Option<u
 #[test]
 fn update_restarts_running_supervisors_and_keeps_agents() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let (k, exe) = installed_kitchen();
+    let (k, exe) = installed_kitchen(Kitchen::new());
     let out = k
         .command_with(&exe)
         .args(["open", "--detach"])
@@ -2853,7 +2852,7 @@ fn version_shows_the_build_in_parentheses() {
 
 #[test]
 fn update_refuses_a_local_build_before_downloading() {
-    let (k, exe) = installed_kitchen();
+    let (k, exe) = installed_kitchen(Kitchen::new());
     let releases = release::Releases::new();
     releases.release(42, b"a newer kitchen");
     let original = fs::read(&exe).unwrap();
@@ -3325,7 +3324,7 @@ fn replace_supervisor(k: &Kitchen, reply: &str, on_term: Option<(&str, &str)>) -
 
 #[test]
 fn update_kills_an_older_supervisor_that_refuses_requests_and_ignores_sigterm() {
-    let (k, exe) = installed_kitchen();
+    let (k, exe) = installed_kitchen(Kitchen::new());
     let out = k
         .command_with(&exe)
         .args(["open", "--detach"])
@@ -3413,7 +3412,7 @@ fn open_finds_a_newer_supervisor_running_instead_of_starting_another() {
 
 #[test]
 fn update_does_not_kill_a_process_that_stops_looking_like_the_supervisor() {
-    let (k, exe) = installed_kitchen();
+    let (k, exe) = installed_kitchen(Kitchen::new());
     let out = k
         .command_with(&exe)
         .args(["open", "--detach"])
@@ -3443,13 +3442,7 @@ fn update_does_not_kill_a_process_that_stops_looking_like_the_supervisor() {
 /// still be found from the kitchen's canonical path.
 #[test]
 fn update_finds_a_supervisor_started_under_another_spelling_of_its_home() {
-    use std::os::unix::fs::PermissionsExt;
-    let k = Kitchen::new_in(Path::new("/tmp"));
-    let bin = k.home.path().join("bin");
-    fs::create_dir(&bin).unwrap();
-    let exe = bin.join("kitchen");
-    fs::copy(env!("CARGO_BIN_EXE_kitchen"), &exe).unwrap();
-    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    let (k, exe) = installed_kitchen(Kitchen::new_in(Path::new("/tmp")));
     let out = k
         .command_with(&exe)
         .args(["open", "--detach"])

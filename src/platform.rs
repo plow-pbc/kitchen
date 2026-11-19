@@ -213,9 +213,17 @@ fn instances(env: &str) -> impl Iterator<Item = PathBuf> + '_ {
                 .find_map(|end| fs::canonicalize(&rest[..end]).ok())
         })
 }
+/// Names a kitchen binary runs under: installed, or as downloaded from a release (release.yml).
+const PROGRAM_NAMES: &[&str] = &[
+    "kitchen",
+    "kitchen-darwin-arm64",
+    "kitchen-darwin-x86_64",
+    "kitchen-linux-x86_64",
+    "kitchen-linux-aarch64",
+];
 fn is_supervisor_command(argv: &[String]) -> bool {
     matches!(argv, [program, command] if command == "supervisor"
-        && Path::new(program).file_name().is_some_and(|name| name == "kitchen"))
+        && Path::new(program).file_name().is_some_and(|name| PROGRAM_NAMES.iter().any(|n| name == *n)))
 }
 #[cfg(target_os = "linux")]
 const ENV_SEPARATOR: char = '\0';
@@ -311,11 +319,25 @@ mod tests {
             "supervisor"
         ])));
         assert!(is_supervisor_command(&argv(&["kitchen", "supervisor"])));
+        for asset in [
+            "kitchen-darwin-arm64",
+            "kitchen-darwin-x86_64",
+            "kitchen-linux-x86_64",
+            "kitchen-linux-aarch64",
+        ] {
+            let program = format!("/Users/me/Downloads/{asset}");
+            assert!(
+                is_supervisor_command(&argv(&[&program, "supervisor"])),
+                "{asset}"
+            );
+        }
         for other in [
             &["python3", "decoy.py", "supervisor"][..],
             &["/usr/bin/python3", "supervisor"],
             &["kitchen", "hook"],
             &["kitchen-old", "supervisor"],
+            &["kitchen-linux-arm64", "supervisor"],
+            &["kitchen-darwin-arm64", "hook"],
         ] {
             assert!(!is_supervisor_command(&argv(other)), "{other:?}");
         }
