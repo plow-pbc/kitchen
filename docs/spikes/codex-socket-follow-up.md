@@ -2,6 +2,10 @@
 
 2026-11-18 · Codex CLI 0.170.0 · macOS arm64 · branch `chunk-1-spike`.
 
+Later result: the separately authorized
+[bare launch with per-turn settings succeeded](codex-per-turn-findings.md).
+The launch-specific blocker recorded here remains reproducible evidence.
+
 **Blocked:** the exact requested launch, `codex --approve-for-me`, runs in
 embedded mode on this machine even with no `-c`. Its visible thread is not
 loaded in the shared daemon. Consequently, neither the role nor the ticket

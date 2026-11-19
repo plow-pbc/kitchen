@@ -42,6 +42,8 @@ message shape as version-tested rather than a documented stable protocol.
 Follow-up: removing `-c` is insufficient in this installed build.
 [`codex --approve-for-me` also selects embedded mode](codex-socket-follow-up.md).
 The original observation below remains valid, but `-c` is not the only trigger.
+The next authorized experiment succeeded with
+[bare Codex, per-turn approval settings, and socket completion events](codex-per-turn-findings.md).
 
 The launch retained today's kitchen command shape, replacing the bypass flag
 with `--approve-for-me` and redirecting the existing `-c notify=[…]` callback
