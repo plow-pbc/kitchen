@@ -56,10 +56,11 @@ pub fn path_id(path: &Path) -> String {
 }
 
 pub fn validate(path: &Path) -> Result<()> {
-    // SAFETY: sockaddr_un is a plain C struct of integers and byte arrays, so all-zero bytes
-    // are a valid value. It is only read for the length of sun_path, never passed to libc.
-    let address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
-    let maximum = address.sun_path.len() - 1;
+    // sun_path is the struct's last field, so it runs from its offset to the end. One byte is
+    // reserved for the terminating NUL.
+    let maximum = std::mem::size_of::<libc::sockaddr_un>()
+        - std::mem::offset_of!(libc::sockaddr_un, sun_path)
+        - 1;
     let length = path.as_os_str().as_encoded_bytes().len();
     if length > maximum {
         bail!(
