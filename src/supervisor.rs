@@ -424,7 +424,7 @@ impl Supervisor {
                             platform::quote(&kitchen)
                         };
                         bail!(
-                            "The sous isn't running. Start it with kitchen --kitchen {kitchen} open --resume."
+                            "The sous isn't running. Start it in the background with kitchen --kitchen {kitchen} open --resume --detach."
                         );
                     }
                     bail!("Cook {name} isn't running. Hire it again with kitchen hire {name}.");

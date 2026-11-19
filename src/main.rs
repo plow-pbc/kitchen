@@ -322,7 +322,7 @@ fn run(cli: Cli) -> Result<()> {
             };
             if reply_to.is_some() && origin.is_none() {
                 bail!(
-                    "--reply-to requires a sending kitchen. Run it from the replying kitchen's sous and use --kitchen to name the original sender."
+                    "Refused: --reply-to requires a sending kitchen. Run it from the replying kitchen's sous and use --kitchen to name the original sender."
                 );
             }
             Request::Ticket {

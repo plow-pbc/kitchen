@@ -531,7 +531,7 @@ fn stopped_agent_message_offers_hiring_only_for_cooks() {
         ),
         (
             "sous",
-            "The sous isn't running. Start it with kitchen --kitchen 'demo app' open --resume.",
+            "The sous isn't running. Start it in the background with kitchen --kitchen 'demo app' open --resume --detach.",
         ),
     ] {
         let (_home, mut s) = active();

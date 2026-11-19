@@ -1058,7 +1058,8 @@ fn shell_tickets_the_sous_from_outside_any_kitchen_and_its_own_folder() {
         None,
     );
     assert!(
-        String::from_utf8_lossy(&reply.stderr).contains("--reply-to requires a sending kitchen.")
+        String::from_utf8_lossy(&reply.stderr)
+            .contains("Refused: --reply-to requires a sending kitchen.")
     );
 
     let state = k.wait(|s| {
