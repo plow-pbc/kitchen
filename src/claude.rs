@@ -255,7 +255,8 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     // write them without a prompt; --add-dir would instead stop the launch at Claude's question
     // about trusting a folder it has not worked in.
     let mut allow = allow_rules(&crate::session::shared_dirs(home)?)?;
-    allow.extend(read_rules(home, &agent.cwd)?);
+    let user_home = env::var_os("HOME").map(PathBuf::from);
+    allow.extend(read_rules(home, &agent.cwd, user_home.as_deref())?);
     let mut settings = json!({"crossSessionInbound":"accept", "permissions":{"allow":allow}, "statusLine":{"type":"command","command":format!("{} statusline",platform::quote(&home.join("bin/kitchen").to_string_lossy()))}});
     let permissions: &[&str] = match agent.permissions {
         Permissions::Auto => &["--permission-mode", "auto"],
@@ -345,8 +346,9 @@ fn pattern_free(path: &str) -> bool {
 /// kitchen's notes (cross-kitchen tickets cite them; the wildcard covers kitchens added later) and
 /// every work tree of the agent's repository (a cook may sit in one worktree while its ticket
 /// names files in another). A work tree whose path has pattern characters is left out rather than
-/// matching its neighbours.
-fn read_rules(home: &Path, cwd: &Path) -> Result<Vec<String>> {
+/// matching its neighbours, and so is one that would open the whole home folder (see
+/// [`grantable`]).
+fn read_rules(home: &Path, cwd: &Path, user_home: Option<&Path>) -> Result<Vec<String>> {
     let root = home
         .parent()
         .and_then(Path::parent)
@@ -359,13 +361,21 @@ fn read_rules(home: &Path, cwd: &Path) -> Result<Vec<String>> {
         );
     }
     let mut rules = vec![format!("Read(/{kitchens}/*/notes/**)")];
+    let user_home = user_home.map(|h| fs::canonicalize(h).unwrap_or_else(|_| h.to_owned()));
     for tree in crate::project::worktrees(cwd) {
         let path = tree.display().to_string();
-        if pattern_free(&path) {
+        if pattern_free(&path) && grantable(&tree, user_home.as_deref()) {
             rules.push(format!("Read(/{path}/**)"));
         }
     }
     Ok(rules)
+}
+
+/// Whether a work tree (a real path) may get a read rule. A filesystem root, or a tree that is or
+/// contains the user's home folder (a dotfiles repo checked out at `~`), would open `~/.ssh` and
+/// every other credential to reads without a prompt.
+fn grantable(tree: &Path, user_home: Option<&Path>) -> bool {
+    tree.parent().is_some() && user_home.is_none_or(|home| !home.starts_with(tree))
 }
 
 // Display the sender without an automatic SendMessage reply route.
@@ -521,7 +531,7 @@ mod tests {
             &main,
             &["worktree", "add", "-q", "-b", "linked", "../link/wt"],
         );
-        let mut rules = read_rules(&home, &base.join("repo-side")).unwrap();
+        let mut rules = read_rules(&home, &base.join("repo-side"), None).unwrap();
         rules.sort();
         let mut expected = vec![
             format!("Read(/{}/kh/kitchens/*/notes/**)", base.display()),
@@ -535,7 +545,66 @@ mod tests {
         // Outside git there is no repository to grant.
         let plain = base.join("plain");
         fs::create_dir(&plain).unwrap();
-        assert_eq!(read_rules(&home, &plain).unwrap().len(), 1);
+        assert_eq!(read_rules(&home, &plain, None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn read_rules_skip_a_worktree_that_is_or_contains_the_home_folder() {
+        let base = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(base.path()).unwrap();
+        let home = base.join("kh/kitchens/k1");
+        let user = base.join("users/me");
+        fs::create_dir_all(user.join("project")).unwrap();
+        // A dotfiles repo checked out at the home folder itself.
+        git(&user, &["init", "-q", "-b", "main"]);
+        git(&user, &["commit", "-q", "--allow-empty", "-m", "seed"]);
+        let rules = read_rules(&home, &user.join("project"), Some(&user)).unwrap();
+        assert_eq!(rules.len(), 1, "{rules:?}");
+        // Paths are compared real: HOME given through a symlink still matches.
+        std::os::unix::fs::symlink(&user, base.join("home-link")).unwrap();
+        let rules = read_rules(&home, &user, Some(&base.join("home-link"))).unwrap();
+        assert_eq!(rules.len(), 1, "{rules:?}");
+
+        // A repo above the home folder contains it.
+        fs::remove_dir_all(user.join(".git")).unwrap();
+        let users = base.join("users");
+        git(&users, &["init", "-q", "-b", "main"]);
+        git(&users, &["commit", "-q", "--allow-empty", "-m", "seed"]);
+        git(
+            &users,
+            &["worktree", "add", "-q", "-b", "side", "../users-side"],
+        );
+        let rules = read_rules(&home, &users, Some(&user)).unwrap();
+        assert_eq!(
+            rules[1..],
+            [format!("Read(/{}/users-side/**)", base.display())],
+            "{rules:?}"
+        );
+        // A sibling of the home folder is still granted.
+        let rules = read_rules(&home, &users, Some(&base.join("users-side/x"))).unwrap();
+        assert_eq!(rules.len(), 2, "{rules:?}");
+    }
+
+    #[test]
+    fn a_filesystem_root_is_never_a_grantable_worktree() {
+        assert!(!grantable(Path::new("/"), None));
+        assert!(!grantable(Path::new("/"), Some(Path::new("/Users/me"))));
+        assert!(grantable(
+            Path::new("/srv/repo"),
+            Some(Path::new("/Users/me"))
+        ));
+        assert!(!grantable(
+            Path::new("/Users"),
+            Some(Path::new("/Users/me"))
+        ));
+        assert!(!grantable(
+            Path::new("/Users/me"),
+            Some(Path::new("/Users/me"))
+        ));
+        assert!(grantable(
+            Path::new("/Users/me/repo"),
+            Some(Path::new("/Users/me"))
+        ));
     }
 
     #[test]
