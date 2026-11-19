@@ -189,21 +189,34 @@ impl Supervisor {
         self.save()?;
         Ok(json!({"agent":name,"execution":execution,"view":view,"launch":foreground}))
     }
-    fn resume_agent(&mut self, name: &str, terminal: Option<u32>) -> Result<Value> {
+    /// Relaunches a stopped agent in its saved conversation, with the `permissions` in effect now.
+    fn resume_agent(
+        &mut self,
+        name: &str,
+        terminal: Option<u32>,
+        permissions: Permissions,
+    ) -> Result<Value> {
         self.drain_events()?;
-        let saved = &self.state.agents[name];
+        let mut saved = self.state.agents[name].clone();
+        saved.permissions = permissions;
         let backend = saved.backend;
         let reopened = adapter(&mut self.claude, &mut self.codex, backend).reopen(
             &self.home,
             &self.state,
-            saved,
+            &saved,
         );
         if let Err(error) = reopened {
-            return self.fresh_after_resume_failure(name, terminal, &format!("{error:#}"));
+            return self.fresh_after_resume_failure(
+                name,
+                terminal,
+                permissions,
+                &format!("{error:#}"),
+            );
         }
         // Reconnecting may have reconciled the saved turn.
         self.drain_events()?;
         let mut a = self.state.agents[name].clone();
+        a.permissions = permissions;
         a.execution = uuid::Uuid::new_v4().to_string();
         a.socket = None;
         a.ready = false;
@@ -244,6 +257,7 @@ impl Supervisor {
         &mut self,
         name: &str,
         terminal: Option<u32>,
+        permissions: Permissions,
         reason: &str,
     ) -> Result<Value> {
         self.drain_events()?;
@@ -262,7 +276,7 @@ impl Supervisor {
                 backend: old.backend,
                 model: old.model.clone(),
                 effort: old.effort.clone(),
-                permissions: old.permissions,
+                permissions,
             },
         );
         match fresh {
@@ -316,7 +330,7 @@ impl Supervisor {
                         .collect();
                     for name in names {
                         if !self.state.agents[&name].handle.alive(&mut *self.host)
-                            && let Err(error) = self.resume_agent(&name, None)
+                            && let Err(error) = self.resume_agent(&name, None, permissions)
                         {
                             let message = format!(
                                 "Could not restore cook {name}: {error:#}. Saved conversation retained; retry kitchen open --resume."
@@ -355,7 +369,7 @@ impl Supervisor {
                         .get("sous")
                         .is_some_and(|a| a.session.is_some())
                 {
-                    let mut result = self.resume_agent("sous", *terminal_pid)?;
+                    let mut result = self.resume_agent("sous", *terminal_pid, permissions)?;
                     result["warnings"] = json!(warnings);
                     return self.opened(result);
                 }

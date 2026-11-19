@@ -1911,9 +1911,23 @@ fn rejected_codex_resume_starts_fresh_and_reports_the_loss() {
     mock.complete_on_interrupt();
     kill_hosted_agents(&before, &["sous", "worker"]);
     mock.reject(&["thread/resume"]);
+    fs::write(
+        k.home.path().join("config.toml"),
+        "permissions = \"yolo\"\n",
+    )
+    .unwrap();
+    let resumed = mock.requests().len();
     k.call(&["open", "--resume", "--detach"]);
     let after =
         k.wait(|s| agent(s, "sous")["ready"] == true && agent(s, "worker")["ready"] == true);
+    // The fresh conversation also takes the permissions in effect now.
+    assert_eq!(agent(&after, "worker")["permissions"], "yolo");
+    let fresh = mock.requests().split_off(resumed);
+    let thread = fresh
+        .iter()
+        .find(|r| r["method"] == "thread/start")
+        .unwrap();
+    assert_eq!(thread["params"]["approvalPolicy"], "never");
     assert_ne!(
         agent(&after, "worker")["session"],
         agent(&before, "worker")["session"]
@@ -3276,7 +3290,7 @@ fn broken_settings_refuse_open_and_hire_naming_the_file() {
 }
 
 #[test]
-fn resume_keeps_the_saved_permissions_and_old_agents_resume_as_auto() {
+fn resume_relaunches_agents_with_the_current_permissions() {
     let k = Kitchen::new();
     let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
     k.open();
@@ -3284,6 +3298,9 @@ fn resume_keeps_the_saved_permissions_and_old_agents_resume_as_auto() {
     k.call(&["hire", "codex", "--backend", "codex"]);
     let before =
         k.wait(|s| agent(s, "claude")["ready"] == true && agent(s, "codex")["ready"] == true);
+    for name in ["sous", "claude", "codex"] {
+        assert_eq!(agent(&before, name)["permissions"], "auto");
+    }
     k.call(&["suspend"]);
     let deadline = Instant::now() + Duration::from_secs(5);
     while runtime::socket_path(&k.instance(), "control.sock")
@@ -3300,12 +3317,9 @@ fn resume_keeps_the_saved_permissions_and_old_agents_resume_as_auto() {
         a.as_object_mut().unwrap().remove("permissions").unwrap();
     }
     fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
-    // A settings file edited after the hire never changes an existing agent.
-    fs::write(
-        k.home.path().join("config.toml"),
-        "permissions = \"yolo\"\n",
-    )
-    .unwrap();
+    let global = k.home.path().join("config.toml");
+    fs::write(&global, "permissions = \"yolo\"\n").unwrap();
+    let suspended = mock.requests().len();
     k.call(&["open", "--resume", "--detach"]);
     let after = k.wait(|s| {
         ["sous", "claude", "codex"].iter().all(|n| {
@@ -3315,12 +3329,18 @@ fn resume_keeps_the_saved_permissions_and_old_agents_resume_as_auto() {
     });
     for name in ["sous", "claude"] {
         let a = agent(&after, name);
-        assert_eq!(a["permissions"], "auto");
+        assert_eq!(a["permissions"], "yolo");
         let args = launch_args(&k, a);
         assert!(
-            args.windows(2).any(|w| w == ["--permission-mode", "auto"]),
-            "{args:?}"
+            args.contains(&"--dangerously-skip-permissions".into()),
+            "{name}: {args:?}"
         );
+        assert!(!args.contains(&"--permission-mode".into()), "{args:?}");
+    }
+    assert_eq!(agent(&after, "codex")["permissions"], "yolo");
+    let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for name in ["sous", "claude", "codex"] {
+        assert_eq!(saved["agents"][name]["permissions"], "yolo", "{name}");
     }
     let ticket = k.call(&["ticket", "codex", "AFTER"])["ticket"].clone();
     k.wait(|s| {
@@ -3330,10 +3350,33 @@ fn resume_keeps_the_saved_permissions_and_old_agents_resume_as_auto() {
             .iter()
             .any(|r| r["ticket"] == ticket)
     });
-    for r in mock.requests() {
-        if r["method"] == "turn/start" {
-            assert_eq!(r["params"]["approvalPolicy"], "on-request", "{r}");
-        }
+    let requests = mock.requests().split_off(suspended);
+    // Reconnecting first reconciles every saved thread as it was; the relaunch resumes it last.
+    let relaunch = requests
+        .iter()
+        .rfind(|r| r["method"] == "thread/resume")
+        .unwrap();
+    assert_eq!(relaunch["params"]["approvalPolicy"], "never", "{relaunch}");
+    assert_eq!(relaunch["params"]["sandbox"], "danger-full-access");
+    let turns: Vec<_> = requests
+        .iter()
+        .filter(|r| r["method"] == "turn/start")
+        .collect();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["params"]["approvalPolicy"], "never");
+    assert_eq!(
+        turns[0]["params"]["sandboxPolicy"],
+        json!({"type":"dangerFullAccess"})
+    );
+    for row in k.call(&["status"])["agents"].as_array().unwrap() {
+        assert_eq!(row["permissions"], "yolo", "{row}");
+    }
+
+    // Agents still running keep their mode until they are relaunched.
+    fs::write(&global, "permissions = \"auto\"\n").unwrap();
+    k.call(&["open", "--resume", "--detach"]);
+    for row in k.call(&["status"])["agents"].as_array().unwrap() {
+        assert_eq!(row["permissions"], "yolo", "{row}");
     }
 }
 
@@ -3521,57 +3564,61 @@ fn update_finds_a_supervisor_started_under_another_spelling_of_its_home() {
     assert_eq!(answer["restarted"], json!(["plain folder"]), "{answer}");
 }
 
+/// Each released state format resumes, and its agents take the permissions in effect now (the
+/// default, auto), whatever was saved: version 1 saved none, version 2 saved `worker` as yolo.
 #[test]
-fn release_state_from_version_1_resumes_its_agents_as_auto() {
-    let k = Kitchen::new();
-    k.open();
-    k.call(&["close"]);
-    let mut state: Value = serde_json::from_str(
-        &fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v1/state.json"),
+fn release_states_resume_their_agents_with_the_current_permissions() {
+    for version in [1, 2] {
+        let k = Kitchen::new();
+        k.open();
+        k.call(&["close"]);
+        let mut state: Value = serde_json::from_str(
+            &fs::read_to_string(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join(format!("tests/fixtures/v{version}/state.json")),
+            )
+            .unwrap(),
         )
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(state["version"], 1);
-    let mut exited = Command::new("true").spawn().unwrap();
-    exited.wait().unwrap();
-    for (_, a) in state["agents"].as_object_mut().unwrap() {
-        assert!(a.get("permissions").is_none());
-        a["cwd"] = json!(k.cwd);
-        a["handle"] = json!({"Hosted": exited.id().to_string()});
-        let transcript = k
-            .home
-            .path()
-            .join(format!("{}.jsonl", a["session"].as_str().unwrap()));
-        fs::write(&transcript, "").unwrap();
-        a["transcript"] = json!(transcript);
+        .unwrap();
+        assert_eq!(state["version"], version);
+        let mut exited = Command::new("true").spawn().unwrap();
+        exited.wait().unwrap();
+        for (_, a) in state["agents"].as_object_mut().unwrap() {
+            a["cwd"] = json!(k.cwd);
+            a["handle"] = json!({"Hosted": exited.id().to_string()});
+            let transcript = k
+                .home
+                .path()
+                .join(format!("{}.jsonl", a["session"].as_str().unwrap()));
+            fs::write(&transcript, "").unwrap();
+            a["transcript"] = json!(transcript);
+        }
+        fs::write(
+            k.instance().join("state.json"),
+            serde_json::to_vec(&state).unwrap(),
+        )
+        .unwrap();
+        k.call(&["open", "--resume", "--detach"]);
+        let resumed = k.wait(|s| {
+            ["sous", "worker"].iter().all(|n| {
+                agent(s, n)["ready"] == true
+                    && agent(s, n)["execution"] != state["agents"][n]["execution"]
+            })
+        });
+        for name in ["sous", "worker"] {
+            let a = agent(&resumed, name);
+            assert_eq!(a["permissions"], "auto");
+            assert_eq!(a["session"], state["agents"][name]["session"]);
+            let args = launch_args(&k, a);
+            assert!(
+                args.windows(2).any(|w| w == ["--permission-mode", "auto"]),
+                "v{version} {name}: {args:?}"
+            );
+        }
+        let saved: Value =
+            serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
+        assert_eq!(saved["version"], 2);
     }
-    fs::write(
-        k.instance().join("state.json"),
-        serde_json::to_vec(&state).unwrap(),
-    )
-    .unwrap();
-    k.call(&["open", "--resume", "--detach"]);
-    let resumed = k.wait(|s| {
-        ["sous", "worker"].iter().all(|n| {
-            agent(s, n)["ready"] == true
-                && agent(s, n)["execution"] != state["agents"][n]["execution"]
-        })
-    });
-    for name in ["sous", "worker"] {
-        let a = agent(&resumed, name);
-        assert_eq!(a["permissions"], "auto");
-        assert_eq!(a["session"], state["agents"][name]["session"]);
-        let args = launch_args(&k, a);
-        assert!(
-            args.windows(2).any(|w| w == ["--permission-mode", "auto"]),
-            "{name}: {args:?}"
-        );
-    }
-    let saved: Value =
-        serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved["version"], 2);
 }
 
 fn wait_for_exit(pid: i64) {
