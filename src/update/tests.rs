@@ -149,29 +149,24 @@ fn equal_or_lower_build_is_up_to_date() {
 }
 
 #[test]
-fn latest_json_signed_with_another_key_is_refused() {
+fn release_signature_rejections() {
     let world = World::new();
-    let tag = world.releases.release(42, NEW);
-    let latest = world.releases.get("latest.json");
-    world
-        .releases
-        .put_signed("latest.json", &latest, &Key::new(), &tag);
-    assert!(error(world.update(41)).contains("not signed with kitchen's release key"));
-    world.untouched(41);
-}
-
-#[test]
-fn sha256sums_requires_release_key_and_tag() {
-    let world = World::new();
-    let tag = world.releases.release(42, NEW);
-    let path = format!("releases/{tag}/SHA256SUMS");
-    let sums = world.releases.get(&path);
     let other = Key::new();
-    for (key, signed_for, expected) in [
-        (&other, tag.as_str(), "not signed"),
-        (&world.releases.key, "v0.1.0-41", "another release"),
+    let tag = tag_of(42);
+    let sums = format!("releases/{tag}/SHA256SUMS");
+    for (path, key, signed_for, expected) in [
+        ("latest.json", &other, tag.as_str(), "not signed"),
+        (sums.as_str(), &other, tag.as_str(), "not signed"),
+        (
+            sums.as_str(),
+            &world.releases.key,
+            "v0.1.0-41",
+            "another release",
+        ),
     ] {
-        world.releases.put_signed(&path, &sums, key, signed_for);
+        world.releases.release(42, NEW);
+        let bytes = world.releases.get(path);
+        world.releases.put_signed(path, &bytes, key, signed_for);
         assert!(error(world.update(41)).contains(expected));
         world.untouched(41);
     }
@@ -277,4 +272,29 @@ fn an_installed_kitchen_that_cannot_report_its_build_is_not_replaced() {
     );
     assert_eq!(world.installed(), OLD);
     assert_eq!(world.others(), Vec::<String>::new(), "no temp file is left");
+}
+
+/// A supervisor that holds its lock but doesn't answer status stays on the
+/// old binary, so the update must say so rather than skip it.
+#[test]
+fn an_unresponsive_supervisor_is_reported_not_skipped() {
+    let root = tempfile::tempdir_in(
+        std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| std::env::temp_dir().into()),
+    )
+    .unwrap();
+    let home = root.path().join("kitchens/stuck");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join("project.json"),
+        json!({"name":"stuck","cwd":root.path()}).to_string(),
+    )
+    .unwrap();
+    let lock = fs::File::create(home.join("supervisor.lock")).unwrap();
+    use std::os::unix::io::AsRawFd;
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+    let (restarted, warnings) = restart_supervisors(root.path(), Path::new("/nonexistent"));
+    assert_eq!(restarted, Vec::<String>::new());
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].starts_with("stuck: "), "{warnings:?}");
+    assert!(warnings[0].contains("old build"), "{warnings:?}");
 }

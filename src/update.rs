@@ -1,6 +1,6 @@
 //! `kitchen update`: replaces this binary with the newest release.
 //!
-//! Releases are published under `RELEASES` (or `$KITCHEN_UPDATE_URL`).
+//! Releases are published under `RELEASES`.
 //! `latest.json`, signed, names the newest release. Each release's files are
 //! in `releases/<tag>/`: a binary per platform, and `SHA256SUMS` signed with
 //! the trusted comment `kitchen <tag>`. Both are checked against `RELEASE_KEY`
@@ -17,10 +17,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Write,
-    os::unix::{
-        fs::{OpenOptionsExt, PermissionsExt},
-        io::AsRawFd,
-    },
+    os::unix::{fs::PermissionsExt, io::AsRawFd},
     path::Path,
     process::{Command, Stdio},
     sync::LazyLock,
@@ -76,11 +73,14 @@ struct Source {
 
 impl Source {
     fn releases() -> Result<Source> {
-        let key = RELEASE_KEY.to_owned();
+        let (url, key) = (RELEASES.to_owned(), RELEASE_KEY.to_owned());
         #[cfg(feature = "test-host")]
-        let key = std::env::var("KITCHEN_TEST_RELEASE_KEY").unwrap_or(key);
+        let (url, key) = (
+            std::env::var("KITCHEN_TEST_UPDATE_URL").unwrap_or(url),
+            std::env::var("KITCHEN_TEST_RELEASE_KEY").unwrap_or(key),
+        );
         Ok(Source {
-            url: std::env::var("KITCHEN_UPDATE_URL").unwrap_or_else(|_| RELEASES.into()),
+            url,
             key: PublicKey::from_base64(&key)
                 .ok()
                 .context("this kitchen has no valid release key and cannot check releases")?,
@@ -246,23 +246,16 @@ fn install(source: &Source, release: &Release, exe: &Path) -> Result<()> {
         );
     }
     let dir = exe.parent().unwrap_or(Path::new("."));
-    let name = exe.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = dir.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4()));
     let written = (|| -> std::io::Result<()> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o755)
-            .open(&tmp)?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
         file.write_all(&binary)?;
-        file.sync_all()?;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
-        fs::rename(&tmp, exe)
+        file.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o755))?;
+        file.as_file().sync_all()?;
+        file.persist(exe).map_err(|err| err.error)?;
+        Ok(())
     })();
-    if let Err(err) = written {
-        let _ = fs::remove_file(&tmp);
-        bail!("cannot replace {}: {err}", exe.display());
-    }
+    written.with_context(|| format!("cannot replace {}", exe.display()))?;
     Ok(())
 }
 
@@ -293,16 +286,23 @@ fn restart_supervisors(root: &Path, exe: &Path) -> (Vec<String>, Vec<String>) {
         .collect();
     homes.sort();
     for home in homes {
-        let Ok(status) = crate::platform::request_timeout(
-            &home,
-            &json!({"op":"status","full":true}),
-            Duration::from_secs(5),
-        ) else {
-            continue;
-        };
         let name = crate::project::read(&home)
             .map(|project| project.name)
             .unwrap_or_else(|_| home.display().to_string());
+        let status = match crate::platform::request_timeout(
+            &home,
+            &json!({"op":"status","full":true}),
+            Duration::from_secs(5),
+        ) {
+            Ok(status) => status,
+            Err(err) if crate::platform::supervisor_running(&home) => {
+                warnings.push(format!(
+                    "{name}: supervisor did not answer, so it still runs the old build: {err:#}"
+                ));
+                continue;
+            }
+            Err(_) => continue,
+        };
         let Some(pid) = status["supervisor_pid"].as_u64().map(|pid| pid as u32) else {
             warnings.push(format!("{name}: supervisor did not report its process"));
             continue;

@@ -2586,7 +2586,7 @@ fn update(k: &Kitchen, exe: &Path, releases: &release::Releases, build: Option<u
     let mut command = k.command_with(exe);
     command
         .arg("update")
-        .env("KITCHEN_UPDATE_URL", &releases.url)
+        .env("KITCHEN_TEST_UPDATE_URL", &releases.url)
         .env("KITCHEN_TEST_RELEASE_KEY", releases.key.public());
     if let Some(build) = build {
         command.env("KITCHEN_TEST_BUILD", build.to_string());
