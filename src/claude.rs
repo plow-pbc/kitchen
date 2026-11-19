@@ -338,45 +338,60 @@ fn project_mcp_servers(cwd: &Path) -> Result<Vec<String>> {
         if fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
             continue;
         }
-        let bytes = read_mcp_config(&path)
-            .with_context(|| format!("cannot read MCP config {}", path.display()))?;
-        let config: Value = String::from_utf8(bytes)
-            .map_err(anyhow::Error::from)
-            .and_then(|text| {
-                let json = text.strip_prefix('\u{feff}').unwrap_or(&text);
-                Ok(serde_json::from_str(json)?)
-            })
-            .with_context(|| format!("cannot parse MCP config {}", path.display()))?;
-        match &config["mcpServers"] {
-            Value::Null => {}
-            Value::Object(servers) => names.extend(servers.keys().cloned()),
-            _ => bail!("MCP config {}: mcpServers is not an object", path.display()),
-        }
+        let servers = mcp_config_servers(&path).map_err(|reason| {
+            anyhow::anyhow!(
+                "Can't start the cook: {} {reason}. Kitchen reads every .mcp.json from the cook's folder upward to keep the project's MCP servers away from cooks. Fix or remove that file, then try again.",
+                path.display()
+            )
+        })?;
+        names.extend(servers);
     }
     names.sort();
     names.dedup();
     Ok(names)
 }
 
+/// The server names in one `.mcp.json`, or why the file can't be trusted to list them.
+fn mcp_config_servers(path: &Path) -> std::result::Result<Vec<String>, String> {
+    let bytes = read_mcp_config(path)?;
+    let config: Value = std::str::from_utf8(&bytes)
+        .map_err(|e| e.to_string())
+        .and_then(|text| {
+            let json = text.strip_prefix('\u{feff}').unwrap_or(text);
+            serde_json::from_str(json).map_err(|e| e.to_string())
+        })
+        .map_err(|e| format!("isn't valid JSON ({e})"))?;
+    match &config["mcpServers"] {
+        Value::Null => Ok(vec![]),
+        Value::Object(servers) => Ok(servers.keys().cloned().collect()),
+        _ => Err("has an mcpServers entry that isn't a list of named servers".into()),
+    }
+}
+
 /// Reads a regular file (through symlinks) of bounded size. A FIFO or device is refused before
 /// it is opened, and opening without blocking covers one swapped in after that check.
-fn read_mcp_config(path: &Path) -> Result<Vec<u8>> {
+fn read_mcp_config(path: &Path) -> std::result::Result<Vec<u8>, String> {
     use std::os::unix::fs::OpenOptionsExt;
-    if !fs::metadata(path)?.is_file() {
-        bail!("not a regular file");
+    let unreadable = |e: std::io::Error| format!("can't be read ({e})");
+    let not_file = || "isn't a regular file".to_string();
+    if !fs::metadata(path).map_err(unreadable)?.is_file() {
+        return Err(not_file());
     }
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
-        .open(path)?;
-    let meta = file.metadata()?;
+        .open(path)
+        .map_err(unreadable)?;
+    let meta = file.metadata().map_err(unreadable)?;
     if !meta.is_file() {
-        bail!("not a regular file");
+        return Err(not_file());
     }
     let mut bytes = Vec::new();
-    file.take(MCP_CONFIG_LIMIT + 1).read_to_end(&mut bytes)?;
+    file.take(MCP_CONFIG_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
     if meta.len() > MCP_CONFIG_LIMIT || bytes.len() as u64 > MCP_CONFIG_LIMIT {
-        bail!("larger than {MCP_CONFIG_LIMIT} bytes");
+        return Err("is larger than 1 MiB".into());
     }
     Ok(bytes)
 }
@@ -538,30 +553,36 @@ mod tests {
                 .expect("reading .mcp.json blocked")
                 .unwrap_err();
             let path = dir.path().join(".mcp.json").display().to_string();
-            assert!(error.contains(&path) && error.contains(expected), "{error}");
+            assert!(
+                error.starts_with(&format!("Can't start the cook: {path} {expected}"))
+                    && error.ends_with(
+                        "Kitchen reads every .mcp.json from the cook's folder upward to keep the project's MCP servers away from cooks. Fix or remove that file, then try again."
+                    ),
+                "{error}"
+            );
         };
         refused(
             &|path| {
                 let status = Command::new("mkfifo").arg(path).status().unwrap();
                 assert!(status.success());
             },
-            "not a regular file",
+            "isn't a regular file",
         );
         refused(
             &|path| fs::write(path, " ".repeat(MCP_CONFIG_LIMIT as usize + 1)).unwrap(),
-            "larger than",
+            "is larger than 1 MiB",
         );
         refused(
             &|path| fs::write(path, "{not json").unwrap(),
-            "cannot parse",
+            "isn't valid JSON (",
         );
         refused(
             &|path| fs::write(path, r#"{"mcpServers":["account"]}"#).unwrap(),
-            "mcpServers",
+            "has an mcpServers entry that isn't a list of named servers",
         );
         refused(
             &|path| std::os::unix::fs::symlink("/nonexistent/kitchen-mcp", path).unwrap(),
-            "cannot read",
+            "can't be read (",
         );
     }
 

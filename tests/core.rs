@@ -697,7 +697,12 @@ fn claude_cooks_skip_project_mcp_servers_the_sous_keeps() {
         .unwrap();
     let error = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{error}");
-    assert!(error.contains("broken/.mcp.json"), "{error}");
+    assert!(
+        error.contains("Can't start the cook: ")
+            && error.contains("broken/.mcp.json isn't valid JSON (")
+            && error.contains("Fix or remove that file, then try again."),
+        "{error}"
+    );
     let status = k.call(&["status", "--full"]);
     assert!(
         status["agents"]
