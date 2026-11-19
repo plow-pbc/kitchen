@@ -2,6 +2,7 @@ use crate::{
     claude, codex, platform,
     protocol::{self, Request},
     session::{Adapter, Backend, Handle, Host, Lifecycle},
+    settings::{self, Permissions},
     state::{Agent, State, Ticket},
 };
 use anyhow::{Context, Result, bail};
@@ -128,6 +129,7 @@ impl Supervisor {
             backend,
             model,
             effort,
+            permissions,
         } = profile;
         if role != "sous" && !claude::ROLES.iter().any(|(r, _)| *r == role) {
             bail!("unknown role: {role}; choose eng, reviewer, qa or _default (kitchen roles)");
@@ -141,6 +143,7 @@ impl Supervisor {
             backend,
             model: backend.model(model.as_deref())?,
             effort: backend.effort(effort.as_deref()),
+            permissions,
             handle: Handle::Starting,
             socket: None,
             ready: false,
@@ -259,6 +262,7 @@ impl Supervisor {
                 backend: old.backend,
                 model: old.model.clone(),
                 effort: old.effort.clone(),
+                permissions: old.permissions,
             },
         );
         match fresh {
@@ -299,6 +303,8 @@ impl Supervisor {
                 cwd,
                 terminal_pid,
             } => {
+                // A broken settings file refuses the open, even when every agent resumes.
+                let permissions = settings::for_kitchen(&self.home)?.permissions;
                 let mut warnings = Vec::new();
                 if *resume {
                     let names: Vec<_> = self
@@ -362,6 +368,7 @@ impl Supervisor {
                         backend: Backend::Claude,
                         model: model.clone(),
                         effort: effort.clone(),
+                        permissions,
                     },
                 )?;
                 self.opened(result)
@@ -389,6 +396,7 @@ impl Supervisor {
                         backend: *backend,
                         model: model.clone(),
                         effort: effort.clone(),
+                        permissions: settings::for_kitchen(&self.home)?.permissions,
                     },
                 )
             }
@@ -479,7 +487,11 @@ impl Supervisor {
                 if !*full {
                     let agents:Vec<_>=self.state.agents.values().map(|a| {
                         let alive=a.handle.alive(&mut *self.host);
-                        json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":a.state(alive),"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"pause_until":a.pause_until,"blocked":a.blocked})
+                        let mut row = json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":a.state(alive),"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"pause_until":a.pause_until,"blocked":a.blocked});
+                        if a.permissions != Permissions::Auto {
+                            row["permissions"] = json!(a.permissions);
+                        }
+                        row
                     }).collect();
                     return Ok(
                         json!({"kitchen":crate::project::read(&self.home)?,"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"agents":agents,"unread":self.state.reports.iter().filter(|r|!r.acknowledged).count()}),
@@ -1178,6 +1190,7 @@ struct Profile {
     backend: Backend,
     model: Option<String>,
     effort: Option<String>,
+    permissions: Permissions,
 }
 pub fn host(home: &Path) -> Result<Box<dyn Host>> {
     let host: Box<dyn Host> = Box::new(crate::host::Multiplexer::new(home)?);

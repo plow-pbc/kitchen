@@ -1,6 +1,7 @@
 use crate::{
     platform,
     session::{self, Adapter, Events, Launch, Lifecycle},
+    settings::Permissions,
     state::{Agent, State, Ticket},
 };
 use anyhow::{Context, Result, bail};
@@ -126,8 +127,12 @@ impl Client {
         }
         self.receive()
     }
-    pub fn start_thread(&mut self, cwd: &Path, environment: Value) -> Result<String> {
-        let response = self.request("thread/start",json!({"cwd":cwd,"ephemeral":false,"approvalPolicy":"on-request","approvalsReviewer":"auto_review","sandbox":"workspace-write","config":environment}))?;
+    pub fn start_thread(&mut self, agent: &Agent, environment: Value) -> Result<String> {
+        let mut params = json!({"cwd":agent.cwd,"ephemeral":false,"config":environment});
+        for (key, value) in thread_access(agent.permissions) {
+            params[key] = value;
+        }
+        let response = self.request("thread/start", params)?;
         Ok(response["thread"]["id"]
             .as_str()
             .context("Codex returned no thread id")?
@@ -140,17 +145,33 @@ impl Client {
         text: &str,
         writable: &[std::path::PathBuf],
     ) -> Result<String> {
-        let response = self.request("turn/start",json!({"threadId":agent.session,"input":[{"type":"text","text":text}],"approvalPolicy":"on-request","approvalsReviewer":"auto_review","sandboxPolicy":{"type":"workspaceWrite","networkAccess":false,"writableRoots":writable},"model":agent.model,"effort":agent.effort}))?;
+        let mut params = json!({
+            "threadId": agent.session,
+            "input": [{"type": "text", "text": text}],
+            "model": agent.model,
+            "effort": agent.effort,
+        });
+        for (key, value) in turn_access(agent.permissions, writable) {
+            params[key] = value;
+        }
+        let response = self.request("turn/start", params)?;
         Ok(response["turn"]["id"]
             .as_str()
             .context("Codex returned no turn id")?
             .into())
     }
     pub fn resume(&mut self, agent: &Agent, home: &Path) -> Result<()> {
-        self.request(
-            "thread/resume",
-            json!({"threadId":agent.session,"excludeTurns":true,"config":environment(home,agent)?}),
-        )?;
+        let mut params = json!({
+            "threadId": agent.session,
+            "excludeTurns": true,
+            "config": environment(home, agent)?,
+        });
+        // A thread the server reloads would otherwise take the user's defaults for turns typed
+        // in its window.
+        for (key, value) in thread_access(agent.permissions) {
+            params[key] = value;
+        }
+        self.request("thread/resume", params)?;
         Ok(())
     }
     pub fn prepare_ui_resume(&mut self, agent: &Agent) -> Result<()> {
@@ -195,6 +216,40 @@ impl Client {
             )?;
         }
         Ok(())
+    }
+}
+/// Approval and sandbox fields for `thread/start` and `thread/resume`.
+fn thread_access(permissions: Permissions) -> Vec<(&'static str, Value)> {
+    match permissions {
+        Permissions::Auto => vec![
+            ("approvalPolicy", json!("on-request")),
+            ("approvalsReviewer", json!("auto_review")),
+            ("sandbox", json!("workspace-write")),
+        ],
+        Permissions::Yolo => vec![
+            ("approvalPolicy", json!("never")),
+            ("sandbox", json!("danger-full-access")),
+        ],
+    }
+}
+/// Approval and sandbox fields for `turn/start`; `writable` only matters inside the sandbox.
+fn turn_access(
+    permissions: Permissions,
+    writable: &[std::path::PathBuf],
+) -> Vec<(&'static str, Value)> {
+    match permissions {
+        Permissions::Auto => vec![
+            ("approvalPolicy", json!("on-request")),
+            ("approvalsReviewer", json!("auto_review")),
+            (
+                "sandboxPolicy",
+                json!({"type": "workspaceWrite", "networkAccess": false, "writableRoots": writable}),
+            ),
+        ],
+        Permissions::Yolo => vec![
+            ("approvalPolicy", json!("never")),
+            ("sandboxPolicy", json!({"type": "dangerFullAccess"})),
+        ],
     }
 }
 pub fn check_login() -> Result<()> {
@@ -569,7 +624,7 @@ impl Adapter for Runtime {
         check_login()?;
         self.connect(home, state)?;
         let environment = environment(home, agent)?;
-        agent.session = Some(self.client()?.start_thread(&agent.cwd, environment)?);
+        agent.session = Some(self.client()?.start_thread(agent, environment)?);
         Ok(None)
     }
     fn bootstrap(&mut self, home: &Path, agent: &Agent) -> Result<String> {

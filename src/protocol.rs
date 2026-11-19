@@ -14,7 +14,8 @@ use serde_json::Value;
 use std::path::PathBuf;
 
 /// The format this build writes and the newest it reads.
-pub const VERSION: u64 = 1;
+/// Version 2 adds each agent's saved `permissions`; a version 1 binary would drop it on save.
+pub const VERSION: u64 = 2;
 
 /// One control-socket request. Variant and field names are the wire format; old clients send them
 /// without `version`, so fields they never sent need a default.
@@ -204,17 +205,17 @@ mod tests {
 
     #[test]
     fn newer_versions_are_refused_by_name() {
-        let error = decode_request(r#"{"version":2,"op":"wake"}"#).unwrap_err();
+        let error = decode_request(r#"{"version":3,"op":"wake"}"#).unwrap_err();
         assert!(
             format!("{error:#}").starts_with(
-                "UNSUPPORTED: request uses kitchen format version 2, but this kitchen reads up to version 1"
+                "UNSUPPORTED: request uses kitchen format version 3, but this kitchen reads up to version 2"
             ),
             "{error:#}"
         );
-        let error = decode_response(r#"{"version":2,"ok":true}"#).unwrap_err();
-        assert!(format!("{error:#}").contains("supervisor response uses kitchen format version 2"));
-        let error = read::<crate::state::State>(json!({"version":2}), "state file").unwrap_err();
-        assert!(format!("{error:#}").contains("state file uses kitchen format version 2"));
+        let error = decode_response(r#"{"version":3,"ok":true}"#).unwrap_err();
+        assert!(format!("{error:#}").contains("supervisor response uses kitchen format version 3"));
+        let error = read::<crate::state::State>(json!({"version":3}), "state file").unwrap_err();
+        assert!(format!("{error:#}").contains("state file uses kitchen format version 3"));
         assert!(decode_request(r#"{"version":"1","op":"wake"}"#).is_err());
     }
 
@@ -253,5 +254,20 @@ mod tests {
         assert_eq!(saved["version"], json!(VERSION));
         let reloaded: crate::state::State = read(saved.clone(), "state file").unwrap();
         assert_eq!(stamp(&reloaded).unwrap(), saved);
+    }
+
+    #[test]
+    fn agents_saved_before_version_2_load_as_auto() {
+        let mut state: Value = serde_json::from_str(&fixture("state.json")).unwrap();
+        assert!(!state["agents"].as_object().unwrap().is_empty());
+        for version in [None, Some(1)] {
+            if let Some(version) = version {
+                state["version"] = json!(version);
+            }
+            let loaded: crate::state::State = read(state.clone(), "state file").unwrap();
+            for agent in loaded.agents.values() {
+                assert_eq!(agent.permissions, crate::settings::Permissions::Auto);
+            }
+        }
     }
 }

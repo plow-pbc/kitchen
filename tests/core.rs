@@ -272,7 +272,7 @@ fn hook_ignores_state_from_a_newer_kitchen() {
     // The test host owns a hook whose parent is the handle's process, so this cook owns the hook.
     state["agents"]["worker"]["handle"] = json!({"Hosted": std::process::id().to_string()});
     let execution = state["agents"]["worker"]["execution"].clone();
-    for (version, recorded) in [(1, true), (2, false), (0, false)] {
+    for (version, recorded) in [(1, true), (2, true), (3, false), (0, false)] {
         let home = k.home.path().join(format!("kitchens/v{version}"));
         fs::create_dir_all(home.join("events")).unwrap();
         state["version"] = json!(version);
@@ -640,7 +640,7 @@ fn control_request_can_arrive_after_accept() {
     stream.read_to_string(&mut response).unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&response).unwrap(),
-        json!({"ok":true,"backends":["claude","codex"],"version":1})
+        json!({"ok":true,"backends":["claude","codex"],"version":2})
     );
 }
 
@@ -649,10 +649,10 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     use std::{io::Read, os::unix::net::UnixStream};
     let k = Kitchen::new();
     k.open();
-    assert_eq!(k.call(&["status"])["version"], 1);
+    assert_eq!(k.call(&["status"])["version"], 2);
     let state_path = k.instance().join("state.json");
     let state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
-    assert_eq!(state["version"], 1);
+    assert_eq!(state["version"], 2);
     let send = |line: &str| {
         let mut stream =
             UnixStream::connect(runtime::socket_path(&k.instance(), "control.sock").unwrap())
@@ -663,22 +663,22 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
         serde_json::from_str::<Value>(&response).unwrap()
     };
     assert!(
-        send(r#"{"op":"wake","version":2}"#)["error"]
+        send(r#"{"op":"wake","version":3}"#)["error"]
             .as_str()
             .unwrap()
-            .starts_with("UNSUPPORTED: request uses kitchen format version 2")
+            .starts_with("UNSUPPORTED: request uses kitchen format version 3")
     );
     assert_eq!(send(r#"{"op":"status"}"#)["agents"][0]["name"], "sous");
 
     k.call(&["close"]);
     let mut state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
-    state["version"] = json!(2);
+    state["version"] = json!(3);
     fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let out = k.command().args(["open", "--detach"]).output().unwrap();
     assert!(!out.status.success());
     let log = fs::read_to_string(k.instance().join("supervisor.log")).unwrap();
     assert!(
-        log.contains("UNSUPPORTED: state file") && log.contains("uses kitchen format version 2"),
+        log.contains("UNSUPPORTED: state file") && log.contains("uses kitchen format version 3"),
         "{log}"
     );
 }
@@ -2500,6 +2500,9 @@ fn worktree_kitchens_open_resume_and_close() {
             .unwrap()
             .ends_with(&format!("wiki/{wiki}"))
     );
+    // Settings, like the scripts, come from the source checkout.
+    let settings = main.join(".kitchen/config.toml");
+    fs::write(&settings, "permissions = \"yolo\"\n").unwrap();
     let opened = call(&main, &["open", "gui", "--detach"]);
     assert!(
         opened.get("wiki_created").is_none(),
@@ -2507,6 +2510,13 @@ fn worktree_kitchens_open_resume_and_close() {
     );
     let gui = repo.join("gui");
     assert_eq!(git(&gui, &["branch", "--show-current"]), "gui");
+    let config = call(&gui, &["config"]);
+    assert_eq!(config["permissions"], "yolo");
+    assert_eq!(
+        fs::canonicalize(config["source"].as_str().unwrap()).unwrap(),
+        fs::canonicalize(&settings).unwrap()
+    );
+    assert_eq!(call(&gui, &["status"])["agents"][0]["permissions"], "yolo");
     let names = |s: &Value| -> Vec<String> {
         s["kitchens"]
             .as_array()
@@ -3076,5 +3086,188 @@ fn open_points_to_the_terminal_already_running_the_sous() {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+}
+
+fn launch_args(k: &Kitchen, a: &Value) -> Vec<String> {
+    let path = k
+        .instance()
+        .join("agents")
+        .join(a["execution"].as_str().unwrap())
+        .join("launch-args.json");
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+#[test]
+fn yolo_reaches_the_sous_and_every_cook() {
+    let k = Kitchen::new();
+    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    let global = k.home.path().join("config.toml");
+    fs::write(&global, "permissions = \"yolo\"\n").unwrap();
+    let config = k.call(&["open", "--detach"]);
+    assert!(config.get("permissions").is_none(), "{config}");
+    k.wait(|s| agent(s, "sous")["ready"] == true);
+    let config = k.call(&["config"]);
+    assert_eq!(config["permissions"], "yolo");
+    assert_eq!(
+        fs::canonicalize(config["source"].as_str().unwrap()).unwrap(),
+        fs::canonicalize(&global).unwrap()
+    );
+    k.call(&["hire", "claude"]);
+    k.call(&["hire", "codex", "--backend", "codex"]);
+    let ticket = k.call(&["ticket", "codex", "WORK"])["ticket"].clone();
+    let state = k.wait(|s| {
+        agent(s, "claude")["ready"] == true
+            && s["reports"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["ticket"] == ticket)
+    });
+    for name in ["sous", "claude"] {
+        let a = agent(&state, name);
+        assert_eq!(a["permissions"], "yolo");
+        let args = launch_args(&k, a);
+        assert!(
+            args.contains(&"--dangerously-skip-permissions".into()),
+            "{args:?}"
+        );
+        assert!(!args.contains(&"--permission-mode".into()), "{args:?}");
+        let settings: Value = serde_json::from_slice(
+            &fs::read(
+                k.instance()
+                    .join("agents")
+                    .join(a["execution"].as_str().unwrap())
+                    .join("settings.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(settings["skipDangerousModePermissionPrompt"], true);
+    }
+    let requests = mock.requests();
+    let thread = requests
+        .iter()
+        .find(|r| r["method"] == "thread/start")
+        .unwrap();
+    assert_eq!(thread["params"]["approvalPolicy"], "never");
+    assert_eq!(thread["params"]["sandbox"], "danger-full-access");
+    let turns: Vec<_> = requests
+        .iter()
+        .filter(|r| r["method"] == "turn/start")
+        .collect();
+    assert_eq!(turns.len(), 2); // role, ticket
+    for turn in turns {
+        assert_eq!(turn["params"]["approvalPolicy"], "never");
+        assert_eq!(
+            turn["params"]["sandboxPolicy"],
+            json!({"type":"dangerFullAccess"})
+        );
+    }
+    let compact = k.call(&["status"]);
+    for row in compact["agents"].as_array().unwrap() {
+        assert_eq!(row["permissions"], "yolo", "{row}");
+    }
+}
+
+#[test]
+fn auto_is_the_default_and_hidden_from_status() {
+    let k = Kitchen::new();
+    k.open();
+    assert_eq!(
+        k.call(&["config"]),
+        json!({"permissions":"auto","source":"default"})
+    );
+    k.call(&["hire", "claude"]);
+    let state = k.wait(|s| agent(s, "claude")["ready"] == true);
+    let args = launch_args(&k, agent(&state, "claude"));
+    assert!(args.windows(2).any(|w| w == ["--permission-mode", "auto"]));
+    assert!(!args.contains(&"--dangerously-skip-permissions".into()));
+    let compact = k.call(&["status"]);
+    for row in compact["agents"].as_array().unwrap() {
+        assert!(row.get("permissions").is_none(), "{row}");
+    }
+}
+
+#[test]
+fn broken_settings_refuse_open_and_hire_naming_the_file() {
+    let k = Kitchen::new();
+    let project = k.cwd.join(".kitchen/config.toml");
+    fs::create_dir(k.cwd.join(".kitchen")).unwrap();
+    let fails = |args: &[&str], key: &str| {
+        let out = k.command().args(args).output().unwrap();
+        assert!(!out.status.success(), "{args:?} succeeded");
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains("config.toml"), "{error}");
+        assert!(error.contains(key), "{error}");
+    };
+    fs::write(&project, "permissions = \"full\"\n").unwrap();
+    fails(&["open", "--detach"], "permissions");
+    fs::remove_file(&project).unwrap();
+    k.open();
+    fs::write(&project, "models = \"opus\"\n").unwrap();
+    fails(&["hire", "claude"], "models");
+    fails(&["config"], "models");
+}
+
+#[test]
+fn resume_keeps_the_saved_permissions_and_old_agents_resume_as_auto() {
+    let k = Kitchen::new();
+    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    k.open();
+    k.call(&["hire", "claude"]);
+    k.call(&["hire", "codex", "--backend", "codex"]);
+    let before =
+        k.wait(|s| agent(s, "claude")["ready"] == true && agent(s, "codex")["ready"] == true);
+    k.call(&["suspend"]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while runtime::socket_path(&k.instance(), "control.sock")
+        .unwrap()
+        .exists()
+    {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(20));
+    }
+    // Agents saved before settings existed have no permissions field.
+    let path = k.instance().join("state.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for a in state["agents"].as_object_mut().unwrap().values_mut() {
+        a.as_object_mut().unwrap().remove("permissions").unwrap();
+    }
+    fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    // A settings file edited after the hire never changes an existing agent.
+    fs::write(
+        k.home.path().join("config.toml"),
+        "permissions = \"yolo\"\n",
+    )
+    .unwrap();
+    k.call(&["open", "--resume", "--detach"]);
+    let after = k.wait(|s| {
+        ["sous", "claude", "codex"].iter().all(|n| {
+            agent(s, n)["ready"] == true
+                && agent(s, n)["execution"] != agent(&before, n)["execution"]
+        })
+    });
+    for name in ["sous", "claude"] {
+        let a = agent(&after, name);
+        assert_eq!(a["permissions"], "auto");
+        let args = launch_args(&k, a);
+        assert!(
+            args.windows(2).any(|w| w == ["--permission-mode", "auto"]),
+            "{args:?}"
+        );
+    }
+    let ticket = k.call(&["ticket", "codex", "AFTER"])["ticket"].clone();
+    k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == ticket)
+    });
+    for r in mock.requests() {
+        if r["method"] == "turn/start" {
+            assert_eq!(r["params"]["approvalPolicy"], "on-request", "{r}");
+        }
     }
 }

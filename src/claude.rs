@@ -1,6 +1,6 @@
 use crate::session::{Adapter, Events, Lifecycle};
 use crate::state::{Agent, State, Ticket};
-use crate::{platform, session::Launch};
+use crate::{platform, session::Launch, settings::Permissions};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{
@@ -255,7 +255,15 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     // write them without a prompt; --add-dir would instead stop the launch at Claude's question
     // about trusting a folder it has not worked in.
     let allow = allow_rules(&crate::session::shared_dirs(home)?)?;
-    let settings = json!({"crossSessionInbound":"accept", "permissions":{"allow":allow}, "statusLine":{"type":"command","command":format!("{} statusline",platform::quote(&home.join("bin/kitchen").to_string_lossy()))}});
+    let mut settings = json!({"crossSessionInbound":"accept", "permissions":{"allow":allow}, "statusLine":{"type":"command","command":format!("{} statusline",platform::quote(&home.join("bin/kitchen").to_string_lossy()))}});
+    let permissions: &[&str] = match agent.permissions {
+        Permissions::Auto => &["--permission-mode", "auto"],
+        Permissions::Yolo => {
+            // Bypass mode otherwise asks for confirmation on a screen no ticket can answer.
+            settings["skipDangerousModePermissionPrompt"] = json!(true);
+            &["--dangerously-skip-permissions"]
+        }
+    };
     fs::write(
         dir.join("settings.json"),
         serde_json::to_vec_pretty(&settings)?,
@@ -279,8 +287,6 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
         cwd: agent.cwd.clone(),
         env: vars,
         args: vec![
-            "--permission-mode".into(),
-            "auto".into(),
             "--disallowedTools".into(),
             "AskUserQuestion".into(),
             if resume.is_some() {
@@ -303,6 +309,9 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
                 .to_string(),
         ],
     };
+    launch
+        .args
+        .extend(permissions.iter().map(|arg| arg.to_string()));
     for (flag, value) in [("--model", &agent.model), ("--effort", &agent.effort)] {
         if let Some(value) = value {
             launch.args.extend([flag.into(), value.clone()]);
