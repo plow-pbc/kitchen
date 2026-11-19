@@ -9,6 +9,92 @@ use std::{
     process::Command,
 };
 
+pub struct Event<'a> {
+    pub execution: &'a str,
+    pub session: &'a str,
+    pub owned: bool,
+    pub socket: Option<&'a str>,
+    pub binary: Option<&'a str>,
+    pub transcript: Option<&'a str>,
+    pub context: Option<crate::context::Usage>,
+    pub kind: Lifecycle<'a>,
+}
+pub enum Lifecycle<'a> {
+    Started,
+    Prompt {
+        prompt: Option<&'a str>,
+        tickets: Vec<&'a str>,
+    },
+    Finished {
+        prompt: &'a str,
+        text: String,
+    },
+    Failed {
+        prompt: Option<&'a str>,
+        text: String,
+        reset: Option<u64>,
+    },
+    Ended,
+}
+pub fn decode(event: &Value) -> Option<Event<'_>> {
+    let p = &event["payload"];
+    let prompt = p["prompt_id"].as_str();
+    let kind = match p["hook_event_name"].as_str()? {
+        "SessionStart" => Lifecycle::Started,
+        "UserPromptSubmit" => Lifecycle::Prompt {
+            prompt,
+            tickets: p["prompt"]
+                .as_str()
+                .unwrap_or("")
+                .lines()
+                .filter_map(|line| line.strip_prefix("Kitchen ticket "))
+                .collect(),
+        },
+        "Stop" => {
+            let mut text = p["last_assistant_message"]
+                .as_str()
+                .unwrap_or("turn finished without a report")
+                .to_owned();
+            if let Some(tasks) = p["background_tasks"].as_array().filter(|t| !t.is_empty()) {
+                text.push_str(&format!("\n\nBackground work remains: {}. The turn has finished; these tasks are not awaited.", serde_json::to_string(tasks).unwrap()));
+            }
+            Lifecycle::Finished {
+                prompt: prompt?,
+                text,
+            }
+        }
+        "StopFailure" => Lifecycle::Failed {
+            prompt,
+            text: format!(
+                "{}: {}",
+                p["error"].as_str().unwrap_or("turn failed"),
+                p["error_details"]
+                    .as_str()
+                    .or(p["last_assistant_message"].as_str())
+                    .unwrap_or("no details supplied")
+            ),
+            reset: crate::pause::reset(
+                p,
+                event["recorded_at"]
+                    .as_u64()
+                    .unwrap_or_else(crate::pause::now),
+            ),
+        },
+        "SessionEnd" => Lifecycle::Ended,
+        _ => return None,
+    };
+    Some(Event {
+        execution: event["execution"].as_str()?,
+        session: p["session_id"].as_str()?,
+        owned: event["owned"].as_bool().unwrap_or(false),
+        socket: event["socket"].as_str(),
+        binary: event["binary"].as_str(),
+        transcript: p["transcript_path"].as_str(),
+        context: serde_json::from_value(event["context"].clone()).ok(),
+        kind,
+    })
+}
+
 pub fn install(home: &Path, binary: &Path) -> Result<()> {
     let root = home.join("plugin");
     for (path, content) in [

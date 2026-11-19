@@ -361,10 +361,12 @@ impl Supervisor {
         }
     }
     fn event(&mut self, e: &Value) {
-        let Some(exec) = e["execution"].as_str() else {
+        let Some(e) = claude::decode(e) else {
             return;
         };
-        let p = &e["payload"];
+        let exec = e.execution;
+        let session = e.session;
+        let started = matches!(e.kind, claude::Lifecycle::Started);
         let Some(name) = self
             .state
             .agents
@@ -375,35 +377,27 @@ impl Supervisor {
             return;
         };
         let a = self.state.agents.get_mut(&name).unwrap();
-        let owned = e["owned"].as_bool().unwrap_or(false);
-        let Some(session) = p["session_id"].as_str() else {
-            return;
-        };
-        let event = p["hook_event_name"].as_str().unwrap_or("");
-        let same_socket = a
-            .socket
-            .as_ref()
-            .is_some_and(|s| e["socket"].as_str() == s.to_str());
+        let same_socket = a.socket.as_ref().is_some_and(|s| e.socket == s.to_str());
         let current = a.session.as_deref().unwrap_or(exec);
-        if (event == "SessionStart" && !owned && !same_socket && session != current)
-            || (event != "SessionStart" && session != current)
-            || (event != "SessionStart" && a.socket.is_some() && !same_socket)
+        if (started && !e.owned && !same_socket && session != current)
+            || (!started && session != current)
+            || (!started && a.socket.is_some() && !same_socket)
         {
             return;
         }
-        if let Some(path) = p["transcript_path"].as_str() {
+        if let Some(path) = e.transcript {
             a.transcript = Some(path.into());
         }
-        if let Ok(usage) = serde_json::from_value(e["context"].clone()) {
+        if let Some(usage) = e.context {
             a.context = Some(usage);
         }
-        match event {
-            "SessionStart" => {
+        match e.kind {
+            claude::Lifecycle::Started => {
                 let changed = current != session;
                 a.session = Some(session.into());
                 a.ready = true;
-                a.socket = e["socket"].as_str().map(PathBuf::from);
-                a.binary = e["binary"].as_str().map(String::from);
+                a.socket = e.socket.map(PathBuf::from);
+                a.binary = e.binary.map(String::from);
                 if changed {
                     a.busy = false;
                     a.prompt = None;
@@ -414,16 +408,15 @@ impl Supervisor {
                     }
                 }
             }
-            "UserPromptSubmit" => {
+            claude::Lifecycle::Prompt { prompt, tickets } => {
                 a.busy = true;
                 a.paused = None;
                 a.pause_until = None;
-                a.prompt = p["prompt_id"].as_str().map(String::from);
+                a.prompt = prompt.map(String::from);
                 if let Some(id) = &a.active
-                    && p["prompt"].as_str().unwrap_or("").lines().any(|line| {
-                        line.strip_prefix("Kitchen ticket ")
-                            .is_some_and(|marker| marker == id || marker == crate::state::short(id))
-                    })
+                    && tickets
+                        .iter()
+                        .any(|marker| *marker == id || *marker == crate::state::short(id))
                     && let Some(t) = self.state.tickets.iter_mut().find(|t| t.id == *id)
                 {
                     if name == "sous" {
@@ -435,10 +428,7 @@ impl Supervisor {
                     }
                 }
             }
-            "Stop" => {
-                let Some(prompt) = p["prompt_id"].as_str() else {
-                    return;
-                };
+            claude::Lifecycle::Finished { prompt, text } => {
                 let tracked = a.ticket_prompt.as_deref() == Some(prompt);
                 if !tracked && a.prompt.as_deref() != Some(prompt) {
                     return;
@@ -446,13 +436,6 @@ impl Supervisor {
                 if a.prompt.as_deref() == Some(prompt) {
                     a.busy = false;
                     a.prompt = None;
-                }
-                let mut text = p["last_assistant_message"]
-                    .as_str()
-                    .unwrap_or("turn finished without a report")
-                    .to_owned();
-                if let Some(tasks) = p["background_tasks"].as_array().filter(|t| !t.is_empty()) {
-                    text.push_str(&format!("\n\nBackground work remains: {}. The turn has finished; these tasks are not awaited.",serde_json::to_string(tasks).unwrap()));
                 }
                 if tracked {
                     a.ticket_prompt = None;
@@ -464,23 +447,16 @@ impl Supervisor {
                         .untracked(&name, format!("{session}:{prompt}"), text, "completed");
                 }
             }
-            "StopFailure" => {
-                if p["prompt_id"].is_string() && p["prompt_id"].as_str() != a.prompt.as_deref() {
+            claude::Lifecycle::Failed {
+                prompt,
+                text,
+                reset,
+            } => {
+                if prompt.is_some() && prompt != a.prompt.as_deref() {
                     return;
                 }
-                let text = format!(
-                    "{}: {}",
-                    p["error"].as_str().unwrap_or("turn failed"),
-                    p["error_details"]
-                        .as_str()
-                        .or(p["last_assistant_message"].as_str())
-                        .unwrap_or("no details supplied")
-                );
                 let tracked = a.ticket_prompt.is_some() && a.ticket_prompt == a.prompt;
-                a.pause_until = crate::pause::reset(
-                    p,
-                    e["recorded_at"].as_u64().unwrap_or_else(crate::pause::now),
-                );
+                a.pause_until = reset;
                 a.paused = Some(text.clone());
                 a.busy = false;
                 a.prompt = None;
@@ -492,16 +468,15 @@ impl Supervisor {
                 } else if name != "sous" {
                     self.state.untracked(
                         &name,
-                        format!("{session}:{}", p["prompt_id"].as_str().unwrap_or("failed")),
+                        format!("{session}:{}", prompt.unwrap_or("failed")),
                         text,
                         "paused",
                     );
                 }
             }
-            "SessionEnd" => {
+            claude::Lifecycle::Ended => {
                 a.ready = false;
             }
-            _ => {}
         }
     }
     fn drain_events(&mut self) -> Result<()> {
