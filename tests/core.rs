@@ -2768,6 +2768,62 @@ fn update_refuses_a_local_build_before_downloading() {
 }
 
 #[test]
+fn plain_clone_worktree_kitchen_is_named_after_the_clone() {
+    let k = Kitchen::new();
+    let src = k.home.path().join("src");
+    let app = src.join("app");
+    fs::create_dir_all(&app).unwrap();
+    git(&app, &["init", "-q", "-b", "main"]);
+    git(&app, &["commit", "-q", "--allow-empty", "-m", "seed"]);
+    git(
+        &app,
+        &["remote", "add", "origin", "git@github.com:o/backend.git"],
+    );
+    git(&app, &["worktree", "add", "-q", "-b", "inner", "inner"]);
+    let run = |dir: &Path, args: &[&str]| k.command().current_dir(dir).args(args).output().unwrap();
+    let call = |dir: &Path, args: &[&str]| {
+        let out = run(dir, args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    // From the clone, a sibling or a nested worktree, NAME is CLONE-NAME beside the clone.
+    for (from, name) in [("app", "gui"), ("app-gui", "api"), ("app/inner", "web")] {
+        let from = src.join(from);
+        call(&from, &["open", name, "--detach"]);
+        assert_eq!(
+            git(
+                &src.join(format!("app-{name}")),
+                &["branch", "--show-current"]
+            ),
+            name
+        );
+        let status = call(&from, &["--kitchen", name, "status"]);
+        assert_eq!(status["kitchen"]["name"], format!("backend-app-{name}"));
+    }
+    assert_eq!(
+        call(&app, &["--kitchen", "gui", "close"])["worktree"]["removed"],
+        true
+    );
+    let out = run(
+        &src.join("app-api"),
+        &["--kitchen", "gui", "ticket", "sous", "hi"],
+    );
+    let hint = format!(
+        "run kitchen open gui in {}",
+        fs::canonicalize(&app).unwrap().display()
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains(&hint));
+    for name in ["feat/x", ".", "..", ""] {
+        let out = run(&app, &["open", name, "--detach"]);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("must be one folder name"));
+    }
+}
+
+#[test]
 fn ticket_to_a_closed_kitchen_names_that_kitchen() {
     let k = Kitchen::new();
     let other = k.home.path().join("other folder");

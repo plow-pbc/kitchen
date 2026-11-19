@@ -65,19 +65,20 @@ pub fn resolve(
 
 /// Opens the kitchen of worktree `name` beside the current one, adding the worktree when it is missing.
 pub fn open_worktree(root: &Path, cwd: &Path, name: &str) -> Result<(PathBuf, bool)> {
+    if matches!(name, "" | "." | "..") || name.contains('/') {
+        bail!("worktree name '{name}' must be one folder name");
+    }
     let source = git(cwd, &["rev-parse", "--show-toplevel"])
         .map(PathBuf::from)
         .context("kitchen open NAME needs a git work tree; run it inside one")?;
-    let target = source
-        .parent()
-        .context("this work tree has no parent folder")?
-        .join(name);
     let common = |dir: &Path| {
         git(
             dir,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
         )
     };
+    let target =
+        worktree_folder(&source, name).context("cannot find this work tree's repository")?;
     let created = if target.exists() {
         let target = fs::canonicalize(&target)?;
         if git(&target, &["rev-parse", "--show-toplevel"]).map(PathBuf::from)
@@ -124,6 +125,29 @@ pub fn open_worktree(root: &Path, cwd: &Path, name: &str) -> Result<(PathBuf, bo
     Ok((add(&home, target, source, created)?, true))
 }
 
+/// The folder `kitchen open NAME` run in `dir` uses: NAME beside the checkout when the shared repo
+/// is bare (e.g. `.bare`), else CLONE-NAME beside the clone.
+fn worktree_folder(dir: &Path, name: &str) -> Option<PathBuf> {
+    let shared = git(
+        dir,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    if git(Path::new(&shared), &["rev-parse", "--is-bare-repository"])? == "true" {
+        let top = git(dir, &["rev-parse", "--show-toplevel"])?;
+        return Some(Path::new(&top).parent()?.join(name));
+    }
+    let clone = Path::new(&shared).parent()?;
+    Some(clone.with_file_name(format!("{}-{name}", clone.file_name()?.to_string_lossy())))
+}
+
+/// The NAME that `kitchen open NAME` run in `source` maps to `folder`: what follows the folder of
+/// an empty NAME.
+pub fn worktree_name(source: &Path, folder: &Path) -> Option<String> {
+    let stem = worktree_folder(source, "")?;
+    let name = folder.to_str()?.strip_prefix(stem.to_str()?)?;
+    Some(name.to_owned())
+}
+
 fn add(home: &Path, cwd: PathBuf, source: PathBuf, created_worktree: bool) -> Result<PathBuf> {
     fs::create_dir_all(home)?;
     let repo = repo(&cwd);
@@ -152,17 +176,17 @@ fn select(kitchens: &Path, name: &str, cwd: &Path) -> Result<PathBuf> {
     for entry in fs::read_dir(kitchens)? {
         let path = entry?.path();
         if path.join("project.json").exists() {
-            all.push((read(&path)?.name, path));
+            all.push((read(&path)?, path));
         }
     }
-    let prefixed = repo(cwd).map(|repo| format!("{}-{name}", repo.prefix));
+    let worktree = worktree_folder(cwd, name);
     for rule in 0..3 {
         let mut matches: Vec<_> = all
             .iter()
-            .filter(|(n, path)| match rule {
-                0 => n == name,
+            .filter(|(project, path)| match rule {
+                0 => project.name == name,
                 1 => path.file_name().is_some_and(|id| id == name),
-                _ => prefixed.as_deref() == Some(n.as_str()),
+                _ => worktree.as_ref() == Some(&project.cwd),
             })
             .collect();
         match matches.len() {

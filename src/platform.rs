@@ -72,22 +72,17 @@ pub fn request_timeout(home: &Path, request: &Value, timeout: Duration) -> Resul
     let mut stream = UnixStream::connect(crate::runtime::socket_path(home, "control.sock")?)
         .with_context(|| {
             // --kitchen can target another kitchen, so name the one whose supervisor is down.
-            match crate::project::read(home) {
-                // A removed worktree is reopened by folder name from the tree it came from.
+            match &crate::project::read(home) {
+                // A removed worktree is reopened by its NAME from the tree it came from.
                 Ok(project)
                     if !project.cwd.exists()
-                        && project.source.is_some()
-                        && project.cwd.file_name().is_some() =>
+                        && let Some(source) = &project.source
+                        && let Some(name) = crate::project::worktree_name(source, &project.cwd) =>
                 {
                     format!(
-                        "supervisor unavailable: kitchen {} is not open; run kitchen open {} in {}",
+                        "supervisor unavailable: kitchen {} is not open; run kitchen open {name} in {}",
                         project.name,
-                        project
-                            .cwd
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy(),
-                        project.source.unwrap_or_default().display()
+                        source.display()
                     )
                 }
                 Ok(project) => format!(
