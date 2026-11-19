@@ -3272,26 +3272,6 @@ fn resume_keeps_the_saved_permissions_and_old_agents_resume_as_auto() {
     }
 }
 
-/// Stands in for a supervisor from another kitchen release: it holds the lock without writing
-/// its pid, as releases before the pid record did, and answers every request with `REPLY`.
-const OTHER_RELEASE_SUPERVISOR: &str = r#"
-import fcntl, os, signal, socket, sys
-if os.environ.get('IGNORE_TERM'):
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-lock = open(sys.argv[1], 'a')
-fcntl.flock(lock, fcntl.LOCK_EX)
-if os.path.exists(sys.argv[2]):
-    os.remove(sys.argv[2])
-server = socket.socket(socket.AF_UNIX)
-server.bind(sys.argv[2])
-server.listen()
-while True:
-    conn, _ = server.accept()
-    conn.makefile().readline()
-    conn.sendall((os.environ['REPLY'] + '\n').encode())
-    conn.close()
-"#;
-
 /// A stand-in supervisor process, killed when the test ends even if it fails.
 struct StandIn(std::process::Child);
 impl Drop for StandIn {
@@ -3301,7 +3281,8 @@ impl Drop for StandIn {
     }
 }
 
-/// Stops `k`'s supervisor and runs a stand-in from another release in its place.
+/// Stops `k`'s supervisor and runs a stand-in from another release in its place: a real
+/// `kitchen supervisor` process for this kitchen that answers every request with `reply`.
 fn replace_supervisor(k: &Kitchen, reply: &str, ignore_term: bool) -> StandIn {
     let pid = k.call(&["status", "--full"])["supervisor_pid"]
         .as_i64()
@@ -3315,21 +3296,18 @@ fn replace_supervisor(k: &Kitchen, reply: &str, ignore_term: bool) -> StandIn {
         );
         thread::sleep(Duration::from_millis(20));
     }
-    let script = k.home.path().join("other-release.py");
-    fs::write(&script, OTHER_RELEASE_SUPERVISOR).unwrap();
-    let socket = runtime::socket_path(&k.instance(), "control.sock").unwrap();
-    let child = Command::new("python3")
-        .arg(&script)
-        .arg(k.instance().join("supervisor.lock"))
-        .arg(&socket)
+    let mut command = k.command();
+    command
         .arg("supervisor")
-        .env("REPLY", reply)
-        .env("IGNORE_TERM", if ignore_term { "1" } else { "" })
+        .env("KITCHEN_INSTANCE", k.instance())
+        .env("KITCHEN_TEST_SUPERVISOR_REPLY", reply)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let child = StandIn(child);
+        .stderr(Stdio::null());
+    if ignore_term {
+        command.env("KITCHEN_TEST_IGNORE_TERM", "1");
+    }
+    let child = StandIn(command.spawn().unwrap());
+    let socket = runtime::socket_path(&k.instance(), "control.sock").unwrap();
     while !socket.exists() {
         assert!(
             start.elapsed() < Duration::from_secs(10),
@@ -3362,6 +3340,24 @@ fn update_kills_an_older_supervisor_that_refuses_requests_and_ignores_sigterm() 
     );
     let refused = k.command().arg("status").output().unwrap();
     assert!(String::from_utf8_lossy(&refused.stderr).contains("UNSUPPORTED"));
+    // Neither may be signalled: a process that only has the lock file open, under a command
+    // ending in "supervisor" and this kitchen's KITCHEN_INSTANCE, and an unrelated process whose
+    // pid is written in the lock file.
+    let lock = k.instance().join("supervisor.lock");
+    let decoy = StandIn(
+        Command::new("python3")
+            .args([
+                "-c",
+                "import sys, time; f = open(sys.argv[1]); time.sleep(60)",
+            ])
+            .arg(&lock)
+            .arg("supervisor")
+            .env("KITCHEN_INSTANCE", k.instance())
+            .spawn()
+            .unwrap(),
+    );
+    let unrelated = StandIn(Command::new("sleep").arg("60").spawn().unwrap());
+    fs::write(&lock, unrelated.0.id().to_string()).unwrap();
 
     let releases = release::Releases::new();
     releases.release(42, &fs::read(&exe).unwrap());
@@ -3389,6 +3385,13 @@ fn update_kills_an_older_supervisor_that_refuses_requests_and_ignores_sigterm() 
     let after = k.call(&["status", "--full"]);
     assert_ne!(after["supervisor_pid"], before["supervisor_pid"]);
     assert_eq!(unsafe { libc::kill(sous, 0) }, 0, "the sous kept running");
+    for (process, what) in [(decoy, "the decoy"), (unrelated, "the unrelated process")] {
+        let mut process = process;
+        assert!(
+            process.0.try_wait().unwrap().is_none(),
+            "{what} was signalled"
+        );
+    }
 }
 
 #[test]

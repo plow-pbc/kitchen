@@ -148,9 +148,6 @@ impl Endpoint {
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             bail!("supervisor already running");
         }
-        // The pid lets kitchen update stop this supervisor without speaking its format version.
-        lock.set_len(0)?;
-        (&lock).write_all(std::process::id().to_string().as_bytes())?;
         let path = crate::runtime::socket_path(home, "control.sock")?;
         if path.exists() {
             fs::remove_file(&path)?;
@@ -177,40 +174,88 @@ pub fn supervisor_running(home: &Path) -> bool {
     }
     false
 }
-/// The process of the supervisor holding `home`'s lock: the pid it wrote into the lock file, or,
-/// for a supervisor too old to write one, the kitchen supervisor that has the lock file open.
-pub fn supervisor_pid(home: &Path) -> Option<u32> {
-    if !supervisor_running(home) {
-        return None;
+/// The processes that are provably `home`'s supervisor: a `kitchen supervisor` command whose
+/// KITCHEN_INSTANCE is `home`, as kitchen starts every supervisor. Nothing in the lock file or the
+/// list of processes holding it open is trusted, since either can name an unrelated process.
+pub fn supervisor_pids(home: &Path) -> Vec<u32> {
+    let mut instances = vec![format!("KITCHEN_INSTANCE={}", home.display())];
+    if let Ok(canonical) = fs::canonicalize(home) {
+        instances.push(format!("KITCHEN_INSTANCE={}", canonical.display()));
     }
-    let lock = home.join("supervisor.lock");
-    if let Some(pid) = fs::read_to_string(&lock)
-        .ok()
-        .and_then(|text| text.trim().parse().ok())
-        .filter(|pid| alive(*pid))
-    {
-        return Some(pid);
-    }
-    let out = Command::new("lsof")
-        .arg("-t")
-        .arg("--")
-        .arg(&lock)
-        .output()
-        .ok()?;
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|line| line.trim().parse().ok())
-        .filter(|pid: &u32| *pid != std::process::id())
-        .find(|pid| {
-            Command::new("ps")
-                .args(["-o", "command=", "-p", &pid.to_string()])
-                .output()
-                .is_ok_and(|out| {
-                    String::from_utf8_lossy(&out.stdout)
-                        .trim_end()
-                        .ends_with(" supervisor")
-                })
+    processes()
+        .into_iter()
+        .filter(|(pid, argv, env)| {
+            // Variables are separated by ENV_SEPARATOR; padding the ends lets one test match all.
+            let env = format!("{ENV_SEPARATOR}{env}{ENV_SEPARATOR}");
+            *pid != std::process::id()
+                && is_supervisor_command(argv)
+                && instances
+                    .iter()
+                    .any(|var| env.contains(&format!("{ENV_SEPARATOR}{var}{ENV_SEPARATOR}")))
         })
+        .map(|(pid, _, _)| pid)
+        .collect()
+}
+fn is_supervisor_command(argv: &[String]) -> bool {
+    matches!(argv, [program, command] if command == "supervisor"
+        && Path::new(program).file_name().is_some_and(|name| name == "kitchen"))
+}
+#[cfg(target_os = "linux")]
+const ENV_SEPARATOR: char = '\0';
+#[cfg(not(target_os = "linux"))]
+const ENV_SEPARATOR: char = ' ';
+/// Every visible process as its pid, argv and environment text.
+#[cfg(target_os = "linux")]
+fn processes() -> Vec<(u32, Vec<String>, String)> {
+    let split = |bytes: Vec<u8>| -> Vec<String> {
+        bytes
+            .split(|b| *b == 0)
+            .filter(|part| !part.is_empty())
+            .map(|part| String::from_utf8_lossy(part).into_owned())
+            .collect()
+    };
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse().ok()?;
+            let argv = split(fs::read(entry.path().join("cmdline")).ok()?);
+            let env = String::from_utf8_lossy(&fs::read(entry.path().join("environ")).ok()?)
+                .trim_end_matches('\0')
+                .to_owned();
+            Some((pid, argv, env))
+        })
+        .collect()
+}
+/// Every visible process as its pid, argv and environment text. ps joins argv with spaces, so
+/// only a command ending in ` supervisor` is split back out; its program path may hold spaces.
+#[cfg(not(target_os = "linux"))]
+fn processes() -> Vec<(u32, Vec<String>, String)> {
+    let ps = |args: &[&str]| {
+        Command::new("ps")
+            .args(args)
+            .output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+            .unwrap_or_default()
+    };
+    ps(&["-axww", "-o", "pid=,args="])
+        .lines()
+        .filter_map(|line| {
+            let (pid, args) = line.trim_start().split_once(' ')?;
+            let pid: u32 = pid.parse().ok()?;
+            let program = args.trim_end().strip_suffix(" supervisor")?;
+            // With -E, ps appends the environment to the same args, separated by spaces.
+            let full = ps(&["-E", "-ww", "-o", "args=", "-p", &pid.to_string()]);
+            let env = full.trim_end().strip_prefix(args.trim_end())?.trim_start();
+            Some((
+                pid,
+                vec![program.to_owned(), "supervisor".to_owned()],
+                env.to_owned(),
+            ))
+        })
+        .collect()
 }
 impl Drop for Endpoint {
     fn drop(&mut self) {
@@ -227,17 +272,29 @@ impl Drop for Endpoint {
 mod tests {
     use super::*;
     #[test]
+    fn only_a_kitchen_supervisor_command_counts() {
+        let argv = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        assert!(is_supervisor_command(&argv(&[
+            "/opt/my tools/kitchen",
+            "supervisor"
+        ])));
+        assert!(is_supervisor_command(&argv(&["kitchen", "supervisor"])));
+        for other in [
+            &["python3", "decoy.py", "supervisor"][..],
+            &["/usr/bin/python3", "supervisor"],
+            &["kitchen", "hook"],
+            &["kitchen-old", "supervisor"],
+        ] {
+            assert!(!is_supervisor_command(&argv(other)), "{other:?}");
+        }
+    }
+    #[test]
     fn endpoint_lock_and_stale_cleanup() {
         let home = tempfile::tempdir_in(
             std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| std::env::temp_dir().into()),
         )
         .unwrap();
         let first = Endpoint::bind(home.path()).unwrap();
-        assert_eq!(
-            fs::read_to_string(home.path().join("supervisor.lock")).unwrap(),
-            std::process::id().to_string()
-        );
-        assert_eq!(supervisor_pid(home.path()), Some(std::process::id()));
         assert!(Endpoint::bind(home.path()).is_err());
         assert!(
             UnixStream::connect(crate::runtime::socket_path(home.path(), "control.sock").unwrap())

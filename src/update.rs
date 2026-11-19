@@ -296,12 +296,17 @@ fn restart_supervisors(root: &Path, exe: &Path) -> (Vec<String>, Vec<String>) {
         if !crate::platform::supervisor_running(&home) {
             continue;
         }
-        // An older supervisor refuses requests in a newer format, so find it by its lock file.
-        let Some(pid) = crate::platform::supervisor_pid(&home) else {
-            warnings.push(format!(
-                "{name}: cannot find the supervisor's process, so it still runs the old build"
-            ));
-            continue;
+        // An older supervisor refuses requests in a newer format, so it is found, not asked.
+        let pid = match crate::platform::supervisor_pids(&home)[..] {
+            [pid] => pid,
+            ref found => {
+                warnings.push(format!(
+                    "{name}: found {} processes that could be its supervisor, so it still runs the old build; stop the `kitchen supervisor` process whose KITCHEN_INSTANCE is {}, then run kitchen open in that kitchen",
+                    found.len(),
+                    home.display()
+                ));
+                continue;
+            }
         };
         // Ask it to exit, then kill it if it is still holding the lock.
         for (signal, wait) in [

@@ -1203,7 +1203,32 @@ pub fn host(home: &Path) -> Result<Box<dyn Host>> {
     Ok(host)
 }
 pub fn run(home: &Path) -> Result<()> {
+    #[cfg(feature = "test-host")]
+    if let Ok(reply) = std::env::var("KITCHEN_TEST_SUPERVISOR_REPLY") {
+        return stand_in(home, &reply);
+    }
     Supervisor::new(home.to_owned(), host(home)?)?.run()
+}
+
+/// A supervisor from another release, for tests: it holds the lock and answers every request
+/// with `reply`, and with KITCHEN_TEST_IGNORE_TERM it also ignores SIGTERM.
+#[cfg(feature = "test-host")]
+fn stand_in(home: &Path, reply: &str) -> Result<()> {
+    if std::env::var_os("KITCHEN_TEST_IGNORE_TERM").is_some() {
+        // SAFETY: SIG_IGN installs no handler code; signal touches no memory of ours.
+        unsafe {
+            libc::signal(libc::SIGTERM, libc::SIG_IGN);
+        }
+    }
+    let endpoint = platform::Endpoint::bind(home)?;
+    endpoint.listener.set_nonblocking(false)?;
+    for stream in endpoint.listener.incoming() {
+        let mut stream = stream?;
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line)?;
+        writeln!(stream, "{reply}")?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
