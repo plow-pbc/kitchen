@@ -10,7 +10,7 @@ Use the kitchen binary on PATH and this session’s KITCHEN_HOME. Never substitu
 a different binary or home. Status and reports return JSON. `open` uses the user’s
 terminal unless detached; `attach` takes over the terminal without printing JSON.
 
-- `kitchen open`: start the sous. If it is already running, use `kitchen attach sous`.
+- `kitchen open`: start the sous. If it is already running in the background, kitchen open from a terminal attaches to it. If it is running in another terminal, switch to that terminal.
 - `kitchen open --resume`: restore saved conversations and restart stopped agents. Check warnings for fresh replacements and interrupted tickets; retry this command if a resumed process exits.
 - `kitchen suspend`: stop agents and keep conversations, queued tickets, reports, and notes for `kitchen open --resume`. Check warnings for processes or remote turns still running.
 - `kitchen close`: stop the kitchen and forget its agents; clear notes and keep the wiki.
@@ -20,7 +20,7 @@ terminal unless detached; `attach` takes over the terminal without printing JSON
 - `kitchen ls`: list known kitchens and running supervisors.
 - `kitchen status`: agent state, active tickets, unread reports, and context use. `kitchen status --full` includes history.
 - `kitchen unpause eng`: clear a pause and release queued work.
-- `kitchen attach eng`: view a hosted agent in the user’s terminal.
+- `kitchen attach eng`: view a hosted agent in the user’s terminal. `kitchen attach` with no name shows every agent’s window.
 - `kitchen peek eng`: agent state and screen lines as JSON; `kitchen peek eng --full` includes scrollback.
 - `kitchen reports`: list unacknowledged reports. Acknowledge a report after reading it with `kitchen reports --ack a1b2c3d4`, using its unique displayed ID prefix.
 - `kitchen clock-out eng`: stop a cook and mark outstanding tickets interrupted.

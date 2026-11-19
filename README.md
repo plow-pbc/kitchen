@@ -36,9 +36,13 @@ kitchen reports
 ## Attach and stop
 
 `kitchen open --detach` starts the sous in tmux. Use `kitchen attach sous` to view
-it, or `kitchen attach eng` to view a cook. Detach with Ctrl-b, then d.
+it, or `kitchen attach eng` to view a cook. Plain `kitchen attach` shows every agent's
+window, with tmux's window list; `kitchen attach --kitchen NAME` does the same for another
+kitchen from any folder. `kitchen status` prints the matching tmux command as
+`attach_command`. Detach with Ctrl-b, then d.
 
-Plain `open` refuses when the sous is already running; use `kitchen attach sous`.
+If the sous is already running in the background, `kitchen open` from a terminal
+attaches to it. If it is running in another terminal, switch to that terminal.
 
 `kitchen suspend` stops local agents and keeps their conversations, queued tickets,
 reports, wiki, and notes. Check `warnings` for local processes still running or
@@ -73,10 +77,12 @@ keep their names. The repository’s name comes from its `origin` remote or, wit
 one, from the folder that holds its Git directory.
 
 Use `--kitchen myapp-main` to select a kitchen by name, or use the kitchen ID from
-status when names collide. Inside the repository, the folder name alone also
-works: `--kitchen gui` selects `myapp-gui`. From a shell, commands walk up from the
-current folder to the nearest kitchen. Inside agents, the session’s kitchen is
-selected regardless of the working folder. `kitchen ls` lists known kitchens.
+status when names collide. Inside the repository, the folder name alone also works:
+`--kitchen gui` selects `myapp-gui`. From a shell in a Git repository, commands use
+the nearest kitchen at or above the current folder, up to the repository’s top
+folder. Outside Git, they use only the current folder’s own kitchen. Inside agents,
+the session’s kitchen is selected regardless of the working folder. `kitchen ls`
+lists known kitchens.
 
 ## Worktree kitchens
 

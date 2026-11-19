@@ -19,6 +19,7 @@ use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 use std::{
     env, fs,
+    io::IsTerminal,
     path::PathBuf,
     process::{Command, Stdio},
     time::Duration,
@@ -112,8 +113,8 @@ enum Action {
     Ls,
     /// Clear a cook’s pause and release queued tickets.
     Unpause { name: String },
-    /// Attach to a hosted agent; Ctrl-b, then d detaches.
-    Attach { name: String },
+    /// Watch an agent, or every agent when no name is given. Press Ctrl-b, then d, to leave.
+    Attach { name: Option<String> },
     /// Show agent state and screen lines as JSON.
     Peek {
         name: String,
@@ -230,7 +231,9 @@ fn run(cli: Cli) -> Result<()> {
                 extra.insert("wiki_created".into(), json!(wiki));
             }
             ensure_supervisor(&home, &fs::canonicalize(env::current_exe()?)?)?;
-            json!({"op":"open","resume":resume,"model":model,"effort":effort,"cwd":project::read(&home)?.cwd,"terminal_pid":if detach{None}else{Some(std::process::id())}})
+            // From a terminal, a kitchen that is already running shows its sous instead of an answer.
+            let attach = !detach && std::io::stdin().is_terminal();
+            json!({"op":"open","resume":resume,"attach":attach,"model":model,"effort":effort,"cwd":project::read(&home)?.cwd,"terminal_pid":if detach{None}else{Some(std::process::id())}})
         }
         Action::Close => {
             warnings.extend(project::script(&home, "on-close"));
@@ -314,6 +317,9 @@ fn run(cli: Cli) -> Result<()> {
     }
     if let Some(args) = response.get("attach") {
         let args: Vec<String> = serde_json::from_value(args.clone())?;
+        if let Some(warnings) = response["warnings"].as_array().filter(|w| !w.is_empty()) {
+            output(&json!({ "warnings": warnings }), cli.pretty)?;
+        }
         let mut command = Command::new(&args[0]);
         command.args(&args[1..]);
         return platform::exec(command);
