@@ -1,0 +1,66 @@
+{
+  "agents": [
+    {
+      "agent": {
+        "active": null,
+        "awaiting_background": false,
+        "binary": "/Users/plucas/.kitchen-poc/chunk2-foreground/home-accepted/plugin/kitchen",
+        "busy": false,
+        "cwd": "/Users/plucas/.kitchen-poc/chunk2-foreground/plain",
+        "execution": "c8035086-732b-41ca-9d6e-0d228fb3c93f",
+        "handle": {
+          "Hosted": "%0:47565"
+        },
+        "name": "eng",
+        "paused": null,
+        "prompt": null,
+        "ready": true,
+        "role": "eng",
+        "socket": "/tmp/cc-socks/47565.sock"
+      },
+      "alive": true,
+      "view": "tmux -S '/Users/plucas/.kitchen-poc/chunk2-foreground/home-accepted/host.sock' select-window -t '%0' \\; attach-session -t '=kitchen'"
+    },
+    {
+      "agent": {
+        "active": null,
+        "awaiting_background": false,
+        "binary": "/Users/plucas/.kitchen-poc/chunk2-foreground/home-accepted/plugin/kitchen",
+        "busy": false,
+        "cwd": "/Users/plucas/.kitchen-poc/chunk2-foreground/plain",
+        "execution": "284f9cec-0f42-412f-9c15-2fa77889883d",
+        "handle": {
+          "Terminal": 31345
+        },
+        "name": "sous",
+        "paused": null,
+        "prompt": null,
+        "ready": true,
+        "role": "sous",
+        "socket": "/tmp/cc-socks/31345.sock"
+      },
+      "alive": true,
+      "view": "user terminal (pid 31345)"
+    }
+  ],
+  "reports": [
+    {
+      "acknowledged": true,
+      "cook": "eng",
+      "id": "a5f6d7f5-3d02-480b-a748-260772472366",
+      "outcome": "completed",
+      "sent_to": "284f9cec-0f42-412f-9c15-2fa77889883d",
+      "text": "I created `foreground-accepted.txt` in `/Users/plucas/.kitchen-poc/chunk2-foreground/plain` and checked it with `cat`.\n\n- **File contents:** `foreground-ok`, with no trailing newline.\n- **`command -v kitchen`:** `/Users/plucas/.kitchen-poc/chunk2-foreground/home-accepted/bin/kitchen` (exit code 0).\n- **`TMUX`:** not set.\n- **`TMUX_PANE`:** not set.\n\nSTATUS: DONE",
+      "ticket": "7ea63b24-d63f-4372-9ee7-55fa4ddd3382"
+    }
+  ],
+  "supervisor_pid": 31375,
+  "tickets": [
+    {
+      "cook": "eng",
+      "id": "7ea63b24-d63f-4372-9ee7-55fa4ddd3382",
+      "status": "completed",
+      "text": "In the current directory, create foreground-accepted.txt containing exactly \"foreground-ok\". Verify it with cat. Also run: command -v kitchen; and check whether TMUX and TMUX_PANE are set (e.g. [ -z \"${TMUX+x}\" ] && echo \"TMUX unset\"; same for TMUX_PANE). Report the file contents, the command -v kitchen output, and the TMUX/TMUX_PANE status."
+    }
+  ]
+}

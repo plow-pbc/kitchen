@@ -1,0 +1,48 @@
+[
+  {
+    "type": "tool_use",
+    "id": "toolu_01SZrfXM4XNSJ1L83kdPV2sZ",
+    "name": "Skill",
+    "input": {
+      "skill": "kitchen-poc:using-kitchen"
+    },
+    "caller": {
+      "type": "direct"
+    }
+  },
+  {
+    "type": "tool_result",
+    "tool_use_id": "toolu_01SZrfXM4XNSJ1L83kdPV2sZ",
+    "content": "Launching skill: kitchen-poc:using-kitchen"
+  },
+  {
+    "type": "tool_use",
+    "id": "toolu_01NfpcEEbphSxZfKWKxEzJqn",
+    "name": "Bash",
+    "input": {
+      "command": "kitchen hire eng --cwd \"$PWD\" && kitchen ticket eng 'Run `sleep 12`, then create first-accepted.txt in the current directory containing exactly \"first-ok\". Verify the file contents with cat. Also show the output of `command -v kitchen`, and show that TMUX and TMUX_PANE are unset (e.g. `echo \"TMUX=${TMUX-<unset>} TMUX_PANE=${TMUX_PANE-<unset>}\"`). Report the outputs.' && kitchen ticket eng 'Create second-accepted.txt in the current directory containing exactly \"second-ok\". Verify the contents with cat and report the output.'",
+      "description": "Hire cook and queue two tickets"
+    },
+    "caller": {
+      "type": "direct"
+    }
+  },
+  {
+    "tool_use_id": "toolu_01NfpcEEbphSxZfKWKxEzJqn",
+    "type": "tool_result",
+    "content": "{\"agent\":\"eng\",\"execution\":\"777ab908-650f-466f-8998-be3d8342ccce\",\"view\":\"tmux -S '/Users/plucas/.kitchen-poc/chunk2-detached/home-accepted/host.sock' select-window -t '%1' \\\\; attach-session -t '=kitchen'\"}\n{\"status\":\"queued\",\"ticket\":\"225813dc-8c90-41d5-86bf-d2af99025584\"}\n{\"status\":\"queued\",\"ticket\":\"eba2ffec-b496-451e-9747-5ff50fe9d63c\"}",
+    "is_error": false
+  },
+  {
+    "type": "tool_use",
+    "id": "toolu_01NfpcEEbphSxZfKWKxEzJqn",
+    "name": "Bash",
+    "input": {
+      "command": "cd /Users/plucas/.kitchen-poc/chunk2-detached/plain && kitchen hire eng --cwd \"$PWD\" && kitchen ticket eng 'Run `sleep 12`, then create first-accepted.txt in the current directory containing exactly \"first-ok\". Verify the file contents with cat. Also show the output of `command -v kitchen`, and show that TMUX and TMUX_PANE are unset (e.g. `echo \"TMUX=${TMUX-<unset>} TMUX_PANE=${TMUX_PANE-<unset>}\"`). Report the outputs.' && kitchen ticket eng 'Create second-accepted.txt in the current directory containing exactly \"second-ok\". Verify the contents with cat and report the output.'",
+      "description": "Hire cook and queue two tickets"
+    },
+    "caller": {
+      "type": "direct"
+    }
+  }
+]

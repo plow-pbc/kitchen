@@ -1,0 +1,62 @@
+{
+  "agents": [
+    {
+      "agent": {
+        "active": "225813dc-8c90-41d5-86bf-d2af99025584",
+        "awaiting_background": false,
+        "binary": "/Users/plucas/.kitchen-poc/chunk2-detached/home-accepted/plugin/kitchen",
+        "busy": true,
+        "cwd": "/Users/plucas/.kitchen-poc/chunk2-detached/plain",
+        "execution": "777ab908-650f-466f-8998-be3d8342ccce",
+        "handle": {
+          "Hosted": "%1:10997"
+        },
+        "name": "eng",
+        "paused": null,
+        "prompt": null,
+        "ready": true,
+        "role": "eng",
+        "socket": "/tmp/cc-socks/10997.sock"
+      },
+      "alive": true,
+      "view": "tmux -S '/Users/plucas/.kitchen-poc/chunk2-detached/home-accepted/host.sock' select-window -t '%1' \\; attach-session -t '=kitchen'"
+    },
+    {
+      "agent": {
+        "active": null,
+        "awaiting_background": false,
+        "binary": "/Users/plucas/.kitchen-poc/chunk2-detached/home-accepted/plugin/kitchen",
+        "busy": true,
+        "cwd": "/Users/plucas/.kitchen-poc/chunk2-detached/plain",
+        "execution": "bc57d403-f7a3-43f7-9b8c-36ca83db6bc9",
+        "handle": {
+          "Hosted": "%0:96725"
+        },
+        "name": "sous",
+        "paused": null,
+        "prompt": "271baf69-dd20-4a05-9418-46bd79dcfbe4",
+        "ready": true,
+        "role": "sous",
+        "socket": "/tmp/cc-socks/96725.sock"
+      },
+      "alive": true,
+      "view": "tmux -S '/Users/plucas/.kitchen-poc/chunk2-detached/home-accepted/host.sock' select-window -t '%0' \\; attach-session -t '=kitchen'"
+    }
+  ],
+  "reports": [],
+  "supervisor_pid": 96680,
+  "tickets": [
+    {
+      "cook": "eng",
+      "id": "225813dc-8c90-41d5-86bf-d2af99025584",
+      "status": "delivered",
+      "text": "Run `sleep 12`, then create first-accepted.txt in the current directory containing exactly \"first-ok\". Verify the file contents with cat. Also show the output of `command -v kitchen`, and show that TMUX and TMUX_PANE are unset (e.g. `echo \"TMUX=${TMUX-<unset>} TMUX_PANE=${TMUX_PANE-<unset>}\"`). Report the outputs."
+    },
+    {
+      "cook": "eng",
+      "id": "eba2ffec-b496-451e-9747-5ff50fe9d63c",
+      "status": "queued",
+      "text": "Create second-accepted.txt in the current directory containing exactly \"second-ok\". Verify the contents with cat and report the output."
+    }
+  ]
+}
