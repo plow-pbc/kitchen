@@ -552,17 +552,19 @@ fn statusline_composes_user_command_and_is_silent_on_error() {
 fn launch_preserves_remote_name_model_and_effort() {
     let k = Kitchen::new();
     k.open();
-    k.call(&["hire", "worker", "--model", "sonnet", "--effort", "low"]);
-    let state = k.wait(|s| agent(s, "worker")["ready"] == true);
-    let path = k
-        .instance()
-        .join("agents")
-        .join(agent(&state, "worker")["execution"].as_str().unwrap())
-        .join("launch-args.json");
-    let args: Vec<String> = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    assert!(args.contains(&"--remote-control=plain folder/worker".to_owned()));
-    assert!(args.windows(2).any(|pair| pair == ["--model", "sonnet"]));
-    assert!(args.windows(2).any(|pair| pair == ["--effort", "low"]));
+    for (name, effort, expected) in [("low", "low", "low"), ("ultra", "ultra", "max")] {
+        k.call(&["hire", name, "--model", "sonnet", "--effort", effort]);
+        let state = k.wait(|s| agent(s, name)["ready"] == true);
+        let path = k
+            .instance()
+            .join("agents")
+            .join(agent(&state, name)["execution"].as_str().unwrap())
+            .join("launch-args.json");
+        let args: Vec<String> = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert!(args.contains(&format!("--remote-control=plain folder/{name}")));
+        assert!(args.windows(2).any(|pair| pair == ["--model", "sonnet"]));
+        assert!(args.windows(2).any(|pair| pair == ["--effort", expected]));
+    }
 }
 
 #[test]
@@ -1297,23 +1299,6 @@ fn codex_names_and_archives_threads_and_expands_model_shorthand() {
             .any(|r| r["method"] == "turn/start" && r["params"]["model"] == "gpt-6-astra")
     );
     drop(k);
-}
-
-#[test]
-fn claude_ultra_effort_maps_to_max() {
-    let k = Kitchen::new();
-    k.open();
-    k.call(&["hire", "worker", "--effort", "ultra"]);
-    let s = k.wait(|s| agent(s, "worker")["ready"] == true);
-    let args = fs::read_to_string(
-        k.instance()
-            .join("agents")
-            .join(agent(&s, "worker")["execution"].as_str().unwrap())
-            .join("launch-args.json"),
-    )
-    .unwrap();
-    let args: Vec<String> = serde_json::from_str(&args).unwrap();
-    assert!(args.windows(2).any(|w| w == ["--effort", "max"]));
 }
 
 #[test]
