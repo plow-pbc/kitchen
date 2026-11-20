@@ -237,6 +237,64 @@ pub fn repo(cwd: &Path) -> Option<Repo> {
         })
 }
 
+/// Every checked-out work tree of the repository `cwd` belongs to, canonicalized: the main
+/// checkout (unless the repository is bare) and each linked worktree. Git's list can be stale (a
+/// moved worktree leaves its old path behind, and something else may now sit there), so an entry
+/// counts only when its folder is itself the top of a checkout whose git common directory is
+/// this same repository's.
+pub fn worktrees(cwd: &Path) -> Vec<PathBuf> {
+    let Some(common) = common_dir(cwd) else {
+        return Vec::new();
+    };
+    let Ok(out) = Command::new("git")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .arg("--git-dir")
+        .arg(&common)
+        .args(["worktree", "list", "--porcelain", "-z"])
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut found = Vec::new();
+    // Each record is NUL-separated lines ending in an empty line; the first names the folder.
+    for record in text.split("\0\0") {
+        let mut lines = record.split('\0');
+        let Some(path) = lines.next().and_then(|l| l.strip_prefix("worktree ")) else {
+            continue;
+        };
+        if lines.any(|l| l == "bare" || l.starts_with("prunable")) {
+            continue;
+        }
+        let Ok(path) = fs::canonicalize(path) else {
+            continue;
+        };
+        let top = git(&path, &["rev-parse", "--show-toplevel"])
+            .and_then(|top| fs::canonicalize(top).ok());
+        if top.as_ref() == Some(&path)
+            && common_dir(&path).as_ref() == Some(&common)
+            && !found.contains(&path)
+        {
+            found.push(path);
+        }
+    }
+    found
+}
+
+fn common_dir(dir: &Path) -> Option<PathBuf> {
+    git(
+        dir,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .and_then(|dir| fs::canonicalize(dir).ok())
+}
+
 fn origin(cwd: &Path) -> Option<String> {
     git(cwd, &["config", "--get", "remote.origin.url"])
         .and_then(|url| {
@@ -277,8 +335,13 @@ fn saved_home(kitchens: &Path, cwd: &Path) -> Result<Option<PathBuf>> {
     Ok(None)
 }
 
+/// Runs git in `cwd` ignoring any repository named by the environment, so the answer is about
+/// `cwd` itself.
 fn git(cwd: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
         .arg("-C")
         .arg(cwd)
         .args(args)
