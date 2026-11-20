@@ -25,7 +25,8 @@ terminal unless detached; `attach` takes over the terminal without printing JSON
 - `kitchen reports`: list unacknowledged reports. Acknowledge a report after reading it with `kitchen reports --ack a1b2c3d4`, using its unique displayed ID prefix.
 - `kitchen clock-out eng`: stop a cook and mark outstanding tickets interrupted.
 
-From a shell, run commands in the project folder, or pass `--kitchen demo` with a
+`kitchen open` starts a kitchen in exactly the current folder. From a shell, other
+commands use the nearest kitchen at or above the current folder, or pass `--kitchen demo` with a
 kitchen name or ID from `kitchen ls`. Inside a repo, the NAME you would give
 `kitchen open NAME` also works. A foreground sous is already in the user’s terminal.
 

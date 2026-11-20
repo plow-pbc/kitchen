@@ -1236,7 +1236,7 @@ fn outside_agent_resolves_git_projects_and_lists_kitchens() {
         );
         let out = k
             .command()
-            .current_dir(&repo)
+            .current_dir(&nested)
             .arg("status")
             .output()
             .unwrap();
@@ -1244,7 +1244,7 @@ fn outside_agent_resolves_git_projects_and_lists_kitchens() {
         let state: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(
             state["kitchen"]["cwd"],
-            fs::canonicalize(&repo).unwrap().to_str().unwrap()
+            fs::canonicalize(&nested).unwrap().to_str().unwrap()
         );
         wikis.push(state["wiki"].clone());
     }
@@ -2766,6 +2766,126 @@ fn cook_settings_grant_reads_to_all_notes_and_sibling_worktrees() {
     );
     // Reads only: no Edit rule outside the kitchen's own folders.
     assert!(extra.iter().all(|r| r.starts_with("Read(")));
+}
+
+#[test]
+fn folder_kitchens_open_where_run_and_share_the_repo_wiki() {
+    let k = Kitchen::new();
+    let repo = k.home.path().join("kitchen-agents");
+    for folder in ["cos/scripts", "ea"] {
+        fs::create_dir_all(repo.join(folder)).unwrap();
+    }
+    git(&repo, &["init", "-q"]);
+    git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "git@example.test:team/kitchen-agents.git",
+        ],
+    );
+    let run = |dir: &Path, args: &[&str]| k.command().current_dir(dir).args(args).output().unwrap();
+    let json = |out: &Output| -> Value {
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let folder = |dir: &Path| json!(fs::canonicalize(dir).unwrap());
+
+    // (b) The repo's top folder gets the repo's kitchen, and later subfolder kitchens leave it be.
+    let top = json(&run(&repo, &["open", "--detach"]));
+    assert_eq!(
+        top["created"],
+        json!({"name": "kitchen-agents", "folder": folder(&repo)})
+    );
+    let top_status = json(&run(&repo, &["status"]));
+    let saved = |status: &Value| {
+        let notes = Path::new(status["notes"].as_str().unwrap());
+        fs::read(notes.parent().unwrap().join("project.json")).unwrap()
+    };
+    let top_saved = saved(&top_status);
+
+    // (a) A subfolder gets its own kitchen running there, and opening it again reopens it.
+    let cos = repo.join("cos");
+    let opened = json(&run(&cos, &["open", "--detach"]));
+    assert_eq!(
+        opened["created"],
+        json!({"name": "kitchen-agents-cos", "folder": folder(&cos)})
+    );
+    let cos_status = json(&run(&cos, &["status", "--full"]));
+    assert_eq!(cos_status["kitchen"]["name"], "kitchen-agents-cos");
+    assert_eq!(cos_status["kitchen"]["cwd"], folder(&cos));
+    assert_eq!(agent(&cos_status, "sous")["cwd"], folder(&cos));
+    let again = json(&run(&cos, &["open", "--resume", "--detach"]));
+    assert_eq!(again["already_running"], true);
+    assert!(again.get("created").is_none(), "{again}");
+    let count = || {
+        fs::read_dir(k.home.path().join("kitchens"))
+            .unwrap()
+            .count()
+    };
+    assert_eq!(count(), 2);
+
+    // (c) Other commands use the nearest kitchen at or above the folder, so a nested kitchen
+    // claims its own subtree and leaves the rest of its parent's.
+    let scripts = cos.join("scripts");
+    let drafts = cos.join("drafts");
+    fs::create_dir_all(drafts.join("x")).unwrap();
+    assert_eq!(
+        json(&run(&scripts, &["status"]))["kitchen"]["name"],
+        "kitchen-agents-cos"
+    );
+    let nested = json(&run(&drafts, &["open", "--detach"]));
+    assert_eq!(
+        nested["created"],
+        json!({"name": "kitchen-agents-cos-drafts", "folder": folder(&drafts)})
+    );
+    assert_eq!(
+        json(&run(&drafts.join("x"), &["status"]))["kitchen"]["name"],
+        "kitchen-agents-cos-drafts"
+    );
+    assert_eq!(
+        json(&run(&scripts, &["status"]))["kitchen"]["name"],
+        "kitchen-agents-cos"
+    );
+    let named = json(&run(
+        &scripts,
+        &["--kitchen", "kitchen-agents-cos-drafts", "status"],
+    ));
+    assert_eq!(named["kitchen"]["cwd"], folder(&drafts));
+
+    // (d) An agent's own kitchen wins wherever it runs.
+    let cos_instance = Path::new(cos_status["notes"].as_str().unwrap())
+        .parent()
+        .unwrap();
+    for dir in [&scripts, &repo] {
+        let out = k
+            .command()
+            .current_dir(dir)
+            .env("KITCHEN_INSTANCE", cos_instance)
+            .arg("status")
+            .output()
+            .unwrap();
+        assert_eq!(json(&out)["kitchen"]["name"], "kitchen-agents-cos");
+    }
+
+    // (e) Kitchens in one repo share its wiki and keep their own notes.
+    let ea = repo.join("ea");
+    json(&run(&ea, &["open", "--detach"]));
+    let ea_status = json(&run(&ea, &["status"]));
+    assert_eq!(ea_status["kitchen"]["name"], "kitchen-agents-ea");
+    assert_eq!(ea_status["wiki"], cos_status["wiki"]);
+    assert_eq!(ea_status["wiki"], top_status["wiki"]);
+    assert_ne!(ea_status["notes"], cos_status["notes"]);
+    assert_eq!(saved(&top_status), top_saved);
+    assert_eq!(
+        json(&run(&repo, &["status"]))["kitchen"]["name"],
+        "kitchen-agents"
+    );
 }
 
 #[test]

@@ -236,6 +236,11 @@ fn run(cli: Cli) -> Result<()> {
             effort,
         } => {
             if created {
+                let project = project::read(&home)?;
+                extra.insert(
+                    "created".into(),
+                    json!({"name": project.name, "folder": project.cwd}),
+                );
                 warnings.extend(project::script(&home, "on-open"));
             }
             let (wiki, new) = project::wiki(&home)?;

@@ -49,17 +49,18 @@ pub fn resolve(
         return Ok((instance, false));
     }
     let cwd = fs::canonicalize(cwd)?;
+    // Opening uses exactly this folder, so nested kitchens can exist. Other commands use the
+    // nearest saved kitchen at or above it: inside git up to the repo's top folder, outside git
+    // only this folder's own.
     let top = git(&cwd, &["rev-parse", "--show-toplevel"]).map(PathBuf::from);
-    // Inside git, a subfolder belongs to its repo's kitchen; a plain folder only to its own.
     for parent in cwd.ancestors() {
         if let Some(home) = saved_home(&kitchens, parent)? {
             return Ok((home, false));
         }
-        if top.as_deref().is_none_or(|top| top == parent) {
+        if create || top.as_deref().is_none_or(|top| top == parent) {
             break;
         }
     }
-    let cwd = top.unwrap_or(cwd);
     if !create {
         bail!("no kitchen for this folder; run kitchen open");
     }
@@ -156,13 +157,26 @@ pub fn worktree_name(source: &Path, folder: &Path) -> Option<String> {
 fn add(home: &Path, cwd: PathBuf, source: PathBuf, created_worktree: bool) -> Result<PathBuf> {
     fs::create_dir_all(home)?;
     let repo = repo(&cwd);
-    let folder = cwd
-        .file_name()
-        .context("project folder has no name")?
-        .to_string_lossy()
-        .into_owned();
+    let prefix = repo.as_ref().map(|r| r.prefix.as_str());
+    let folder_name = |dir: &Path| -> Result<String> {
+        let folder = dir.file_name().context("project folder has no name")?;
+        Ok(name(&folder.to_string_lossy(), prefix))
+    };
+    // Below a checkout's top folder, the kitchen is named after the top folder's kitchen and the
+    // path inside it, so cos/eng in kitchen-agents is kitchen-agents-cos-eng.
+    let top = git(&cwd, &["rev-parse", "--show-toplevel"]).map(PathBuf::from);
+    let kitchen_name = match top
+        .as_deref()
+        .and_then(|top| Some((top, cwd.strip_prefix(top).ok()?)))
+    {
+        Some((top, inside)) if !inside.as_os_str().is_empty() => {
+            let inside: Vec<_> = inside.iter().map(|part| part.to_string_lossy()).collect();
+            format!("{}-{}", folder_name(top)?, inside.join("-"))
+        }
+        _ => folder_name(&cwd)?,
+    };
     let project = Project {
-        name: name(&folder, repo.as_ref().map(|r| r.prefix.as_str())),
+        name: kitchen_name,
         wiki: Some(repo.map_or_else(|| key(&cwd), |r| r.wiki)),
         cwd,
         source: Some(source),
@@ -629,6 +643,29 @@ mod tests {
         let (home, created) = resolve(&root.join("home"), None, cwd, true).unwrap();
         assert!(created);
         read(&home).unwrap()
+    }
+
+    #[test]
+    fn subfolder_kitchens_are_named_by_their_path() {
+        let root = scratch();
+        let r = root.path();
+        let agents = r.join("kitchen-agents");
+        fs::create_dir_all(agents.join("cos/eng")).unwrap();
+        plain_repo(&agents, Some("git@github.com:team/kitchen-agents.git"));
+        assert_eq!(opened(r, &agents.join("cos")).name, "kitchen-agents-cos");
+        assert_eq!(
+            opened(r, &agents.join("cos/eng")).name,
+            "kitchen-agents-cos-eng"
+        );
+        assert_eq!(opened(r, &agents).name, "kitchen-agents");
+        bare(
+            &r.join("latch-cli"),
+            Some("git@github.com:plow-pbc/latch-cli.git"),
+            &["gui"],
+        );
+        let web = r.join("latch-cli/gui/web");
+        fs::create_dir(&web).unwrap();
+        assert_eq!(opened(r, &web).name, "latch-cli-gui-web");
     }
 
     #[test]
