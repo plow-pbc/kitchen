@@ -468,8 +468,9 @@ fn read_rules(
 }
 
 /// The real paths no work tree rule may cover: the account's home folder from the user database,
-/// `$HOME` when set, and the kitchen root when it lies outside both. None when the account home is
-/// unknown or a home cannot be resolved, so the caller grants no work trees rather than guess.
+/// `$HOME` when set, and the kitchen root, which holds every kitchen's state wherever it lies. None
+/// when the account home is unknown or a home cannot be resolved, so the caller grants no work
+/// trees rather than guess.
 fn protected(
     account_home: Option<&Path>,
     env_home: Option<&Path>,
@@ -479,9 +480,7 @@ fn protected(
     if let Some(home) = env_home {
         homes.push(fs::canonicalize(home).ok()?);
     }
-    if !homes.iter().any(|home| root.starts_with(home)) {
-        homes.push(root.to_owned());
-    }
+    homes.push(root.to_owned());
     Some(homes)
 }
 
@@ -753,16 +752,33 @@ mod tests {
     }
 
     #[test]
-    fn a_kitchen_home_outside_the_home_folders_is_protected_too() {
+    fn a_worktree_holding_the_kitchen_home_never_gets_a_rule() {
         let (_dir, base, home, account) = setup();
-        // The kitchen home sits inside a repository but outside the account home.
+        // The kitchen home sits inside a repository, outside or inside the account home.
         repo(&base);
         fs::create_dir_all(&home).unwrap();
         let rules = read_rules(&home, &base, Some(&account), None).unwrap();
         assert_eq!(rules.len(), 1, "{rules:?}");
-        // Inside the account home, the account home already covers it.
         let rules = read_rules(&home, &base, Some(&base), None).unwrap();
         assert_eq!(rules.len(), 1, "{rules:?}");
+
+        // Inside the home folder too: KITCHEN_HOME=~/repo/.kitchen, with the agent in the sibling
+        // worktree ~/repo-side. ~/repo holds every kitchen's state and gets no rule.
+        let user = base.join("user");
+        let main = user.join("repo");
+        repo(&main);
+        let home = main.join(".kitchen/kitchens/k1");
+        fs::create_dir_all(&home).unwrap();
+        git(
+            &main,
+            &["worktree", "add", "-q", "-b", "side", "../repo-side"],
+        );
+        let rules = read_rules(&home, &user.join("repo-side"), Some(&user), None).unwrap();
+        assert_eq!(
+            worktree_rules(&rules),
+            [format!("Read(/{}/repo-side/**)", user.display())],
+            "{rules:?}"
+        );
     }
 
     #[test]
