@@ -5923,6 +5923,38 @@ fn open_boards_are_capped_so_the_cli_always_gets_through() {
     assert!(next_snapshot(&mut again)["revision"].is_u64());
 }
 
+/// Digest `text` with its revision and every age masked.
+fn steady_digest(text: &str) -> String {
+    let age = |word: &str| {
+        let core = word.trim_start_matches('(').trim_end_matches(')');
+        let unit = core.strip_suffix(['m', 'h', 'd']).unwrap_or("");
+        let is_age =
+            core == "now" || (!unit.is_empty() && unit.chars().all(|c| c.is_ascii_digit()));
+        if is_age {
+            word.replace(core, "AGE")
+        } else {
+            word.to_owned()
+        }
+    };
+    text.lines()
+        .map(|line| match line.strip_prefix("Kitchen board, revision ") {
+            Some(_) => "Kitchen board, revision N".to_owned(),
+            None => line.split(' ').map(age).collect::<Vec<_>>().join(" "),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn a_steady_digest_masks_only_the_revision_and_ages() {
+    assert_eq!(
+        steady_digest(
+            "Kitchen board, revision 18\n  eng completed 3m [A1] Ship 2 docs (now)\n  A1 now 10x"
+        ),
+        "Kitchen board, revision N\n  eng completed AGE [A1] Ship 2 docs (AGE)\n  A1 AGE 10x"
+    );
+}
+
 #[test]
 fn the_board_digest_and_json_show_the_same_board_and_a_pipe_gets_the_digest() {
     let k = board_kitchen();
@@ -5975,7 +6007,13 @@ fn the_board_digest_and_json_show_the_same_board_and_a_pipe_gets_the_digest() {
         String::from_utf8(out.stdout).unwrap()
     };
     let text = digest(&["board", "--digest"]);
-    assert_eq!(digest(&["board"]), text, "a pipe gets the digest");
+    // The kitchen may still settle between the two runs (the sous going idle), which moves the
+    // revision and can tick an age; the board itself is the same.
+    assert_eq!(
+        steady_digest(&digest(&["board"])),
+        steady_digest(&text),
+        "a pipe gets the digest"
+    );
     assert!(text.lines().all(|l| l.chars().count() <= 60), "{text}");
     for want in [
         "Waiting on the head chef\n  Q1 [A1] Ship today, or wait for review?\n",
