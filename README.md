@@ -110,7 +110,8 @@ are deleted on close, and every worktree of a repository shares one **wiki**, wh
 `$KITCHEN_NOTES` and `$KITCHEN_WIKI`.
 
 By default, agents keep their permission checks: Claude runs in auto mode, and Codex in its sandbox with approvals.
-To turn them off, put `permissions = "yolo"` in `~/.kitchen/config.toml` or in a project's `.kitchen/config.toml`.
+To turn them off, put `permissions = "yolo"` in `~/.kitchen/config.toml`, in a project's `.kitchen/config.toml`, or in
+one kitchen's own `~/.kitchen/kitchens/<id>/config.toml`; each key takes the last of these that sets it.
 A change applies to agents that start after it: a new kitchen's sous, newly hired cooks, and agents that
 `kitchen open --resume` restarts. Agents already running keep the setting they started with; to apply it to them, run
 `kitchen suspend`, then `kitchen open --resume`. `kitchen config` shows which file set it, and `kitchen status` shows

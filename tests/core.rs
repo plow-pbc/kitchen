@@ -3723,6 +3723,29 @@ fn broken_settings_refuse_open_and_hire_naming_the_file() {
     fails(&["config"], "models");
 }
 
+#[test]
+fn the_kitchens_own_settings_file_wins_over_the_project_file() {
+    let k = Kitchen::new();
+    k.open();
+    fs::create_dir(k.cwd.join(".kitchen")).unwrap();
+    let project = k.cwd.join(".kitchen/config.toml");
+    fs::write(&project, "permissions = \"yolo\"\nboard = false\n").unwrap();
+    let own = k.instance().join("config.toml");
+    fs::write(&own, "board = true\n").unwrap();
+    let config = k.call(&["config"]);
+    let file = |key: &str| fs::canonicalize(config[key].as_str().unwrap()).unwrap();
+    assert_eq!(config["board"], true, "{config}");
+    assert_eq!(file("board_source"), fs::canonicalize(&own).unwrap());
+    assert_eq!(config["permissions"], "yolo", "{config}");
+    assert_eq!(file("source"), fs::canonicalize(&project).unwrap());
+
+    fs::write(&own, "board = \"yes\"\n").unwrap();
+    let out = k.command().arg("config").output().unwrap();
+    assert!(!out.status.success());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains(&*own.to_string_lossy()), "{error}");
+}
+
 /// The mode a Codex request asks for.
 fn codex_mode(request: &Value) -> &'static str {
     match request["params"]["approvalPolicy"].as_str() {
@@ -6056,7 +6079,10 @@ fn the_board_with_the_board_off_says_how_to_turn_it_on() {
     let id = k.instance();
     let id = id.file_name().unwrap().to_string_lossy();
     assert!(
-        off.contains(".kitchen/config.toml (or ")
+        off.contains(&format!(
+            "{}/config.toml for this kitchen alone, ",
+            k.instance().display()
+        )) && off.contains(".kitchen/config.toml for every kitchen of this project, or ")
             && off.contains(&format!(
                 "kitchen --kitchen-id {id} suspend and kitchen --kitchen-id {id} open --resume"
             )),

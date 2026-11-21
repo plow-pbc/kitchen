@@ -1,5 +1,6 @@
-//! Kitchen settings: `config.toml` in the kitchen root (global) and in the project's `.kitchen`
-//! folder. Each key resolves on its own: project over global over the built-in default.
+//! Kitchen settings: `config.toml` in the kitchen root (global), in the project's `.kitchen`
+//! folder, and in the kitchen's own folder. Each key resolves on its own: kitchen over project
+//! over global over the built-in default.
 //!
 //! The supervisor resolves settings when it starts an agent (opening a kitchen, hiring a cook, or
 //! restarting one with `open --resume`) and saves the result on the agent, so editing a file later
@@ -47,19 +48,16 @@ pub struct Effective {
     pub board_source: String,
 }
 
-/// Settings for the project folder `project` under the kitchen root `root`.
-pub fn resolve(root: &Path, project: &Path) -> Result<Effective> {
+/// Settings from `files`, each overriding the ones before it key by key.
+fn resolve_files(files: &[PathBuf]) -> Result<Effective> {
     let mut effective = Effective {
         permissions: Permissions::default(),
         source: "default".into(),
         board: false,
         board_source: "default".into(),
     };
-    for path in [
-        root.join("config.toml"),
-        project.join(".kitchen/config.toml"),
-    ] {
-        let Some(file) = read(&path)? else {
+    for path in files {
+        let Some(file) = read(path)? else {
             continue;
         };
         if let Some(permissions) = file.permissions {
@@ -75,18 +73,19 @@ pub fn resolve(root: &Path, project: &Path) -> Result<Effective> {
 }
 
 /// Settings for the kitchen at `home`. A worktree kitchen reads its source checkout's project
-/// file, as it does the open and close scripts.
+/// file, as it does the open and close scripts, so kitchens of one repository share it; the
+/// kitchen's own file is for a setting only that kitchen should have.
 pub fn for_kitchen(home: &Path) -> Result<Effective> {
-    let (root, project) = folders(home)?;
-    resolve(&root, &project)
+    resolve_files(&files_for_kitchen(home)?)
 }
 
-/// The global and project settings files the kitchen at `home` reads.
-pub fn files_for_kitchen(home: &Path) -> Result<[PathBuf; 2]> {
+/// The global, project and kitchen settings files the kitchen at `home` reads, in that order.
+pub fn files_for_kitchen(home: &Path) -> Result<[PathBuf; 3]> {
     let (root, project) = folders(home)?;
     Ok([
         root.join("config.toml"),
         project.join(".kitchen/config.toml"),
+        home.join("config.toml"),
     ])
 }
 
@@ -117,6 +116,14 @@ fn read(path: &Path) -> Result<Option<File>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Settings for the project folder `project` under the kitchen root `root`.
+    fn resolve(root: &Path, project: &Path) -> Result<Effective> {
+        resolve_files(&[
+            root.join("config.toml"),
+            project.join(".kitchen/config.toml"),
+        ])
+    }
 
     fn write(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();

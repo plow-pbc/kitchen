@@ -125,9 +125,10 @@ impl Supervisor {
 
     pub(super) fn board_off(&self) -> anyhow::Error {
         let file = crate::settings::files_for_kitchen(&self.home)
-            .map(|[global, project]| {
+            .map(|[global, project, own]| {
                 format!(
-                    "{} (or {} for every kitchen)",
+                    "{} for this kitchen alone, {} for every kitchen of this project, or {} for every kitchen",
+                    own.display(),
                     project.display(),
                     global.display()
                 )
