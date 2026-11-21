@@ -55,6 +55,9 @@ impl Supervisor {
         };
         // Decided once, so every board check in this supervisor agrees.
         state.board.on = settings::for_kitchen(&home).is_ok_and(|s| s.board);
+        if !state.board.on {
+            state.forget_interim_links();
+        }
         Ok(Self {
             home,
             state,

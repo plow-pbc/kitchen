@@ -326,6 +326,14 @@ impl State {
             created_at: self.board.now(),
         });
     }
+    /// With the board off, reports are shown as they were before it: one about a running ticket
+    /// that didn't finish it is untracked again, everywhere it is shown.
+    pub fn forget_interim_links(&mut self) {
+        for report in self.reports.iter_mut().filter(|r| r.interim) {
+            report.ticket = None;
+            report.interim = false;
+        }
+    }
     pub fn report(&mut self, ticket: &str, text: String, outcome: &str) {
         if self.reports.iter().any(|r| r.finished(ticket)) {
             return;

@@ -1233,3 +1233,55 @@ fn a_blocked_cooks_report_stays_under_its_tickets_ask_and_the_finish_still_repor
         }
     }
 }
+
+#[test]
+fn turning_the_board_off_shows_a_saved_interim_report_untracked_again() {
+    let (home, mut s) = active();
+    let inbox = board_with_sous(&home, &mut s);
+    s.state.tickets[0].ask = Some(crate::board::AskId(1));
+    s.event(
+        "eng",
+        Lifecycle::Blocked {
+            prompt: "p1",
+            text: "Claude blocked, needs approval".into(),
+        },
+    );
+    s.state
+        .agents
+        .get_mut("eng")
+        .unwrap()
+        .blocked
+        .as_mut()
+        .unwrap()
+        .since = 0;
+    s.tick().unwrap();
+    let read = |inbox: &std::os::unix::net::UnixListener| {
+        let (stream, _) = inbox.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).unwrap();
+        line
+    };
+    assert!(read(&inbox).contains("Cook eng · ticket t1"));
+    s.save().unwrap();
+    drop(s);
+
+    // Restarted with the board off (no setting), and the sous replaying its unread reports.
+    let mut s = Supervisor::new(
+        home.path().into(),
+        Box::new(crate::host::Multiplexer::new(home.path()).unwrap()),
+    )
+    .unwrap();
+    assert!(!s.state.board.on);
+    for report in &mut s.state.reports {
+        report.sent_to = None;
+    }
+    s.tick().unwrap();
+    let replayed = read(&inbox);
+    assert!(
+        replayed.contains("Cook eng · ticket untracked"),
+        "{replayed}"
+    );
+    let listed = s.command(&request(json!({"op":"reports"}))).unwrap();
+    assert_eq!(listed["reports"][0]["ticket"], Value::Null);
+    assert!(listed["reports"][0].get("interim").is_none(), "{listed}");
+}
