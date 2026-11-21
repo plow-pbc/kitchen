@@ -655,21 +655,28 @@ pub fn forget(home: &Path) -> Result<usize> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
         Err(error) => return Err(error.into()),
     };
-    // Checked again here, the last moment before deleting. The record goes last, so a close
-    // interrupted while deleting leaves a kitchen that a retry finds and finishes.
+    // Checked again here, the last moment before deleting. Renaming the folder away first takes
+    // the kitchen and its supervisor.lock off their paths at once, so a close interrupted while
+    // deleting leaves no half-deleted kitchen, and nothing can lock a new file at that path while
+    // the old one is still locked. A tombstone an interrupted close left is swept here.
     let home = check_deletable(root, &home)?;
-    for entry in fs::read_dir(&home)? {
-        let path = entry?.path();
-        if path.file_name() == Some("project.json".as_ref()) {
-            continue;
-        }
-        if fs::symlink_metadata(&path)?.is_dir() {
-            fs::remove_dir_all(path)?;
-        } else {
-            fs::remove_file(path)?;
+    let root = fs::canonicalize(root)?;
+    for entry in fs::read_dir(&root)?.flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".deleting-")
+        {
+            let _ = fs::remove_dir_all(entry.path());
         }
     }
-    fs::remove_dir_all(home)?;
+    let id = home
+        .file_name()
+        .context("invalid kitchen home")?
+        .to_string_lossy();
+    let tombstone = root.join(format!(".deleting-{id}-{}", std::process::id()));
+    fs::rename(&home, &tombstone)?;
+    fs::remove_dir_all(tombstone)?;
     Ok(unread)
 }
 
