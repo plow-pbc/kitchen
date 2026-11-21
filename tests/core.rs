@@ -4599,19 +4599,29 @@ fn close_keeps_a_kitchen_whose_inside_wiki_would_be_lost() {
 
 #[test]
 fn close_keeps_a_cook_it_could_not_retire_until_a_retry_succeeds() {
-    // Rows: Codex rejects archiving an idle cook's thread; Codex disconnects mid-ticket.
-    for disconnect in [false, true] {
+    // Rows: Codex rejects archiving an idle cook's thread; Codex disconnects mid-ticket; Codex
+    // archives the thread but rejects interrupting its turn, so the retry finds it archived.
+    for row in ["archive", "disconnect", "interrupt"] {
         let k = Kitchen::new();
         let mut mock = Some(codex_mock::Server::start(&k.home.path().join("codex.sock")));
         k.open();
         k.call(&["hire", "worker", "--backend", "codex"]);
         let mut before = k.wait(|s| agent(s, "worker")["ready"] == true);
-        if disconnect {
-            k.call(&["ticket", "worker", "HUMAN_APPROVAL"]);
-            before = k.wait(|s| agent(s, "worker")["ticket_prompt"].is_string());
-            mock = None;
-        } else {
+        if row == "archive" {
             mock.as_ref().unwrap().reject(&["thread/archive"]);
+        } else {
+            let text = if row == "disconnect" {
+                "HUMAN_APPROVAL"
+            } else {
+                "sleep=5 work"
+            };
+            k.call(&["ticket", "worker", text]);
+            before = k.wait(|s| agent(s, "worker")["ticket_prompt"].is_string());
+        }
+        match row {
+            "disconnect" => mock = None,
+            "interrupt" => mock.as_ref().unwrap().reject(&["turn/interrupt"]),
+            _ => {}
         }
         let home = k.instance();
         let id = home.file_name().unwrap().to_string_lossy().into_owned();

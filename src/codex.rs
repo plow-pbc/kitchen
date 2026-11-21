@@ -379,6 +379,13 @@ impl Runtime {
                 .client()
                 .and_then(|c| c.request("thread/archive", json!({"threadId":agent.session})))
         {
+            // An earlier close archived the thread before it could record that, so no turn of it
+            // can still run.
+            let text = error.to_string();
+            if text.contains(r#""code":-32600"#) && text.contains("no rollout found for thread id")
+            {
+                return Vec::new();
+            }
             warnings.push(format!(
                 "{}: thread/archive failed for thread {}: {error:#}",
                 agent.name,

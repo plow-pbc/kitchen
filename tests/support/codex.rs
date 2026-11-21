@@ -19,6 +19,7 @@ struct State {
     complete_on_interrupt: bool,
     empty_completion_items: bool,
     rejected: Vec<String>,
+    archived: Vec<String>,
     threads: HashMap<String, Vec<Value>>,
 }
 pub struct Server {
@@ -163,6 +164,18 @@ fn serve(stream: UnixStream, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>, di
                 json!({"id":request["id"],"error":{"code":-32000,"message":format!("rejected {method}")}}),
             );
             continue;
+        }
+        // Codex keeps no rollout of an archived thread, so archiving it again fails.
+        if method == "thread/archive" {
+            let tid = p["threadId"].as_str().unwrap().to_owned();
+            if state.archived.contains(&tid) {
+                send(
+                    &mut ws,
+                    json!({"id":request["id"],"error":{"code":-32600,"message":format!("no rollout found for thread id {tid}")}}),
+                );
+                continue;
+            }
+            state.archived.push(tid);
         }
         let result = match method {
             "initialize" => json!({}),
