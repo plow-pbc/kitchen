@@ -13,10 +13,11 @@ use crate::{
 };
 use ratatui::{
     Frame,
+    buffer::Buffer,
     crossterm::event::{KeyCode, KeyEvent},
     layout::{Constraint, Layout as Split, Rect},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Wrap},
+    widgets::{Block, Borders, Paragraph, Widget, Wrap},
 };
 
 const WIDE: u16 = 100;
@@ -36,7 +37,7 @@ struct Lanes {
 enum Row {
     Heading(&'static str),
     Empty,
-    Item(Item, usize),
+    Item { item: Item, depth: usize },
 }
 
 fn lane_rows(cx: &Context) -> Vec<Row> {
@@ -60,7 +61,7 @@ fn lane_rows(cx: &Context) -> Vec<Row> {
     let mut rows = Vec::new();
     for (heading, items) in [
         ("You", questions),
-        ("Sous", owed),
+        ("Sous owes", owed),
         ("Cooks", cooks),
         ("Done", done),
     ] {
@@ -68,7 +69,7 @@ fn lane_rows(cx: &Context) -> Vec<Row> {
         if items.is_empty() {
             rows.push(Row::Empty);
         }
-        rows.extend(items.into_iter().map(|item| Row::Item(item, 0)));
+        rows.extend(items.into_iter().map(|item| Row::Item { item, depth: 0 }));
     }
     rows
 }
@@ -76,17 +77,18 @@ fn lane_rows(cx: &Context) -> Vec<Row> {
 fn tree_rows(cx: &Context) -> Vec<Row> {
     let mut rows = vec![Row::Heading("Asks by priority")];
     for ask in cx.model.shown_asks() {
-        rows.push(Row::Item(Item::Ask(ask.ask.id), ask.depth));
-        rows.extend(
-            ask.open_questions
-                .iter()
-                .map(|id| Row::Item(Item::Question(*id), ask.depth + 1)),
-        );
-        rows.extend(
-            ask.tickets
-                .iter()
-                .map(|id| Row::Item(Item::Ticket(id.clone()), ask.depth + 1)),
-        );
+        rows.push(Row::Item {
+            item: Item::Ask(ask.ask.id),
+            depth: ask.depth,
+        });
+        rows.extend(ask.open_questions.iter().map(|id| Row::Item {
+            item: Item::Question(*id),
+            depth: ask.depth + 1,
+        }));
+        rows.extend(ask.tickets.iter().map(|id| Row::Item {
+            item: Item::Ticket(id.clone()),
+            depth: ask.depth + 1,
+        }));
     }
     if rows.len() == 1 {
         rows.push(Row::Empty);
@@ -97,7 +99,7 @@ fn tree_rows(cx: &Context) -> Vec<Row> {
 fn items(rows: &[Row]) -> Vec<Item> {
     rows.iter()
         .filter_map(|row| match row {
-            Row::Item(item, _) => Some(item.clone()),
+            Row::Item { item, .. } => Some(item.clone()),
             _ => None,
         })
         .collect()
@@ -107,7 +109,8 @@ fn ticket_state(ticket: &Ticket, now: u64) -> Span<'static> {
     let (state, since, style) = match ticket.status.as_str() {
         "queued" => ("queued", None, DIM),
         "delivering" | "delivered" => ("working", ticket.started_at, WORKING),
-        outcome => (outcome, ticket.finished_at, DONE),
+        "completed" => ("completed", ticket.finished_at, DONE),
+        outcome => (outcome, ticket.finished_at, DIM),
     };
     let text = since.map_or_else(
         || state.to_owned(),
@@ -131,7 +134,7 @@ fn item_line(
             };
             let state = if ask.waiting {
                 Some(Span::styled("needs you", YOU))
-            } else if ask.owed {
+            } else if ask.owed || m.owed.iter().any(|owed| owed.ask == Some(*id)) {
                 Some(Span::styled("needs sous", SOUS))
             } else if ask.ask.state == AskState::Done {
                 Some(Span::styled("done", DONE))
@@ -166,8 +169,12 @@ fn item_line(
     };
     // Deep trees still leave room for the ask ID and a readable summary.
     let indent = Span::raw("  ".repeat(depth.min(width / 12)));
-    let tag = Span::styled(format!("{} ", ask_tag(m.ask_of(item))), DIM);
-    widgets::row(selected, vec![indent, tag, text], status, width)
+    let mut left = vec![indent];
+    if depth == 0 || matches!(item, Item::Ask(_)) {
+        left.push(Span::styled(format!("{} ", ask_tag(m.ask_of(item))), DIM));
+    }
+    left.push(text);
+    widgets::row(selected, left, status, width)
 }
 
 fn draw_rows(frame: &mut Frame, area: Rect, cx: &Context, rows: &[Row], selected: Option<&Item>) {
@@ -182,7 +189,7 @@ fn draw_rows(frame: &mut Frame, area: Rect, cx: &Context, rows: &[Row], selected
                 lines.push(Line::styled(*title, BOLD));
             }
             Row::Empty => lines.push(Line::styled("  —", DIM)),
-            Row::Item(item, depth) => {
+            Row::Item { item, depth } => {
                 let active = selected == Some(item);
                 if active {
                     keep = lines.len();
@@ -194,10 +201,39 @@ fn draw_rows(frame: &mut Frame, area: Rect, cx: &Context, rows: &[Row], selected
     widgets::scrolled(frame, area, lines, keep);
 }
 
+fn draw_card(frame: &mut Frame, area: Rect, cx: &Context, item: &Item) {
+    let border = Block::default().borders(Borders::TOP).border_style(DIM);
+    let mut content = border.inner(area);
+    frame.render_widget(border, area);
+    if content.height == 0 || content.width < 2 {
+        return;
+    }
+
+    // Reserve a column for the overflow marker without clipping a wide glyph.
+    content.width -= 1;
+    let paragraph = Paragraph::new(widgets::card_in_context(cx, item)).wrap(Wrap { trim: true });
+    let probe_area = Rect::new(0, 0, content.width, 1);
+    let mut probe = Buffer::empty(probe_area);
+    Widget::render(
+        paragraph.clone().scroll((content.height, 0)),
+        probe_area,
+        &mut probe,
+    );
+    frame.render_widget(paragraph, content);
+    if probe.content.iter().any(|cell| cell.symbol() != " ") {
+        frame
+            .buffer_mut()
+            .set_string(content.right(), content.bottom() - 1, "…", DIM);
+    }
+}
+
 impl Layout for Lanes {
     fn draw(&mut self, frame: &mut Frame, area: Rect, cx: &Context) {
-        let [body, footer] =
-            Split::vertical([Constraint::Fill(1), Constraint::Length(5)]).areas(area);
+        let [body, footer] = Split::vertical([
+            Constraint::Fill(1),
+            Constraint::Length(5.min(area.height / 3)),
+        ])
+        .areas(area);
         let lanes = lane_rows(cx);
         let tree = tree_rows(cx);
         let (active, cursor) = if self.tree_focused {
@@ -207,7 +243,7 @@ impl Layout for Lanes {
         };
         let item = cursor.selected(&items(active));
         if body.width >= WIDE {
-            let [left, right] = Split::horizontal([Constraint::Fill(5), Constraint::Fill(3)])
+            let [left, right] = Split::horizontal([Constraint::Fill(3), Constraint::Fill(2)])
                 .spacing(3)
                 .areas(body);
             let (lane_item, tree_item) = if self.tree_focused {
@@ -222,18 +258,7 @@ impl Layout for Lanes {
         }
 
         if let Some(item) = item {
-            let card = match &item {
-                Item::Ask(id) => cx.model.ask(*id).map_or_else(Vec::new, |ask| {
-                    vec![Line::raw(format!("{id} {}", ask.ask.title))]
-                }),
-                _ => widgets::card(cx, &item),
-            };
-            frame.render_widget(
-                Paragraph::new(card)
-                    .block(Block::default().borders(Borders::TOP).border_style(DIM))
-                    .wrap(Wrap { trim: true }),
-                footer,
-            );
+            draw_card(frame, footer, cx, &item);
         }
     }
 
@@ -255,7 +280,13 @@ impl Layout for Lanes {
             KeyCode::Up | KeyCode::Char('k') => cursor.step(&items, -1),
             KeyCode::Char('g') => cursor.select(&items, 0),
             KeyCode::Char('G') => cursor.select(&items, items.len().saturating_sub(1)),
-            KeyCode::Enter => return Some(ask.map_or(Action::OpenText(item?), Action::OpenThread)),
+            KeyCode::Enter => {
+                return match (ask, item?) {
+                    (_, Item::Question(id)) => Some(Action::Answer(id)),
+                    (Some(ask), _) => Some(Action::OpenThread(ask)),
+                    (None, item) => Some(Action::OpenText(item)),
+                };
+            }
             KeyCode::Char('a') => {
                 return match item? {
                     Item::Question(id) => Some(Action::Answer(id)),
@@ -281,10 +312,6 @@ impl Layout for Lanes {
     }
 
     fn hint(&self) -> &'static str {
-        if self.tree_focused {
-            "Tab lanes · ↑↓ ↵ open · a answer · m msg"
-        } else {
-            "Tab asks · ↑↓ ↵ open · a answer · m msg"
-        }
+        "Tab asks · ↵ open · a answer · m message"
     }
 }
