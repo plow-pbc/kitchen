@@ -23,36 +23,76 @@ pub const METADATA: u64 = 1;
 /// Checks that a `status --metadata` reply is exactly the metadata shape, so a full status (from a
 /// supervisor that predates the flag, with its ticket, report and blocked text) is never printed.
 pub fn check_metadata(reply: &Value) -> Result<()> {
-    fn keys(v: &Value) -> Option<Vec<&str>> {
-        v.as_object().map(|o| {
-            o.keys()
-                .map(String::as_str)
-                .filter(|k| *k != "version")
-                .collect()
+    /// What one field may hold: no object or array anywhere but the three row lists.
+    #[derive(Clone, Copy)]
+    enum Kind {
+        Str,
+        StrOrNull,
+        Bool,
+        UintOrNull,
+    }
+    fn fits(v: &Value, kind: Kind) -> bool {
+        match kind {
+            Kind::Str => v.is_string(),
+            Kind::StrOrNull => v.is_string() || v.is_null(),
+            Kind::Bool => v.is_boolean(),
+            Kind::UintOrNull => v.is_u64() || v.is_null(),
+        }
+    }
+    /// Exactly these fields, each of its kind.
+    fn exactly(v: &Value, schema: &[(&str, Kind)]) -> bool {
+        v.as_object().is_some_and(|o| {
+            o.len() == schema.len()
+                && schema
+                    .iter()
+                    .all(|(k, kind)| o.get(*k).is_some_and(|f| fits(f, *kind)))
         })
     }
-    let rows = |field: &str, want: &[&str]| {
+    use Kind::*;
+    let rows = |field: &str, schema: &[(&str, Kind)]| {
         reply[field]
             .as_array()
-            .is_some_and(|rows| rows.iter().all(|r| keys(r).as_deref() == Some(want)))
+            .is_some_and(|rows| rows.iter().all(|r| exactly(r, schema)))
     };
-    let ok = reply["metadata"] == METADATA
-        && keys(reply).as_deref()
-            == Some(
-                &[
-                    "agents",
-                    "kitchen_id",
-                    "metadata",
-                    "reports",
-                    "sous",
-                    "tickets",
-                ][..],
-            )
-        && rows("agents", &["busy", "name", "role", "sous", "state"])
-        && rows("tickets", &["first_seen", "from", "id", "state", "to"])
+    // The top level may also carry the wire's `version` stamp; rows may not.
+    let mut top = reply.clone();
+    if let Some(o) = top.as_object_mut() {
+        o.remove("version");
+    }
+    let ok = top["metadata"] == METADATA
+        && top.as_object().is_some_and(|o| o.len() == 6)
+        && fits(&top["kitchen_id"], StrOrNull)
+        && fits(&top["sous"], StrOrNull)
+        && rows(
+            "agents",
+            &[
+                ("name", Str),
+                ("role", Str),
+                ("state", Str),
+                ("busy", Bool),
+                ("sous", StrOrNull),
+            ],
+        )
+        && rows(
+            "tickets",
+            &[
+                ("id", Str),
+                ("from", StrOrNull),
+                ("to", Str),
+                ("state", Str),
+                ("first_seen", UintOrNull),
+            ],
+        )
         && rows(
             "reports",
-            &["first_seen", "from", "id", "outcome", "ticket", "to"],
+            &[
+                ("id", Str),
+                ("from", Str),
+                ("to", StrOrNull),
+                ("ticket", StrOrNull),
+                ("outcome", Str),
+                ("first_seen", UintOrNull),
+            ],
         );
     if !ok {
         bail!(
@@ -222,6 +262,14 @@ mod tests {
             json!({"version":2,"metadata":2,"kitchen_id":"k","sous":null,"agents":[],"tickets":[],"reports":[]}),
             json!({"version":2,"metadata":METADATA,"kitchen_id":"k","sous":null,"agents":[],"tickets":[],"reports":[],"text":"x"}),
             json!({"version":2,"metadata":METADATA,"kitchen_id":"k","sous":null,"agents":[{"name":"eng","role":"eng","state":"idle","busy":false,"sous":"sous","blocked":{}}],"tickets":[],"reports":[]}),
+            // a version stamp belongs only at the top level
+            json!({"version":2,"metadata":METADATA,"kitchen_id":"k","sous":null,"agents":[{"version":2,"name":"eng","role":"eng","state":"idle","busy":false,"sous":"sous"}],"tickets":[],"reports":[]}),
+            // no object or array in any field
+            json!({"version":2,"metadata":METADATA,"kitchen_id":"k","sous":null,"agents":[{"name":"eng","role":{"text":"SECRET"},"state":"idle","busy":false,"sous":"sous"}],"tickets":[],"reports":[]}),
+            json!({"version":2,"metadata":METADATA,"kitchen_id":"k","sous":null,"agents":[],"tickets":[{"id":"t","from":["x"],"to":"eng","state":"queued","first_seen":1}],"reports":[]}),
+            json!({"version":2,"metadata":METADATA,"kitchen_id":{"id":"k"},"sous":null,"agents":[],"tickets":[],"reports":[]}),
+            json!({"version":2,"metadata":METADATA,"kitchen_id":"k","sous":null,"agents":[{"name":"eng","role":"eng","state":"idle","busy":"yes","sous":"sous"}],"tickets":[],"reports":[]}),
+            json!({"version":2,"metadata":METADATA,"kitchen_id":"k","sous":null,"agents":[],"tickets":[],"reports":[{"id":"r","from":"eng","to":"sous","ticket":null,"outcome":"done","first_seen":-1}]}),
         ] {
             assert!(check_metadata(&bad).is_err(), "{bad}");
         }
