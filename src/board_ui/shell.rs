@@ -1405,6 +1405,9 @@ mod tests {
         model.owed.retain(|o| o.ask != Some(AskId(1)));
         let text = screen(&mut shell, 120);
         assert!(text.contains("› [A1] Fix the login bug"), "{text}");
+        let hint = screen(&mut shell, 60).lines().last().unwrap().to_owned();
+        assert!(hint.starts_with("Tab lanes"), "{hint}");
+        assert!(hint.trim_end().ends_with("L layout · q quit"), "{hint}");
     }
 
     #[test]

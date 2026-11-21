@@ -338,6 +338,10 @@ impl Layout for Lanes {
     }
 
     fn hint(&self) -> &'static str {
-        "Tab asks · ↵ open · a answer · m message"
+        if self.tree_focused {
+            "Tab lanes · ↵ open · a answer · m msg"
+        } else {
+            "Tab asks · ↵ open · a answer · m message"
+        }
     }
 }
