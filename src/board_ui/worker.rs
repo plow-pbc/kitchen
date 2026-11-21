@@ -22,13 +22,16 @@ use std::{
 const QUEUE: usize = 4;
 
 pub enum Job {
+    /// `op` names the panel's request, so its result finds the panel that sent it.
     Answer {
+        op: u64,
         question: QuestionId,
         reply: Reply,
     },
     /// `request_id` stays the same when the head chef retries, so a retry after a lost answer
     /// can't post the message twice.
     Message {
+        op: u64,
         ask: AskId,
         text: String,
         request_id: String,
@@ -48,8 +51,8 @@ pub enum Job {
 }
 
 pub enum Done {
-    Answered(QuestionId, Result<()>),
-    Messaged(AskId, Result<()>),
+    Answered(u64, QuestionId, Result<()>),
+    Messaged(u64, AskId, Result<()>),
     Jumped(Result<Jumped>),
     Ended(Result<()>),
     Opened(Result<()>),
@@ -70,14 +73,20 @@ impl Worker {
             let jumper = Jumper::new(home.clone(), by.clone(), rex);
             for job in queue {
                 let result = match job {
-                    Job::Answer { question, reply } => {
-                        Done::Answered(question, client::answer(&home, &by, question, reply))
-                    }
+                    Job::Answer {
+                        op,
+                        question,
+                        reply,
+                    } => Done::Answered(op, question, client::answer(&home, &by, question, reply)),
                     Job::Message {
+                        op,
                         ask,
                         text,
                         request_id,
-                    } => Done::Messaged(ask, client::message(&home, &by, ask, text, request_id)),
+                    } => {
+                        let sent = client::message(&home, &by, ask, text, request_id);
+                        Done::Messaged(op, ask, sent)
+                    }
                     Job::Jump(target) => Done::Jumped(jumper.jump(target)),
                     Job::EndView(viewer) => Done::Ended(client::end_view(&home, &viewer)),
                     Job::OpenExplainer(link) => Done::Opened(crate::platform::open_page(&link)),

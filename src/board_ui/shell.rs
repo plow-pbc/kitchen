@@ -101,15 +101,15 @@ enum Input {
         words: String,
         /// Typing on the "Write an answer" row, where every key is text.
         editing: bool,
-        /// Sent, and waiting for the supervisor's answer.
-        sending: bool,
+        /// The request sent from this panel and still waiting for the supervisor's answer.
+        pending: Option<u64>,
     },
     Compose {
         ask: AskId,
         text: String,
         /// Kept across retries, so the supervisor posts the message once.
         request_id: String,
-        sending: bool,
+        pending: Option<u64>,
     },
 }
 
@@ -129,6 +129,8 @@ struct Shell {
     input: Option<Input>,
     toast: Option<String>,
     worker: Worker,
+    /// Requests sent from input panels so far, so each result finds the panel that sent it.
+    ops: u64,
     /// A viewer to run in the board's own terminal before the next draw.
     inline: Option<Jumped>,
     /// Where the inline viewer's helper reaches the supervisor.
@@ -155,6 +157,7 @@ impl Shell {
             input: None,
             toast: None,
             worker: Worker::start(home.to_path_buf(), by.clone(), rex),
+            ops: 0,
             inline: None,
             home: home.to_path_buf(),
             by: by.clone(),
@@ -355,7 +358,7 @@ impl Shell {
                         choice: q.recommend - 1,
                         words: String::new(),
                         editing: false,
-                        sending: false,
+                        pending: None,
                     })
                 }
                 _ => self.say(format!("{question} is no longer open")),
@@ -365,7 +368,7 @@ impl Shell {
                     ask,
                     text,
                     request_id: uuid::Uuid::new_v4().simple().to_string(),
-                    sending: false,
+                    pending: None,
                 })
             }
             Action::Jump(item) => match super::jump::agent_for(&self.model, &item) {
@@ -411,7 +414,15 @@ impl Shell {
             (Input::Answer { editing, .. }, KeyCode::Esc) if *editing => *editing = false,
             (_, KeyCode::Esc) => self.input = None,
             // Waiting for the supervisor: nothing changes until it answers.
-            (Input::Compose { sending: true, .. } | Input::Answer { sending: true, .. }, _) => {}
+            (
+                Input::Compose {
+                    pending: Some(_), ..
+                }
+                | Input::Answer {
+                    pending: Some(_), ..
+                },
+                _,
+            ) => {}
             (Input::Compose { text, .. }, KeyCode::Backspace) => {
                 text.pop();
             }
@@ -421,20 +432,22 @@ impl Shell {
                     ask,
                     text,
                     request_id,
-                    sending,
+                    pending,
                 },
                 KeyCode::Enter,
             ) => {
                 if text.trim().is_empty() {
                     return;
                 }
+                self.ops += 1;
                 let job = Job::Message {
+                    op: self.ops,
                     ask: *ask,
                     text: text.trim().to_owned(),
                     request_id: request_id.clone(),
                 };
                 match self.worker.send(job) {
-                    Ok(()) => *sending = true,
+                    Ok(()) => *pending = Some(self.ops),
                     Err(why) => self.say(why),
                 }
             }
@@ -444,7 +457,7 @@ impl Shell {
                     choice,
                     words,
                     editing,
-                    sending,
+                    pending,
                 },
                 code,
             ) => {
@@ -487,12 +500,14 @@ impl Shell {
                     _ => None,
                 };
                 if let Some(reply) = reply {
+                    self.ops += 1;
                     let job = Job::Answer {
+                        op: self.ops,
                         question: *question,
                         reply,
                     };
                     match self.worker.send(job) {
-                        Ok(()) => *sending = true,
+                        Ok(()) => *pending = Some(self.ops),
                         Err(why) => self.say(why),
                     }
                 }
@@ -510,29 +525,13 @@ impl Shell {
     /// Takes in a request's result. A failed write keeps its panel open, unchanged, to retry.
     fn finish(&mut self, done: Done) {
         match done {
-            Done::Answered(question, result) => {
-                if let Some(Input::Answer {
-                    question: open,
-                    sending,
-                    ..
-                }) = &mut self.input
-                    && *open == question
-                {
-                    *sending = false;
-                }
-                self.sent(result, format!("Answer to {question} sent to the sous"));
+            Done::Answered(op, question, result) => {
+                self.sent(op, result, format!("Answer to {question} sent to the sous"));
             }
-            Done::Messaged(ask, result) => {
-                if let Some(Input::Compose {
-                    ask: open, sending, ..
-                }) = &mut self.input
-                    && *open == ask
-                {
-                    *sending = false;
-                }
+            Done::Messaged(op, ask, result) => {
                 let done =
                     format!("Message queued for the sous; its delivery shows in {ask}'s thread");
-                self.sent(result, done);
+                self.sent(op, result, done);
             }
             Done::Jumped(Ok(inline @ Jumped::Inline { .. })) => self.inline = Some(inline),
             Done::Jumped(Ok(Jumped::Elsewhere(said))) => self.say(said),
@@ -567,14 +566,28 @@ impl Shell {
         self.toast = Some(plain_line(text.as_ref()));
     }
 
-    /// Closes the input panel when a write succeeded, and says how it went either way.
-    fn sent(&mut self, result: Result<()>, done: String) {
+    /// Closes the input panel when its write succeeded, and says how it went either way. Only
+    /// the panel that sent request `op` changes: one closed and opened again since is another
+    /// draft, which an old answer must not close.
+    fn sent(&mut self, op: u64, result: Result<()>, done: String) {
+        let ours = match &mut self.input {
+            Some(Input::Answer { pending, .. } | Input::Compose { pending, .. })
+                if *pending == Some(op) =>
+            {
+                *pending = None;
+                true
+            }
+            _ => false,
+        };
         match result {
             Ok(()) => {
-                self.input = None;
+                if ours {
+                    self.input = None;
+                }
                 self.say(done);
             }
-            Err(error) => self.say(format!("Not sent: {error:#}; Enter tries again")),
+            Err(error) if ours => self.say(format!("Not sent: {error:#}; Enter tries again")),
+            Err(error) => self.say(format!("Not sent: {error:#}")),
         }
     }
 
@@ -817,7 +830,7 @@ impl Shell {
         match &self.input {
             None => Vec::new(),
             Some(Input::Compose {
-                ask, text, sending, ..
+                ask, text, pending, ..
             }) => {
                 let title = self
                     .model
@@ -825,7 +838,7 @@ impl Shell {
                     .map(|a| a.ask.title.clone())
                     .unwrap_or_default();
                 vec![
-                    rule(if *sending {
+                    rule(if pending.is_some() {
                         format!("Sending to the sous about {ask} {title}…")
                     } else {
                         format!("Message the sous about {ask} {title}")
@@ -842,12 +855,12 @@ impl Shell {
                 choice,
                 words,
                 editing,
-                sending,
+                pending,
             }) => {
                 let Some(q) = self.model.question(*question) else {
                     return Vec::new();
                 };
-                let title = if *sending {
+                let title = if pending.is_some() {
                     format!("{} [{}] · sending…", q.id, q.ask)
                 } else {
                     format!("{} [{}]", q.id, q.ask)
@@ -1240,6 +1253,70 @@ mod tests {
     }
 
     #[test]
+    fn a_late_answer_changes_only_the_panel_that_sent_it() {
+        // A kitchen that never answers, so nothing comes back on its own.
+        let home = tempfile::tempdir().unwrap();
+        let socket = crate::runtime::socket_path(home.path(), "control.sock").unwrap();
+        let _ = std::fs::remove_file(&socket);
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let mut shell = Shell::new(
+            home.path(),
+            Caller::HeadChef,
+            "test".into(),
+            model(&state()),
+            LayoutKind::Lanes,
+            None,
+        );
+        let compose = |text: &str| Action::Compose {
+            ask: AskId(1),
+            text: text.into(),
+        };
+        shell.apply(compose("first"));
+        press(&mut shell, KeyCode::Enter);
+        let Some(Input::Compose {
+            pending: Some(first),
+            ..
+        }) = shell.input
+        else {
+            panic!("the first message is not on its way")
+        };
+        // Given up on, and a new draft started on the same ask.
+        press(&mut shell, KeyCode::Esc);
+        shell.apply(compose("second"));
+        shell.finish(Done::Messaged(first, AskId(1), Ok(())));
+        assert!(
+            matches!(&shell.input, Some(Input::Compose { text, pending: None, .. }) if text == "second"),
+            "the old message's answer closed the new draft"
+        );
+        assert!(
+            shell
+                .toast
+                .as_deref()
+                .unwrap()
+                .starts_with("Message queued")
+        );
+        shell.finish(Done::Messaged(
+            first,
+            AskId(1),
+            Err(anyhow::anyhow!("lost")),
+        ));
+        assert!(matches!(&shell.input, Some(Input::Compose { text, .. }) if text == "second"));
+        // The draft's own answer still closes it.
+        press(&mut shell, KeyCode::Enter);
+        let Some(Input::Compose {
+            pending: Some(second),
+            ..
+        }) = shell.input
+        else {
+            panic!("the second message is not on its way")
+        };
+        assert_ne!(first, second);
+        shell.finish(Done::Messaged(second, AskId(1), Ok(())));
+        assert!(shell.input.is_none());
+        let _ = std::fs::remove_file(&socket);
+    }
+
+    #[test]
     fn a_question_opens_the_picker_on_the_recommended_option() {
         let mut shell = shell();
         press(&mut shell, KeyCode::Enter);
@@ -1322,9 +1399,9 @@ mod tests {
         match &shell.input {
             Some(Input::Compose {
                 request_id,
-                sending,
+                pending,
                 ..
-            }) => (request_id.clone(), *sending),
+            }) => (request_id.clone(), pending.is_some()),
             _ => panic!("the compose line closed"),
         }
     }
