@@ -365,11 +365,26 @@ fn run(cli: Cli) -> Result<()> {
     };
     let closing = request == Request::Close;
     let mut response = platform::request(&home, &request)?;
-    if closing
-        && let Some(worktree) =
-            project::remove_worktree(&home, response["stopped"] != Value::Bool(false))?
-    {
-        extra.insert("worktree".into(), worktree);
+    if closing {
+        let stopped = response["stopped"] != Value::Bool(false);
+        if let Some(worktree) = project::remove_worktree(&home, stopped)? {
+            extra.insert("worktree".into(), worktree);
+        }
+        // An agent that may still run keeps its record, so a later close can find it.
+        if stopped {
+            match project::forget(&home) {
+                Ok(0) => {}
+                Ok(unread) => warnings.push(format!(
+                    "{unread} unread {} deleted with the kitchen",
+                    if unread == 1 {
+                        "report was"
+                    } else {
+                        "reports were"
+                    }
+                )),
+                Err(error) => warnings.push(format!("kept the kitchen's record: {error:#}")),
+            }
+        }
     }
     if !warnings.is_empty() {
         extra.insert("warnings".into(), json!(warnings));

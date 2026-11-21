@@ -565,6 +565,37 @@ pub fn remove_worktree(home: &Path, stopped: bool) -> Result<Option<serde_json::
     Ok(Some(serde_json::json!({"path":cwd,"removed":true})))
 }
 
+/// Deletes a closed kitchen's folder once its supervisor has exited, so the kitchen leaves
+/// `kitchen ls`. The project wiki lives outside it and is kept. Returns how many reports were
+/// still unread.
+pub fn forget(home: &Path) -> Result<usize> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while crate::platform::supervisor_running(home) {
+        if std::time::Instant::now() > deadline {
+            bail!("its supervisor did not exit");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // A wiki still kept inside an old kitchen folder moves out to the shared wiki root first.
+    if home.join("wiki").is_dir() {
+        wiki(home)?;
+    }
+    let unread = match fs::read(home.join("state.json")) {
+        Ok(bytes) => crate::protocol::read::<crate::state::State>(
+            serde_json::from_slice(&bytes)?,
+            "state file",
+        )?
+        .reports
+        .iter()
+        .filter(|r| !r.acknowledged)
+        .count(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(error) => return Err(error.into()),
+    };
+    fs::remove_dir_all(home)?;
+    Ok(unread)
+}
+
 pub fn list(root: &Path) -> Result<serde_json::Value> {
     let mut kitchens = Vec::new();
     if root.join("kitchens").exists() {

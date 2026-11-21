@@ -36,7 +36,7 @@ cook, sends the ticket and reads the report.
 | `kitchen open --detach` | Starts the kitchen in the background. Run `kitchen open` again in the same folder to talk to the sous. |
 | `kitchen attach` | Shows every cook, and lets you switch between them. Press Ctrl-b, then d, to leave. |
 | `kitchen suspend` | Stops the kitchen and saves every conversation and queued ticket. `kitchen open --resume` brings it back. |
-| `kitchen close` | Stops the kitchen and forgets its cooks. |
+| `kitchen close` | Stops the kitchen and deletes it, keeping its wiki. Works on a stopped kitchen too. |
 
 `kitchen open` uses exactly the folder you run it in, so each subfolder of a repository can have its own kitchen,
 even inside another kitchen's folder. A subfolder's kitchen is named after the checkout's kitchen and its path
@@ -80,7 +80,11 @@ Each Git worktree gets its own kitchen. Inside a checkout, `kitchen open gui` op
 It works the same from any worktree of the repository. The name must be a single folder name, so a branch such as
 `feat/x` can't be opened this way.
 
-`kitchen close` removes a worktree it added, unless a cook is still running there, it has files Git isn't tracking
+`kitchen close` deletes the kitchen: its cooks, notes, tickets and reports are gone, and it leaves `kitchen ls`.
+Its wiki is kept, and opening the folder again starts a new kitchen with the same wiki. Close warns when it deletes
+reports the sous hasn't read. If a cook may still be running, close keeps the kitchen so a later close can stop it.
+
+`kitchen close` also removes a worktree it added, unless a cook is still running there, it has files Git isn't tracking
 or hasn't committed, or its HEAD is a detached commit that no branch or tag contains. The branch is always kept.
 
 The checkout you run `kitchen open gui` from can hold two scripts in its `.kitchen/` folder. Both run inside the new
@@ -99,7 +103,7 @@ This replaces `kitchen` with the newest release and restarts running kitchens on
 ## Where things live
 
 Kitchen keeps its state in `~/.kitchen`; set `KITCHEN_HOME` to use another folder. Each kitchen has **notes**, which
-are cleared on close, and every worktree of a repository shares one **wiki**, which is kept. Cooks find them in
+are deleted on close, and every worktree of a repository shares one **wiki**, which close keeps. Cooks find them in
 `$KITCHEN_NOTES` and `$KITCHEN_WIKI`.
 
 By default, agents keep their permission checks: Claude runs in auto mode, and Codex in its sandbox with approvals.

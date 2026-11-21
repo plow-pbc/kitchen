@@ -130,6 +130,17 @@ impl Drop for Kitchen {
         }
     }
 }
+/// Closes the kitchen, then puts back its folder and saved project, so a test can stage the
+/// saved state a reopen will find. Close itself deletes the folder.
+fn close_keeping_record(k: &Kitchen) -> PathBuf {
+    let home = k.instance();
+    let project = fs::read(home.join("project.json")).unwrap();
+    k.call(&["close"]);
+    assert!(!home.exists());
+    fs::create_dir_all(&home).unwrap();
+    fs::write(home.join("project.json"), project).unwrap();
+    home
+}
 fn agent<'a>(s: &'a Value, name: &str) -> &'a Value {
     &s["agents"]
         .as_array()
@@ -828,8 +839,9 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     );
     assert_eq!(send(r#"{"op":"status"}"#)["agents"][0]["name"], "sous");
 
-    k.call(&["close"]);
-    let mut state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    let saved = fs::read(&state_path).unwrap();
+    close_keeping_record(&k);
+    let mut state: Value = serde_json::from_slice(&saved).unwrap();
     state["version"] = json!(3);
     fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let out = k.command().args(["open", "--detach"]).output().unwrap();
@@ -900,9 +912,23 @@ fn clear_manual_reports_compact_status_and_project_memory() {
     let notes = PathBuf::from(full["notes"].as_str().unwrap());
     fs::write(wiki.join("keep.md"), "keep").unwrap();
     fs::write(notes.join("discard.md"), "discard").unwrap();
+    // Close deletes the kitchen folder, notes included, and keeps the project wiki.
+    let home = close_keeping_record(&k);
+    assert_eq!(fs::read_to_string(wiki.join("keep.md")).unwrap(), "keep");
+    assert!(!notes.exists());
+    // An earlier kitchen kept its wiki inside its folder; close moves it out before deleting.
+    let old_wiki = home.join("wiki");
+    fs::rename(&wiki, &old_wiki).unwrap();
     k.call(&["close"]);
-    // Emulate the earlier instance-local wiki; existing agent paths must still work.
-    let old_wiki = k.instance().join("wiki");
+    assert!(!home.exists());
+    assert_eq!(fs::read_to_string(wiki.join("keep.md")).unwrap(), "keep");
+    // Opening a kitchen that still keeps its wiki inside moves it out and links the old path.
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join("project.json"),
+        json!({"name":"plain folder","cwd":fs::canonicalize(&k.cwd).unwrap()}).to_string(),
+    )
+    .unwrap();
     fs::rename(&wiki, &old_wiki).unwrap();
     k.open();
     assert_eq!(
@@ -910,7 +936,6 @@ fn clear_manual_reports_compact_status_and_project_memory() {
         "keep"
     );
     assert!(wiki.join("keep.md").exists());
-    assert!(!notes.join("discard.md").exists());
     let error = k
         .command()
         .args(["ticket", "nobody", "task"])
@@ -1296,11 +1321,12 @@ fn sous_open_options_and_statusline_survive_unavailable_supervisor() {
     }
     assert!(start.elapsed() < Duration::from_secs(1));
     assert_eq!(out.stdout, b"user line\n");
+    let instance = k.instance();
     k.call(&["close"]);
     let out = k
         .command()
         .arg("statusline")
-        .env("KITCHEN_INSTANCE", k.instance())
+        .env("KITCHEN_INSTANCE", &instance)
         .env("KITCHEN_AGENT", "sous")
         .env("KITCHEN_USER_STATUSLINE", "printf 'user line'")
         .output()
@@ -1718,10 +1744,17 @@ fn codex_completion_buffered_during_retire_is_saved() {
         });
         mock.complete_on_interrupt();
         if operation == "close" {
-            k.call(&["close"]);
-        } else {
-            k.call(&["clock-out", "worker"]);
+            // Close deletes the kitchen, so the saved completion shows only as the unread
+            // report the close warns about.
+            let closed = k.call(&["close"]);
+            assert_eq!(
+                closed["warnings"],
+                json!(["1 unread report was deleted with the kitchen"]),
+                "{closed}"
+            );
+            continue;
         }
+        k.call(&["clock-out", "worker"]);
         let saved: Value =
             serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
         let reports: Vec<_> = saved["reports"]
@@ -1844,6 +1877,9 @@ fn close_finishes_when_codex_retire_fails() {
     drop(mock);
     let result = k.call(&["close"]);
     assert!(!result["warnings"].as_array().unwrap().is_empty());
+    // A Codex turn may still run, so the kitchen keeps its record for a later close.
+    assert_eq!(result["stopped"], false, "{result}");
+    assert_eq!(k.call(&["ls"])["kitchens"].as_array().unwrap().len(), 1);
     let saved: Value =
         serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
     assert!(saved["agents"].as_object().unwrap().is_empty());
@@ -3141,17 +3177,15 @@ fn worktree_kitchens_open_resume_and_close() {
     assert!(git(&main, &["branch", "--list", "feat"]).contains("feat"));
     assert!(scripts().contains(&format!("on-close {id}-gui gui main\n")));
     assert!(scripts().contains(&format!("on-close {id}-feat feat main\n")));
-    // With feat's folder gone, the hint reopens it from the folder it was opened from.
-    let out = run(&main, &["--kitchen", "feat", "ticket", "sous", "hello"]);
-    assert!(!out.status.success());
-    let error = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        error.contains(&format!(
-            "kitchen {id}-feat is not open; run kitchen open feat in {}",
-            fs::canonicalize(&main).unwrap().display()
-        )),
-        "{error}"
-    );
+    // A closed kitchen is gone; the kitchen whose worktree close kept is gone too.
+    for name in ["feat", "gui"] {
+        let out = run(&main, &["--kitchen", name, "ticket", "sous", "hello"]);
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            error.contains(&format!("unknown kitchen: {name}")),
+            "{error}"
+        );
+    }
 
     // After removal, a worktree made by hand at the same path isn't kitchen's to remove.
     git(&main, &["worktree", "add", "-q", "../feat", "feat"]);
@@ -3432,11 +3466,7 @@ fn plain_clone_worktree_kitchen_is_named_after_the_clone() {
         &src.join("app-api"),
         &["--kitchen", "gui", "ticket", "sous", "hi"],
     );
-    let hint = format!(
-        "run kitchen open gui in {}",
-        fs::canonicalize(&app).unwrap().display()
-    );
-    assert!(String::from_utf8_lossy(&out.stderr).contains(&hint));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown kitchen: gui"));
     for name in ["feat/x", ".", "..", ""] {
         let out = run(&app, &["open", name, "--detach"]);
         assert!(String::from_utf8_lossy(&out.stderr).contains("must be one folder name"));
@@ -3444,7 +3474,7 @@ fn plain_clone_worktree_kitchen_is_named_after_the_clone() {
 }
 
 #[test]
-fn ticket_to_a_closed_kitchen_names_that_kitchen() {
+fn ticket_to_a_closed_kitchen_says_it_is_gone() {
     let k = Kitchen::new();
     let other = k.home.path().join("other folder");
     fs::create_dir(&other).unwrap();
@@ -3471,12 +3501,12 @@ fn ticket_to_a_closed_kitchen_names_that_kitchen() {
     assert!(!out.status.success());
     let error = String::from_utf8_lossy(&out.stderr);
     assert!(
-        error.contains(&format!(
-            "kitchen other folder is not open; run kitchen open in {}",
-            fs::canonicalize(&other).unwrap().display()
-        )),
+        error.contains(
+            "unknown kitchen: other folder; run kitchen open from that project folder first"
+        ),
         "{error}"
     );
+    assert_eq!(k.call(&["ls"])["kitchens"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -4029,7 +4059,7 @@ fn update_finds_a_supervisor_started_under_another_spelling_of_its_home() {
 fn release_state_from_version_1_resumes_its_agents_as_auto() {
     let k = Kitchen::new();
     k.open();
-    k.call(&["close"]);
+    close_keeping_record(&k);
     let mut state: Value = serde_json::from_str(
         &fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v1/state.json"),
@@ -4185,7 +4215,7 @@ fn release_state_from_version_2_resumes_its_agents() {
         "reviewer",
     ]);
     let hired = k.wait(|s| agent(s, "reviewer")["ready"] == true);
-    k.call(&["close"]);
+    close_keeping_record(&k);
     let mut state: Value = serde_json::from_str(
         &fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v2/state.json"),
@@ -4347,30 +4377,29 @@ fn close_on_a_stopped_kitchen_stops_leftover_agents_and_forgets_them() {
     );
     assert!(!error.contains("os error"), "{error}");
 
+    let home = k.instance();
     let closed = k.call(&["close"]);
     assert_eq!(closed["closed"], true);
     assert_eq!(closed["stopped"], true, "{closed}");
+    // The interrupted ticket's report was never read, and it goes with the kitchen.
+    assert_eq!(
+        closed["warnings"],
+        json!(["1 unread report was deleted with the kitchen"]),
+        "{closed} (ticket {ticket})"
+    );
     for pid in pids {
         wait_for_exit(pid.into());
     }
-    let saved: Value =
-        serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved["agents"], json!({}));
-    assert!(
-        saved["reports"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r["ticket"] == ticket.as_str() && r["outcome"] == "interrupted"),
-        "{saved}"
-    );
+    assert!(!home.exists());
     assert!(!notes.exists());
     assert_eq!(fs::read_to_string(wiki.join("lesson.md")).unwrap(), "keep");
-    let listed = k.call(&["ls"]);
-    assert_eq!(listed["kitchens"][0]["running"], false, "{listed}");
-    // Closing again finds nothing to stop and leaves the supervisor down.
-    assert_eq!(k.call(&["close"])["stopped"], true);
-    assert_eq!(k.call(&["ls"])["kitchens"][0]["running"], false);
+    assert_eq!(k.call(&["ls"])["kitchens"], json!([]));
+    // Reopening the folder starts a new kitchen that finds the same wiki.
+    k.open();
+    let reopened = k.call(&["status", "--full"]);
+    assert_eq!(reopened["wiki"], state["wiki"]);
+    assert_eq!(reopened["agents"].as_array().unwrap().len(), 1);
+    assert_eq!(reopened["reports"], json!([]));
 }
 
 #[test]
