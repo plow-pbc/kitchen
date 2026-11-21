@@ -61,6 +61,9 @@ impl Host for ProcessHost {
     fn end_view(&self, _viewer: &str) -> Result<()> {
         Ok(())
     }
+    fn sweep_views(&self) -> Result<usize> {
+        Ok(0)
+    }
     fn attach_kitchen(&self) -> Result<Vec<String>> {
         Ok(vec!["echo".into(), "whole test kitchen".into()])
     }

@@ -289,12 +289,18 @@ pub fn tag_when_viewing(home: &Path, by: &Caller, tag: &Tag, viewer: &str) -> Re
     }
 }
 
+/// Ends every board viewer nobody is attached to. Quick, so a board can ask on its way out.
+pub fn sweep_views(home: &Path) -> Result<()> {
+    crate::platform::request_timeout(home, &Request::SweepViews, Duration::from_secs(2))?;
+    Ok(())
+}
+
 /// Ends viewer `viewer`, whether or not it ever opened.
 pub fn end_view(home: &Path, viewer: &str) -> Result<()> {
     let request = Request::EndView {
         viewer: viewer.into(),
     };
-    crate::platform::request(home, &request)?;
+    crate::platform::request_timeout(home, &request, Duration::from_secs(1))?;
     Ok(())
 }
 

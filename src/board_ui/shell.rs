@@ -58,12 +58,17 @@ pub fn run(home: &Path, by: Caller, layout: LayoutKind, rex: Option<String>) -> 
         .unwrap_or_default();
     let inbox = Mailbox::default();
     client::subscribe(home.to_path_buf(), inbox.clone());
+    // Viewers an earlier board left behind, crashed or halfway set up, go first.
+    let sweep = home.to_path_buf();
+    std::thread::spawn(move || client::sweep_views(&sweep));
     let mut shell = Shell::new(home, by, kitchen, model, layout, rex);
     // SIGTERM, SIGINT and SIGHUP end the loop like q does, so the terminal is put back.
     crate::platform::watch_termination()?;
     let mut terminal = ratatui::init();
     let result = shell.run(&mut terminal, &inbox);
     ratatui::restore();
+    // And any this board's own viewers left, on the way out.
+    let _ = client::sweep_views(home);
     result
 }
 
@@ -240,9 +245,20 @@ impl Shell {
         *terminal = ratatui::init();
         // The helper gives up on its own once the viewer has had time to arrive.
         let tag = tag.map(|(ask, tag)| (ask, tag.recv().unwrap_or(Ok(None))));
-        if let Err(why) = self.worker.send(Job::EndView(viewer)) {
-            self.say(why);
-        }
+        self.viewer_closed(viewer, status, tag, ask);
+    }
+
+    /// Ends viewer `viewer` and says how the jump went. The end is asked for here, not through
+    /// the request queue, so a full queue can never keep a viewer alive; it takes a moment at
+    /// most, and a viewer it misses is swept when a board starts or quits.
+    fn viewer_closed(
+        &mut self,
+        viewer: String,
+        status: std::io::Result<std::process::ExitStatus>,
+        tag: Option<(AskId, Result<Option<bool>>)>,
+        ask: Option<super::jump::Tag>,
+    ) {
+        let ended = client::end_view(&self.home, &viewer);
         let typed = matches!(tag, Some((_, Ok(Some(true)))));
         let said = match (status, tag) {
             (Err(error), _) => format!("Could not open the agent's screen: {error}"),
@@ -258,7 +274,10 @@ impl Shell {
             (Ok(_), Some((ask, result))) => super::jump::tagged(ask, result),
             (Ok(_), None) => "Back on the board".into(),
         };
-        self.say(said);
+        match ended {
+            Ok(()) => self.say(said),
+            Err(error) => self.say(format!("{said}; its viewer was not closed: {error:#}")),
+        }
     }
 
     /// Takes in one message; false to quit.
@@ -560,8 +579,6 @@ impl Shell {
             Done::Jumped(Ok(Jumped::Elsewhere(said))) => self.say(said),
             // A refusal already leads with what to do instead.
             Done::Jumped(Err(error)) => self.say(format!("{error:#}")),
-            Done::Ended(Ok(())) => {}
-            Done::Ended(Err(error)) => self.say(format!("Could not close the viewer: {error:#}")),
             Done::Opened(Ok(())) => self.say("The explainer is open in your browser"),
             Done::Opened(Err(error)) => self.say(format!("Can't open the explainer: {error:#}")),
             Done::Refreshed(ask, Ok(())) => {
@@ -1466,6 +1483,68 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn a_closed_viewer_is_ended_even_behind_a_full_request_queue() {
+        // A kitchen that answers only end-view requests, and records every request.
+        let home = tempfile::tempdir().unwrap();
+        let socket = crate::runtime::socket_path(home.path(), "control.sock").unwrap();
+        let _ = std::fs::remove_file(&socket);
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = seen.clone();
+        std::thread::spawn(move || {
+            use std::io::{BufRead, Write};
+            let mut open = Vec::new();
+            for mut stream in listener.incoming().flatten() {
+                let mut line = String::new();
+                std::io::BufReader::new(&stream)
+                    .read_line(&mut line)
+                    .unwrap();
+                if line.contains("end-view") {
+                    let answer = crate::protocol::stamp(&serde_json::json!({"ended": 1})).unwrap();
+                    writeln!(stream, "{answer}").unwrap();
+                }
+                record.lock().unwrap().push(line);
+                open.push(stream);
+            }
+        });
+        let mut shell = Shell::new(
+            home.path(),
+            Caller::HeadChef,
+            "test".into(),
+            model(&state()),
+            LayoutKind::Lanes,
+            None,
+        );
+        // Jumps the kitchen never answers fill the worker and its queue.
+        let ticket = shell.model.tickets[0].id.clone();
+        for _ in 0..8 {
+            shell.apply(Action::Jump(Item::Ticket(ticket.clone())));
+        }
+        assert!(shell.toast.as_deref().unwrap().contains("still answering"));
+        // A viewer whose setup failed partway, so its command exited with an error.
+        let failed = std::process::Command::new("false").status();
+        shell.viewer_closed("board-0a1b2c3d4e5f".into(), failed, None, None);
+        assert!(
+            shell
+                .toast
+                .as_deref()
+                .unwrap()
+                .starts_with("The agent's screen closed with an error")
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.contains("end-view") && l.contains("board-0a1b2c3d4e5f"))
+        {
+            assert!(Instant::now() < deadline, "the viewer was never ended");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = std::fs::remove_file(&socket);
     }
 
     /// The worker's results, once at least one has come back.

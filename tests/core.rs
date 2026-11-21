@@ -6180,6 +6180,7 @@ fn a_jump_types_nothing_and_only_the_head_chefs_ask_tag_can_be_typed() {
         ask(json!({"op": "end-view", "viewer": "board-1"}))["ended"],
         "board-1"
     );
+    assert_eq!(ask(json!({"op": "sweep-views"}))["swept"], 0);
 }
 
 #[test]

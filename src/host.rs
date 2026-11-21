@@ -44,6 +44,17 @@ fn viewer_session(viewer: &str) -> Result<String> {
     Ok(format!("view-{viewer}"))
 }
 
+/// The board viewer sessions in a `list-sessions` listing of `name attached-count` lines that
+/// no client is attached to.
+fn unattached_board_viewers(listing: &str) -> Vec<&str> {
+    listing
+        .lines()
+        .filter_map(|line| line.rsplit_once(' '))
+        .filter(|(name, attached)| name.starts_with("view-board-") && *attached == "0")
+        .map(|(name, _)| name)
+        .collect()
+}
+
 pub struct Multiplexer {
     socket: PathBuf,
 }
@@ -296,6 +307,18 @@ impl Host for Multiplexer {
         }
         Ok(())
     }
+    fn sweep_views(&self) -> Result<usize> {
+        let Ok(listing) = self.run(&["list-sessions", "-F", "#{session_name} #{session_attached}"])
+        else {
+            // No server, so no viewers.
+            return Ok(0);
+        };
+        let orphans = unattached_board_viewers(&listing);
+        for session in &orphans {
+            self.run(&["kill-session", "-t", &format!("={session}")])?;
+        }
+        Ok(orphans.len())
+    }
     fn paste(&self, h: &str, text: &str) -> Result<()> {
         // A paste is text only: tmux would turn a newline into Enter.
         if text.chars().any(char::is_control) {
@@ -365,6 +388,16 @@ impl Host for Multiplexer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sweep_ends_only_board_viewers_nobody_is_attached_to() {
+        let listing = "kitchen 1\nview-board-0a1b2c3d4e5f 0\nview-board-ffffffffffff 1\nview-other 0\nboard-0a1b 0";
+        assert_eq!(
+            unattached_board_viewers(listing),
+            ["view-board-0a1b2c3d4e5f"]
+        );
+        assert!(unattached_board_viewers("").is_empty());
+    }
     use std::collections::BTreeMap;
     #[test]
     #[ignore = "live host check: requires the installed session host"]

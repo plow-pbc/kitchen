@@ -41,8 +41,6 @@ pub enum Job {
         request_id: String,
     },
     Jump(Target),
-    /// Ends a viewer the board opened.
-    EndView(String),
     /// Opens an explainer page in the browser.
     OpenExplainer(String),
     /// Asks the sous, as a head-chef message, to refresh ask `ask`'s explainer.
@@ -61,7 +59,6 @@ pub enum Done {
     Answered(u64, QuestionId, Result<()>),
     Messaged(u64, AskId, Result<()>),
     Jumped(Result<Jumped>),
-    Ended(Result<()>),
     Opened(Result<()>),
     Refreshed(AskId, Result<()>),
     Report { ticket: String, text: String },
@@ -100,7 +97,6 @@ impl Worker {
                         Done::Messaged(op, ask, sent)
                     }
                     Job::Jump(target) => Done::Jumped(jumper.jump(target)),
-                    Job::EndView(viewer) => Done::Ended(client::end_view(&home, &viewer)),
                     Job::OpenExplainer(link) => Done::Opened(crate::platform::open_page(&link)),
                     Job::RefreshExplainer { ask, history } => {
                         let sent = client::refresh_explainer(&home, &by, &history, ask);

@@ -80,6 +80,11 @@ pub trait Host {
     fn end_view(&self, _viewer: &str) -> Result<()> {
         bail!("UNSUPPORTED: host cannot attach")
     }
+    /// Ends every viewer named `board-…` that nobody is attached to, such as one a board left
+    /// behind when it crashed or its setup stopped halfway. Returns how many it ended.
+    fn sweep_views(&self) -> Result<usize> {
+        bail!("UNSUPPORTED: host cannot attach")
+    }
     /// Puts `text` in the agent's input as one bracketed paste, refusing when the agent did not
     /// ask for bracketed paste or the text holds control characters. Never presses Enter.
     fn paste(&self, _handle: &str, _text: &str) -> Result<()> {

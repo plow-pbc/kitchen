@@ -234,6 +234,8 @@ pub enum Request {
     EndView {
         viewer: String,
     },
+    /// Ends every board viewer session nobody is attached to.
+    SweepViews,
     /// Keeps the connection open and streams a board snapshot now and after every saved change.
     Subscribe,
     /// Answers with one board snapshot of the current revision, as `Subscribe` sends first.
