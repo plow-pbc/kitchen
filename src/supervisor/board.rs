@@ -241,12 +241,23 @@ impl Supervisor {
                 sous_only(by)?;
                 if changes == &Default::default() {
                     bail!(
-                        "Refused: nothing to change. Pass --title, --parent, --root, --rank, --done, --reopen or --drop."
+                        "Refused: nothing to change. Pass --title, --parent, --root, --rank, --done, --reopen, --drop, --explainer or --no-explainer."
                     );
                 }
                 self.retry_safe(request, None, |s| {
                     s.state.update_ask(*ask, changes)?;
                     Ok(json!({"ask": s.state.ask_view(*ask)?}))
+                })
+            }
+            Request::AskRefreshExplainer { ask, by } => {
+                if *by != Caller::HeadChef {
+                    bail!(
+                        "Refused: refreshing an explainer is the head chef's request to the sous. Refresh it yourself and attach it with kitchen ask update {ask} --explainer LINK."
+                    );
+                }
+                self.retry_safe(request, None, |s| {
+                    let ticket = s.state.refresh_explainer(*ask)?;
+                    Ok(json!({"ask": ask, "ticket": ticket}))
                 })
             }
             Request::AskList { state } => Ok(json!({"asks": self.state.ask_views(*state)?})),

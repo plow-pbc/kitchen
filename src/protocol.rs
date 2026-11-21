@@ -129,6 +129,11 @@ pub enum Request {
         changes: AskChanges,
         by: Caller,
     },
+    /// Asks the sous, as a head-chef message, to refresh an ask's explainer.
+    AskRefreshExplainer {
+        ask: AskId,
+        by: Caller,
+    },
     AskList {
         #[serde(default)]
         state: AskFilter,

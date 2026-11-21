@@ -209,8 +209,19 @@ pub struct Ask {
     /// Why the ask was dropped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// An HTML page the sous made to explain the ask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explainer: Option<Explainer>,
     pub created_at: u64,
     pub updated_at: u64,
+}
+
+/// A link to an explainer: an absolute file path or an http(s) URL.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Explainer {
+    pub link: String,
+    /// When the sous last attached it, which a refreshed page renews.
+    pub set_at: u64,
 }
 
 /// Who asked: the head chef, or another kitchen through a peer ticket.
@@ -348,6 +359,11 @@ pub enum Event {
         reason: String,
     },
     AskReopened,
+    /// An explainer was attached or refreshed, or (with no link) detached.
+    ExplainerSet {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link: Option<String>,
+    },
     TicketQueued {
         ticket: String,
         cook: String,
@@ -426,6 +442,14 @@ pub struct AskChanges {
     pub rank: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<StateChange>,
+    /// `Some(None)` detaches the explainer. Attaching one again, even the same link, records a
+    /// refresh.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub explainer: Option<Option<String>>,
 }
 
 /// Reads a field that is present, even as `null`, as `Some`: for these changes `null` means
@@ -445,6 +469,22 @@ pub enum StateChange {
     Done,
     Reopen,
     Drop(String),
+}
+
+/// An explainer link as stored: an http(s) URL, or the absolute path of a file that exists.
+/// The CLI resolves a relative path against the caller's folder before sending it.
+fn explainer_link(link: &str) -> Result<String> {
+    let link = nonblank(link, "the explainer link")?;
+    if link.starts_with("https://") || link.starts_with("http://") {
+        return Ok(link);
+    }
+    let path = std::path::Path::new(&link);
+    if !path.is_absolute() || !path.is_file() {
+        bail!(
+            "Refused: the explainer {link} is not an http(s) URL or an existing file. Write the page first, then attach it with its path."
+        );
+    }
+    Ok(link)
 }
 
 fn nonblank(text: &str, what: &str) -> Result<String> {
@@ -484,6 +524,7 @@ impl State {
             source: source.clone(),
             state: AskState::Open,
             reason: None,
+            explainer: None,
             created_at: now,
             updated_at: now,
         });
@@ -555,6 +596,20 @@ impl State {
             );
             changed = true;
         }
+        let explainer = changes
+            .explainer
+            .clone()
+            .map(|link| link.map(|l| explainer_link(&l)).transpose())
+            .transpose()?
+            .filter(|link| link.is_some() || ask.explainer.is_some());
+        if let Some(link) = explainer {
+            self.board.ask_mut(id).explainer = link.clone().map(|link| Explainer {
+                link,
+                set_at: crate::pause::now(),
+            });
+            self.board.note(Some(id), Event::ExplainerSet { link });
+            changed = true;
+        }
         if let Some(state) = state {
             let reason = match &changes.state {
                 Some(StateChange::Drop(reason)) => Some(reason.trim().to_owned()),
@@ -607,6 +662,23 @@ impl State {
             },
         );
         Ok(ticket)
+    }
+
+    /// Asks the sous, as a head-chef message, to refresh ask `id`'s explainer. Returns the
+    /// message's ticket.
+    pub fn refresh_explainer(&mut self, id: AskId) -> Result<String> {
+        let Some(explainer) = self.board.ask(id)?.explainer.clone() else {
+            bail!(
+                "Refused: ask {id} has no explainer to refresh. Ask the sous for one with kitchen ask message {id} \"TEXT\"."
+            );
+        };
+        let text = format!(
+            "Please refresh the explainer for this ask ({}), then attach it again with kitchen ask update {id} --explainer LINK.",
+            explainer.link
+        );
+        Ok(self
+            .post(id, Author::HeadChef, &text)?
+            .expect("invariant: a head-chef message is sent as a ticket"))
     }
 
     fn queue_head_chef(&mut self, ask: AskId, text: &str) -> String {

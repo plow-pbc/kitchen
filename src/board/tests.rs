@@ -457,3 +457,65 @@ fn an_agent_not_yet_checked_shows_unknown_liveness() {
         (serde_json::json!("idle"), serde_json::json!(true))
     );
 }
+
+#[test]
+fn an_explainer_is_attached_refreshed_and_detached_and_a_refresh_asks_the_sous() {
+    let mut s = on();
+    s.create_ask("ship", None, None, Source::HeadChef).unwrap();
+    let error = s.refresh_explainer(ask(1)).unwrap_err().to_string();
+    assert!(error.contains("no explainer to refresh"), "{error}");
+    let page = tempfile::NamedTempFile::new().unwrap();
+    let path = page.path().display().to_string();
+    let attach = |link: Option<&str>| AskChanges {
+        explainer: Some(link.map(String::from)),
+        ..Default::default()
+    };
+    for bad in ["relative.html", "/no/such/page.html", "ftp://x/y"] {
+        let error = s
+            .update_ask(ask(1), &attach(Some(bad)))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("not an http(s) URL or an existing file"),
+            "{error}"
+        );
+    }
+    s.update_ask(ask(1), &attach(Some(&path))).unwrap();
+    let first = s.board.ask(ask(1)).unwrap().explainer.clone().unwrap();
+    assert_eq!(first.link, path);
+    // Attaching the same page again is a refresh, recorded as one.
+    s.update_ask(ask(1), &attach(Some(&path))).unwrap();
+    let url = "https://example.com/explainer.html";
+    s.update_ask(ask(1), &attach(Some(url))).unwrap();
+    assert_eq!(
+        s.board
+            .ask(ask(1))
+            .unwrap()
+            .explainer
+            .as_ref()
+            .unwrap()
+            .link,
+        url
+    );
+
+    let ticket = s.refresh_explainer(ask(1)).unwrap();
+    let message = s.tickets.iter().find(|t| t.id == ticket).unwrap();
+    assert!(message.head_chef && message.cook == "sous" && message.ask == Some(ask(1)));
+    assert!(message.text.contains(url) && message.text.contains("refresh the explainer"));
+
+    s.update_ask(ask(1), &attach(None)).unwrap();
+    s.update_ask(ask(1), &attach(None)).unwrap();
+    assert!(s.board.ask(ask(1)).unwrap().explainer.is_none());
+    let set: Vec<_> = events(&s, ask(1))
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::ExplainerSet { link } => Some(link),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        set,
+        [Some(path.clone()), Some(path), Some(url.into()), None],
+        "detaching twice records once"
+    );
+}
