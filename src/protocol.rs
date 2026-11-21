@@ -136,6 +136,9 @@ pub enum Request {
     AskRefreshExplainer {
         ask: AskId,
         by: Caller,
+        /// The board history the caller read its IDs from; a different one is refused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history: Option<String>,
     },
     AskList {
         #[serde(default)]
@@ -150,6 +153,9 @@ pub enum Request {
         #[serde(default)]
         request_id: Option<String>,
         by: Caller,
+        /// The board history the caller read its IDs from; a different one is refused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history: Option<String>,
     },
     QuestionFile {
         ask: AskId,
@@ -164,6 +170,9 @@ pub enum Request {
         question: QuestionId,
         reply: Reply,
         by: Caller,
+        /// The board history the caller read its IDs from; a different one is refused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history: Option<String>,
     },
     QuestionWithdraw {
         question: QuestionId,
@@ -217,6 +226,9 @@ pub enum Request {
         #[serde(default)]
         viewer: Option<String>,
         by: Caller,
+        /// The board history the caller read its IDs from; a different one is refused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history: Option<String>,
     },
     /// Ends viewer session `viewer` if it is still there.
     EndView {
@@ -229,6 +241,19 @@ pub enum Request {
     /// An `op` this build does not know; `decode_request` refuses it, so the supervisor never sees it.
     #[serde(other)]
     Unknown,
+}
+
+impl Request {
+    /// The board history a board write was made under, for the writes that carry one.
+    pub fn history(&self) -> Option<&str> {
+        match self {
+            Request::AskRefreshExplainer { history, .. }
+            | Request::AskMessage { history, .. }
+            | Request::QuestionAnswer { history, .. }
+            | Request::TagSous { history, .. } => history.as_deref(),
+            _ => None,
+        }
+    }
 }
 
 /// Puts `version` first, ahead of the body's own fields.

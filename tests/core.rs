@@ -6398,3 +6398,70 @@ fn a_boards_history_survives_a_restart_and_not_a_recreated_kitchen() {
         "a closed and reopened kitchen is a new board"
     );
 }
+
+#[test]
+fn a_board_write_from_a_recreated_kitchens_board_is_refused_and_changes_nothing() {
+    let k = board_kitchen();
+    let sous = |args: &[&str]| answer(&as_agent(&k, "sous", args));
+    sous(&["ask", "create", "Ship"]).unwrap();
+    sous(&[
+        "ask",
+        "update",
+        "A1",
+        "--explainer",
+        "https://example.com/a1",
+    ])
+    .unwrap();
+    sous(&[
+        "question",
+        "file",
+        "A1",
+        "Ship?",
+        "--option",
+        "Yes",
+        "now",
+        "--option",
+        "No",
+        "later",
+        "--recommend",
+        "1",
+    ])
+    .unwrap();
+    let ask = |request: Value| raw_request(&k.instance(), request);
+    let history = ask(json!({"op": "snapshot"}))["history"].clone();
+    let old = json!("a-board-from-before");
+    for write in [
+        json!({"op": "ask-message", "ask": "A1", "text": "go", "by": "head_chef"}),
+        json!({"op": "question-answer", "question": "Q1", "reply": {"choice": 1}, "by": "head_chef"}),
+        json!({"op": "ask-refresh-explainer", "ask": "A1", "by": "head_chef"}),
+        json!({"op": "tag-sous", "ask": "A1", "viewer": "board-1", "by": "head_chef"}),
+    ] {
+        let mut stale = write.clone();
+        stale["history"] = old.clone();
+        let refused = ask(stale);
+        assert!(
+            refused["error"]
+                .as_str()
+                .unwrap()
+                .contains("closed and opened again"),
+            "{write}: {refused}"
+        );
+    }
+    let thread = k.call(&["ask", "thread", "A1"]);
+    let kinds: Vec<_> = thread["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].clone())
+        .collect();
+    assert!(
+        !kinds.contains(&json!("message")) && !kinds.contains(&json!("question_answered")),
+        "{thread}"
+    );
+    // The same writes from the current board, or from the CLI with no history, go through.
+    let sent = ask(
+        json!({"op": "ask-message", "ask": "A1", "text": "go", "by": "head_chef", "history": history}),
+    );
+    assert!(sent["ticket"].is_string(), "{sent}");
+    k.call(&["question", "answer", "Q1", "--choice", "1"]);
+}

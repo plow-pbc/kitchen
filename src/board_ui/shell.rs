@@ -16,7 +16,7 @@
 use super::{
     Action, Context, Layout, LayoutKind,
     client::{self, Feed, Mailbox},
-    jump::{Jumped, Target},
+    jump::{Jumped, Tag, Target},
     model::{Item, Model, age, plain_line},
     widgets::{self, BOLD, Cursor, DIM, STALE, YOU},
     worker::{Done, Job, Worker},
@@ -217,19 +217,21 @@ impl Shell {
         terminal: &mut DefaultTerminal,
         command: &[String],
         viewer: String,
-        ask: Option<AskId>,
+        ask: Option<super::jump::Tag>,
     ) {
         ratatui::restore();
         let child = std::process::Command::new(&command[0])
             .args(&command[1..])
             .spawn();
-        let tag = ask.filter(|_| child.is_ok()).map(|ask| {
+        let ask = ask.filter(|_| child.is_ok());
+        let tag = ask.clone().map(|tag| {
             let (home, by, viewer) = (self.home.clone(), self.by.clone(), viewer.clone());
-            let (sent, tag) = std::sync::mpsc::channel();
+            let ask = tag.ask;
+            let (sent, typed) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let _ = sent.send(client::tag_when_viewing(&home, &by, ask, &viewer));
+                let _ = sent.send(client::tag_when_viewing(&home, &by, &tag, &viewer));
             });
-            (ask, tag)
+            (ask, typed)
         });
         let status = child.and_then(|mut child| child.wait());
         *terminal = ratatui::init();
@@ -243,7 +245,9 @@ impl Shell {
             (Err(error), _) => format!("Could not open the agent's screen: {error}"),
             (Ok(status), _) if !status.success() => {
                 let left = match (typed, ask) {
-                    (true, Some(ask)) => format!("; [{ask}] is still typed in the sous's input"),
+                    (true, Some(tag)) => {
+                        format!("; [{}] is still typed in the sous's input", tag.ask)
+                    }
                     _ => String::new(),
                 };
                 format!("The agent's screen closed with an error ({status}){left}")
@@ -375,7 +379,10 @@ impl Shell {
                 Ok(agent) => self.jump(Target::Agent(agent)),
                 Err(error) => self.say(format!("{error:#}")),
             },
-            Action::JumpToSous(ask) => self.jump(Target::Sous(ask)),
+            Action::JumpToSous(ask) => {
+                let history = self.model.history.clone();
+                self.jump(Target::Sous(ask.map(|ask| Tag { ask, history })));
+            }
             Action::OpenExplainer(ask) => {
                 match self.model.ask(ask).and_then(|a| a.ask.explainer.as_ref()) {
                     Some(explainer) => {
@@ -394,7 +401,10 @@ impl Shell {
                     .is_some_and(|a| a.ask.explainer.is_none())
                 {
                     self.say(format!("{ask} has no explainer to refresh"));
-                } else if let Err(why) = self.worker.send(Job::RefreshExplainer(ask)) {
+                } else if let Err(why) = self.worker.send(Job::RefreshExplainer {
+                    ask,
+                    history: self.model.history.clone(),
+                }) {
                     self.say(why);
                 }
             }
@@ -442,6 +452,7 @@ impl Shell {
                 self.ops += 1;
                 let job = Job::Message {
                     op: self.ops,
+                    history: self.model.history.clone(),
                     ask: *ask,
                     text: text.trim().to_owned(),
                     request_id: request_id.clone(),
@@ -503,6 +514,7 @@ impl Shell {
                     self.ops += 1;
                     let job = Job::Answer {
                         op: self.ops,
+                        history: self.model.history.clone(),
                         question: *question,
                         reply,
                     };

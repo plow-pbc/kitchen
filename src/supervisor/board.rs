@@ -112,6 +112,17 @@ impl Supervisor {
         )
     }
 
+    /// Refuses a write whose IDs were read from another board: one this kitchen had before it
+    /// was closed and opened again, where `A3` named some other ask.
+    pub(super) fn same_board(&self, request: &Request) -> Result<()> {
+        match request.history() {
+            Some(history) if history != self.state.board.history => bail!(
+                "Refused: this was sent from a board of the kitchen before it was closed and opened again, so its IDs name other records now. Nothing changed; check the board again and resend."
+            ),
+            _ => Ok(()),
+        }
+    }
+
     pub(super) fn board_off(&self) -> anyhow::Error {
         let file = crate::settings::files_for_kitchen(&self.home)
             .map(|[global, project]| {
@@ -191,6 +202,7 @@ impl Supervisor {
             }
             return Err(self.board_off());
         }
+        self.same_board(request)?;
         match request {
             Request::PeerTicket {
                 kitchen,
@@ -256,7 +268,7 @@ impl Supervisor {
                     Ok(json!({"ask": s.state.ask_view(*ask)?}))
                 })
             }
-            Request::AskRefreshExplainer { ask, by } => {
+            Request::AskRefreshExplainer { ask, by, .. } => {
                 match by {
                     Caller::HeadChef => {}
                     Caller::Sous => bail!(
@@ -281,6 +293,7 @@ impl Supervisor {
                 text,
                 request_id,
                 by,
+                ..
             } => {
                 let from = match by {
                     Caller::HeadChef => Author::HeadChef,
@@ -312,6 +325,7 @@ impl Supervisor {
                 question,
                 reply,
                 by,
+                ..
             } => {
                 let via = match by {
                     Caller::HeadChef => Via::Board,

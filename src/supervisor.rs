@@ -621,7 +621,12 @@ impl Supervisor {
                 Ok(json!({"attach":self.host.attach(h)?}))
             }
             Request::Jump { name, viewer } => self.jump(name, viewer),
-            Request::TagSous { ask, viewer, by } => self.tag_sous(*ask, viewer.as_deref(), by),
+            Request::TagSous {
+                ask, viewer, by, ..
+            } => {
+                self.same_board(request)?;
+                self.tag_sous(*ask, viewer.as_deref(), by)
+            }
             Request::EndView { viewer } => {
                 self.host.end_view(viewer)?;
                 Ok(json!({"ended": viewer}))

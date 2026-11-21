@@ -6,7 +6,7 @@
 //! ends, sends no first board, or goes quiet while its supervisor stops answering, it says so
 //! once, then retries until a supervisor answers again; the fresh snapshot ends the outage.
 
-use super::model::Model;
+use super::{jump::Tag, model::Model};
 use crate::{
     board::{AskId, QuestionId, Reply},
     protocol::{self, Caller, Request},
@@ -189,13 +189,21 @@ fn read(
 }
 
 /// Sends the head chef's answer to a question. The supervisor queues it to the sous.
-pub fn answer(home: &Path, by: &Caller, question: QuestionId, reply: Reply) -> Result<()> {
+/// Each write names `history`, the board its IDs were read from.
+pub fn answer(
+    home: &Path,
+    by: &Caller,
+    history: &str,
+    question: QuestionId,
+    reply: Reply,
+) -> Result<()> {
     crate::platform::request(
         home,
         &Request::QuestionAnswer {
             question,
             reply,
             by: by.clone(),
+            history: Some(history.into()),
         },
     )?;
     Ok(())
@@ -205,6 +213,7 @@ pub fn answer(home: &Path, by: &Caller, question: QuestionId, reply: Reply) -> R
 pub fn message(
     home: &Path,
     by: &Caller,
+    history: &str,
     ask: AskId,
     text: String,
     request_id: String,
@@ -216,6 +225,7 @@ pub fn message(
             text,
             request_id: Some(request_id),
             by: by.clone(),
+            history: Some(history.into()),
         },
     )?;
     Ok(())
@@ -240,18 +250,14 @@ pub fn jump(home: &Path, name: &str, viewer: &str) -> Result<Option<Vec<String>>
 
 /// Asks for `[ask] ` in the sous's input. Returns whether it was typed, or none while `viewer`
 /// doesn't show the sous yet.
-pub fn tag_sous(
-    home: &Path,
-    by: &Caller,
-    ask: AskId,
-    viewer: Option<&str>,
-) -> Result<Option<bool>> {
+pub fn tag_sous(home: &Path, by: &Caller, tag: &Tag, viewer: Option<&str>) -> Result<Option<bool>> {
     let answer = crate::platform::request(
         home,
         &Request::TagSous {
-            ask,
+            ask: tag.ask,
             viewer: viewer.map(String::from),
             by: by.clone(),
+            history: Some(tag.history.clone()),
         },
     )?;
     Ok((answer["viewing"] == true).then(|| answer["typed"] == true))
@@ -261,15 +267,10 @@ pub fn tag_sous(
 const VIEWER_ARRIVES: Duration = Duration::from_secs(3);
 
 /// `tag_sous` for viewer `viewer`, asked again until the viewer shows the sous.
-pub fn tag_when_viewing(
-    home: &Path,
-    by: &Caller,
-    ask: AskId,
-    viewer: &str,
-) -> Result<Option<bool>> {
+pub fn tag_when_viewing(home: &Path, by: &Caller, tag: &Tag, viewer: &str) -> Result<Option<bool>> {
     let deadline = std::time::Instant::now() + VIEWER_ARRIVES;
     loop {
-        if let Some(typed) = tag_sous(home, by, ask, Some(viewer))? {
+        if let Some(typed) = tag_sous(home, by, tag, Some(viewer))? {
             return Ok(Some(typed));
         }
         if std::time::Instant::now() >= deadline {
@@ -289,10 +290,11 @@ pub fn end_view(home: &Path, viewer: &str) -> Result<()> {
 }
 
 /// Asks the sous, as a head-chef message, to refresh ask `ask`'s explainer.
-pub fn refresh_explainer(home: &Path, by: &Caller, ask: AskId) -> Result<()> {
+pub fn refresh_explainer(home: &Path, by: &Caller, history: &str, ask: AskId) -> Result<()> {
     let request = Request::AskRefreshExplainer {
         ask,
         by: by.clone(),
+        history: Some(history.into()),
     };
     crate::platform::request(home, &request)?;
     Ok(())

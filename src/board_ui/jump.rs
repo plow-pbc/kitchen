@@ -15,7 +15,14 @@ pub enum Target {
     /// The named agent.
     Agent(String),
     /// The sous, with an ask's tag typed in its input when that is safe.
-    Sous(Option<AskId>),
+    Sous(Option<Tag>),
+}
+
+/// An ask whose tag the head chef wants typed, and the board history its ID was read from.
+#[derive(Clone)]
+pub struct Tag {
+    pub ask: AskId,
+    pub history: String,
 }
 
 /// What a jump needs from the shell.
@@ -25,7 +32,7 @@ pub enum Jumped {
     Inline {
         command: Vec<String>,
         viewer: String,
-        ask: Option<AskId>,
+        ask: Option<Tag>,
     },
     /// The agent is in front elsewhere; say this.
     Elsewhere(String),
@@ -55,7 +62,7 @@ impl Jumper {
         let Some(command) = client::jump(&self.home, &name, &viewer)? else {
             // The sous's own Rex tab is in front now, so its tag can be asked for at once.
             let said = match ask {
-                Some(ask) => tagged(ask, client::tag_sous(&self.home, &self.by, ask, None)),
+                Some(tag) => tagged(tag.ask, client::tag_sous(&self.home, &self.by, &tag, None)),
                 None => format!("{name}'s own Rex tab is in front"),
             };
             return Ok(Jumped::Elsewhere(said));
@@ -72,9 +79,9 @@ impl Jumper {
             return Err(error);
         }
         Ok(Jumped::Elsewhere(match ask {
-            Some(ask) => tagged(
-                ask,
-                client::tag_when_viewing(&self.home, &self.by, ask, &viewer),
+            Some(tag) => tagged(
+                tag.ask,
+                client::tag_when_viewing(&self.home, &self.by, &tag, &viewer),
             ),
             None => format!("{name} opened in a split of Rex session {session}"),
         }))

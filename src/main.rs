@@ -729,7 +729,11 @@ fn run(cli: Cli) -> Result<()> {
                 },
                 AskAction::List { state } => Request::AskList { state },
                 AskAction::Thread { ask } => Request::AskThread { ask },
-                AskAction::RefreshExplainer { ask } => Request::AskRefreshExplainer { ask, by },
+                AskAction::RefreshExplainer { ask } => Request::AskRefreshExplainer {
+                    ask,
+                    by,
+                    history: None,
+                },
                 AskAction::Relink { ticket, ask } => Request::TicketRelink { ticket, ask, by },
                 AskAction::Message {
                     ask,
@@ -740,6 +744,7 @@ fn run(cli: Cli) -> Result<()> {
                     text,
                     request_id,
                     by,
+                    history: None,
                 },
             }
         }
@@ -777,6 +782,7 @@ fn run(cli: Cli) -> Result<()> {
                         (None, text) => board::Reply::Text(text.unwrap_or_default()),
                     },
                     by,
+                    history: None,
                 },
                 QuestionAction::Withdraw { question, reason } => Request::QuestionWithdraw {
                     question,

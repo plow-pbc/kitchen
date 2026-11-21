@@ -21,10 +21,13 @@ use std::{
 /// Jobs waiting beyond the one running.
 const QUEUE: usize = 4;
 
+/// Board writes name `history`, the board their IDs were read from, so the supervisor can
+/// refuse one meant for a kitchen since closed and opened again.
 pub enum Job {
     /// `op` names the panel's request, so its result finds the panel that sent it.
     Answer {
         op: u64,
+        history: String,
         question: QuestionId,
         reply: Reply,
     },
@@ -32,6 +35,7 @@ pub enum Job {
     /// can't post the message twice.
     Message {
         op: u64,
+        history: String,
         ask: AskId,
         text: String,
         request_id: String,
@@ -42,7 +46,10 @@ pub enum Job {
     /// Opens an explainer page in the browser.
     OpenExplainer(String),
     /// Asks the sous, as a head-chef message, to refresh ask `ask`'s explainer.
-    RefreshExplainer(AskId),
+    RefreshExplainer {
+        ask: AskId,
+        history: String,
+    },
     /// The full text of report `report`, for ticket `ticket`'s text screen.
     Report {
         ticket: String,
@@ -75,23 +82,29 @@ impl Worker {
                 let result = match job {
                     Job::Answer {
                         op,
+                        history,
                         question,
                         reply,
-                    } => Done::Answered(op, question, client::answer(&home, &by, question, reply)),
+                    } => {
+                        let sent = client::answer(&home, &by, &history, question, reply);
+                        Done::Answered(op, question, sent)
+                    }
                     Job::Message {
                         op,
+                        history,
                         ask,
                         text,
                         request_id,
                     } => {
-                        let sent = client::message(&home, &by, ask, text, request_id);
+                        let sent = client::message(&home, &by, &history, ask, text, request_id);
                         Done::Messaged(op, ask, sent)
                     }
                     Job::Jump(target) => Done::Jumped(jumper.jump(target)),
                     Job::EndView(viewer) => Done::Ended(client::end_view(&home, &viewer)),
                     Job::OpenExplainer(link) => Done::Opened(crate::platform::open_page(&link)),
-                    Job::RefreshExplainer(ask) => {
-                        Done::Refreshed(ask, client::refresh_explainer(&home, &by, ask))
+                    Job::RefreshExplainer { ask, history } => {
+                        let sent = client::refresh_explainer(&home, &by, &history, ask);
+                        Done::Refreshed(ask, sent)
                     }
                     Job::Report { ticket, report } => Done::Report {
                         ticket,
