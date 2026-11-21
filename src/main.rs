@@ -216,7 +216,11 @@ fn run(cli: Cli) -> Result<()> {
             &root,
             cli.kitchen.as_deref(),
             &env::current_dir()?,
-            matches!(command, Action::Open { .. }),
+            match command {
+                Action::Open { resume: true, .. } => project::Lookup::Resume,
+                Action::Open { .. } => project::Lookup::Open,
+                _ => project::Lookup::Find,
+            },
         )?,
     };
     if matches!(cli.command, Action::Config) {
@@ -316,11 +320,13 @@ fn run(cli: Cli) -> Result<()> {
                         "Refused: an agent can't ticket its own kitchen's sous. Use --kitchen NAME to ticket another sous."
                     ),
                     Some(own) => Some(own),
-                    None => project::resolve(&root, None, &env::current_dir()?, false)
-                        .ok()
-                        .map(|(origin, _)| fs::canonicalize(origin))
-                        .transpose()?
-                        .filter(|origin| *origin != target),
+                    None => {
+                        project::resolve(&root, None, &env::current_dir()?, project::Lookup::Find)
+                            .ok()
+                            .map(|(origin, _)| fs::canonicalize(origin))
+                            .transpose()?
+                            .filter(|origin| *origin != target)
+                    }
                 }
             } else {
                 None

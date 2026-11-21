@@ -33,14 +33,16 @@ cook, sends the ticket and reads the report.
 | Command | What it does |
 | --- | --- |
 | `kitchen open` | Starts this folder's kitchen and puts you in a conversation with the sous. |
-| `kitchen open --detach` | Starts the kitchen in the background. Run `kitchen open` again to talk to the sous. |
+| `kitchen open --detach` | Starts the kitchen in the background. Run `kitchen open` again in the same folder to talk to the sous. |
 | `kitchen attach` | Shows every cook, and lets you switch between them. Press Ctrl-b, then d, to leave. |
 | `kitchen suspend` | Stops the kitchen and saves every conversation and queued ticket. `kitchen open --resume` brings it back. |
 | `kitchen close` | Stops the kitchen and forgets its cooks. |
 
 `kitchen open` uses exactly the folder you run it in, so each subfolder of a repository can have its own kitchen,
-even inside another kitchen's folder. A subfolder's kitchen is named after the repository and its path, so `cos/`
-in kitchen-agents is `kitchen-agents-cos`. Kitchens in one repository share its wiki and keep their own notes.
+even inside another kitchen's folder. A subfolder's kitchen is named after the checkout's kitchen and its path
+inside it, so `cos/` in `kitchen-agents` is `kitchen-agents-cos`, and `cos/eng` is `kitchen-agents-cos-eng`.
+Kitchens in one repository share its wiki and keep their own notes. To get back to a kitchen, run `kitchen open`
+in the folder it was opened in; in a subfolder it opens that subfolder's own kitchen.
 
 From a shell, other commands work on the nearest kitchen at or above the folder you run them in. In a Git
 repository the search stops at the checkout's top folder. Outside Git, it is only the current folder's own kitchen.

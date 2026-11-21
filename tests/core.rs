@@ -2858,6 +2858,52 @@ fn folder_kitchens_open_where_run_and_share_the_repo_wiki() {
     ));
     assert_eq!(named["kitchen"]["cwd"], folder(&drafts));
 
+    // An agent's marker does not redirect open: in cos with the top kitchen's marker, open
+    // reopens cos's own kitchen, and in a new folder it creates one there.
+    let top_instance = Path::new(top_status["notes"].as_str().unwrap())
+        .parent()
+        .unwrap();
+    let marked = |dir: &Path, args: &[&str]| {
+        k.command()
+            .current_dir(dir)
+            .env("KITCHEN_INSTANCE", top_instance)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let reopened = json(&marked(&cos, &["open", "--resume", "--detach"]));
+    assert_eq!(reopened["already_running"], true, "{reopened}");
+    assert_eq!(
+        json(&marked(&cos, &["status"]))["kitchen"]["name"],
+        "kitchen-agents"
+    );
+    let fresh = repo.join("fresh");
+    fs::create_dir(&fresh).unwrap();
+    let created = json(&marked(&fresh, &["open", "--detach"]));
+    assert_eq!(created["created"]["name"], "kitchen-agents-fresh");
+
+    // open --resume never creates a kitchen.
+    let unsaved = repo.join("unsaved");
+    fs::create_dir(&unsaved).unwrap();
+    let before = fs::read_dir(k.home.path().join("kitchens"))
+        .unwrap()
+        .count();
+    let refused = run(&unsaved, &["open", "--resume", "--detach"]);
+    assert!(!refused.status.success());
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        error.contains("No saved kitchen in this folder to resume.")
+            && error.contains("--kitchen NAME")
+            && error.contains("kitchen open here"),
+        "{error}"
+    );
+    assert_eq!(
+        fs::read_dir(k.home.path().join("kitchens"))
+            .unwrap()
+            .count(),
+        before
+    );
+
     // (d) An agent's own kitchen wins wherever it runs.
     let cos_instance = Path::new(cos_status["notes"].as_str().unwrap())
         .parent()
@@ -2898,7 +2944,12 @@ fn only_a_git_subfolder_finds_the_kitchen_above_it() {
     let out = status(&sub);
     assert!(!out.status.success());
     let error = String::from_utf8_lossy(&out.stderr);
-    assert!(error.contains("no kitchen for this folder"), "{error}");
+    assert!(
+        error.contains(
+            "No kitchen for this folder or any folder above it in this checkout. Run kitchen open in the folder whose kitchen you want, or pass --kitchen NAME."
+        ),
+        "{error}"
+    );
 
     let repo = k.home.path().join("repo");
     fs::create_dir_all(repo.join("sub")).unwrap();

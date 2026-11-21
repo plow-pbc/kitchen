@@ -33,40 +33,61 @@ pub fn agent_instance(root: &Path) -> Result<Option<PathBuf>> {
         .filter(|instance| instance.parent() == Some(kitchens.as_path()) && read(instance).is_ok()))
 }
 
-/// Finds the kitchen for `cwd`, creating it when `create` is set. Returns the kitchen and whether it is new.
+/// How `resolve` picks a kitchen when none is named.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Lookup {
+    /// The agent's own kitchen, else the nearest saved kitchen at or above the folder.
+    Find,
+    /// The kitchen saved for exactly this folder, created if there is none.
+    Open,
+    /// The kitchen saved for exactly this folder, refused if there is none.
+    Resume,
+}
+
+/// Finds the kitchen for `cwd` as `lookup` says. Returns the kitchen and whether it is new.
 pub fn resolve(
     root: &Path,
     name: Option<&str>,
     cwd: &Path,
-    create: bool,
+    lookup: Lookup,
 ) -> Result<(PathBuf, bool)> {
     let kitchens = root.join("kitchens");
     fs::create_dir_all(&kitchens)?;
     if let Some(name) = name {
         return select(&kitchens, name, cwd).map(|home| (home, false));
     }
+    let cwd = fs::canonicalize(cwd)?;
+    // Opening uses exactly this folder, even inside an agent, so nested kitchens can exist.
+    if lookup != Lookup::Find {
+        if let Some(home) = saved_home(&kitchens, &cwd)? {
+            return Ok((home, false));
+        }
+        if lookup == Lookup::Resume {
+            bail!(
+                "No saved kitchen in this folder to resume. Run kitchen open here to start a new one, or pass --kitchen NAME to resume another (kitchen ls lists them)."
+            );
+        }
+        let home = kitchens.join(key(&cwd));
+        let source = cwd.clone();
+        return Ok((add(&home, cwd, source, false)?, true));
+    }
     if let Some(instance) = agent_instance(root)? {
         return Ok((instance, false));
     }
-    let cwd = fs::canonicalize(cwd)?;
-    // Opening uses exactly this folder, so nested kitchens can exist. Other commands use the
-    // nearest saved kitchen at or above it: inside git up to the repo's top folder, outside git
-    // only this folder's own.
+    // Other commands use the nearest saved kitchen at or above the folder: inside git up to the
+    // checkout's top folder, outside git only this folder's own.
     let top = git(&cwd, &["rev-parse", "--show-toplevel"]).map(PathBuf::from);
     for parent in cwd.ancestors() {
         if let Some(home) = saved_home(&kitchens, parent)? {
             return Ok((home, false));
         }
-        if create || top.as_deref().is_none_or(|top| top == parent) {
+        if top.as_deref().is_none_or(|top| top == parent) {
             break;
         }
     }
-    if !create {
-        bail!("no kitchen for this folder; run kitchen open");
-    }
-    let home = kitchens.join(key(&cwd));
-    let source = cwd.clone();
-    Ok((add(&home, cwd, source, false)?, true))
+    bail!(
+        "No kitchen for this folder or any folder above it in this checkout. Run kitchen open in the folder whose kitchen you want, or pass --kitchen NAME."
+    )
 }
 
 /// Opens the kitchen of worktree `name` beside the current one, adding the worktree when it is missing.
@@ -211,7 +232,7 @@ fn select(kitchens: &Path, name: &str, cwd: &Path) -> Result<PathBuf> {
         match matches.len() {
             0 => continue,
             1 => return Ok(matches.remove(0).1.clone()),
-            _ => bail!("ambiguous kitchen name: {name}; use the kitchen id from status"),
+            _ => bail!("ambiguous kitchen name: {name}; use the kitchen id from kitchen ls"),
         }
     }
     bail!("unknown kitchen: {name}; run kitchen open from that project folder first")
@@ -552,9 +573,9 @@ mod tests {
             serde_json::to_vec(&project).unwrap(),
         )
         .unwrap();
-        for create in [false, true] {
+        for lookup in [Lookup::Find, Lookup::Open, Lookup::Resume] {
             assert_eq!(
-                resolve(root.path(), None, &cwd, create).unwrap(),
+                resolve(root.path(), None, &cwd, lookup).unwrap(),
                 (saved.clone(), false)
             );
         }
@@ -640,7 +661,7 @@ mod tests {
     }
 
     fn opened(root: &Path, cwd: &Path) -> Project {
-        let (home, created) = resolve(&root.join("home"), None, cwd, true).unwrap();
+        let (home, created) = resolve(&root.join("home"), None, cwd, Lookup::Open).unwrap();
         assert!(created);
         read(&home).unwrap()
     }
@@ -663,6 +684,13 @@ mod tests {
             Some("git@github.com:plow-pbc/latch-cli.git"),
             &["gui"],
         );
+        // A clone in a folder named differently from its origin.
+        let clone = r.join("agents-clone");
+        fs::create_dir_all(clone.join("cos")).unwrap();
+        plain_repo(&clone, Some("git@github.com:team/kitchen-agents.git"));
+        let top = opened(r, &clone).name;
+        assert_eq!(top, "kitchen-agents-agents-clone");
+        assert_eq!(opened(r, &clone.join("cos")).name, format!("{top}-cos"));
         let web = r.join("latch-cli/gui/web");
         fs::create_dir(&web).unwrap();
         assert_eq!(opened(r, &web).name, "latch-cli-gui-web");
@@ -739,13 +767,15 @@ mod tests {
         assert_ne!(a.wiki, b.wiki);
         assert!(a.wiki.unwrap().starts_with("app-"));
         let home = r.join("home");
-        let ambiguous = resolve(&home, Some("app"), r, false).unwrap_err();
+        let ambiguous = resolve(&home, Some("app"), r, Lookup::Find).unwrap_err();
         assert!(ambiguous.to_string().contains("ambiguous kitchen name"));
         assert_eq!(
-            resolve(&home, Some("gui"), &r.join("proj/main"), false)
+            resolve(&home, Some("gui"), &r.join("proj/main"), Lookup::Find)
                 .unwrap()
                 .0,
-            resolve(&home, None, &r.join("proj/gui"), false).unwrap().0
+            resolve(&home, None, &r.join("proj/gui"), Lookup::Find)
+                .unwrap()
+                .0
         );
     }
 
@@ -759,21 +789,21 @@ mod tests {
             &["main", "gui"],
         );
         let home = r.join("home");
-        let (gui, _) = resolve(&home, None, &r.join("latch-cli/gui"), true).unwrap();
-        resolve(&home, None, &r.join("latch-cli/main"), true).unwrap();
+        let (gui, _) = resolve(&home, None, &r.join("latch-cli/gui"), Lookup::Open).unwrap();
+        resolve(&home, None, &r.join("latch-cli/main"), Lookup::Open).unwrap();
         for name in [
             "gui",
             "latch-cli-gui",
             gui.file_name().unwrap().to_str().unwrap(),
         ] {
             assert_eq!(
-                resolve(&home, Some(name), &r.join("latch-cli/main"), false)
+                resolve(&home, Some(name), &r.join("latch-cli/main"), Lookup::Find)
                     .unwrap()
                     .0,
                 gui
             );
         }
-        assert!(resolve(&home, Some("gui"), &r.join("notes"), false).is_err());
+        assert!(resolve(&home, Some("gui"), &r.join("notes"), Lookup::Find).is_err());
     }
 
     #[test]
