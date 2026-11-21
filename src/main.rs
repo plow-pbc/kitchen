@@ -397,6 +397,9 @@ fn run(cli: Cli) -> Result<()> {
         Some(_locks) => supervisor::close_stopped(&home)?,
         None => platform::request(&home, &request)?,
     };
+    if matches!(request, Request::Status { metadata: true, .. }) {
+        protocol::check_metadata(&response)?;
+    }
     // A supervisor from an older build closes without deleting the kitchen or saying whether it did.
     if response["closed"] == true
         && response.get("deleted").is_none()

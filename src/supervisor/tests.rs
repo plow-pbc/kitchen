@@ -74,7 +74,14 @@ fn status_metadata_has_names_states_ids_and_times_but_no_text() {
     let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
     assert_eq!(
         keys(&v),
-        ["agents", "kitchen_id", "reports", "sous", "tickets"]
+        [
+            "agents",
+            "kitchen_id",
+            "metadata",
+            "reports",
+            "sous",
+            "tickets"
+        ]
     );
     assert_eq!(
         keys(&v["agents"][0]),

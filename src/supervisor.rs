@@ -352,7 +352,7 @@ impl Supervisor {
                 json!({"id": r.prefix(&self.state.reports), "from": r.cook, "to": to, "ticket": r.ticket.as_deref().map(crate::state::short), "outcome": r.outcome, "first_seen": r.received_at})
             })
             .collect();
-        json!({"kitchen_id": kitchen, "sous": sous, "agents": agents, "tickets": tickets, "reports": reports})
+        json!({"metadata": crate::protocol::METADATA, "kitchen_id": kitchen, "sous": sous, "agents": agents, "tickets": tickets, "reports": reports})
     }
     pub fn command(&mut self, request: &Request) -> Result<Value> {
         match request {

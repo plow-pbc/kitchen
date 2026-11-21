@@ -151,6 +151,45 @@ fn agent<'a>(s: &'a Value, name: &str) -> &'a Value {
 }
 
 #[test]
+fn metadata_refuses_a_full_status_from_an_older_supervisor() {
+    // A supervisor that predates `--metadata` ignores the flag and answers with its full status,
+    // blocked reason and all. The CLI must refuse it and print nothing of it.
+    let k = Kitchen::new();
+    let home = k.home.path().join("kitchens/legacy");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join("project.json"),
+        json!({"name":"legacy","cwd":k.cwd}).to_string(),
+    )
+    .unwrap();
+    let socket = runtime::socket_path(&home, "control.sock").unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let old = thread::spawn(move || {
+        use std::io::{BufRead, BufReader};
+        let (stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        let full = json!({"version":2,"kitchen":{"name":"legacy"},"agents":[{"name":"eng","role":"eng","state":"blocked","blocked":{"id":"b1","reason":"SECRET BLOCKED REASON","since":1,"reported":false}}],"unread":0});
+        writeln!(&stream, "{full}").unwrap();
+        line
+    });
+    let out = k
+        .command()
+        .args(["--kitchen", "legacy", "status", "--metadata"])
+        .output()
+        .unwrap();
+    let asked: Value = serde_json::from_str(&old.join().unwrap()).unwrap();
+    assert_eq!(asked["metadata"], true);
+    assert!(!out.status.success());
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(!stdout.contains("SECRET") && !stderr.contains("SECRET"));
+    assert!(stderr.contains("older than status --metadata"), "{stderr}");
+}
+
+#[test]
 fn plain_process_roundtrip_queue_replay_and_nested_hooks() {
     let k = Kitchen::new();
     k.open();

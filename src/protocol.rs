@@ -16,6 +16,51 @@ use std::path::PathBuf;
 /// The format this build writes and the newest it reads.
 /// Version 2 adds each agent's saved `permissions`; a version 1 binary would drop it on save.
 pub const VERSION: u64 = 2;
+/// The `status --metadata` reply's schema version, carried in its `metadata` field. A supervisor
+/// older than the flag ignores it and answers with the full status, which has no such field.
+pub const METADATA: u64 = 1;
+
+/// Checks that a `status --metadata` reply is exactly the metadata shape, so a full status (from a
+/// supervisor that predates the flag, with its ticket, report and blocked text) is never printed.
+pub fn check_metadata(reply: &Value) -> Result<()> {
+    fn keys(v: &Value) -> Option<Vec<&str>> {
+        v.as_object().map(|o| {
+            o.keys()
+                .map(String::as_str)
+                .filter(|k| *k != "version")
+                .collect()
+        })
+    }
+    let rows = |field: &str, want: &[&str]| {
+        reply[field]
+            .as_array()
+            .is_some_and(|rows| rows.iter().all(|r| keys(r).as_deref() == Some(want)))
+    };
+    let ok = reply["metadata"] == METADATA
+        && keys(reply).as_deref()
+            == Some(
+                &[
+                    "agents",
+                    "kitchen_id",
+                    "metadata",
+                    "reports",
+                    "sous",
+                    "tickets",
+                ][..],
+            )
+        && rows("agents", &["busy", "name", "role", "sous", "state"])
+        && rows("tickets", &["first_seen", "from", "id", "state", "to"])
+        && rows(
+            "reports",
+            &["first_seen", "from", "id", "outcome", "ticket", "to"],
+        );
+    if !ok {
+        bail!(
+            "This kitchen's supervisor answered without the metadata view, so it is older than status --metadata. Nothing was printed; reopen the kitchen on this build."
+        );
+    }
+    Ok(())
+}
 
 /// One control-socket request. Variant and field names are the wire format; old clients send them
 /// without `version`, so fields they never sent need a default.
@@ -166,6 +211,22 @@ pub fn decode_response(line: &str) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn metadata_check_refuses_a_full_status_from_an_older_supervisor() {
+        let legacy = json!({"version":2,"kitchen":{"name":"k"},"agents":[{"name":"eng","state":"blocked","blocked":{"id":"b1","reason":"SECRET BLOCKED REASON","since":1,"reported":false}}],"unread":0});
+        let err = check_metadata(&legacy).unwrap_err().to_string();
+        assert!(err.contains("older than status --metadata") && !err.contains("SECRET"));
+        let good = json!({"version":2,"metadata":METADATA,"kitchen_id":"k","sous":"sous","agents":[{"name":"sous","role":"sous","state":"idle","busy":false,"sous":null}],"tickets":[],"reports":[]});
+        check_metadata(&good).unwrap();
+        for bad in [
+            json!({"version":2,"metadata":2,"kitchen_id":"k","sous":null,"agents":[],"tickets":[],"reports":[]}),
+            json!({"version":2,"metadata":METADATA,"kitchen_id":"k","sous":null,"agents":[],"tickets":[],"reports":[],"text":"x"}),
+            json!({"version":2,"metadata":METADATA,"kitchen_id":"k","sous":null,"agents":[{"name":"eng","role":"eng","state":"idle","busy":false,"sous":"sous","blocked":{}}],"tickets":[],"reports":[]}),
+        ] {
+            assert!(check_metadata(&bad).is_err(), "{bad}");
+        }
+    }
+
     use super::*;
     use serde_json::json;
 
