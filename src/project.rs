@@ -250,6 +250,15 @@ fn save(home: &Path, project: &Project) -> Result<()> {
     crate::platform::atomic(&home.join("project.json"), &serde_json::to_vec(project)?)
 }
 
+/// The kitchen whose ID is exactly `id`; names never match, so it can't pick a namesake.
+pub fn by_id(root: &Path, id: &str) -> Result<PathBuf> {
+    let home = root.join("kitchens").join(id);
+    if matches!(id, "" | "." | "..") || id.contains('/') || !home.join("project.json").exists() {
+        bail!("unknown kitchen id: {id}; kitchen ls lists them");
+    }
+    Ok(home)
+}
+
 fn select(kitchens: &Path, name: &str, cwd: &Path) -> Result<PathBuf> {
     let mut all = Vec::new();
     for entry in fs::read_dir(kitchens)? {

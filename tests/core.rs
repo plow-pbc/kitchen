@@ -122,7 +122,7 @@ impl Drop for Kitchen {
             for entry in entries.flatten() {
                 let _ = self
                     .command()
-                    .arg("--kitchen")
+                    .arg("--kitchen-id")
                     .arg(entry.file_name())
                     .arg("close")
                     .output();
@@ -1889,7 +1889,7 @@ fn close_finishes_when_codex_retire_fails() {
     assert_eq!(
         result["warnings"].as_array().unwrap().last().unwrap(),
         &format!(
-            "The kitchen wasn't deleted: an agent may still be running. Run kitchen close --kitchen {id} again once it has stopped."
+            "The kitchen wasn't deleted: an agent may still be running. Run kitchen close --kitchen-id {id} again once it has stopped."
         )
     );
     // Only the cook whose Codex turn close couldn't confirm stopped is kept, for that retry.
@@ -4487,6 +4487,78 @@ fn close_on_a_stopped_kitchen_archives_its_codex_threads() {
 }
 
 #[test]
+fn close_retry_selects_its_kitchen_by_id_even_when_another_is_named_after_that_id() {
+    let k = Kitchen::new();
+    k.open();
+    let wiki = PathBuf::from(k.call(&["status", "--full"])["wiki"].as_str().unwrap());
+    fs::create_dir_all(&wiki).unwrap();
+    // An old inside wiki makes close keep this kitchen and print the retry.
+    let home = close_keeping_record(&k);
+    fs::create_dir(home.join("wiki")).unwrap();
+    let id = home.file_name().unwrap().to_string_lossy().into_owned();
+    // Another kitchen whose name is this kitchen's id.
+    let namesake = k.home.path().join(&id);
+    fs::create_dir(&namesake).unwrap();
+    let out = k
+        .command()
+        .args(["open", "--detach"])
+        .current_dir(&namesake)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let other = k
+        .home
+        .path()
+        .join("kitchens")
+        .join(runtime::path_id(&fs::canonicalize(&namesake).unwrap()));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(other.join("project.json")).unwrap()).unwrap()["name"],
+        id.as_str()
+    );
+    let closed = k.call(&["close"]);
+    let warning = closed["warnings"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .as_str()
+        .unwrap();
+    let retry = warning
+        .split_once("Run kitchen ")
+        .unwrap()
+        .1
+        .strip_suffix(" again.")
+        .unwrap();
+    fs::remove_dir_all(home.join("wiki")).unwrap();
+    let elsewhere = k.home.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let out = k
+        .command()
+        .args(retry.split(' '))
+        .current_dir(&elsewhere)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!home.exists());
+    assert!(other.join("project.json").exists());
+    let ids: Vec<_> = k.call(&["ls"])["kitchens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| k["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(ids, [other.file_name().unwrap().to_string_lossy()]);
+}
+
+#[test]
 fn close_keeps_a_cook_it_could_not_retire_until_a_retry_succeeds() {
     let k = Kitchen::new();
     let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
@@ -4568,11 +4640,15 @@ fn close_keeps_a_kitchen_whose_inside_wiki_would_be_lost() {
         .as_str()
         .unwrap();
     let id = home.file_name().unwrap().to_string_lossy();
-    let (old, shared) = (inside.display(), wiki.display());
+    let (old, shared) = (
+        fs::canonicalize(&inside).unwrap(),
+        fs::canonicalize(&wiki).unwrap(),
+    );
+    let (old, shared) = (old.display(), shared.display());
     assert_eq!(
         warning,
         format!(
-            "The kitchen wasn't deleted: it has an old wiki at {old}, and the project wiki already exists at {shared}. Move anything you need from {old} into {shared}, then delete {old}. Run kitchen close --kitchen {id} again."
+            "The kitchen wasn't deleted: it has an old wiki at {old}, and the project wiki already exists at {shared}. Move anything you need from {old} into {shared}, then delete {old}. Run kitchen close --kitchen-id {id} again."
         )
     );
     assert_eq!(fs::read_to_string(inside.join("old.md")).unwrap(), "old");

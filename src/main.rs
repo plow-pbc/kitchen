@@ -40,6 +40,9 @@ struct Cli {
     /// Select a kitchen by name or ID. Inside a repo, the NAME you'd give kitchen open also works.
     #[arg(long, global = true)]
     kitchen: Option<String>,
+    /// Select a kitchen by its ID from kitchen ls only, never by name.
+    #[arg(long, global = true, conflicts_with = "kitchen")]
+    kitchen_id: Option<String>,
     #[command(subcommand)]
     command: Action,
 }
@@ -215,11 +218,12 @@ fn run(cli: Cli) -> Result<()> {
         Action::Open {
             name: Some(name), ..
         } => {
-            if cli.kitchen.is_some() {
+            if cli.kitchen.is_some() || cli.kitchen_id.is_some() {
                 bail!("kitchen open NAME selects its own kitchen; drop --kitchen");
             }
             project::open_worktree(&root, &env::current_dir()?, name)?
         }
+        _ if let Some(id) = &cli.kitchen_id => (project::by_id(&root, id)?, false),
         command => project::resolve(
             &root,
             cli.kitchen.as_deref(),
@@ -414,7 +418,7 @@ fn run(cli: Cli) -> Result<()> {
         if let Some((reason, when)) = kept {
             let id = home.file_name().unwrap_or_default().to_string_lossy();
             warnings.push(format!(
-                "The kitchen wasn't deleted: {reason}. Run kitchen close --kitchen {id} again{when}."
+                "The kitchen wasn't deleted: {reason}. Run kitchen close --kitchen-id {id} again{when}."
             ));
         }
     }
@@ -469,8 +473,14 @@ fn main() {
     let mut args = env::args().skip(1);
     let command = loop {
         match args.next() {
-            Some(arg) if arg == "--pretty" || arg.starts_with("--kitchen=") => continue,
-            Some(arg) if arg == "--kitchen" => {
+            Some(arg)
+                if arg == "--pretty"
+                    || arg.starts_with("--kitchen=")
+                    || arg.starts_with("--kitchen-id=") =>
+            {
+                continue;
+            }
+            Some(arg) if arg == "--kitchen" || arg == "--kitchen-id" => {
                 args.next();
             }
             command => break command,
