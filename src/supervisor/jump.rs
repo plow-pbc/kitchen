@@ -85,7 +85,7 @@ impl Supervisor {
                     && place
                         .screen()
                         .is_ok_and(|screen| input.input_is_empty(&screen))
-                    && place.paste(&text).is_ok()
+                    && place.paste(process.pid, &text).is_ok()
             }
             _ => bail!("the sous isn't in front of a viewer the board opened"),
         };

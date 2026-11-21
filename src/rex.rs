@@ -65,15 +65,19 @@ impl Place {
         self.run(&["capture", "-b", &self.block, "--trim"])
     }
 
-    /// Pastes `text` as one bracketed paste, if the program in the block asked for those.
-    pub fn paste(&self, text: &str) -> Result<()> {
+    /// Pastes `text` as one bracketed paste into the program `pid`. Rex can't make a write
+    /// conditional, so the block's foreground process and its paste mode are checked again
+    /// just before the write; any change since refuses it.
+    pub fn paste(&self, pid: u32, text: &str) -> Result<()> {
         // A paste is text only: a newline in it would be Enter.
         if text.chars().any(char::is_control) {
             bail!("refusing to paste control characters");
         }
-        if !bracketed_of(&self.call("modes", None)?) {
-            bail!("the program in the Rex block has not turned on bracketed paste");
-        }
+        may_write(
+            &self.call("process", None)?,
+            &self.call("modes", None)?,
+            pid,
+        )?;
         let data = format!("\u{1b}[200~{text}\u{1b}[201~");
         self.call("write", Some(&json!({ "data": data })))?;
         Ok(())
@@ -103,6 +107,18 @@ pub fn split(session: &str, label: &str, command: &[String]) -> Result<()> {
         .context("could not run rex split")?;
     if !out.status.success() {
         bail!("rex split: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(())
+}
+
+/// Whether a paste may go to the block whose `process` and `modes` Rex just gave: its
+/// foreground process is still `pid`, and that program turned bracketed paste on.
+fn may_write(process: &Value, modes: &Value, pid: u32) -> Result<()> {
+    if foreground_of(process)? != pid {
+        bail!("the Rex block no longer runs the process it did");
+    }
+    if !bracketed_of(modes) {
+        bail!("the program in the Rex block has not turned on bracketed paste");
     }
     Ok(())
 }
@@ -167,5 +183,19 @@ mod tests {
             |set| json!({"modes": [{"name": "bracketed_paste", "number": 2004, "set": set}]});
         assert!(bracketed_of(&modes(true)));
         assert!(!bracketed_of(&modes(false)));
+    }
+
+    #[test]
+    fn a_paste_waits_for_the_same_process_with_bracketed_paste_on() {
+        let process = |pid| json!({"foreground": {"pid": pid}});
+        let modes = |set| json!({"modes": [{"name": "bracketed_paste", "set": set}]});
+        assert!(may_write(&process(70292), &modes(true), 70292).is_ok());
+        let replaced = may_write(&process(80001), &modes(true), 70292).unwrap_err();
+        assert!(
+            replaced.to_string().contains("no longer runs"),
+            "{replaced}"
+        );
+        assert!(may_write(&process(70292), &modes(false), 70292).is_err());
+        assert!(may_write(&json!({"last_exit": 0}), &modes(true), 70292).is_err());
     }
 }
