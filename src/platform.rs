@@ -42,6 +42,29 @@ pub fn kill(pid: u32) {
         }
     }
 }
+/// Opens `link`, an absolute file path or an http(s) URL, in the desktop's browser.
+pub fn open_page(link: &str) -> Result<()> {
+    // A link the opener could read as one of its own options is not a page.
+    if link.starts_with('-') {
+        anyhow::bail!("{link} is not a page to open");
+    }
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let status = Command::new(opener)
+        .arg(link)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|error| anyhow::anyhow!("could not run {opener}: {error}"))?;
+    if !status.success() {
+        anyhow::bail!("{opener} could not open {link}");
+    }
+    Ok(())
+}
 pub fn exec(mut command: Command) -> Result<()> {
     Err(command.exec().into())
 }

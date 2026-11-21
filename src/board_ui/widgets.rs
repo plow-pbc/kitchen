@@ -248,6 +248,7 @@ pub fn draw_thread(
         if let Source::Kitchen(kitchen) = &a.ask.source {
             about.push(format!("from {kitchen}"));
         }
+        about.extend(explainer_age(cx, ask));
         lines.push(Line::from(Span::styled(
             truncate(&about.join(" · "), width),
             DIM,
@@ -287,6 +288,15 @@ fn is_open(model: &Model, id: crate::board::QuestionId) -> bool {
         .is_some_and(|q| q.state == QuestionState::Open)
 }
 
+/// That `ask` has an explainer and how old it is, such as `explainer 3h old`.
+pub fn explainer_age(cx: &Context, ask: AskId) -> Option<String> {
+    let explainer = cx.model.ask(ask)?.ask.explainer.as_ref()?;
+    Some(match age(cx.now, explainer.set_at).as_str() {
+        "now" => "explainer just made".to_owned(),
+        old => format!("explainer {old} old"),
+    })
+}
+
 /// A few lines about `item`, for a footer or a card beside a list.
 pub fn card(cx: &Context, item: &Item) -> Vec<Line<'static>> {
     let model = cx.model;
@@ -309,6 +319,9 @@ pub fn card(cx: &Context, item: &Item) -> Vec<Line<'static>> {
             let mut about = format!("{id} · {} ticket{s}", a.tickets.len());
             if let Source::Kitchen(kitchen) = &a.ask.source {
                 about.push_str(&format!(" · from {kitchen}"));
+            }
+            if let Some(explainer) = explainer_age(cx, *id) {
+                about.push_str(&format!(" · {explainer}: e open, E refresh"));
             }
             lines.push(Line::from(Span::styled(about, DIM)));
             if questions > 0 {

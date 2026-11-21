@@ -331,8 +331,27 @@ impl Shell {
                 Err(error) => self.say(format!("{error:#}")),
             },
             Action::JumpToSous(ask) => self.jump(Target::Sous(ask)),
-            Action::OpenExplainer(_) | Action::RefreshExplainer(_) => {
-                self.say("Not in this build of the board yet")
+            Action::OpenExplainer(ask) => {
+                match self.model.ask(ask).and_then(|a| a.ask.explainer.as_ref()) {
+                    Some(explainer) => {
+                        let job = Job::OpenExplainer(explainer.link.clone());
+                        if let Err(why) = self.worker.send(job) {
+                            self.say(why);
+                        }
+                    }
+                    None => self.say(format!("{ask} has no explainer yet")),
+                }
+            }
+            Action::RefreshExplainer(ask) => {
+                if self
+                    .model
+                    .ask(ask)
+                    .is_some_and(|a| a.ask.explainer.is_none())
+                {
+                    self.say(format!("{ask} has no explainer to refresh"));
+                } else if let Err(why) = self.worker.send(Job::RefreshExplainer(ask)) {
+                    self.say(why);
+                }
             }
             Action::NextLayout => {
                 let index = self.kind as usize;
@@ -479,6 +498,12 @@ impl Shell {
             }
             Done::Jumped(Ok((Jumped::Elsewhere(opened), said))) => self.say(said.unwrap_or(opened)),
             Done::Jumped(Err(error)) => self.say(format!("Can't jump: {error:#}")),
+            Done::Opened(Ok(())) => self.say("The explainer is open in your browser"),
+            Done::Opened(Err(error)) => self.say(format!("Can't open the explainer: {error:#}")),
+            Done::Refreshed(ask, Ok(())) => {
+                self.say(format!("Asked the sous to refresh {ask}'s explainer"))
+            }
+            Done::Refreshed(_, Err(error)) => self.say(format!("Not sent: {error:#}")),
             Done::Report { ticket, text } => {
                 for screen in &mut self.screens {
                     if let Screen::Text { body, waiting, .. } = screen
@@ -923,6 +948,8 @@ fn thread_key(model: &Model, ask: AskId, cursor: &mut Cursor, key: KeyEvent) -> 
         }
         KeyCode::Char('c') => return cursor.selected(&rows).map(Action::Jump),
         KeyCode::Char('s') => return Some(Action::JumpToSous(Some(ask))),
+        KeyCode::Char('e') => return Some(Action::OpenExplainer(ask)),
+        KeyCode::Char('E') => return Some(Action::RefreshExplainer(ask)),
         _ => {}
     }
     None
@@ -1107,6 +1134,40 @@ mod tests {
         let rows: Vec<_> = text.lines().collect();
         // The last row sits just above the hint line, not scrolled off the top.
         assert!(rows[rows.len() - 2].contains("END"), "{text}");
+    }
+
+    #[test]
+    fn an_asks_explainer_shows_its_age_and_its_keys_need_one() {
+        let mut state = state();
+        let now = crate::pause::now();
+        state.board.asks[1].explainer = Some(crate::board::Explainer {
+            link: "/tmp/a2.html".into(),
+            set_at: now - 3 * 3600,
+        });
+        let mut shell = shell();
+        shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
+        let cx = Context {
+            model: &shell.model,
+            now,
+        };
+        let card: Vec<String> = widgets::card(&cx, &Item::Ask(AskId(2)))
+            .iter()
+            .map(|line| line.to_string())
+            .collect();
+        assert!(
+            card[1].contains("explainer 3h old: e open, E refresh"),
+            "{card:?}"
+        );
+        shell.apply(Action::OpenThread(AskId(2)));
+        assert!(screen(&mut shell, 60).contains("open · explainer 3h old"));
+        // An ask without one says so instead of asking anybody.
+        shell.apply(Action::RefreshExplainer(AskId(1)));
+        assert_eq!(
+            shell.toast.as_deref(),
+            Some("A1 has no explainer to refresh")
+        );
+        shell.apply(Action::OpenExplainer(AskId(1)));
+        assert_eq!(shell.toast.as_deref(), Some("A1 has no explainer yet"));
     }
 
     #[test]

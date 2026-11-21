@@ -34,6 +34,10 @@ pub enum Job {
         request_id: String,
     },
     Jump(Target),
+    /// Opens an explainer page in the browser.
+    OpenExplainer(String),
+    /// Asks the sous, as a head-chef message, to refresh ask `ask`'s explainer.
+    RefreshExplainer(AskId),
     /// The full text of report `report`, for ticket `ticket`'s text screen.
     Report {
         ticket: String,
@@ -45,6 +49,8 @@ pub enum Done {
     Answered(QuestionId, Result<()>),
     Messaged(AskId, Result<()>),
     Jumped(Result<(Jumped, Option<String>)>),
+    Opened(Result<()>),
+    Refreshed(AskId, Result<()>),
     Report { ticket: String, text: String },
 }
 
@@ -70,6 +76,10 @@ impl Worker {
                         request_id,
                     } => Done::Messaged(ask, client::message(&home, &by, ask, text, request_id)),
                     Job::Jump(target) => Done::Jumped(jumper.jump(target)),
+                    Job::OpenExplainer(link) => Done::Opened(crate::platform::open_page(&link)),
+                    Job::RefreshExplainer(ask) => {
+                        Done::Refreshed(ask, client::refresh_explainer(&home, &by, ask))
+                    }
                     Job::Report { ticket, report } => Done::Report {
                         ticket,
                         text: client::report_text(&home, &report)

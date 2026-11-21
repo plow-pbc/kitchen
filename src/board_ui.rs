@@ -33,7 +33,8 @@
 //! (`key` returns `None`): `L` switches layout, `q` and Esc quit from the main screen. So a layout
 //! may claim any other key, but should keep `j`/`k`/arrows for moving, Enter for drilling down,
 //! `m` for messaging the sous about the selected item's ask, `a` for answering, `c` for jumping to
-//! the selected item's cook and `s` for jumping to the sous with the item's ask typed.
+//! the selected item's cook, `s` for jumping to the sous with the item's ask typed, and `e`/`E`
+//! for opening the ask's explainer and asking for a fresh one.
 //!
 //! What every layout shows, and the house taste, are in the board spec (§6): waiting on you,
 //! owed by the sous, cooks working and queued, done newest first with age, asks with their
@@ -78,7 +79,7 @@ pub enum Action {
     /// Show the sous's screen, with `[A3] ` typed in its input when it is idle at an empty
     /// prompt, never submitted.
     JumpToSous(Option<AskId>),
-    /// Open the ask's explainer, or ask the sous to refresh it (a later build).
+    /// Open the ask's explainer in the browser, or ask the sous to refresh it.
     OpenExplainer(AskId),
     RefreshExplainer(AskId),
     /// Switch to the next layout.

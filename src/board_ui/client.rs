@@ -246,6 +246,16 @@ pub fn jump(
     Ok((command, answer["typed"] == true))
 }
 
+/// Asks the sous, as a head-chef message, to refresh ask `ask`'s explainer.
+pub fn refresh_explainer(home: &Path, by: &Caller, ask: AskId) -> Result<()> {
+    let request = Request::AskRefreshExplainer {
+        ask,
+        by: by.clone(),
+    };
+    crate::platform::request(home, &request)?;
+    Ok(())
+}
+
 /// A report's full text from the kitchen's history. `id` is the report ID a thread entry names.
 pub fn report_text(home: &Path, id: &str) -> Result<String> {
     let status = crate::platform::request(home, &Request::Status { full: true })?;
