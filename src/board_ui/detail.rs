@@ -188,7 +188,13 @@ fn ticket(cx: &Context, id: &str, report: Option<&str>, d: &mut Detail) {
         Some(id) => match (model.unread_report(id), cx.fetched.get(id)) {
             (Some(r), _) => (r.outcome.clone(), r.text.clone()),
             (None, Some(text)) => (t.status.clone(), text.clone()),
-            (None, None) => (t.status.clone(), FETCHING.to_owned()),
+            (None, None) => match cx.fetch_error {
+                Some((failed, error)) if failed == id => (
+                    t.status.clone(),
+                    format!("Couldn't fetch the report: {error}"),
+                ),
+                _ => (t.status.clone(), FETCHING.to_owned()),
+            },
         },
         None => match model.report_for(&t.id) {
             Some(r) => (r.outcome.clone(), r.text.clone()),

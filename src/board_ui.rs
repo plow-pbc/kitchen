@@ -100,6 +100,9 @@ pub struct Context<'a> {
     pub now: u64,
     /// Report texts fetched from the kitchen's history, by report ID.
     pub fetched: &'a std::collections::BTreeMap<String, String>,
+    /// A report whose fetch just failed, by report ID, and why; it is tried again once the
+    /// head chef selects it afresh or the board reconnects.
+    pub fetch_error: Option<&'a (String, String)>,
 }
 
 /// One way to arrange the main screen. See the module docs.

@@ -63,10 +63,11 @@ pub enum Done {
     Note(String),
     Opened(Result<()>),
     Refreshed(AskId, Result<()>),
+    /// The report's text, or why it could not be fetched.
     Report {
         ticket: String,
         report: String,
-        text: String,
+        text: Result<String, String>,
     },
 }
 
@@ -116,7 +117,7 @@ impl Worker {
                     Job::Report { ticket, report } => Done::Report {
                         ticket,
                         text: client::report_text(&home, &report)
-                            .unwrap_or_else(|error| format!("{error:#}")),
+                            .map_err(|error| format!("{error:#}")),
                         report,
                     },
                 };

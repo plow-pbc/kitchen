@@ -152,6 +152,9 @@ struct Shell {
     /// The report being fetched for a detail pane; one at a time, so the head chef's own
     /// requests always find room in the worker's queue.
     fetching: Option<String>,
+    /// The detail pane's report whose fetch failed, and why; never cached, so it is fetched
+    /// again once the pane moves to another row and back, or the board reconnects.
+    fetch_error: Option<(String, String)>,
 }
 
 impl Shell {
@@ -180,6 +183,7 @@ impl Shell {
             by: by.clone(),
             fetched: BTreeMap::new(),
             fetching: None,
+            fetch_error: None,
         }
     }
 
@@ -320,6 +324,9 @@ impl Shell {
                     self.layouts = LayoutKind::ALL.map(LayoutKind::build);
                     self.say("The kitchen was opened afresh; the board starts over");
                 }
+                if self.stale.is_some() {
+                    self.fetch_error = None;
+                }
                 self.model = *model;
                 self.stale = None;
             }
@@ -363,6 +370,7 @@ impl Shell {
                     model: &self.model,
                     now,
                     fetched: &self.fetched,
+                    fetch_error: self.fetch_error.as_ref(),
                 };
                 self.layouts[index].key(key, &cx)
             }
@@ -627,12 +635,22 @@ impl Shell {
                 report,
                 text,
             } => {
-                // The text, or the error in its place, comes from outside the board.
-                let text = super::model::plain(&text);
                 if self.fetching.as_deref() == Some(report.as_str()) {
                     self.fetching = None;
                 }
-                self.fetched.insert(report, text.clone());
+                // The text, or the error in its place, comes from outside the board.
+                let text = match text {
+                    Ok(text) => {
+                        let text = super::model::plain(&text);
+                        self.fetched.insert(report, text.clone());
+                        text
+                    }
+                    Err(error) => {
+                        let error = super::model::plain(&error);
+                        self.fetch_error = Some((report, error.clone()));
+                        error
+                    }
+                };
                 for screen in &mut self.screens {
                     if let Screen::Text { body, waiting, .. } = screen
                         && waiting.as_deref() == Some(ticket.as_str())
@@ -820,6 +838,7 @@ impl Shell {
             model: &self.model,
             now,
             fetched: &self.fetched,
+            fetch_error: self.fetch_error.as_ref(),
         };
         let hint_text = match self.screens.last_mut() {
             Some(Screen::Thread { ask, cursor }) => {
@@ -897,8 +916,13 @@ impl Shell {
             None => Span::styled(widgets::truncate(&hint_text, width), DIM),
         };
         frame.render_widget(Paragraph::new(Line::from(hint_line)), hint);
+        // A failed fetch waits until the pane has moved off its report.
+        if self.fetch_error.as_ref().map(|(r, _)| r) != wanted.as_ref().map(|(_, r)| r) {
+            self.fetch_error = None;
+        }
         if let Some((ticket, report)) = wanted
             && self.fetching.is_none()
+            && self.fetch_error.is_none()
             && self
                 .worker
                 .send(Job::Report {
@@ -1208,7 +1232,7 @@ mod tests {
             "\nSous owes ",
             "[A2] eng's report (completed) is unread",
             "[A1] qa · Check the fix",
-            "↵ open · a answer · m message · L layout · q quit",
+            "↵ open · o read · a answer · m message · L layout · q quit",
         ] {
             assert!(text.contains(want), "missing {want:?} in\n{text}");
         }
@@ -1302,7 +1326,7 @@ mod tests {
         shell.finish(Done::Report {
             ticket: ticket.clone(),
             report: report.clone(),
-            text: "DONE: \u{1b}[31mred".into(),
+            text: Ok("DONE: \u{1b}[31mred".into()),
         });
         assert!(shell.fetching.is_none());
         let text = screen(&mut shell, 120);
@@ -1317,6 +1341,63 @@ mod tests {
             panic!("no text screen")
         };
         assert!(body.contains("DONE: red") && waiting.is_none(), "{body}");
+    }
+
+    #[test]
+    fn a_failed_report_fetch_is_shown_not_kept_and_tried_again_on_reselect_or_reconnect() {
+        let mut state = state();
+        state.reports.iter_mut().for_each(|r| r.acknowledged = true);
+        let ticket = state.tickets[0].id.clone();
+        let mut shell = shell();
+        shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
+        press(&mut shell, KeyCode::Char('G'));
+        screen(&mut shell, 120);
+        let report = shell.model.latest_report(&ticket).unwrap().to_owned();
+        let fail = |shell: &mut Shell| {
+            shell.finish(Done::Report {
+                ticket: ticket.clone(),
+                report: report.clone(),
+                text: Err("kitchen not open".into()),
+            })
+        };
+        fail(&mut shell);
+        let text = screen(&mut shell, 120);
+        assert!(
+            text.contains("│ Couldn't fetch the report: kitchen not open"),
+            "{text}"
+        );
+        assert!(shell.fetched.is_empty(), "an error is not a report");
+        assert!(shell.fetching.is_none(), "no retry while it stays selected");
+
+        press(&mut shell, KeyCode::Char('k'));
+        screen(&mut shell, 120);
+        press(&mut shell, KeyCode::Char('G'));
+        assert!(screen(&mut shell, 120).contains(LOADING));
+        assert_eq!(shell.fetching.as_deref(), Some(report.as_str()));
+
+        fail(&mut shell);
+        screen(&mut shell, 120);
+        assert!(shell.fetching.is_none());
+        shell.handle(Msg::Feed(Feed::Lost("gone".into())));
+        shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
+        screen(&mut shell, 120);
+        assert_eq!(shell.fetching.as_deref(), Some(report.as_str()));
+    }
+
+    #[test]
+    fn narrow_lanes_reads_a_questions_whole_text_with_o() {
+        let mut state = state();
+        state.board.questions[0].text = "Ship today?\nReview is a day out.".into();
+        let mut shell = shell();
+        shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
+        let text = screen(&mut shell, 60);
+        assert!(text.contains("More to it: o reads it all"), "{text}");
+        assert!(text.contains("o read"), "{text}");
+        assert!(!text.contains("Review is a day out."), "{text}");
+        press(&mut shell, KeyCode::Char('o'));
+        let text = screen(&mut shell, 60);
+        assert!(text.contains("Review is a day out."), "{text}");
+        assert!(text.contains("1. Ship today (recommended)"), "{text}");
     }
 
     #[test]
@@ -1647,6 +1728,7 @@ mod tests {
             model: &shell.model,
             now,
             fetched: &shell.fetched,
+            fetch_error: None,
         };
         let card: Vec<String> = widgets::card(&cx, &Item::Ask(AskId(2)))
             .iter()
@@ -1683,7 +1765,7 @@ mod tests {
         shell.finish(Done::Report {
             ticket,
             report,
-            text: "kitchen not open: \u{1b}[2J\u{1b}]0;owned\u{7}\u{9b}31mgone".into(),
+            text: Err("kitchen not open: \u{1b}[2J\u{1b}]0;owned\u{7}\u{9b}31mgone".into()),
         });
         let text = screen(&mut shell, 60);
         assert!(text.contains("kitchen not open: gone"), "{text}");

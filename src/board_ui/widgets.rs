@@ -413,11 +413,18 @@ fn item_card(cx: &Context, item: &Item, show_tag: bool) -> Vec<Line<'static>> {
                     format!("{} {}{mark}", n + 1, c.label)
                 })
                 .collect();
-            vec![
+            let mut lines = vec![
                 Line::from(Span::styled(first_line(&q.text).to_owned(), BOLD)),
                 Line::from(Span::styled(options.join(" · "), YOU)),
                 ask_line(),
-            ]
+            ];
+            if q.text.trim() != first_line(&q.text) {
+                lines.insert(
+                    1,
+                    Line::from(Span::styled("More to it: o reads it all", DIM)),
+                );
+            }
+            lines
         }
         Item::Ticket(id) => {
             let Some(t) = model.ticket(id) else {

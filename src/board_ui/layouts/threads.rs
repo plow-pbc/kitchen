@@ -506,6 +506,7 @@ mod tests {
             model: &model,
             now: 0,
             fetched: &Default::default(),
+            fetch_error: None,
         };
         let mut layout = Threads::default();
         let list = screen(&mut layout, &cx, 60, 28);
@@ -549,6 +550,7 @@ mod tests {
             model: &model,
             now: 0,
             fetched: &Default::default(),
+            fetch_error: None,
         };
         let mut layout = Threads::default();
         let preview = screen(&mut layout, &cx, 120, 35);
@@ -580,6 +582,7 @@ mod tests {
             model: &model,
             now: 0,
             fetched: &Default::default(),
+            fetch_error: None,
         };
         let mut layout = Threads::default();
         press(&mut layout, &cx, KeyCode::Down);

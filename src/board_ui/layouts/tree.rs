@@ -792,6 +792,7 @@ mod tests {
             model,
             now: crate::pause::now(),
             fetched: &Default::default(),
+            fetch_error: None,
         };
         terminal
             .draw(|frame| tree.draw(frame, frame.area(), &cx))
@@ -812,6 +813,7 @@ mod tests {
             model,
             now: crate::pause::now(),
             fetched: &Default::default(),
+            fetch_error: None,
         };
         tree.key(KeyEvent::from(code), &cx)
     }

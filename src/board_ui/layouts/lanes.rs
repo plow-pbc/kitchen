@@ -243,6 +243,7 @@ impl Layout for Lanes {
                     (None, item) => Some(Action::OpenText(item)),
                 };
             }
+            KeyCode::Char('o') => return Some(Action::OpenText(item?)),
             KeyCode::Char('a') => {
                 return match item? {
                     Item::Question(id) => Some(Action::Answer(id)),
@@ -270,9 +271,9 @@ impl Layout for Lanes {
 
     fn hint(&self) -> &'static str {
         if self.shown.is_some() {
-            "↵ open · J/K scroll detail · a answer · m message"
+            "↵ open · J/K scroll detail · o read · a answer · m message"
         } else {
-            "↵ open · a answer · m message"
+            "↵ open · o read · a answer · m message"
         }
     }
 
