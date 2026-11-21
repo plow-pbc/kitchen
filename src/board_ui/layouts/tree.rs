@@ -33,6 +33,8 @@ const DONE_SHOWN: usize = 8;
 const MAX_INDENT: usize = 5;
 /// The fewest tree rows a short terminal keeps before the footer and spacer give way.
 const MIN_TREE: u16 = 8;
+/// The fewest tree rows worth giving a row to the status line.
+const STATUS_TREE: u16 = 3;
 /// From this width the selected ask's thread sits beside the tree.
 const WIDE: u16 = 100;
 /// The footer's height under the tree when narrow, its rule included.
@@ -585,10 +587,12 @@ impl Layout for Tree {
     fn draw(&mut self, frame: &mut Frame, area: Rect, cx: &Context) {
         let shape = Shape::new(cx.model);
         let rows = self.rows(&shape);
-        // On a short terminal the spacer goes first, then the footer shrinks, so tree rows stay.
+        // On a short terminal the spacer goes first, then the footer shrinks, and with only a
+        // few rows the status line goes too, so tree rows stay.
+        let status_line = u16::from(area.height > STATUS_TREE);
         let spacer = u16::from(area.height > MIN_TREE + FOOTER + 1);
         let [top, _, body] = Split::vertical([
-            Constraint::Length(1),
+            Constraint::Length(status_line),
             Constraint::Length(spacer),
             Constraint::Fill(1),
         ])
@@ -1122,6 +1126,18 @@ mod tests {
             deepest.find("A11").unwrap() <= 2 + 2 * MAX_INDENT + 2,
             "{deepest}"
         );
+    }
+
+    #[test]
+    fn a_tiny_area_goes_to_tree_rows_before_the_status_line() {
+        let model = model(&two_roots());
+        let text = screen(&mut Tree::default(), &model, 60, 1);
+        assert!(text.contains("? Which way?"), "{text}");
+        let text = screen(&mut Tree::default(), &model, 60, 3);
+        assert!(!text.contains("waiting on you"), "{text}");
+        assert_has(&text, &["A2 Second by rank", "? Which way?"]);
+        let text = screen(&mut Tree::default(), &model, 60, 4);
+        assert_has(&text, &["waiting on you", "? Which way?"]);
     }
 
     #[test]
