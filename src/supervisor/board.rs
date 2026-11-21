@@ -250,10 +250,14 @@ impl Supervisor {
                 })
             }
             Request::AskRefreshExplainer { ask, by } => {
-                if *by != Caller::HeadChef {
-                    bail!(
+                match by {
+                    Caller::HeadChef => {}
+                    Caller::Sous => bail!(
                         "Refused: refreshing an explainer is the head chef's request to the sous. Refresh it yourself and attach it with kitchen ask update {ask} --explainer LINK."
-                    );
+                    ),
+                    Caller::Agent(name) => bail!(
+                        "Refused: {name} is not this kitchen's sous, so it can't ask for an explainer refresh. If ask {ask}'s explainer needs one, say so in your report."
+                    ),
                 }
                 self.retry_safe(request, None, |s| {
                     let ticket = s.state.refresh_explainer(*ask)?;

@@ -6012,10 +6012,31 @@ fn explainers_show_in_listings_and_snapshots_and_the_head_chef_can_ask_for_a_ref
     let snapshot = next_snapshot(&mut subscribe(&k.instance()));
     assert_eq!(snapshot["asks"][0]["explainer"]["link"], link.as_str());
 
-    let cook = answer(&as_agent(&k, "sous", &["ask", "refresh-explainer", "A1"])).unwrap_err();
+    let own = answer(&as_agent(&k, "sous", &["ask", "refresh-explainer", "A1"])).unwrap_err();
     assert!(
-        cook.contains("the head chef's request to the sous"),
+        own.contains("Refresh it yourself and attach it with kitchen ask update A1"),
+        "{own}"
+    );
+    let cook = answer(&as_agent(&k, "worker", &["ask", "refresh-explainer", "A1"])).unwrap_err();
+    assert!(
+        cook.contains("worker is not this kitchen's sous")
+            && cook.contains("say so in your report"),
         "{cook}"
+    );
+    // A URL with no host is refused and leaves the working page attached.
+    let hostless = answer(&as_agent(
+        &k,
+        "sous",
+        &["ask", "update", "A1", "--explainer", "https://"],
+    ));
+    assert!(
+        hostless
+            .unwrap_err()
+            .contains("Give a full URL with its host")
+    );
+    assert_eq!(
+        k.call(&["ask", "list"])["asks"][0]["explainer"]["link"],
+        link.as_str()
     );
     let refresh = k.call(&["ask", "refresh-explainer", "A1"]);
     let ticket = refresh["ticket"].as_str().unwrap().to_owned();

@@ -475,16 +475,36 @@ pub enum StateChange {
 /// The CLI resolves a relative path against the caller's folder before sending it.
 fn explainer_link(link: &str) -> Result<String> {
     let link = nonblank(link, "the explainer link")?;
-    if link.starts_with("https://") || link.starts_with("http://") {
-        return Ok(link);
-    }
-    let path = std::path::Path::new(&link);
-    if !path.is_absolute() || !path.is_file() {
+    let usable = match ["https://", "http://"]
+        .iter()
+        .find_map(|s| link.strip_prefix(s))
+    {
+        Some(rest) => url_host(rest).is_some() && !link.chars().any(char::is_whitespace),
+        None => {
+            let path = std::path::Path::new(&link);
+            path.is_absolute() && path.is_file()
+        }
+    };
+    if !usable {
         bail!(
-            "Refused: the explainer {link} is not an http(s) URL or an existing file. Write the page first, then attach it with its path."
+            "Refused: the explainer {link} is neither a complete http(s) URL nor an existing file. Give a full URL with its host, like https://example.com/page.html, or the path of a page you have written."
         );
     }
     Ok(link)
+}
+
+/// The host of a URL whose scheme has been taken off: what comes before the path, query or
+/// fragment, without any user name or port. None when there is no host to reach.
+fn url_host(rest: &str) -> Option<&str> {
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let host = match host.strip_prefix('[') {
+        // An IPv6 address keeps its colons inside brackets.
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    let valid = |c: char| c.is_ascii_alphanumeric() || "-._:".contains(c);
+    (!host.is_empty() && host.chars().all(valid)).then_some(host)
 }
 
 fn nonblank(text: &str, what: &str) -> Result<String> {

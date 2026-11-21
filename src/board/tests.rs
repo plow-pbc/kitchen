@@ -476,7 +476,7 @@ fn an_explainer_is_attached_refreshed_and_detached_and_a_refresh_asks_the_sous()
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("not an http(s) URL or an existing file"),
+            error.contains("neither a complete http(s) URL nor an existing file"),
             "{error}"
         );
     }
@@ -517,5 +517,57 @@ fn an_explainer_is_attached_refreshed_and_detached_and_a_refresh_asks_the_sous()
         set,
         [Some(path.clone()), Some(path), Some(url.into()), None],
         "detaching twice records once"
+    );
+}
+
+#[test]
+fn an_explainer_url_needs_a_host_and_a_refused_one_keeps_the_working_link() {
+    let mut s = on();
+    s.create_ask("ship", None, None, Source::HeadChef).unwrap();
+    let attach = |s: &mut State, link: &str| {
+        s.update_ask(
+            ask(1),
+            &AskChanges {
+                explainer: Some(Some(link.into())),
+                ..Default::default()
+            },
+        )
+    };
+    for good in [
+        "https://example.com",
+        "http://localhost:8000/board.html",
+        "https://[::1]:8080/page",
+        "https://user@host.example/x?y=1#top",
+    ] {
+        attach(&mut s, good).unwrap_or_else(|e| panic!("{good}: {e}"));
+    }
+    let working = "https://example.com/explainer.html";
+    attach(&mut s, working).unwrap();
+    for bad in [
+        "https://",
+        "http://",
+        "https:///page.html",
+        "https://?q",
+        "https://user@/x",
+        "https://:8080/x",
+        "https://[]/x",
+        "https://exa mple.com/x",
+        "https://example.com/a page.html",
+    ] {
+        let error = attach(&mut s, bad).unwrap_err().to_string();
+        assert!(
+            error.contains("Give a full URL with its host"),
+            "{bad}: {error}"
+        );
+    }
+    assert_eq!(
+        s.board
+            .ask(ask(1))
+            .unwrap()
+            .explainer
+            .as_ref()
+            .unwrap()
+            .link,
+        working
     );
 }
