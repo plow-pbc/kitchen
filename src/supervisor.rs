@@ -886,7 +886,7 @@ impl Supervisor {
                             .state
                             .reports
                             .iter_mut()
-                            .find(|r| r.ticket.as_deref() == Some(&id))
+                            .find(|r| r.ticket.as_deref() == Some(&id) && !r.interim)
                         {
                             report.prompt = Some(key.into());
                         }

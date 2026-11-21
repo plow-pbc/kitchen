@@ -123,6 +123,16 @@ pub struct Report {
     /// Unix time, recorded only with the board on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<u64>,
+    /// A report about `ticket` while it was still running (blocked, a notice, a turn of its
+    /// own), not the one that finished it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interim: bool,
+}
+impl Report {
+    /// Whether this is the report that finished `ticket`.
+    fn finished(&self, ticket: &str) -> bool {
+        !self.interim && self.ticket.as_deref() == Some(ticket)
+    }
 }
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
 pub struct State {
@@ -285,6 +295,8 @@ impl State {
         }
         true
     }
+    /// Records a report that finishes no ticket. With the board on, it names the ticket the
+    /// agent is working on, so the board shows it under that ticket's ask.
     pub fn untracked(&mut self, cook: &str, prompt: String, text: String, outcome: &str) {
         if self
             .reports
@@ -293,11 +305,17 @@ impl State {
         {
             return;
         }
+        let ticket = self
+            .agents
+            .get(cook)
+            .and_then(|a| a.active.clone())
+            .filter(|_| self.board.on);
         self.reports.push(Report {
             id: uuid::Uuid::new_v4().simple().to_string(),
             cook: cook.into(),
             execution: self.agents.get(cook).map(|a| a.execution.clone()),
-            ticket: None,
+            interim: ticket.is_some(),
+            ticket,
             prompt: Some(prompt),
             context: self.agents.get(cook).and_then(|a| a.context.clone()),
             text,
@@ -309,11 +327,7 @@ impl State {
         });
     }
     pub fn report(&mut self, ticket: &str, text: String, outcome: &str) {
-        if self
-            .reports
-            .iter()
-            .any(|r| r.ticket.as_deref() == Some(ticket))
-        {
+        if self.reports.iter().any(|r| r.finished(ticket)) {
             return;
         }
         let now = self.board.now();
@@ -348,6 +362,7 @@ impl State {
                 sent_to: None,
                 screen: None,
                 created_at: now,
+                interim: false,
             });
             for event in events {
                 self.board.note(ask, event);

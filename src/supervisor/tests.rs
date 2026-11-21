@@ -1156,3 +1156,80 @@ fn a_failed_save_keeps_no_change_or_receipt_and_the_retry_does_the_work_once() {
     assert_eq!(s.command(&create).unwrap(), first);
     assert_eq!(s.state.board.asks.len(), 1);
 }
+
+#[test]
+fn a_blocked_cooks_report_stays_under_its_tickets_ask_and_the_finish_still_reports() {
+    for board in [true, false] {
+        let (_home, mut s) = active();
+        s.state.board.on = board;
+        if board {
+            s.state
+                .create_ask("Ship", None, None, crate::board::Source::HeadChef)
+                .unwrap();
+            s.state.tickets[0].ask = Some(crate::board::AskId(1));
+        }
+        s.event(
+            "eng",
+            Lifecycle::Blocked {
+                prompt: "p1",
+                text: "Claude blocked, needs approval".into(),
+            },
+        );
+        s.state
+            .agents
+            .get_mut("eng")
+            .unwrap()
+            .blocked
+            .as_mut()
+            .unwrap()
+            .since = 0;
+        s.tick().unwrap();
+        let blocked = s
+            .state
+            .reports
+            .iter()
+            .find(|r| r.outcome == "blocked")
+            .unwrap();
+        if board {
+            assert_eq!(
+                (blocked.ticket.as_deref(), blocked.interim),
+                (Some("t1"), true)
+            );
+            let snapshot =
+                serde_json::to_value(s.state.snapshot(1, &Default::default()).unwrap()).unwrap();
+            assert_eq!(snapshot["reports"][0]["ticket"], "t1");
+        } else {
+            // With the board off a blocked report is exactly as before.
+            assert_eq!((blocked.ticket.as_deref(), blocked.interim), (None, false));
+        }
+
+        // The ticket still finishes with a report of its own.
+        s.event(
+            "eng",
+            Lifecycle::Finished {
+                prompt: "p1",
+                text: "DONE".into(),
+                silent: false,
+            },
+        );
+        let finished: Vec<_> = s
+            .state
+            .reports
+            .iter()
+            .filter(|r| r.ticket.as_deref() == Some("t1") && !r.interim)
+            .map(|r| r.outcome.as_str())
+            .collect();
+        assert_eq!(finished, ["completed"], "board {board}");
+        assert_eq!(s.state.tickets[0].status, "completed");
+        if board {
+            let kinds: Vec<_> = s
+                .state
+                .thread(crate::board::AskId(1))
+                .unwrap()
+                .iter()
+                .map(|e| serde_json::to_value(e).unwrap()["kind"].clone())
+                .collect();
+            assert!(kinds.contains(&json!("ticket_finished")), "{kinds:?}");
+        }
+    }
+}
