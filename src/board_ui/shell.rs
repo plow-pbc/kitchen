@@ -93,11 +93,13 @@ enum Screen {
 
 /// An input panel over the screens.
 enum Input {
-    /// `choice` is a 0-based option, or the options' count for the head chef's own words.
+    /// `choice` is a 0-based option, or the options' count for the "Write an answer" row.
     Answer {
         question: QuestionId,
         choice: usize,
         words: String,
+        /// Typing on the "Write an answer" row, where every key is text.
+        editing: bool,
         /// Sent, and waiting for the supervisor's answer.
         sending: bool,
     },
@@ -303,6 +305,7 @@ impl Shell {
                         question,
                         choice: q.recommend - 1,
                         words: String::new(),
+                        editing: false,
                         sending: false,
                     })
                 }
@@ -337,6 +340,7 @@ impl Shell {
     fn input_key(&mut self, key: KeyEvent) {
         let Some(input) = &mut self.input else { return };
         match (input, key.code) {
+            (Input::Answer { editing, .. }, KeyCode::Esc) if *editing => *editing = false,
             (_, KeyCode::Esc) => self.input = None,
             // Waiting for the supervisor: nothing changes until it answers.
             (Input::Compose { sending: true, .. } | Input::Answer { sending: true, .. }, _) => {}
@@ -371,6 +375,7 @@ impl Shell {
                     question,
                     choice,
                     words,
+                    editing,
                     sending,
                 },
                 code,
@@ -379,44 +384,49 @@ impl Shell {
                     .model
                     .question(*question)
                     .map_or(0, |q| q.options.len());
-                let typing = *choice == options;
-                match code {
-                    KeyCode::Up => *choice = choice.saturating_sub(1),
-                    KeyCode::Down => *choice = (*choice + 1).min(options),
-                    KeyCode::Char('k') if !typing => *choice = choice.saturating_sub(1),
-                    KeyCode::Char('j') if !typing => *choice = (*choice + 1).min(options),
-                    KeyCode::Char(c @ '1'..='9') if !typing => {
+                let reply = match (*editing, code) {
+                    (true, KeyCode::Char(c)) => {
+                        words.push(c);
+                        None
+                    }
+                    (true, KeyCode::Backspace) => {
+                        words.pop();
+                        None
+                    }
+                    (true, KeyCode::Enter) => {
+                        (!words.trim().is_empty()).then(|| Reply::Text(words.trim().to_owned()))
+                    }
+                    (false, KeyCode::Up | KeyCode::Char('k')) => {
+                        *choice = choice.saturating_sub(1);
+                        None
+                    }
+                    (false, KeyCode::Down | KeyCode::Char('j')) => {
+                        *choice = (*choice + 1).min(options);
+                        None
+                    }
+                    (false, KeyCode::Char(c @ '1'..='9')) => {
                         let n = c as usize - '1' as usize;
                         if n < options {
                             *choice = n;
                         }
+                        None
                     }
-                    KeyCode::Char(c) => {
-                        *choice = options;
-                        words.push(c);
+                    (false, KeyCode::Enter) if *choice == options => {
+                        *editing = true;
+                        None
                     }
-                    KeyCode::Backspace if typing => {
-                        words.pop();
+                    (false, KeyCode::Enter) => Some(Reply::Choice(*choice + 1)),
+                    _ => None,
+                };
+                if let Some(reply) = reply {
+                    let job = Job::Answer {
+                        question: *question,
+                        reply,
+                    };
+                    match self.worker.send(job) {
+                        Ok(()) => *sending = true,
+                        Err(why) => self.say(why),
                     }
-                    KeyCode::Enter => {
-                        let reply = if typing {
-                            if words.trim().is_empty() {
-                                return;
-                            }
-                            Reply::Text(words.trim().to_owned())
-                        } else {
-                            Reply::Choice(*choice + 1)
-                        };
-                        let job = Job::Answer {
-                            question: *question,
-                            reply,
-                        };
-                        match self.worker.send(job) {
-                            Ok(()) => *sending = true,
-                            Err(why) => self.say(why),
-                        }
-                    }
-                    _ => {}
                 }
             }
             _ => {}
@@ -597,7 +607,7 @@ impl Shell {
         let area = frame.area();
         let now = crate::pause::now();
         let width = usize::from(area.width);
-        let panel = self.panel(width);
+        let panel = self.panel(width, usize::from(area.height / 2));
         let [header, body, panel_area, hint] = Split::vertical([
             Constraint::Length(1),
             Constraint::Fill(1),
@@ -655,8 +665,19 @@ impl Shell {
         };
         frame.render_widget(Paragraph::new(panel), panel_area);
         let hint_text = match (&self.input, self.screens.is_empty()) {
+            (Some(Input::Answer { editing: true, .. }), _) => {
+                "Type your answer · Enter send · Esc back to the options".to_owned()
+            }
+            (
+                Some(Input::Answer {
+                    choice, question, ..
+                }),
+                _,
+            ) if self.model.question(*question).map(|q| q.options.len()) == Some(*choice) => {
+                "j/k pick · Enter write an answer · Esc cancel".to_owned()
+            }
             (Some(Input::Answer { .. }), _) => {
-                "j/k pick · or type · Enter send · Esc cancel".to_owned()
+                "j/k pick · 1-9 option · Enter send · Esc cancel".to_owned()
             }
             (Some(Input::Compose { .. }), _) => "Enter send · Esc cancel".to_owned(),
             // The shell's own keys go last, and only while the layout's keys fit beside them.
@@ -707,8 +728,8 @@ impl Shell {
         ])
     }
 
-    /// The open input panel's lines, or none.
-    fn panel(&self, width: usize) -> Vec<Line<'static>> {
+    /// The open input panel's lines, at most `height` of them, or none.
+    fn panel(&self, width: usize, height: usize) -> Vec<Line<'static>> {
         let rule = |title: String| {
             let title = widgets::truncate(&format!("── {title} "), width);
             let fill = width.saturating_sub(title.chars().count());
@@ -741,62 +762,122 @@ impl Shell {
                 question,
                 choice,
                 words,
-                ..
+                editing,
+                sending,
             }) => {
                 let Some(q) = self.model.question(*question) else {
                     return Vec::new();
                 };
-                let mut lines = vec![rule(format!("{} [{}]", q.id, q.ask))];
-                for line in super::digest::wrap(&q.text, width, 2, 2)
-                    .into_iter()
-                    .take(3)
-                {
+                let title = if *sending {
+                    format!("{} [{}] · sending…", q.id, q.ask)
+                } else {
+                    format!("{} [{}]", q.id, q.ask)
+                };
+                let mut lines = vec![rule(title)];
+                let wrapped = super::digest::wrap(&q.text, width, 2, 2);
+                // The question gets up to three lines, fewer when the panel is short.
+                let room = height.saturating_sub(1 + 4).clamp(1, 3);
+                for line in wrapped.iter().take(room) {
                     lines.push(Line::from(Span::styled(format!("  {line}"), BOLD)));
                 }
-                for (n, option) in q.options.iter().enumerate() {
-                    let on = *choice == n;
-                    let recommended = if n + 1 == q.recommend {
-                        " (recommended)"
-                    } else {
-                        ""
-                    };
-                    let style = if on {
-                        widgets::SELECTED
-                    } else {
-                        ratatui::style::Style::new()
-                    };
-                    lines.push(
-                        widgets::row(
-                            on,
-                            vec![
-                                Span::styled(format!("{} ", n + 1), YOU),
-                                Span::styled(option.label.clone(), BOLD),
-                                Span::styled(recommended, YOU),
-                            ],
-                            None,
-                            width,
-                        )
-                        .style(style),
-                    );
-                    lines.push(
-                        Line::from(Span::styled(
-                            widgets::truncate(&format!("    {}", option.reason), width),
-                            DIM,
-                        ))
-                        .style(style),
-                    );
-                }
-                let typing = *choice == q.options.len();
-                let words = if words.is_empty() && !typing {
-                    Span::styled("type to answer in your own words", DIM)
-                } else {
-                    Span::raw(tail(words, width.saturating_sub(4)))
-                };
-                lines.push(widgets::row(typing, vec![words], None, width));
+                let rows = answer_rows(q, *choice, words, *editing, width);
+                lines.extend(window(rows, *choice, height.saturating_sub(lines.len())));
                 lines
             }
         }
     }
+}
+
+/// The picker's rows, one per option (its label, then its reason) and then the "Write an
+/// answer" row, each with the lines it takes.
+fn answer_rows(
+    q: &Question,
+    choice: usize,
+    words: &str,
+    editing: bool,
+    width: usize,
+) -> Vec<Vec<Line<'static>>> {
+    let mut rows: Vec<_> = q
+        .options
+        .iter()
+        .enumerate()
+        .map(|(n, option)| {
+            let on = choice == n;
+            let recommended = if n + 1 == q.recommend {
+                " (recommended)"
+            } else {
+                ""
+            };
+            let label = vec![
+                Span::styled(format!("{} ", n + 1), YOU),
+                Span::styled(option.label.clone(), BOLD),
+                Span::styled(recommended, YOU),
+            ];
+            let reason = Line::from(Span::styled(
+                widgets::truncate(&format!("    {}", option.reason), width),
+                DIM,
+            ));
+            vec![
+                widgets::row(on, label, None, width),
+                if on {
+                    reason.style(widgets::SELECTED)
+                } else {
+                    reason
+                },
+            ]
+        })
+        .collect();
+    let on = choice == q.options.len();
+    let write = if editing {
+        vec![
+            Span::styled("Your answer: ", YOU),
+            Span::raw(tail(words, width.saturating_sub(18))),
+            Span::styled("▏", YOU),
+        ]
+    } else if words.is_empty() {
+        vec![Span::styled("Write an answer…", YOU)]
+    } else {
+        vec![
+            Span::styled("Write an answer: ", YOU),
+            Span::raw(words.to_owned()),
+        ]
+    };
+    rows.push(vec![widgets::row(on, write, None, width)]);
+    rows
+}
+
+/// As many whole rows as fit in `height` lines, always including row `keep`, with a line
+/// saying how many more sit above or below when some don't fit.
+fn window(rows: Vec<Vec<Line<'static>>>, keep: usize, height: usize) -> Vec<Line<'static>> {
+    let total: usize = rows.iter().map(Vec::len).sum();
+    if total <= height {
+        return rows.into_iter().flatten().collect();
+    }
+    let room = height
+        .saturating_sub(2)
+        .max(rows.get(keep).map_or(1, Vec::len));
+    // Start at the kept row and add rows below, then above, while they fit.
+    let (mut start, mut end) = (keep, keep + 1);
+    let mut used = rows.get(keep).map_or(0, Vec::len);
+    while end < rows.len() && used + rows[end].len() <= room {
+        used += rows[end].len();
+        end += 1;
+    }
+    while start > 0 && used + rows[start - 1].len() <= room {
+        start -= 1;
+        used += rows[start].len();
+    }
+    let more = |n: usize, way: &str| Line::from(Span::styled(format!("  {way} {n} more"), DIM));
+    let mut lines = Vec::new();
+    if start > 0 {
+        lines.push(more(start, "↑"));
+    }
+    let below = rows.len() - end;
+    lines.extend(rows.into_iter().skip(start).take(end - start).flatten());
+    if below > 0 {
+        lines.push(more(below, "↓"));
+    }
+    lines
 }
 
 /// The keys of a thread screen.
@@ -902,7 +983,11 @@ mod tests {
     }
 
     fn screen(shell: &mut Shell, width: u16) -> String {
-        let mut terminal = Terminal::new(TestBackend::new(width, 30)).unwrap();
+        screen_of(shell, width, 30)
+    }
+
+    fn screen_of(shell: &mut Shell, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|frame| shell.draw(frame)).unwrap();
         let buffer = terminal.backend().buffer();
         (0..buffer.area.height)
@@ -980,17 +1065,62 @@ mod tests {
         let text = screen(&mut shell, 60);
         assert!(text.contains("── Q1 [A1]"), "{text}");
         assert!(text.contains("› 1 Ship today (recommended)"), "{text}");
-        assert!(text.contains("Enter send · Esc cancel"), "{text}");
-        // A letter moves to the head chef's own words, where j and k are letters too.
-        for c in "ok jk".chars() {
+        assert!(
+            text.contains("1-9 option · Enter send · Esc cancel"),
+            "{text}"
+        );
+        // Letters choose nothing; the "Write an answer" row is where words go.
+        press(&mut shell, KeyCode::Char('x'));
+        press(&mut shell, KeyCode::Char('j'));
+        press(&mut shell, KeyCode::Char('j'));
+        let text = screen(&mut shell, 60);
+        assert!(text.contains("› Write an answer…"), "{text}");
+        assert!(text.contains("Enter write an answer"), "{text}");
+        press(&mut shell, KeyCode::Enter);
+        for c in "ok jk 12".chars() {
             press(&mut shell, KeyCode::Char(c));
         }
-        assert!(screen(&mut shell, 60).contains("› ok jk"));
+        let text = screen(&mut shell, 60);
+        assert!(text.contains("› Your answer: ok jk 12"), "{text}");
+        assert!(
+            text.contains("Type your answer · Enter send · Esc back"),
+            "{text}"
+        );
+        // Esc leaves the words for the options, then closes the picker.
+        press(&mut shell, KeyCode::Esc);
+        assert!(screen(&mut shell, 60).contains("› Write an answer: ok jk 12"));
         press(&mut shell, KeyCode::Esc);
         assert!(shell.input.is_none());
         assert!(
             !press(&mut shell, KeyCode::Char('q')),
             "q quits the main screen"
+        );
+    }
+
+    #[test]
+    fn a_long_picker_keeps_the_chosen_option_and_its_reason_in_view() {
+        let mut state = state();
+        let options = (1..=7)
+            .map(|n| crate::board::Choice {
+                label: format!("Option {n}"),
+                reason: format!("reason {n}"),
+            })
+            .collect();
+        let q = state
+            .file_question(AskId(2), "Which one?", options, 7)
+            .unwrap();
+        let mut shell = shell();
+        shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
+        shell.apply(Action::Answer(q));
+        let text = screen_of(&mut shell, 60, 24);
+        assert!(text.contains("› 7 Option 7 (recommended)"), "{text}");
+        assert!(text.contains("    reason 7"), "{text}");
+        assert!(text.contains("↑ ") && text.contains(" more"), "{text}");
+        press(&mut shell, KeyCode::Char('1'));
+        let text = screen_of(&mut shell, 60, 24);
+        assert!(
+            text.contains("› 1 Option 1") && text.contains("↓ "),
+            "{text}"
         );
     }
 
