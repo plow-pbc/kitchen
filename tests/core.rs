@@ -6135,3 +6135,101 @@ fn a_jump_names_its_own_viewer_and_types_nothing_it_cannot_see() {
         "{unknown}"
     );
 }
+
+#[test]
+fn explainers_show_in_listings_and_snapshots_and_the_head_chef_can_ask_for_a_refresh() {
+    let k = board_kitchen();
+    let sous = |args: &[&str]| answer(&as_agent(&k, "sous", args));
+    sous(&["ask", "create", "Pick a layout"]).unwrap();
+    fs::write(k.cwd.join("layouts.html"), "<h1>Layouts</h1>").unwrap();
+    // A relative path is the caller's: the CLI makes it absolute.
+    let attached = sous(&["ask", "update", "A1", "--explainer", "layouts.html"]).unwrap();
+    let link = attached["ask"]["explainer"]["link"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        fs::canonicalize(&link).unwrap(),
+        fs::canonicalize(k.cwd.join("layouts.html")).unwrap()
+    );
+    assert!(attached["ask"]["explainer"]["set_at"].is_u64());
+    assert_eq!(
+        k.call(&["ask", "list"])["asks"][0]["explainer"]["link"],
+        link.as_str()
+    );
+    let snapshot = next_snapshot(&mut subscribe(&k.instance()));
+    assert_eq!(snapshot["asks"][0]["explainer"]["link"], link.as_str());
+
+    let own = answer(&as_agent(&k, "sous", &["ask", "refresh-explainer", "A1"])).unwrap_err();
+    assert!(
+        own.contains("Refresh it yourself and attach it with kitchen ask update A1"),
+        "{own}"
+    );
+    let cook = answer(&as_agent(&k, "worker", &["ask", "refresh-explainer", "A1"])).unwrap_err();
+    assert!(
+        cook.contains("worker is not this kitchen's sous")
+            && cook.contains("say so in your report"),
+        "{cook}"
+    );
+    // A URL with no host is refused and leaves the working page attached.
+    let hostless = answer(&as_agent(
+        &k,
+        "sous",
+        &["ask", "update", "A1", "--explainer", "https://"],
+    ));
+    assert!(
+        hostless
+            .unwrap_err()
+            .contains("Give a full URL with its host")
+    );
+    assert_eq!(
+        k.call(&["ask", "list"])["asks"][0]["explainer"]["link"],
+        link.as_str()
+    );
+    let refresh = k.call(&["ask", "refresh-explainer", "A1"]);
+    let ticket = refresh["ticket"].as_str().unwrap().to_owned();
+    let state = k.wait(|s| {
+        s["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == ticket.as_str() && t["status"] == "completed")
+    });
+    let received = fs::read_to_string(
+        k.instance()
+            .join("agents")
+            .join(agent(&state, "sous")["execution"].as_str().unwrap())
+            .join("received.jsonl"),
+    )
+    .unwrap();
+    assert!(
+        received.contains("[A1] From the head chef")
+            && received.contains("Please refresh the explainer for this ask"),
+        "{received}"
+    );
+
+    sous(&["ask", "update", "A1", "--no-explainer"]).unwrap();
+    assert!(
+        k.call(&["ask", "list"])["asks"][0]
+            .get("explainer")
+            .is_none()
+    );
+    let none = answer(
+        &k.command()
+            .args(["ask", "refresh-explainer", "A1"])
+            .output()
+            .unwrap(),
+    );
+    assert!(none.unwrap_err().contains("no explainer to refresh"));
+}
+
+#[test]
+fn root_reaches_the_supervisor_as_a_change() {
+    let k = board_kitchen();
+    let sous = |args: &[&str]| answer(&as_agent(&k, "sous", args));
+    sous(&["ask", "create", "Parent"]).unwrap();
+    sous(&["ask", "create", "Child", "--parent", "A1"]).unwrap();
+    let moved = sous(&["ask", "update", "A2", "--root"]).unwrap();
+    assert!(moved["ask"].get("parent").is_none(), "{moved}");
+    assert_eq!(moved["ask"]["depth"], 0);
+}

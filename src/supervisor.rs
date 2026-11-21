@@ -513,6 +513,7 @@ impl Supervisor {
             | Request::AskCreate { .. }
             | Request::AskUpdate { .. }
             | Request::AskList { .. }
+            | Request::AskRefreshExplainer { .. }
             | Request::AskThread { .. }
             | Request::AskMessage { .. }
             | Request::QuestionFile { .. }

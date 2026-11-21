@@ -457,3 +457,117 @@ fn an_agent_not_yet_checked_shows_unknown_liveness() {
         (serde_json::json!("idle"), serde_json::json!(true))
     );
 }
+
+#[test]
+fn an_explainer_is_attached_refreshed_and_detached_and_a_refresh_asks_the_sous() {
+    let mut s = on();
+    s.create_ask("ship", None, None, Source::HeadChef).unwrap();
+    let error = s.refresh_explainer(ask(1)).unwrap_err().to_string();
+    assert!(error.contains("no explainer to refresh"), "{error}");
+    let page = tempfile::NamedTempFile::new().unwrap();
+    let path = page.path().display().to_string();
+    let attach = |link: Option<&str>| AskChanges {
+        explainer: Some(link.map(String::from)),
+        ..Default::default()
+    };
+    for bad in ["relative.html", "/no/such/page.html", "ftp://x/y"] {
+        let error = s
+            .update_ask(ask(1), &attach(Some(bad)))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("neither a complete http(s) URL nor an existing file"),
+            "{error}"
+        );
+    }
+    s.update_ask(ask(1), &attach(Some(&path))).unwrap();
+    let first = s.board.ask(ask(1)).unwrap().explainer.clone().unwrap();
+    assert_eq!(first.link, path);
+    // Attaching the same page again is a refresh, recorded as one.
+    s.update_ask(ask(1), &attach(Some(&path))).unwrap();
+    let url = "https://example.com/explainer.html";
+    s.update_ask(ask(1), &attach(Some(url))).unwrap();
+    assert_eq!(
+        s.board
+            .ask(ask(1))
+            .unwrap()
+            .explainer
+            .as_ref()
+            .unwrap()
+            .link,
+        url
+    );
+
+    let ticket = s.refresh_explainer(ask(1)).unwrap();
+    let message = s.tickets.iter().find(|t| t.id == ticket).unwrap();
+    assert!(message.head_chef && message.cook == "sous" && message.ask == Some(ask(1)));
+    assert!(message.text.contains(url) && message.text.contains("refresh the explainer"));
+
+    s.update_ask(ask(1), &attach(None)).unwrap();
+    s.update_ask(ask(1), &attach(None)).unwrap();
+    assert!(s.board.ask(ask(1)).unwrap().explainer.is_none());
+    let set: Vec<_> = events(&s, ask(1))
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::ExplainerSet { link } => Some(link),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        set,
+        [Some(path.clone()), Some(path), Some(url.into()), None],
+        "detaching twice records once"
+    );
+}
+
+#[test]
+fn an_explainer_url_needs_a_host_and_a_refused_one_keeps_the_working_link() {
+    let mut s = on();
+    s.create_ask("ship", None, None, Source::HeadChef).unwrap();
+    let attach = |s: &mut State, link: &str| {
+        s.update_ask(
+            ask(1),
+            &AskChanges {
+                explainer: Some(Some(link.into())),
+                ..Default::default()
+            },
+        )
+    };
+    for good in [
+        "https://example.com",
+        "http://localhost:8000/board.html",
+        "https://[::1]:8080/page",
+        "https://user@host.example/x?y=1#top",
+    ] {
+        attach(&mut s, good).unwrap_or_else(|e| panic!("{good}: {e}"));
+    }
+    let working = "https://example.com/explainer.html";
+    attach(&mut s, working).unwrap();
+    for bad in [
+        "https://",
+        "http://",
+        "https:///page.html",
+        "https://?q",
+        "https://user@/x",
+        "https://:8080/x",
+        "https://[]/x",
+        "https://exa mple.com/x",
+        "https://example.com/a page.html",
+    ] {
+        let error = attach(&mut s, bad).unwrap_err().to_string();
+        assert!(
+            error.contains("Give a full URL with its host"),
+            "{bad}: {error}"
+        );
+    }
+    assert_eq!(
+        s.board
+            .ask(ask(1))
+            .unwrap()
+            .explainer
+            .as_ref()
+            .unwrap()
+            .link,
+        working
+    );
+}
