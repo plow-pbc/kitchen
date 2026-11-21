@@ -130,14 +130,16 @@ fn connect(socket: &Path, request: &Request) -> Result<UnixStream> {
     Ok(stream)
 }
 
-/// Whether the supervisor at `socket` answers within `timeout`.
-fn probe(socket: &Path, timeout: Duration) -> Result<()> {
+/// The board revision of the supervisor at `socket`, if it answers within `timeout`. One from
+/// before revisions were named answers 0, which no stream is behind.
+fn probe(socket: &Path, timeout: Duration) -> Result<u64> {
     let stream = connect(socket, &Request::Wake)?;
     stream.set_read_timeout(Some(timeout))?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line)?;
-    protocol::decode_response(&line)?;
-    Ok(())
+    Ok(protocol::decode_response(&line)?["board_revision"]
+        .as_u64()
+        .unwrap_or(0))
 }
 
 /// Posts each snapshot on `stream`. Returns `Ok` only when the shell has gone away.
@@ -152,6 +154,8 @@ fn read(
     let mut reader = BufReader::new(stream);
     let mut line = Vec::new();
     let mut first = true;
+    // The revision of the newest snapshot this stream brought.
+    let mut seen = 0;
     loop {
         // A timed-out read keeps what it got in `line`, so a slow line still arrives whole.
         match reader.read_until(b'\n', &mut line) {
@@ -159,6 +163,7 @@ fn read(
             Ok(_) => {
                 let text = String::from_utf8_lossy(&line);
                 let model = Model::from_snapshot(protocol::decode_response(&text)?)?;
+                seen = model.revision;
                 line.clear();
                 if first {
                     reader.get_ref().set_read_timeout(Some(deadlines.quiet))?;
@@ -176,9 +181,13 @@ fn read(
                 if first {
                     bail!("the kitchen's supervisor sent no board after connecting");
                 }
-                // Quiet only means nothing changed, as long as the supervisor still answers.
-                probe(socket, deadlines.probe)
+                // Quiet only means nothing changed while the supervisor still answers and has
+                // changed nothing this stream didn't bring; otherwise subscribe afresh.
+                let current = probe(socket, deadlines.probe)
                     .context("the kitchen's supervisor stopped answering")?;
+                if current > seen {
+                    bail!("the board stream stopped at revision {seen} of {current}");
+                }
             }
             Err(error) => return Err(error.into()),
         }
@@ -329,18 +338,21 @@ mod tests {
         }))
     }
 
-    /// A supervisor stand-in on `home`'s socket: it sends `snapshots` snapshots to its first
-    /// subscriber, answers a wake only when `alive`, and otherwise keeps every connection open
-    /// and silent.
-    fn supervisor(home: &Path, snapshots: usize, alive: bool) -> UnixListener {
+    /// A supervisor stand-in on `home`'s socket. Its nth subscriber gets one snapshot of
+    /// revision `boards[n]`, or none past the end; a wake gets `revision`, or no answer when
+    /// none. Every connection then stays open and silent.
+    fn supervisor(home: &Path, boards: &[u64], revision: Option<u64>) -> UnixListener {
         // The board's stream finds the socket from this thread's test runtime folder too.
         let socket = crate::runtime::socket_path(home, "control.sock").unwrap();
         let _ = std::fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket).unwrap();
         let server = listener.try_clone().unwrap();
         let state = super::super::model::tests::state();
-        let snapshot =
-            protocol::stamped_line(&state.snapshot(1, &Default::default()).unwrap()).unwrap();
+        let snapshots: Vec<_> = boards
+            .iter()
+            .map(|r| protocol::stamped_line(&state.snapshot(*r, &Default::default()).unwrap()))
+            .collect::<Result<_>>()
+            .unwrap();
         thread::spawn(move || {
             let mut open = Vec::new();
             let mut subscribers = 0;
@@ -348,17 +360,13 @@ mod tests {
                 let mut request = String::new();
                 BufReader::new(&stream).read_line(&mut request).unwrap();
                 if request.contains("subscribe") {
-                    subscribers += 1;
-                    for _ in 0..snapshots * usize::from(subscribers == 1) {
+                    if let Some(snapshot) = snapshots.get(subscribers) {
                         stream.write_all(snapshot.as_bytes()).unwrap();
                     }
-                } else if alive {
-                    writeln!(
-                        stream,
-                        "{}",
-                        protocol::stamp(&serde_json::json!({})).unwrap()
-                    )
-                    .unwrap();
+                    subscribers += 1;
+                } else if let Some(revision) = revision {
+                    let answer = serde_json::json!({"ok": true, "board_revision": revision});
+                    writeln!(stream, "{}", protocol::stamp(&answer).unwrap()).unwrap();
                 }
                 open.push(stream);
             }
@@ -390,7 +398,7 @@ mod tests {
     #[test]
     fn a_stream_that_never_sends_its_first_board_is_lost() {
         let home = tempfile::tempdir().unwrap();
-        let _supervisor = supervisor(home.path(), 0, true);
+        let _supervisor = supervisor(home.path(), &[], Some(1));
         let feeds = after(home.path(), Duration::from_millis(800));
         assert!(
             lost(&feeds).unwrap().contains("sent no board"),
@@ -402,7 +410,7 @@ mod tests {
     #[test]
     fn a_quiet_stream_is_lost_only_once_its_supervisor_stops_answering() {
         let home = tempfile::tempdir().unwrap();
-        let _supervisor = supervisor(home.path(), 1, true);
+        let _supervisor = supervisor(home.path(), &[1], Some(1));
         let feeds = after(home.path(), Duration::from_millis(1000));
         assert!(
             matches!(&feeds[..], [Feed::Snapshot(_)]),
@@ -410,9 +418,33 @@ mod tests {
         );
 
         let home = tempfile::tempdir().unwrap();
-        let _supervisor = supervisor(home.path(), 1, false);
+        let _supervisor = supervisor(home.path(), &[1], None);
         let feeds = after(home.path(), Duration::from_millis(1000));
         assert!(lost(&feeds).is_some_and(|why| why.contains("stopped answering")));
+    }
+
+    #[test]
+    fn a_stream_left_behind_by_a_healthy_supervisor_subscribes_again() {
+        // The first subscription stops at revision 1 while the supervisor is at 5; the next
+        // one brings revision 5.
+        let home = tempfile::tempdir().unwrap();
+        let _supervisor = supervisor(home.path(), &[1, 5], Some(5));
+        let inbox = Mailbox::default();
+        subscribe_within(home.path().to_path_buf(), inbox.clone(), FAST);
+        thread::sleep(Duration::from_millis(450));
+        let feeds = inbox.lock().unwrap().take();
+        assert!(
+            lost(&feeds).is_some_and(|why| why.contains("stopped at revision 1 of 5")),
+            "{:?}",
+            lost(&feeds)
+        );
+        thread::sleep(Duration::from_millis(1200));
+        let feeds = inbox.lock().unwrap().take();
+        assert!(
+            matches!(&feeds[..], [Feed::Snapshot(m)] if m.revision == 5),
+            "{:?}",
+            lost(&feeds)
+        );
     }
 
     #[test]

@@ -747,8 +747,11 @@ fn control_request_can_arrive_after_accept() {
     stream.write_all(b"{\"op\":\"wake\"}\n").unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
+    let mut response: Value = serde_json::from_str(&response).unwrap();
+    assert!(response["board_revision"].is_u64(), "{response}");
+    response.as_object_mut().unwrap().remove("board_revision");
     assert_eq!(
-        serde_json::from_str::<Value>(&response).unwrap(),
+        response,
         json!({"ok":true,"backends":["claude","codex"],"version":3})
     );
 }
@@ -6464,4 +6467,18 @@ fn a_board_write_from_a_recreated_kitchens_board_is_refused_and_changes_nothing(
     );
     assert!(sent["ticket"].is_string(), "{sent}");
     k.call(&["question", "answer", "Q1", "--choice", "1"]);
+}
+
+#[test]
+fn a_wake_names_the_board_revision_a_current_stream_has_seen() {
+    let k = board_kitchen();
+    answer(&as_agent(&k, "sous", &["ask", "create", "Ship"])).unwrap();
+    let mut stream = subscribe(&k.instance());
+    let seen = next_snapshot(&mut stream)["revision"].clone();
+    let wake = raw_request(&k.instance(), json!({"op": "wake"}));
+    assert_eq!(wake["board_revision"], seen, "{wake}");
+    answer(&as_agent(&k, "sous", &["ask", "create", "Test"])).unwrap();
+    let newer = raw_request(&k.instance(), json!({"op": "wake"}))["board_revision"].clone();
+    assert!(newer.as_u64() > seen.as_u64(), "{newer} after {seen}");
+    assert_eq!(next_snapshot(&mut stream)["revision"], newer);
 }

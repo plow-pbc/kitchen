@@ -395,7 +395,11 @@ impl Supervisor {
     }
     pub fn command(&mut self, request: &Request) -> Result<Value> {
         match request {
-            Request::Wake => Ok(json!({"ok":true,"backends":["claude","codex"]})),
+            Request::Wake => Ok(json!({
+                "ok": true,
+                "backends": ["claude", "codex"],
+                "board_revision": self.hub.revision(),
+            })),
             Request::Open {
                 resume,
                 attach,
