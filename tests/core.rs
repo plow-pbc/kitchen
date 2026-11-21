@@ -6356,7 +6356,7 @@ fn the_live_board_gives_the_terminal_back_when_it_is_signalled() {
     let k = board_kitchen();
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
         let (mut child, master, output) = on_pty(&k, &["board"], 80, 24);
-        wait_for_output(&output, "Waiting on you");
+        wait_for_output(&output, "Sous owes");
         // SAFETY: kill only sends a signal to the child this test started.
         assert_eq!(unsafe { libc::kill(child.id() as i32, signal) }, 0);
         let deadline = Instant::now() + Duration::from_secs(5);
