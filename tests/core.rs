@@ -5987,3 +5987,14 @@ fn a_sender_receipt_for_a_closed_ask_can_only_replay_never_queue_new_work() {
     sous(&["ask", "update", "A1", "--reopen"]).unwrap();
     assert_eq!(send("Review the notes").unwrap()["status"], "queued");
 }
+
+#[test]
+fn root_reaches_the_supervisor_as_a_change() {
+    let k = board_kitchen();
+    let sous = |args: &[&str]| answer(&as_agent(&k, "sous", args));
+    sous(&["ask", "create", "Parent"]).unwrap();
+    sous(&["ask", "create", "Child", "--parent", "A1"]).unwrap();
+    let moved = sous(&["ask", "update", "A2", "--root"]).unwrap();
+    assert!(moved["ask"].get("parent").is_none(), "{moved}");
+    assert_eq!(moved["ask"]["depth"], 0);
+}
