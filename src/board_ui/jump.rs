@@ -7,8 +7,8 @@
 
 use super::model::Model;
 use crate::board::AskId;
-use anyhow::{Context, Result, bail};
-use std::{path::PathBuf, process::Command};
+use anyhow::{Result, bail};
+use std::path::PathBuf;
 
 /// Where to jump.
 pub enum Target {
@@ -60,25 +60,14 @@ impl Jumper {
                 format!("The sous wasn't at an empty prompt; start your message with {p}")
             }
         });
+        let Some(command) = command else {
+            let focused = format!("{name}'s own Rex tab is in front");
+            return Ok((Jumped::Elsewhere(focused), said));
+        };
         let Some(session) = &self.rex else {
             return Ok((Jumped::Inline(command), said));
         };
-        let out = Command::new("rex")
-            .args([
-                "split",
-                "-s",
-                session,
-                "--shell=none",
-                "--label",
-                &name,
-                "--",
-            ])
-            .args(&command)
-            .output()
-            .context("could not run rex split")?;
-        if !out.status.success() {
-            bail!("rex split: {}", String::from_utf8_lossy(&out.stderr).trim());
-        }
+        crate::rex::split(session, &name, &command)?;
         let opened = format!("{name} opened in a split of Rex session {session}");
         Ok((Jumped::Elsewhere(opened), said))
     }

@@ -50,6 +50,9 @@ pub enum Request {
         cwd: PathBuf,
         #[serde(default)]
         terminal_pid: Option<u32>,
+        /// The Rex block that terminal is, when it is one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rex: Option<crate::rex::Place>,
     },
     Close,
     Suspend,
@@ -358,6 +361,11 @@ mod tests {
                 effort: None,
                 cwd: "/w".into(),
                 terminal_pid: Some(42),
+                rex: Some(crate::rex::Place {
+                    session: "session:1".into(),
+                    block: "block:2".into(),
+                    bin: None,
+                }),
             },
             Request::Status { full: true },
             Request::Attach { name: None },

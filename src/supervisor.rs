@@ -238,6 +238,7 @@ impl Supervisor {
             context: None,
             transcript: None,
             imported: false,
+            rex: None,
         };
         let mut foreground = None;
         let hired = adapter(&mut self.claude, &mut self.codex, backend).hire(
@@ -379,6 +380,39 @@ impl Supervisor {
             }
         }
     }
+    /// Brings forward the Rex block agent `name` runs in, after checking the block still runs
+    /// it, typing `prefix` first only where the hosted jump would.
+    fn jump_in_rex(
+        &mut self,
+        name: &str,
+        pid: u32,
+        place: crate::rex::Place,
+        prefix: &Option<String>,
+    ) -> Result<Value> {
+        if place.foreground()? != pid {
+            bail!("{name}'s Rex tab no longer runs {name}; switch to the terminal it runs in");
+        }
+        let a = &self.state.agents[name];
+        let alive = a.handle.alive(&mut *self.host);
+        let idle = a.state(alive) == "idle";
+        let input = adapter(&mut self.claude, &mut self.codex, a.backend);
+        let typed = prefix.as_ref().is_some_and(|prefix| {
+            idle && place
+                .screen()
+                .is_ok_and(|screen| input.input_is_empty(&screen))
+                && place.paste(prefix).is_ok()
+        });
+        place.focus()?;
+        Ok(json!({"focused": "rex", "typed": typed}))
+    }
+    /// Records the Rex block the sous's own terminal is; a hosted sous has none.
+    fn place_sous(&mut self, rex: &Option<crate::rex::Place>) {
+        if let Some(a) = self.state.agents.get_mut("sous") {
+            a.rex = rex
+                .clone()
+                .filter(|_| matches!(a.handle, Handle::Terminal(_)));
+        }
+    }
     fn opened(&mut self, result: Value) -> Result<Value> {
         self.state.suspended = false;
         self.save()?;
@@ -394,6 +428,7 @@ impl Supervisor {
                 effort,
                 cwd,
                 terminal_pid,
+                rex,
             } => {
                 // A broken settings file refuses the open, even when every agent resumes.
                 let permissions = settings::for_kitchen(&self.home)?.permissions;
@@ -449,6 +484,7 @@ impl Supervisor {
                         .is_some_and(|a| a.session.is_some())
                 {
                     let mut result = self.resume_agent("sous", *terminal_pid)?;
+                    self.place_sous(rex);
                     result["warnings"] = json!(warnings);
                     return self.opened(result);
                 }
@@ -464,6 +500,7 @@ impl Supervisor {
                         permissions,
                     },
                 )?;
+                self.place_sous(rex);
                 self.opened(result)
             }
             Request::Hire {
@@ -618,10 +655,14 @@ impl Supervisor {
                     .agents
                     .get(name)
                     .with_context(|| self.unknown_agent(name))?;
-                let Handle::Hosted(h) = &a.handle else {
-                    bail!(
+                let h = match (&a.handle, &a.rex) {
+                    (Handle::Hosted(h), _) => h,
+                    (Handle::Terminal(process), Some(place)) => {
+                        return self.jump_in_rex(name, process.pid, place.clone(), prefix);
+                    }
+                    _ => bail!(
                         "UNSUPPORTED: {name} runs in a terminal of its own, not in the kitchen's sessions; switch to that terminal"
-                    );
+                    ),
                 };
                 // Typed only where it is sure to land as input: an idle agent showing its
                 // own empty input, checked just before the paste.

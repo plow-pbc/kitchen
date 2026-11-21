@@ -8,6 +8,7 @@ mod pause;
 mod platform;
 mod project;
 mod protocol;
+mod rex;
 mod runtime;
 mod session;
 mod settings;
@@ -495,6 +496,9 @@ fn run(cli: Cli) -> Result<()> {
                 effort,
                 cwd: project::read(&home)?.cwd,
                 terminal_pid: (!detach).then(std::process::id),
+                rex: (!detach)
+                    .then(|| rex::here(|key| env::var(key).ok()))
+                    .flatten(),
             }
         }
         Action::Close => {

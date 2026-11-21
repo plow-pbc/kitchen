@@ -16,6 +16,9 @@ pub struct Agent {
     /// Resolved from settings at hire; an agent saved before settings existed resumes as `auto`.
     #[serde(default)]
     pub permissions: crate::settings::Permissions,
+    /// The Rex block an agent running in a terminal of its own runs in, when it is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rex: Option<crate::rex::Place>,
     /// The sous launched with the board's instructions; fixed for the life of its process.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub board: bool,

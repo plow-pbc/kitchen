@@ -222,13 +222,14 @@ pub fn message(
 }
 
 /// Asks for the command that shows agent `name` through viewer `viewer`, with `prefix` typed
-/// in its input when that is safe. Returns the command and whether it was typed.
+/// in its input when that is safe. Returns the command, or none when the supervisor brought
+/// the agent's own terminal forward instead, and whether the prefix was typed.
 pub fn jump(
     home: &Path,
     name: &str,
     viewer: &str,
     prefix: Option<String>,
-) -> Result<(Vec<String>, bool)> {
+) -> Result<(Option<Vec<String>>, bool)> {
     let answer = crate::platform::request(
         home,
         &Request::Jump {
@@ -237,8 +238,11 @@ pub fn jump(
             prefix,
         },
     )?;
-    let command = serde_json::from_value(answer["jump"].clone())
-        .context("the supervisor sent no jump command")?;
+    let command = match answer.get("jump") {
+        Some(command) => Some(serde_json::from_value(command.clone())?),
+        None if answer.get("focused").is_some() => None,
+        None => bail!("the supervisor sent no jump command"),
+    };
     Ok((command, answer["typed"] == true))
 }
 
