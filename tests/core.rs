@@ -5774,3 +5774,75 @@ fn snapshots_show_liveness_from_the_hosts_last_check() {
     }
     assert_eq!(seen["state"], "exited");
 }
+
+#[test]
+fn retrying_a_linked_peer_send_repairs_its_link_after_the_ask_closed() {
+    let k = board_kitchen();
+    let main = k.instance();
+    let other = k.home.path().join("peer");
+    fs::create_dir(&other).unwrap();
+    k.command()
+        .current_dir(&other)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    let sous = |args: &[&str]| answer(&as_agent_in(&k, &main, args));
+    sous(&["ask", "create", "Get it reviewed"]).unwrap();
+    let send = |ask: &str, key: &str| {
+        sous(&[
+            "ticket",
+            "sous",
+            "Review it",
+            "--kitchen",
+            "peer",
+            "--ask",
+            ask,
+            "--request-id",
+            key,
+        ])
+    };
+    let first = send("A1", "send-1").unwrap();
+    // The link went unrecorded, as when the recording request fails after the send.
+    let path = main.join("state.json");
+    let state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(state["board"]["outgoing"].as_array().unwrap().len(), 1);
+    k.call(&["suspend"]);
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    state["board"]["outgoing"] = json!([]);
+    fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    k.call(&["open", "--resume", "--detach"]);
+    k.wait(|s| agent(s, "sous")["ready"] == true);
+    sous(&["ask", "update", "A1", "--done"]).unwrap();
+
+    // The retry the warning prints still goes through and records the link.
+    let retried = send("A1", "send-1").unwrap();
+    assert_eq!(retried["ticket"], first["ticket"]);
+    let thread = k.call(&["ask", "thread", "A1"])["entries"].clone();
+    assert!(
+        thread
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "peer_ticket_sent" && e["ticket"] == first["ticket"]),
+        "{thread}"
+    );
+    // A new send to the closed ask, or the same key for a different send, is still refused.
+    let new = send("A1", "send-2").unwrap_err();
+    assert!(new.contains("ask A1 is done"), "{new}");
+    sous(&["ask", "create", "Another"]).unwrap();
+    let other_send = send("A2", "send-1").unwrap_err();
+    assert!(
+        other_send.contains("request ID send-1 was already used"),
+        "{other_send}"
+    );
+}
+
+/// Runs the CLI as the sous of kitchen `home`.
+fn as_agent_in(k: &Kitchen, home: &Path, args: &[&str]) -> Output {
+    k.command()
+        .env("KITCHEN_AGENT", "sous")
+        .env("KITCHEN_INSTANCE", home)
+        .args(args)
+        .output()
+        .unwrap()
+}

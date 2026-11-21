@@ -99,6 +99,10 @@ pub enum Request {
         reply: bool,
         #[serde(default)]
         ticket: Option<String>,
+        /// The peer ticket's request ID. A check that passed under it passes again for the
+        /// same check, so retrying a send repairs its link even after the ask has closed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
     },
     TicketRelink {
         ticket: String,

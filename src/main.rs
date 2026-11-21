@@ -535,6 +535,14 @@ fn run(cli: Cli) -> Result<()> {
                 Some(own) => {
                     let kitchen = project::read(&home)?.name;
                     let instance = fs::canonicalize(&home)?;
+                    // A linked send records its link in a second request, so a retry must reuse
+                    // the key or it would queue the ticket twice. The check uses it too, so a
+                    // retry passes it after the ask has closed.
+                    let given = request_id.is_some();
+                    let mut request_id = request_id;
+                    if ask.is_some() && !given {
+                        request_id = Some(uuid::Uuid::new_v4().simple().to_string());
+                    }
                     // The sender's supervisor says whether its board is on. Without one running,
                     // only settings that leave the board off let the ticket go unchecked.
                     let board = if platform::answers(own) {
@@ -546,6 +554,7 @@ fn run(cli: Cli) -> Result<()> {
                                 ask,
                                 reply: reply_to.is_some(),
                                 ticket: None,
+                                request_id: request_id.clone().filter(|_| ask.is_some()),
                             },
                         )?;
                         check["board"] == true
@@ -563,14 +572,11 @@ fn run(cli: Cli) -> Result<()> {
                             platform::quote(&id)
                         );
                     };
-                    let mut request_id = request_id;
                     let sender_ask = ask.filter(|_| board);
                     if let Some(ask) = sender_ask {
-                        // Recording the link is a second request, so a retry must reuse the key
-                        // or it would queue the ticket twice.
-                        let given = request_id.is_some();
                         let key = request_id
-                            .get_or_insert_with(|| uuid::Uuid::new_v4().simple().to_string());
+                            .clone()
+                            .expect("invariant: a linked send has a request ID");
                         let mut retry: Vec<String> = env::args().collect();
                         retry[0] = "kitchen".into();
                         if !given {
@@ -739,6 +745,7 @@ fn run(cli: Cli) -> Result<()> {
             ask: Some(peer.ask),
             reply: false,
             ticket: Some(ticket.into()),
+            request_id: None,
         };
         if let Err(error) = platform::request(&peer.own, &record) {
             warnings.push(format!(

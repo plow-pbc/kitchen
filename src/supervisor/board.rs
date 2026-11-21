@@ -26,6 +26,21 @@ impl Supervisor {
         key: Option<&str>,
         run: impl FnOnce(&mut Self) -> Result<Value>,
     ) -> Result<Value> {
+        self.retry_safe_in("", request, key, run)
+    }
+
+    /// `retry_safe` with its receipts kept under `scope`, apart from other requests that use
+    /// the same caller-chosen IDs.
+    fn retry_safe_in(
+        &mut self,
+        scope: &str,
+        request: &Request,
+        key: Option<&str>,
+        run: impl FnOnce(&mut Self) -> Result<Value>,
+    ) -> Result<Value> {
+        let shown = key;
+        let key = key.map(|key| format!("{scope}{key}"));
+        let key = key.as_deref();
         let mut payload = serde_json::to_value(request)?;
         if let Some(fields) = payload.as_object_mut() {
             fields.remove("request_id");
@@ -36,7 +51,7 @@ impl Supervisor {
             }
             bail!(
                 "Refused: request ID {} was already used for a different request. Use a new --request-id for new work.",
-                key.unwrap_or_default()
+                shown.unwrap_or_default()
             );
         }
         let before = self.state.clone();
@@ -138,14 +153,19 @@ impl Supervisor {
                 ask,
                 reply,
                 ticket,
+                request_id,
             } => match (ask, ticket) {
                 (Some(ask), Some(ticket)) => self.retry_safe(request, None, |s| {
                     s.state.sent_peer_ticket(*ask, ticket, kitchen, instance)?;
                     Ok(json!({"board": true, "ask": ask}))
                 }),
+                // The ID names the ticket queued in the other kitchen, so its check is kept apart
+                // from requests to this one.
                 (Some(ask), None) => {
-                    self.state.board.open_ask(*ask)?;
-                    Ok(json!({"board": true}))
+                    self.retry_safe_in("peer-ticket:", request, request_id.as_deref(), |s| {
+                        s.state.board.open_ask(*ask)?;
+                        Ok(json!({"board": true}))
+                    })
                 }
                 (None, _) if *reply => Ok(json!({"board": true})),
                 (None, _) => bail!(
