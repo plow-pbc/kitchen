@@ -245,7 +245,10 @@ pub fn check_login() -> Result<()> {
     let out = Command::new("claude")
         .args(["auth", "status"])
         .output()
-        .context("Claude is not installed; install Claude Code and sign in first")?;
+        .with_context(|| {
+            let path = env::var("PATH").unwrap_or_default();
+            format!("Claude is not installed on PATH {path}; install Claude Code and sign in first")
+        })?;
     let v: Value = serde_json::from_slice(&out.stdout)
         .context("cannot read Claude login status; check claude auth status")?;
     if !out.status.success() || v["loggedIn"] != true {
