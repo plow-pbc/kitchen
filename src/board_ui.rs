@@ -14,6 +14,7 @@
 //!   hint line, the thread view, the full-text view, the answer picker and the compose line.
 //! - `widgets`: styles and drawing helpers a layout may reuse, including the thread itself.
 //! - `jump`: showing an agent's own screen from the board, and coming back.
+//! - `keys`: the thread that reads the terminal, so a closed one can never hold up the board.
 //! - `layouts`: one module per layout (Lanes, Tree, Threads).
 //!
 //! # Writing a layout
@@ -44,6 +45,7 @@
 mod client;
 mod digest;
 mod jump;
+mod keys;
 mod layouts;
 mod model;
 mod shell;

@@ -873,9 +873,8 @@ impl KeyInput {
         Ok(KeyInput { tty })
     }
 
-    /// Waits up to `timeout` for a key or for the terminal to go away. False once it has gone:
-    /// hung up, closed, or readable with nothing to read, which is how a closed terminal ends.
-    pub fn wait(&self, timeout: Duration) -> bool {
+    /// Whether the terminal has hung up or closed. It never waits, and never reads.
+    pub fn hung_up(&self) -> bool {
         let fd = self
             .tty
             .as_ref()
@@ -885,23 +884,9 @@ impl KeyInput {
             events: libc::POLLIN,
             revents: 0,
         };
-        let ms = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
         // SAFETY: poll reads and writes the one pollfd it is given.
-        let ready = unsafe { libc::poll(&mut poll, 1, ms) };
-        if ready < 0 {
-            // A signal cut the wait short; the caller looks at why.
-            return std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted;
-        }
-        if ready == 0 {
-            return true;
-        }
-        if poll.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
-            return false;
-        }
-        let mut pending: libc::c_int = 0;
-        // SAFETY: FIONREAD writes one c_int, the count of bytes waiting, through the pointer.
-        let counted = unsafe { libc::ioctl(fd, libc::FIONREAD, &mut pending) };
-        counted == 0 && pending > 0
+        let ready = unsafe { libc::poll(&mut poll, 1, 0) };
+        ready > 0 && poll.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
     }
 }
 

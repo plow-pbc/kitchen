@@ -6426,6 +6426,36 @@ fn the_live_board_gives_the_terminal_back_when_it_is_signalled() {
 }
 
 #[test]
+fn the_live_board_ends_every_time_its_terminal_goes_away_mid_typing() {
+    use std::io::Write as _;
+    let k = board_kitchen();
+    for round in 0..25 {
+        let mut board = on_pty(&k, &["board"], 80, 24);
+        // Every other round closes it at some point while the board is starting.
+        if round % 2 == 0 {
+            wait_for_output(&board.output, "Sous owes");
+        } else {
+            thread::sleep(Duration::from_millis(round * 8));
+        }
+        // Keys still arriving as the terminal closes, so the hang-up can land mid-read.
+        let mut master = fs::File::from(board.master.as_ref().unwrap().try_clone().unwrap());
+        for _ in 0..round {
+            let _ = master.write_all(b"jk");
+        }
+        drop(master);
+        board.hang_up();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while board.child.try_wait().unwrap().is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "round {round}: the board kept running with no terminal"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+#[test]
 fn the_live_board_ends_when_its_terminal_goes_away() {
     let k = board_kitchen();
     let mut board = on_pty(&k, &["board"], 80, 24);

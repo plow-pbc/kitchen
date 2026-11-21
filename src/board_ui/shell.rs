@@ -17,6 +17,7 @@ use super::{
     Action, Context, Layout, LayoutKind,
     client::{self, Feed, Mailbox},
     jump::{Jumped, Tag, Target},
+    keys::Keys,
     model::{Item, Model, age, plain_line},
     widgets::{self, BOLD, Cursor, DIM, STALE, YOU},
     worker::{Done, Job, Worker},
@@ -48,7 +49,7 @@ const LABEL_SEEN: usize = 3;
 /// The shell's own keys, added to a layout's hint where they fit, the shorter form if only that
 /// does.
 const SHELL_KEYS: [&str; 2] = [" · L layout · q quit", " · q quit"];
-/// The longest a new snapshot waits for the next terminal poll to end.
+/// The longest a new snapshot waits for the next key to end the board's wait.
 const POLL: Duration = Duration::from_millis(20);
 
 pub fn run(home: &Path, by: Caller, layout: LayoutKind, rex: Option<String>) -> Result<()> {
@@ -175,28 +176,19 @@ impl Shell {
     }
 
     fn run(&mut self, terminal: &mut DefaultTerminal, inbox: &Mailbox) -> Result<()> {
-        let keys = crate::platform::KeyInput::open()?;
+        let keys = Keys::start()?;
         let mut drawn = Instant::now();
         terminal.draw(|frame| self.draw(frame))?;
         loop {
-            // The board waits on the terminal itself, so a terminal that has gone away ends it
-            // here: the terminal library would read a closed one forever.
-            if !keys.wait(POLL) || crate::platform::termination_requested() {
+            if crate::platform::termination_requested() {
                 return Ok(());
             }
+            // The terminal gone ends the board here, whatever its reader is doing.
+            let Some(events) = keys.next(POLL) else {
+                return Ok(());
+            };
             let mut changed = false;
-            // Every event already here, without waiting, so a paste's keys and a resize with
-            // no key behind it all arrive now.
-            loop {
-                let Ok(ready) = event::poll(Duration::ZERO) else {
-                    return Ok(());
-                };
-                if !ready {
-                    break;
-                }
-                let Ok(event) = event::read() else {
-                    return Ok(());
-                };
+            for event in events {
                 // Resizes and other events only need the redraw.
                 if let event::Event::Key(key) = event
                     && key.kind != KeyEventKind::Release
@@ -224,7 +216,7 @@ impl Shell {
                 ask,
             }) = self.inline.take()
             {
-                self.run_inline(terminal, &command, viewer, ask);
+                self.run_inline(terminal, &keys, &command, viewer, ask);
                 changed = true;
             }
             if changed || drawn.elapsed() >= TICK {
@@ -239,10 +231,17 @@ impl Shell {
     fn run_inline(
         &mut self,
         terminal: &mut DefaultTerminal,
+        keys: &Keys,
         command: &[String],
         viewer: String,
         ask: Option<super::jump::Tag>,
     ) {
+        // The viewer reads the terminal now; the board's reader must not take its keys.
+        if !keys.pause() {
+            let _ = client::end_view(&self.home, &viewer);
+            self.say("The terminal is not answering; the agent's screen was not opened");
+            return;
+        }
         ratatui::restore();
         let child = std::process::Command::new(&command[0])
             .args(&command[1..])
@@ -259,6 +258,7 @@ impl Shell {
         });
         let status = child.and_then(|mut child| child.wait());
         *terminal = ratatui::init();
+        keys.resume();
         // The helper gives up on its own once the viewer has had time to arrive.
         let tag = tag.map(|(ask, tag)| (ask, tag.recv().unwrap_or(Ok(client::Tagged::NotTyped))));
         self.viewer_closed(viewer, status, tag, ask);
