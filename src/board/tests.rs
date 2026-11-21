@@ -1,4 +1,5 @@
 use super::*;
+use std::path::Path;
 
 fn on() -> State {
     let mut state = State::default();
@@ -242,16 +243,38 @@ fn a_board_answer_and_a_head_chef_message_each_queue_one_message_to_the_sous() {
     let view = s.ask_view(ask(1)).unwrap();
     assert!(view.owed);
     assert!(view.tickets.is_empty(), "messages are not work tickets");
+    // A message's thread entry stands for its ticket; no ticket event is recorded for it.
+    assert!(
+        !events(&s, ask(1))
+            .iter()
+            .any(|e| matches!(e, Event::TicketQueued { .. }))
+    );
+    // Sending the same answer again names the first answer's message.
+    assert_eq!(
+        s.answer_question(q, &Reply::Choice(1), Via::Board).unwrap(),
+        Some(answer.clone())
+    );
+    assert_eq!(s.tickets.len(), 2);
 
-    // The thread shows each message's delivery from its ticket.
+    // The thread shows each message's delivery from its ticket: in flight until the sous's
+    // prompt names it, uncertain once a restart has given up on it.
+    let delivery = |s: &State| -> Vec<_> {
+        s.thread(ask(1))
+            .unwrap()
+            .iter()
+            .filter_map(|e| e.delivery)
+            .collect()
+    };
+    assert_eq!(delivery(&s), [Delivery::Queued, Delivery::Queued]);
+    s.tickets[0].status = "delivering".into();
     s.tickets[1].status = "completed".into();
-    let delivery: Vec<_> = s
-        .thread(ask(1))
-        .unwrap()
-        .iter()
-        .filter_map(|e| e.delivery)
-        .collect();
-    assert_eq!(delivery, [Delivery::Queued, Delivery::Delivered]);
+    assert_eq!(delivery(&s), [Delivery::Sent, Delivery::Delivered]);
+    s.report(&answer, "supervisor restarted".into(), "interrupted");
+    assert_eq!(delivery(&s), [Delivery::Uncertain, Delivery::Delivered]);
+    assert!(!events(&s, ask(1)).iter().any(|e| matches!(
+        e,
+        Event::TicketFinished { .. } | Event::ReportArrived { .. }
+    )));
 
     assert_eq!(s.post(ask(1), Author::Sous, "on it").unwrap(), None);
     assert!(!s.ask_view(ask(1)).unwrap().owed);
@@ -292,6 +315,10 @@ fn ticket_events_are_recorded_once_and_relinks_show_in_both_threads() {
                 ticket: id.clone(),
                 cook: "eng".into(),
                 outcome: "completed".into(),
+            },
+            Event::ReportArrived {
+                ticket: id.clone(),
+                cook: "eng".into(),
                 report,
             },
         ]
@@ -338,9 +365,59 @@ fn peer_tickets_remember_their_ask_for_the_reply() {
     let mut s = on();
     s.create_ask("ask the other kitchen", None, None, Source::HeadChef)
         .unwrap();
-    s.sent_peer_ticket(ask(1), "abcd1234", "other").unwrap();
-    s.sent_peer_ticket(ask(1), "abcd1234", "other").unwrap();
-    assert_eq!(s.reply_ask("abcd1234"), Some(ask(1)));
-    assert_eq!(s.reply_ask("ffff0000"), None);
+    s.create_ask("another", None, None, Source::HeadChef)
+        .unwrap();
+    let (other, third) = (Path::new("/k/other"), Path::new("/k/third"));
+    s.sent_peer_ticket(ask(1), "abcd1234", "other", other)
+        .unwrap();
+    s.sent_peer_ticket(ask(1), "abcd1234", "other", other)
+        .unwrap();
+    let error = s
+        .sent_peer_ticket(ask(2), "abcd1234", "other", other)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("already recorded under ask A1"), "{error}");
+    assert_eq!(s.reply_ask("abcd1234", other), Some(ask(1)));
+    // The same ticket ID from a kitchen this one never sent it to is not its reply.
+    assert_eq!(s.reply_ask("abcd1234", third), None);
+    assert_eq!(s.reply_ask("ffff0000", other), None);
     assert_eq!(events(&s, ask(1)).len(), 2);
+
+    // A record saved before receivers were kept matches by ticket ID alone.
+    s.board.outgoing[0].instance = None;
+    assert_eq!(s.reply_ask("abcd1234", third), Some(ask(1)));
+}
+
+#[test]
+fn the_sous_accepting_a_peer_ticket_finishes_it_without_a_report() {
+    let mut s = on();
+    s.create_ask("from a peer", None, None, Source::Kitchen("other".into()))
+        .unwrap();
+    s.agents.insert(
+        "sous".into(),
+        serde_json::from_value(serde_json::json!({
+            "name": "sous", "role": "sous", "cwd": "/w", "execution": "e",
+            "handle": "Starting", "socket": null, "ready": true, "busy": true,
+            "prompt": null, "active": null
+        }))
+        .unwrap(),
+    );
+    let id = s.queue_ticket(Ticket {
+        cook: "sous".into(),
+        text: "work".into(),
+        ask: Some(ask(1)),
+        ..Ticket::default()
+    });
+    s.agents.get_mut("sous").unwrap().active = Some(id.clone());
+    s.accept_ticket("sous", Some("p1".into()));
+    assert_eq!(s.tickets[0].status, "completed");
+    assert!(s.reports.is_empty());
+    assert_eq!(
+        events(&s, ask(1)).last(),
+        Some(&Event::TicketFinished {
+            ticket: id,
+            cook: "sous".into(),
+            outcome: "completed".into(),
+        })
+    );
 }

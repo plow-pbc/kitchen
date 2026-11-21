@@ -1046,3 +1046,113 @@ fn codex_resume_sends_the_saved_permissions() {
     assert_eq!(resume["params"]["approvalPolicy"], "never");
     assert_eq!(resume["params"]["sandbox"], "danger-full-access");
 }
+
+/// A kitchen whose idle sous reads its inbox on `socket`, with the board on.
+fn board_with_sous(home: &TestHome, s: &mut Supervisor) -> std::os::unix::net::UnixListener {
+    s.state.board.on = true;
+    let socket = home.path().join("sous.sock");
+    let inbox = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let mut sous = s.state.agents["eng"].clone();
+    sous.name = "sous".into();
+    sous.execution = "sous-execution".into();
+    sous.socket = Some(socket);
+    sous.busy = false;
+    sous.active = None;
+    sous.prompt = None;
+    sous.ticket_prompt = None;
+    s.state.agents.insert("sous".into(), sous);
+    s.state
+        .create_ask("Ship", None, None, crate::board::Source::HeadChef)
+        .unwrap();
+    inbox
+}
+
+#[test]
+fn an_unconfirmed_head_chef_message_is_uncertain_after_a_restart_and_frees_the_sous() {
+    use crate::board::{AskId, Author, Delivery};
+    let (home, mut s) = active();
+    let inbox = board_with_sous(&home, &mut s);
+    let first = s
+        .state
+        .post(AskId(1), Author::HeadChef, "keep the old flag")
+        .unwrap()
+        .unwrap();
+    s.tick().unwrap();
+    let (stream, _) = inbox.accept().unwrap();
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).unwrap();
+    assert!(line.contains("[A1] From the head chef"), "{line}");
+    // Written to the inbox, but no prompt has named it: still in flight, holding the sous.
+    let ticket =
+        |s: &Supervisor, id: &str| s.state.tickets.iter().find(|t| t.id == id).unwrap().clone();
+    assert_eq!(ticket(&s, &first).status, "delivering");
+    assert_eq!(
+        s.state.agents["sous"].active.as_deref(),
+        Some(first.as_str())
+    );
+    let delivery = |s: &Supervisor| s.state.thread(AskId(1)).unwrap()[1].delivery;
+    assert_eq!(delivery(&s), Some(Delivery::Sent));
+
+    // The prompt hook never arrives. A restarted supervisor drains what was saved, then gives
+    // up on the send without resending it.
+    drop(s);
+    let mut s = Supervisor::new(
+        home.path().into(),
+        Box::new(crate::host::Multiplexer::new(home.path()).unwrap()),
+    )
+    .unwrap();
+    s.state.board.on = true;
+    s.drain_events().unwrap();
+    s.recover_unconfirmed();
+    assert_eq!(ticket(&s, &first).status, "interrupted");
+    assert_eq!(delivery(&s), Some(Delivery::Uncertain));
+    assert!(s.state.agents["sous"].active.is_none() && !s.state.agents["sous"].busy);
+
+    // The queue moves on: the next message goes out and is delivered once its prompt names it.
+    let second = s
+        .state
+        .post(AskId(1), Author::HeadChef, "and the docs")
+        .unwrap()
+        .unwrap();
+    s.tick().unwrap();
+    let (stream, _) = inbox.accept().unwrap();
+    line.clear();
+    BufReader::new(stream).read_line(&mut line).unwrap();
+    assert!(line.contains("and the docs") && !line.contains("keep the old flag"));
+    s.event(
+        "sous",
+        Lifecycle::Prompt {
+            prompt: Some("p2"),
+            tickets: vec![second.as_str()],
+        },
+    );
+    assert_eq!(ticket(&s, &second).status, "completed");
+    assert_eq!(ticket(&s, &first).status, "interrupted");
+}
+
+#[test]
+fn a_failed_save_keeps_no_change_or_receipt_and_the_retry_does_the_work_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let (home, mut s) = active();
+    s.state.board.on = true;
+    let create = request(json!({"op":"ask-create","title":"Ship","request_id":"k1","by":"sous"}));
+    let mode = |m| fs::set_permissions(home.path(), fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    let failed = s.command(&create);
+    mode(0o755);
+    assert!(failed.is_err());
+    assert!(s.state.board.asks.is_empty() && s.state.receipts.is_empty());
+
+    let first = s.command(&create).unwrap();
+    assert_eq!(first["ask"]["id"], "A1");
+    assert_eq!(s.command(&create).unwrap(), first);
+    // After a restart the saved receipt still answers the retry, and there is one ask.
+    let mut s = Supervisor::new(
+        home.path().into(),
+        Box::new(crate::host::Multiplexer::new(home.path()).unwrap()),
+    )
+    .unwrap();
+    s.state.board.on = true;
+    assert_eq!(s.command(&create).unwrap(), first);
+    assert_eq!(s.state.board.asks.len(), 1);
+}

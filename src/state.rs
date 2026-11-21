@@ -124,7 +124,7 @@ pub struct Report {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<u64>,
 }
-#[derive(Default, Debug, Serialize, Deserialize)]
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
 pub struct State {
     #[serde(default)]
     pub suspended: bool,
@@ -148,13 +148,16 @@ impl State {
     /// Queues `ticket` under a new ID and returns the ID. The caller has checked its ask link.
     pub fn queue_ticket(&mut self, ticket: Ticket) -> String {
         let id = short_id();
-        self.board.note(
-            ticket.ask,
-            Event::TicketQueued {
-                ticket: id.clone(),
-                cook: ticket.cook.clone(),
-            },
-        );
+        // A head-chef message is shown by its own thread entry, not as work.
+        if !ticket.head_chef {
+            self.board.note(
+                ticket.ask,
+                Event::TicketQueued {
+                    ticket: id.clone(),
+                    cook: ticket.cook.clone(),
+                },
+            );
+        }
         self.tickets.push(Ticket {
             id: id.clone(),
             status: "queued".into(),
@@ -176,7 +179,8 @@ impl State {
         else {
             return;
         };
-        if name == "sous" {
+        let finished = name == "sous";
+        if finished {
             t.status = "completed".into();
             t.finished_at = t.finished_at.or(self.board.now());
             a.active = None;
@@ -184,8 +188,18 @@ impl State {
             t.status = "delivered".into();
             a.ticket_prompt = prompt;
         }
-        let id = t.id.clone();
+        let (id, cook, ask, internal) = (t.id.clone(), t.cook.clone(), t.ask, t.head_chef);
         self.ticket_started(&id);
+        if finished && !internal {
+            self.board.note(
+                ask,
+                Event::TicketFinished {
+                    ticket: id,
+                    cook,
+                    outcome: "completed".into(),
+                },
+            );
+        }
     }
     /// Records that ticket `id` reached its agent. Only the first confirmation is recorded.
     pub fn ticket_started(&mut self, id: &str) {
@@ -307,13 +321,20 @@ impl State {
             t.status = outcome.into();
             t.finished_at = t.finished_at.or(now);
             let report = uuid::Uuid::new_v4().simple().to_string();
-            let event = Event::TicketFinished {
-                ticket: t.id.clone(),
-                cook: t.cook.clone(),
-                outcome: outcome.into(),
-                report: report.clone(),
-            };
-            let ask = t.ask;
+            let events = [
+                Event::TicketFinished {
+                    ticket: t.id.clone(),
+                    cook: t.cook.clone(),
+                    outcome: outcome.into(),
+                },
+                Event::ReportArrived {
+                    ticket: t.id.clone(),
+                    cook: t.cook.clone(),
+                    report: report.clone(),
+                },
+            ];
+            // A head-chef message's delivery shows on its own thread entry.
+            let ask = t.ask.filter(|_| !t.head_chef);
             self.reports.push(Report {
                 id: report,
                 cook: t.cook.clone(),
@@ -328,7 +349,9 @@ impl State {
                 screen: None,
                 created_at: now,
             });
-            self.board.note(ask, event);
+            for event in events {
+                self.board.note(ask, event);
+            }
         }
     }
 }

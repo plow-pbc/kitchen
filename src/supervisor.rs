@@ -128,14 +128,20 @@ impl Supervisor {
         }
         Ok(response)
     }
-    /// Saves state, then tells subscribers: they never see a change that isn't on disk.
+    /// Saves state, then tells subscribers: they never see a change that isn't on disk. Once the
+    /// file is written the save has succeeded, so a snapshot that can't be built is only logged.
     fn save(&self) -> Result<()> {
         platform::atomic(
             &self.home.join("state.json"),
             &serde_json::to_vec_pretty(&protocol::stamp(&self.state)?)?,
         )?;
-        self.hub
+        if let Err(error) = self
+            .hub
             .publish(|revision| Ok(serde_json::to_value(self.state.snapshot(revision)?)?))
+        {
+            eprintln!("could not send a board snapshot: {error:#}");
+        }
+        Ok(())
     }
     fn interrupt(&mut self, name: &str, reason: &str) {
         let ids: Vec<_> = self
@@ -481,6 +487,7 @@ impl Supervisor {
                 ask,
                 new_ask,
                 request_id,
+                sender_ask: _,
             } => self.retry_safe(request, request_id.as_deref(), |s| {
                 s.ticket(name, text, origin, reply_to, *ask, new_ask.as_deref())
             }),
@@ -1166,7 +1173,11 @@ impl Supervisor {
                 adapter(&mut self.claude, &mut self.codex, a.backend).deliver(&self.home, &a, &t);
             match delivered {
                 Ok(prompt) => {
-                    self.state.tickets[index].status = "delivered".into();
+                    // A head-chef message stays in flight until the sous's prompt names it, so
+                    // a restart that never saw that prompt reports it uncertain.
+                    if prompt.is_some() || !t.head_chef {
+                        self.state.tickets[index].status = "delivered".into();
+                    }
                     // A turn ID means the backend accepted the ticket; otherwise its prompt hook
                     // confirms it later.
                     if let Some(turn) = prompt {
@@ -1268,24 +1279,9 @@ impl Supervisor {
             let _ = call.written.recv_timeout(stream::WRITE_DEADLINE);
         }
     }
-    pub fn run(mut self, lock: platform::KitchenLock) -> Result<()> {
-        platform::watch_termination()?;
-        let endpoint = platform::Endpoint::bind(&self.home, lock)?;
-        let kitchen = self
-            .home
-            .file_name()
-            .context("kitchen home has no id")?
-            .to_string_lossy()
-            .into_owned();
-        claude::install(&self.home, &fs::canonicalize(std::env::current_exe()?)?)?;
-        // Before the first drain reconnects Codex and resumes each saved thread. A broken settings
-        // file is reported by the open that follows, so here it leaves the saved modes.
-        if let Ok(settings) = settings::for_kitchen(&self.home) {
-            self.apply_permissions_to_stopped(settings.permissions);
-        }
-        // Hooks may confirm a send or finish a turn while the supervisor is down.
-        self.drain_events()?;
-        // Only a send without a confirmed prompt has an uncertain outcome.
+    /// After a restart has drained the saved hooks: a send whose prompt never confirmed it has
+    /// an uncertain outcome. It is reported interrupted, never resent, and frees its agent.
+    fn recover_unconfirmed(&mut self) {
         let active: Vec<_> = self
             .state
             .tickets
@@ -1308,6 +1304,25 @@ impl Supervisor {
                 }
             }
         }
+    }
+    pub fn run(mut self, lock: platform::KitchenLock) -> Result<()> {
+        platform::watch_termination()?;
+        let endpoint = platform::Endpoint::bind(&self.home, lock)?;
+        let kitchen = self
+            .home
+            .file_name()
+            .context("kitchen home has no id")?
+            .to_string_lossy()
+            .into_owned();
+        claude::install(&self.home, &fs::canonicalize(std::env::current_exe()?)?)?;
+        // Before the first drain reconnects Codex and resumes each saved thread. A broken settings
+        // file is reported by the open that follows, so here it leaves the saved modes.
+        if let Ok(settings) = settings::for_kitchen(&self.home) {
+            self.apply_permissions_to_stopped(settings.permissions);
+        }
+        // Hooks may confirm a send or finish a turn while the supervisor is down.
+        self.drain_events()?;
+        self.recover_unconfirmed();
         self.save()?;
         let (calls, incoming) = std::sync::mpsc::channel();
         let listener = endpoint.listener.try_clone()?;

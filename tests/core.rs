@@ -5075,10 +5075,11 @@ fn board_links_tickets_and_keeps_writes_to_the_sous() {
             "ask_created",
             "ticket_queued",
             "ticket_started",
-            "ticket_finished"
+            "ticket_finished",
+            "report_arrived"
         ]
     );
-    sous(&["ticket", "relink", &id, "--ask", "A2"]).unwrap();
+    sous(&["ask", "relink", &id, "--ask", "A2"]).unwrap();
     assert_eq!(thread_kinds(&k, "A1").last().unwrap(), "ticket_relinked");
     assert_eq!(
         k.call(&["ask", "list"])["asks"][1]["tickets"],
@@ -5388,5 +5389,121 @@ fn subscribing_with_the_board_off_says_how_to_turn_it_on() {
             .unwrap()
             .starts_with("The board is off in this kitchen"),
         "{answer}"
+    );
+}
+
+#[test]
+fn a_cook_named_relink_takes_tickets_like_any_other() {
+    let k = Kitchen::new();
+    k.open();
+    k.call(&["hire", "relink"]);
+    let ticket = k.call(&["ticket", "relink", "Write the test result"]);
+    assert_eq!(ticket["status"], "queued");
+    k.wait(|s| {
+        s["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["cook"] == "relink" && t["status"] == "completed")
+    });
+}
+
+#[test]
+fn peer_retries_keep_their_link_and_replies_must_answer_a_ticket_this_kitchen_sent() {
+    let k = board_kitchen();
+    let main = k.instance();
+    let other = k.home.path().join("peer");
+    fs::create_dir(&other).unwrap();
+    k.command()
+        .current_dir(&other)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    let peer = fs::read_dir(k.home.path().join("kitchens"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| *p != main)
+        .unwrap();
+    let sous_of = |home: &Path, args: &[&str]| {
+        answer(
+            &k.command()
+                .env("KITCHEN_AGENT", "sous")
+                .env("KITCHEN_INSTANCE", home)
+                .args(args)
+                .output()
+                .unwrap(),
+        )
+    };
+    sous_of(&main, &["ask", "create", "One"]).unwrap();
+    sous_of(&main, &["ask", "create", "Two"]).unwrap();
+    let send = |ask: &str| {
+        sous_of(
+            &main,
+            &[
+                "ticket",
+                "sous",
+                "Review it",
+                "--kitchen",
+                "peer",
+                "--ask",
+                ask,
+                "--request-id",
+                "send-1",
+            ],
+        )
+    };
+    let first = send("A1").unwrap();
+    assert_eq!(send("A1").unwrap()["ticket"], first["ticket"]);
+    let moved = send("A2").unwrap_err();
+    assert!(
+        moved.contains("request ID send-1 was already used"),
+        "{moved}"
+    );
+    let tickets = |home: &Path| {
+        let id = home.file_name().unwrap().to_str().unwrap();
+        k.call(&["status", "--full", "--kitchen-id", id])["tickets"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(tickets(&peer), 1);
+    assert_eq!(k.call(&["ask", "list"])["asks"][1]["tickets"], json!([]));
+
+    // A reply to a ticket this kitchen never sent is refused before anything is queued.
+    let before = tickets(&main);
+    let stray = sous_of(
+        &peer,
+        &[
+            "ticket",
+            "sous",
+            "Done",
+            "--kitchen",
+            "plain folder",
+            "--reply-to",
+            "deadbeef",
+        ],
+    )
+    .unwrap_err();
+    assert!(
+        stray.contains("no record of sending ticket deadbeef")
+            && stray.contains("send it without --reply-to: kitchen ticket sous --kitchen-id"),
+        "{stray}"
+    );
+    assert_eq!(tickets(&main), before);
+
+    // With its supervisor stopped, a kitchen whose settings keep a board can't send unchecked.
+    k.call(&["suspend"]);
+    let unchecked = answer(
+        &k.command()
+            .args(["ticket", "sous", "More", "--kitchen", "peer"])
+            .output()
+            .unwrap(),
+    )
+    .unwrap_err();
+    assert!(
+        unchecked.contains("its supervisor isn't running to check this ticket's ask")
+            && unchecked.contains("open --resume --detach"),
+        "{unchecked}"
     );
 }

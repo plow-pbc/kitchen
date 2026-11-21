@@ -16,41 +16,47 @@ use std::path::Path;
 const TITLE_LIMIT: usize = 80;
 
 impl Supervisor {
-    /// Runs `run` once per request ID: a retry with the same ID and payload gets the saved answer,
-    /// and the receipt is saved with the change. Without an ID it just runs and saves.
+    /// Runs `run` once per request ID: a retry with the same ID and payload gets the saved answer.
+    /// The change and its receipt are saved together; if `run` or the save fails, state goes back
+    /// to what it was, so a retry neither finds a receipt for work that was never saved nor
+    /// repeats work that was. Without an ID it just runs and saves.
     pub(super) fn retry_safe(
         &mut self,
         request: &Request,
         key: Option<&str>,
         run: impl FnOnce(&mut Self) -> Result<Value>,
     ) -> Result<Value> {
-        let Some(key) = key else {
-            let result = run(self)?;
-            self.save()?;
-            return Ok(result);
-        };
         let mut payload = serde_json::to_value(request)?;
         if let Some(fields) = payload.as_object_mut() {
             fields.remove("request_id");
         }
-        if let Some(receipt) = self.state.receipts.get(key) {
+        if let Some(receipt) = key.and_then(|key| self.state.receipts.get(key)) {
             if receipt.payload == payload {
                 return Ok(receipt.result.clone());
             }
             bail!(
-                "Refused: request ID {key} was already used for a different request. Use a new --request-id for new work."
+                "Refused: request ID {} was already used for a different request. Use a new --request-id for new work.",
+                key.unwrap_or_default()
             );
         }
-        let result = run(self)?;
-        self.state.receipts.insert(
-            key.into(),
-            Receipt {
-                payload,
-                result: result.clone(),
-            },
-        );
-        self.save()?;
-        Ok(result)
+        let before = self.state.clone();
+        let staged = run(self).and_then(|result| {
+            if let Some(key) = key {
+                self.state.receipts.insert(
+                    key.into(),
+                    Receipt {
+                        payload,
+                        result: result.clone(),
+                    },
+                );
+            }
+            self.save()?;
+            Ok(result)
+        });
+        if staged.is_err() {
+            self.state = before;
+        }
+        staged
     }
 
     pub(super) fn board_off(&self) -> anyhow::Error {
@@ -81,7 +87,16 @@ impl Supervisor {
         }
         if let Some(origin) = origin {
             if let Some(reply) = reply_to {
-                return Ok(self.state.reply_ask(reply));
+                return match self.state.reply_ask(reply, origin) {
+                    Some(ask) => Ok(Some(ask)),
+                    None => {
+                        let id = self.home.file_name().unwrap_or_default().to_string_lossy();
+                        bail!(
+                            "Refused: this kitchen has no record of sending ticket {reply} to yours, so this can't be its answer. If it is new work, send it without --reply-to: kitchen ticket sous --kitchen-id {} \"TEXT\", adding --ask ID if your kitchen keeps a board.",
+                            crate::platform::quote(&id)
+                        )
+                    }
+                };
             }
             let kitchen = crate::project::read(origin)
                 .map(|p| p.name)
@@ -119,12 +134,13 @@ impl Supervisor {
         match request {
             Request::PeerTicket {
                 kitchen,
+                instance,
                 ask,
                 reply,
                 ticket,
             } => match (ask, ticket) {
                 (Some(ask), Some(ticket)) => self.retry_safe(request, None, |s| {
-                    s.state.sent_peer_ticket(*ask, ticket, kitchen)?;
+                    s.state.sent_peer_ticket(*ask, ticket, kitchen, instance)?;
                     Ok(json!({"board": true, "ask": ask}))
                 }),
                 (Some(ask), None) => {

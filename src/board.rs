@@ -56,7 +56,7 @@ record_id!(AskId, "A", "ask", "kitchen ask list");
 record_id!(QuestionId, "Q", "question", "kitchen question list");
 
 /// The board's records. Saved inside `State`; empty when the board has never been used.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Board {
     /// Whether this supervisor runs with the board on, decided once at start. Not saved.
     #[serde(skip)]
@@ -274,6 +274,9 @@ pub struct Answer {
     pub text: String,
     pub via: Via,
     pub at: u64,
+    /// The message that told the sous about a board answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
 }
 
 /// Where the head chef gave an answer: on the board, or in chat (recorded by the sous).
@@ -347,10 +350,17 @@ pub enum Event {
         ticket: String,
         cook: String,
     },
+    /// The ticket reached its final state: completed when its agent finished it (the sous
+    /// completes a ticket on acceptance), or interrupted, paused and the like.
     TicketFinished {
         ticket: String,
         cook: String,
         outcome: String,
+    },
+    /// A report about the ticket arrived; the full text is in the report.
+    ReportArrived {
+        ticket: String,
+        cook: String,
         report: String,
     },
     /// Recorded in both the old and the new ask's thread.
@@ -387,6 +397,10 @@ pub enum Event {
 pub struct Outgoing {
     pub ticket: String,
     pub kitchen: String,
+    /// The receiving kitchen's folder, which its reply names as its origin. Records saved
+    /// before it was kept have none and match a reply by ticket ID alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<std::path::PathBuf>,
     pub ask: AskId,
 }
 
@@ -635,7 +649,8 @@ impl State {
     }
 
     /// Records the head chef's answer to question `id`. A board answer also tells the sous, and
-    /// returns that message's ticket. Giving the same answer again changes nothing.
+    /// returns that message's ticket. Giving the same answer again changes nothing and returns
+    /// the first answer's ticket.
     pub fn answer_question(
         &mut self,
         id: QuestionId,
@@ -657,7 +672,7 @@ impl State {
         };
         match (&q.state, &q.answer) {
             (QuestionState::Answered, Some(a)) if a.choice == choice && a.text == text => {
-                return Ok(None);
+                return Ok(a.ticket.clone());
             }
             (QuestionState::Answered, Some(a)) => bail!(
                 "Refused: question {id} was already answered ({}). File a new question if the decision changed.",
@@ -687,6 +702,7 @@ impl State {
             text: text.clone(),
             via,
             at: now,
+            ticket: ticket.clone(),
         });
         question.updated_at = now;
         self.board.note(
@@ -757,14 +773,29 @@ impl State {
 
     /// Records that this kitchen sent peer ticket `ticket` to `kitchen` for its ask `ask`.
     /// Recording the same ticket again changes nothing.
-    pub fn sent_peer_ticket(&mut self, ask: AskId, ticket: &str, kitchen: &str) -> Result<()> {
+    /// Recording the same ticket again changes nothing; recording it under another ask is
+    /// refused.
+    pub fn sent_peer_ticket(
+        &mut self,
+        ask: AskId,
+        ticket: &str,
+        kitchen: &str,
+        instance: &std::path::Path,
+    ) -> Result<()> {
         self.board.ask(ask)?;
-        if self.board.outgoing.iter().any(|o| o.ticket == ticket) {
+        if let Some(sent) = self.board.outgoing.iter().find(|o| o.ticket == ticket) {
+            if sent.ask != ask {
+                bail!(
+                    "Refused: ticket {ticket} to {kitchen} is already recorded under ask {}. Move it with kitchen ask relink if it belongs to {ask}.",
+                    sent.ask
+                );
+            }
             return Ok(());
         }
         self.board.outgoing.push(Outgoing {
             ticket: ticket.into(),
             kitchen: kitchen.into(),
+            instance: Some(instance.into()),
             ask,
         });
         self.board.note(
@@ -777,12 +808,16 @@ impl State {
         Ok(())
     }
 
-    /// The ask a reply to this kitchen's peer ticket `ticket` belongs to.
-    pub fn reply_ask(&self, ticket: &str) -> Option<AskId> {
+    /// The ask of the peer ticket `ticket` this kitchen sent to the kitchen at `from`, which is
+    /// now replying to it.
+    pub fn reply_ask(&self, ticket: &str, from: &std::path::Path) -> Option<AskId> {
         self.board
             .outgoing
             .iter()
-            .find(|o| o.ticket == ticket || crate::state::short(&o.ticket) == ticket)
+            .find(|o| {
+                (o.ticket == ticket || crate::state::short(&o.ticket) == ticket)
+                    && o.instance.as_deref().is_none_or(|sent_to| sent_to == from)
+            })
             .map(|o| o.ask)
     }
 }
@@ -814,18 +849,18 @@ pub enum QuestionFilter {
 #[serde(rename_all = "snake_case")]
 pub enum Delivery {
     Queued,
-    /// Handed to the sous's inbox; not yet confirmed.
+    /// Being handed to the sous's inbox, or handed over and not yet confirmed.
     Sent,
     /// The sous's prompt named it.
     Delivered,
-    /// The send was interrupted (for example by a restart) and was not resent.
+    /// The send failed, or a restart found it unconfirmed; it was not resent.
     Uncertain,
 }
 impl Delivery {
     fn of(ticket: &Ticket) -> Delivery {
         match ticket.status.as_str() {
             "queued" => Delivery::Queued,
-            "delivered" => Delivery::Sent,
+            "delivering" | "delivered" => Delivery::Sent,
             "completed" => Delivery::Delivered,
             _ => Delivery::Uncertain,
         }
