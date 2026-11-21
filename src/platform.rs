@@ -111,33 +111,19 @@ pub fn answers(home: &Path) -> bool {
     exchange(home, &Request::Wake, Duration::from_secs(5)).is_ok_and(|line| !line.is_empty())
 }
 fn exchange(home: &Path, request: &Request, timeout: Duration) -> Result<String> {
-    let mut stream = UnixStream::connect(crate::runtime::socket_path(home, "control.sock")?)
-        .with_context(|| {
-            // --kitchen can target another kitchen, so name the one whose supervisor is down.
-            match &crate::project::read(home) {
-                // A removed worktree is reopened by its NAME from the tree it came from.
-                Ok(project)
-                    if !project.cwd.exists()
-                        && let Some(source) = &project.source
-                        && let Some(name) = crate::project::worktree_name(source, &project.cwd) =>
-                {
-                    format!(
-                        "supervisor unavailable: kitchen {} is not open; run kitchen open {name} in {}",
-                        project.name,
-                        source.display()
-                    )
-                }
-                Ok(project) => format!(
-                    "supervisor unavailable: kitchen {} is not open; run kitchen open in {}",
-                    project.name,
-                    project.cwd.display()
-                ),
-                Err(_) => format!(
-                    "supervisor unavailable: kitchen {} is not open; run kitchen open",
-                    home.display()
-                ),
-            }
-        })?;
+    let mut stream = match UnixStream::connect(crate::runtime::socket_path(home, "control.sock")?) {
+        Ok(stream) => stream,
+        // No socket, or one left by a supervisor that died: the kitchen is simply not open.
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            bail!(not_open(home))
+        }
+        Err(error) => return Err(anyhow::Error::new(error).context(not_open(home))),
+    };
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout.min(Duration::from_secs(5))))?;
     serde_json::to_writer(&mut stream, &crate::protocol::stamp(request)?)?;
@@ -145,6 +131,33 @@ fn exchange(home: &Path, request: &Request, timeout: Duration) -> Result<String>
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line)?;
     Ok(line)
+}
+/// Why a request found no supervisor; `--kitchen` can target another kitchen, so it names the
+/// one that is down.
+fn not_open(home: &Path) -> String {
+    match &crate::project::read(home) {
+        // A removed worktree is reopened by its NAME from the tree it came from.
+        Ok(project)
+            if !project.cwd.exists()
+                && let Some(source) = &project.source
+                && let Some(name) = crate::project::worktree_name(source, &project.cwd) =>
+        {
+            format!(
+                "supervisor unavailable: kitchen {} is not open; run kitchen open {name} in {}",
+                project.name,
+                source.display()
+            )
+        }
+        Ok(project) => format!(
+            "supervisor unavailable: kitchen {} is not open; run kitchen open in {}",
+            project.name,
+            project.cwd.display()
+        ),
+        Err(_) => format!(
+            "supervisor unavailable: kitchen {} is not open; run kitchen open",
+            home.display()
+        ),
+    }
 }
 pub fn send(path: &Path, frame: &Value) -> Result<()> {
     crate::runtime::validate(path)?;

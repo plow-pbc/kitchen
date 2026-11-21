@@ -264,6 +264,11 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Action::Close => {
+            // A stopped kitchen still has saved agents, and possibly leftover agent processes or a
+            // Codex thread. Its own supervisor stops and retires them as for a running kitchen.
+            if !platform::supervisor_running(&home) {
+                ensure_supervisor(&home, &fs::canonicalize(env::current_exe()?)?)?;
+            }
             warnings.extend(project::script(&home, "on-close"));
             Request::Close
         }

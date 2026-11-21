@@ -4301,3 +4301,138 @@ fn outside_git_the_missing_kitchen_error_names_no_checkout() {
         "No kitchen for this folder or any folder above it in this checkout. Run kitchen open in the folder whose kitchen you want, or pass --kitchen NAME."
     ));
 }
+
+/// Kills the supervisor and waits for it to exit, leaving its agents running.
+fn kill_supervisor(k: &Kitchen) -> Value {
+    let state = k.call(&["status", "--full"]);
+    let pid = state["supervisor_pid"].as_i64().unwrap();
+    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
+    wait_for_exit(pid);
+    state
+}
+
+#[test]
+fn close_on_a_stopped_kitchen_stops_leftover_agents_and_forgets_them() {
+    let k = Kitchen::new();
+    k.open();
+    k.call(&["hire", "worker"]);
+    k.wait(|s| agent(s, "worker")["ready"] == true);
+    let ticket = k.call(&["ticket", "worker", "sleep=30 long task"])["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    k.wait(|s| agent(s, "worker")["busy"] == true);
+    let state = kill_supervisor(&k);
+    let pids: Vec<i32> = ["sous", "worker"]
+        .iter()
+        .map(|n| {
+            agent(&state, n)["handle"]["Hosted"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap()
+        })
+        .collect();
+    assert!(pids.iter().all(|&pid| unsafe { libc::kill(pid, 0) } == 0));
+    let notes = PathBuf::from(state["notes"].as_str().unwrap());
+    let wiki = PathBuf::from(state["wiki"].as_str().unwrap());
+    fs::create_dir_all(&notes).unwrap();
+    fs::write(notes.join("scratch.md"), "note").unwrap();
+    fs::write(wiki.join("lesson.md"), "keep").unwrap();
+    let status = k.command().arg("status").output().unwrap();
+    let error = String::from_utf8_lossy(&status.stderr);
+    assert!(
+        error.contains("kitchen plain folder is not open"),
+        "{error}"
+    );
+    assert!(!error.contains("os error"), "{error}");
+
+    let closed = k.call(&["close"]);
+    assert_eq!(closed["closed"], true);
+    assert_eq!(closed["stopped"], true, "{closed}");
+    for pid in pids {
+        wait_for_exit(pid.into());
+    }
+    let saved: Value =
+        serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
+    assert_eq!(saved["agents"], json!({}));
+    assert!(
+        saved["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == ticket.as_str() && r["outcome"] == "interrupted"),
+        "{saved}"
+    );
+    assert!(!notes.exists());
+    assert_eq!(fs::read_to_string(wiki.join("lesson.md")).unwrap(), "keep");
+    let listed = k.call(&["ls"]);
+    assert_eq!(listed["kitchens"][0]["running"], false, "{listed}");
+    // Closing again finds nothing to stop and leaves the supervisor down.
+    assert_eq!(k.call(&["close"])["stopped"], true);
+    assert_eq!(k.call(&["ls"])["kitchens"][0]["running"], false);
+}
+
+#[test]
+fn close_on_a_stopped_worktree_kitchen_removes_its_clean_worktree() {
+    let k = Kitchen::new();
+    let repo = k.home.path().join("repo");
+    let seed = k.home.path().join("seed");
+    fs::create_dir(&seed).unwrap();
+    git(&seed, &["init", "-q", "-b", "main"]);
+    git(&seed, &["commit", "-q", "--allow-empty", "-m", "seed"]);
+    fs::create_dir(&repo).unwrap();
+    git(
+        &repo,
+        &["clone", "-q", "--bare", seed.to_str().unwrap(), ".bare"],
+    );
+    fs::write(repo.join(".git"), "gitdir: ./.bare\n").unwrap();
+    git(&repo, &["remote", "remove", "origin"]);
+    git(&repo, &["worktree", "add", "-q", "main", "main"]);
+    let main = repo.join("main");
+    let call = |args: &[&str]| {
+        let out = k.command().current_dir(&main).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    for (name, dirty) in [("feat", false), ("gui", true)] {
+        call(&["open", name, "--detach"]);
+        let state = call(&["--kitchen", name, "status", "--full"]);
+        let pid = state["supervisor_pid"].as_i64().unwrap();
+        assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
+        wait_for_exit(pid);
+        let worktree = repo.join(name);
+        if dirty {
+            fs::write(worktree.join("draft.txt"), "work").unwrap();
+        }
+        let closed = call(&["--kitchen", name, "close"]);
+        assert_eq!(closed["closed"], true, "{closed}");
+        assert_eq!(closed["worktree"]["removed"], !dirty, "{closed}");
+        assert_eq!(worktree.exists(), dirty);
+        assert!(git(&main, &["branch", "--list", name]).contains(name));
+    }
+}
+
+#[test]
+fn close_on_a_stopped_kitchen_archives_its_codex_threads() {
+    let k = Kitchen::new();
+    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    k.open();
+    k.call(&["hire", "worker", "--backend", "codex"]);
+    let state = k.wait(|s| agent(s, "worker")["ready"] == true);
+    let thread = agent(&state, "worker")["session"].clone();
+    kill_supervisor(&k);
+    let closed = k.call(&["close"]);
+    assert_eq!(closed["stopped"], true, "{closed}");
+    assert!(
+        mock.requests()
+            .iter()
+            .any(|r| r["method"] == "thread/archive" && r["params"]["threadId"] == thread),
+        "{:?}",
+        mock.requests()
+    );
+}
