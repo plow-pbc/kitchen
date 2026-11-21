@@ -6012,6 +6012,15 @@ fn the_board_with_the_board_off_says_how_to_turn_it_on() {
         off.starts_with("ERR_KITCHEN The board is off in this kitchen. To turn it on"),
         "{off}"
     );
+    let id = k.instance();
+    let id = id.file_name().unwrap().to_string_lossy();
+    assert!(
+        off.contains(".kitchen/config.toml (or ")
+            && off.contains(&format!(
+                "kitchen --kitchen-id {id} suspend and kitchen --kitchen-id {id} open --resume"
+            )),
+        "{off}"
+    );
 }
 
 #[test]

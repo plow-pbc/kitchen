@@ -113,11 +113,18 @@ impl Supervisor {
     }
 
     pub(super) fn board_off(&self) -> anyhow::Error {
-        let files = crate::settings::files_for_kitchen(&self.home)
-            .map(|[global, project]| format!("{} or {}", global.display(), project.display()))
-            .unwrap_or_else(|_| "the kitchen's config.toml".into());
+        let file = crate::settings::files_for_kitchen(&self.home)
+            .map(|[global, project]| {
+                format!(
+                    "{} (or {} for every kitchen)",
+                    project.display(),
+                    global.display()
+                )
+            })
+            .unwrap_or_else(|_| "the project's .kitchen/config.toml".into());
+        let id = self.home.file_name().unwrap_or_default().to_string_lossy();
         anyhow::anyhow!(
-            "The board is off in this kitchen. To turn it on, put board = true in {files}, then restart the kitchen with kitchen suspend and kitchen open --resume."
+            "The board is off in this kitchen. To turn it on, put board = true in {file}, then restart the kitchen with kitchen --kitchen-id {id} suspend and kitchen --kitchen-id {id} open --resume."
         )
     }
 
