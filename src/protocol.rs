@@ -180,6 +180,8 @@ pub enum Request {
         key: String,
         expect: String,
     },
+    /// Keeps the connection open and streams a board snapshot now and after every saved change.
+    Subscribe,
     /// An `op` this build does not know; `decode_request` refuses it, so the supervisor never sees it.
     #[serde(other)]
     Unknown,

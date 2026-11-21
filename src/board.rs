@@ -856,6 +856,34 @@ pub struct EntryView<'a> {
     pub delivery: Option<Delivery>,
 }
 
+/// Everything a live board shows, sent to each subscriber after every saved change. `revision`
+/// counts this supervisor's changes; a subscriber may skip revisions and restarts from a fresh
+/// snapshot when it reconnects.
+#[derive(Debug, Serialize)]
+pub struct Snapshot<'a> {
+    pub revision: u64,
+    /// Every ask in tree order, dropped and done included.
+    pub asks: Vec<AskView<'a>>,
+    pub questions: Vec<&'a Question>,
+    /// Every ask's thread entries, oldest first.
+    pub entries: Vec<EntryView<'a>>,
+    pub agents: Vec<AgentView<'a>>,
+    pub tickets: Vec<&'a Ticket>,
+    /// Reports the sous hasn't acknowledged.
+    pub reports: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AgentView<'a> {
+    pub name: &'a str,
+    pub role: &'a str,
+    pub state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<&'a str>,
+}
+
 impl State {
     pub fn ask_view(&self, id: AskId) -> Result<AskView<'_>> {
         let ask = self.board.ask(id)?;
@@ -929,11 +957,15 @@ impl State {
     /// Ask `id`'s thread, oldest first, with each message's delivery.
     pub fn thread(&self, id: AskId) -> Result<Vec<EntryView<'_>>> {
         self.board.ask(id)?;
-        Ok(self
-            .board
+        Ok(self.entry_views(Some(id)))
+    }
+
+    /// Thread entries of ask `ask`, or of every ask, oldest first.
+    fn entry_views(&self, ask: Option<AskId>) -> Vec<EntryView<'_>> {
+        self.board
             .entries
             .iter()
-            .filter(|e| e.ask == id)
+            .filter(|e| ask.is_none_or(|id| e.ask == id))
             .map(|entry| EntryView {
                 entry,
                 delivery: match &entry.event {
@@ -945,7 +977,42 @@ impl State {
                     _ => None,
                 },
             })
-            .collect())
+            .collect()
+    }
+
+    /// The whole board as one subscriber message: every ask, question and thread entry, and
+    /// the work and reports beside them.
+    pub fn snapshot(&self, revision: u64) -> Result<Snapshot<'_>> {
+        Ok(Snapshot {
+            revision,
+            asks: self.ask_views(AskFilter::All)?,
+            questions: self.question_views(None, QuestionFilter::All)?,
+            entries: self.entry_views(None),
+            agents: self
+                .agents
+                .values()
+                .map(|a| AgentView {
+                    name: &a.name,
+                    role: &a.role,
+                    // The supervisor's own view between liveness checks, as the statusline
+                    // shows it: a ready agent, or one still starting, counts as running.
+                    state: a.state(
+                        a.ready
+                            || a.startup_deadline.is_some()
+                            || matches!(a.handle, crate::session::Handle::Starting),
+                    ),
+                    active: a.active.as_deref(),
+                    blocked: a.blocked.as_ref().map(|b| b.reason.as_str()),
+                })
+                .collect(),
+            tickets: self.tickets.iter().collect(),
+            reports: self
+                .reports
+                .iter()
+                .filter(|r| !r.acknowledged)
+                .map(|r| r.public(&self.reports))
+                .collect(),
+        })
     }
 
     pub fn question_views(

@@ -5270,3 +5270,123 @@ fn peer_tickets_link_an_ask_on_each_board_and_the_reply_finds_the_senders() {
     let mine = k.call(&["ask", "list"])["asks"][0].clone();
     assert_eq!(mine["tickets"], json!([reply["ticket"].clone()]));
 }
+
+/// Opens a live board subscription on kitchen `home` and returns its reader.
+fn subscribe(home: &Path) -> std::io::BufReader<std::os::unix::net::UnixStream> {
+    let mut stream = std::os::unix::net::UnixStream::connect(
+        runtime::socket_path(home, "control.sock").unwrap(),
+    )
+    .unwrap();
+    writeln!(stream, "{}", json!({"op": "subscribe"})).unwrap();
+    std::io::BufReader::new(stream)
+}
+
+fn next_snapshot(reader: &mut std::io::BufReader<std::os::unix::net::UnixStream>) -> Value {
+    use std::io::BufRead;
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
+#[test]
+fn a_board_write_reaches_a_subscriber_well_under_100ms() {
+    let k = board_kitchen();
+    let mut reader = subscribe(&k.instance());
+    reader
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let first = next_snapshot(&mut reader);
+    assert_eq!(first["asks"], json!([]));
+    assert!(first["agents"][0]["name"] == "sous" && first["revision"].is_u64());
+
+    let mut slowest = Duration::ZERO;
+    for n in 1..=5 {
+        let title = format!("Ask number {n}");
+        let start = Instant::now();
+        let out = as_agent(&k, "sous", &["ask", "create", &title]);
+        assert!(out.status.success());
+        // Snapshots between may come from other saves; wait for the one with this ask.
+        loop {
+            let snapshot = next_snapshot(&mut reader);
+            if snapshot["asks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["title"] == title.as_str())
+            {
+                assert!(snapshot["revision"].as_u64() > first["revision"].as_u64());
+                break;
+            }
+        }
+        slowest = slowest.max(start.elapsed());
+    }
+    // The time includes starting the CLI process for the write.
+    eprintln!("slowest write to snapshot: {slowest:?}");
+    assert!(slowest < Duration::from_millis(100), "{slowest:?}");
+}
+
+#[test]
+fn silent_half_sent_and_non_reading_clients_never_delay_status() {
+    use std::io::Read;
+    use std::os::unix::net::UnixStream;
+    let k = board_kitchen();
+    let socket = runtime::socket_path(&k.instance(), "control.sock").unwrap();
+    let _idle = UnixStream::connect(&socket).unwrap();
+    let mut half = UnixStream::connect(&socket).unwrap();
+    half.write_all(br#"{"op":"sta"#).unwrap();
+    // A subscriber that never reads: its writes back up until one misses the deadline.
+    let mut stuck = subscribe(&k.instance()).into_inner();
+    // Set now: macOS refuses socket options once the peer has closed.
+    stuck
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let long = "x".repeat(4000);
+    let timed = |what: &str| {
+        let start = Instant::now();
+        let status = k.call(&["status"]);
+        assert_eq!(status["agents"][0]["name"], "sous");
+        let took = start.elapsed();
+        assert!(
+            took < Duration::from_millis(500),
+            "{what}: status took {took:?}"
+        );
+        took
+    };
+    timed("with an idle and a half-sent connection");
+    for n in 0..12 {
+        let out = as_agent(&k, "sous", &["ask", "create", &format!("{n} {long}")]);
+        assert!(out.status.success());
+        timed("while a subscriber stops reading");
+    }
+    // Past the write deadline the stuck subscriber is dropped: after what was buffered, EOF.
+    thread::sleep(Duration::from_millis(1500));
+    as_agent(&k, "sous", &["ask", "create", "after the deadline"]);
+    timed("after the stuck subscriber is dropped");
+    let mut buffered = Vec::new();
+    stuck.read_to_end(&mut buffered).unwrap();
+    assert!(
+        !String::from_utf8_lossy(&buffered).contains("after the deadline"),
+        "a dropped subscriber gets nothing newer"
+    );
+
+    // The half-sent request still gets an answer: its own thread's read deadline.
+    half.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut answer = String::new();
+    half.read_to_string(&mut answer).unwrap();
+    assert!(answer.contains("error"), "{answer}");
+}
+
+#[test]
+fn subscribing_with_the_board_off_says_how_to_turn_it_on() {
+    let k = Kitchen::new();
+    k.open();
+    let answer = next_snapshot(&mut subscribe(&k.instance()));
+    assert!(
+        answer["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("The board is off in this kitchen"),
+        "{answer}"
+    );
+}

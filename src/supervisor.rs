@@ -9,7 +9,6 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -22,6 +21,7 @@ pub struct Supervisor {
     last_liveness: Option<std::time::Instant>,
     claude: claude::Claude,
     codex: codex::Runtime,
+    hub: stream::Hub,
 }
 /// The one place core picks a backend.
 fn adapter<'a>(
@@ -60,6 +60,7 @@ impl Supervisor {
             last_liveness: None,
             claude: claude::Claude,
             codex: codex::Runtime::default(),
+            hub: stream::Hub::default(),
         })
     }
     fn unknown_agent(&self, name: &str) -> String {
@@ -127,11 +128,14 @@ impl Supervisor {
         }
         Ok(response)
     }
+    /// Saves state, then tells subscribers: they never see a change that isn't on disk.
     fn save(&self) -> Result<()> {
         platform::atomic(
             &self.home.join("state.json"),
             &serde_json::to_vec_pretty(&protocol::stamp(&self.state)?)?,
-        )
+        )?;
+        self.hub
+            .publish(|revision| Ok(serde_json::to_value(self.state.snapshot(revision)?)?))
     }
     fn interrupt(&mut self, name: &str, reason: &str) {
         let ids: Vec<_> = self
@@ -576,6 +580,7 @@ impl Supervisor {
                 Ok(json!({"attach":self.host.attach(h)?}))
             }
             Request::Unknown => bail!("unknown request op"),
+            Request::Subscribe => bail!("subscribe needs a connection that stays open"),
             Request::Peek { name, full } => {
                 let a = self
                     .state
@@ -1239,6 +1244,30 @@ impl Supervisor {
         }
         Ok(())
     }
+    /// Answers one request from a connection's thread. A closing supervisor waits for its
+    /// answer to be written before the process exits.
+    fn answer(&mut self, call: stream::Call) {
+        let reply = if call.request == Request::Subscribe {
+            let subscribed = if self.state.board.on {
+                self.hub
+                    .subscribe(|revision| Ok(serde_json::to_value(self.state.snapshot(revision)?)?))
+            } else {
+                Err(self.board_off())
+            };
+            match subscribed {
+                Ok(mailbox) => stream::Reply::Subscribed(mailbox),
+                Err(e) => stream::Reply::Answer(json!({"error":format!("{e:#}")})),
+            }
+        } else {
+            stream::Reply::Answer(
+                self.command(&call.request)
+                    .unwrap_or_else(|e| json!({"error":format!("{e:#}")})),
+            )
+        };
+        if call.reply.send(reply).is_ok() && self.closing {
+            let _ = call.written.recv_timeout(stream::WRITE_DEADLINE);
+        }
+    }
     pub fn run(mut self, lock: platform::KitchenLock) -> Result<()> {
         platform::watch_termination()?;
         let endpoint = platform::Endpoint::bind(&self.home, lock)?;
@@ -1280,27 +1309,15 @@ impl Supervisor {
             }
         }
         self.save()?;
+        let (calls, incoming) = std::sync::mpsc::channel();
+        let listener = endpoint.listener.try_clone()?;
+        listener.set_nonblocking(false)?;
+        stream::accept(listener, calls, kitchen);
         while !self.closing && !platform::termination_requested() {
-            match endpoint.listener.accept() {
-                Ok((mut stream, _)) => {
-                    let mut line = String::new();
-                    let result = (|| -> Result<Value> {
-                        stream.set_nonblocking(false)?;
-                        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-                        BufReader::new(&stream).read_line(&mut line)?;
-                        self.command(&protocol::decode_request(&line, &kitchen)?)
-                    })();
-                    let response = match result {
-                        Ok(v) => v,
-                        Err(e) => json!({"error":format!("{e:#}")}),
-                    };
-                    let response = protocol::stamp(&response)?;
-                    let _ = writeln!(stream, "{response}");
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(50))
-                }
-                Err(e) => return Err(e.into()),
+            match incoming.recv_timeout(Duration::from_millis(50)) {
+                Ok(call) => self.answer(call),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(error) => return Err(error.into()),
             }
             if !self.closing && !self.state.suspended {
                 self.tick()?;
@@ -1364,6 +1381,7 @@ fn lifecycle_lock(home: &Path) -> Result<platform::KitchenLock> {
 /// KITCHEN_TEST_TERM_BECOMES turns into that program while still holding the lock.
 #[cfg(feature = "test-host")]
 fn stand_in(home: &Path, reply: &str) -> Result<()> {
+    use std::io::{BufRead, BufReader, Write};
     if std::env::var_os("KITCHEN_TEST_IGNORE_TERM").is_some() {
         // SAFETY: SIG_IGN installs no handler code; signal touches no memory of ours.
         unsafe {
@@ -1402,5 +1420,6 @@ fn stand_in(home: &Path, reply: &str) -> Result<()> {
 }
 
 mod board;
+mod stream;
 #[cfg(test)]
 mod tests;
