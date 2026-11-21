@@ -98,6 +98,7 @@ enum Action {
     Ticket {
         name: String,
         /// Full task instructions, including the expected result.
+        #[arg(allow_hyphen_values = true)]
         text: String,
         /// Peer ticket ID to answer without asking for another reply.
         #[arg(long)]
@@ -108,7 +109,12 @@ enum Action {
         ask: Option<board::AskId>,
         /// For another kitchen's sous: the title of the ask that kitchen's board creates for this
         /// ticket. Defaults to the ticket's first line.
-        #[arg(long, value_name = "TITLE", conflicts_with = "reply_to")]
+        #[arg(
+            long,
+            value_name = "TITLE",
+            conflicts_with = "reply_to",
+            allow_hyphen_values = true
+        )]
         new_ask: Option<String>,
         #[arg(long, value_name = "KEY", help = REQUEST_ID)]
         request_id: Option<String>,
@@ -182,6 +188,7 @@ Example, from the sous (each command prints the new ID; use the one you get):
 enum AskAction {
     /// Record something the head chef asked for. Prints the new ask.
     Create {
+        #[arg(allow_hyphen_values = true)]
         title: String,
         /// Put it under this ask.
         #[arg(long, value_name = "ID")]
@@ -198,7 +205,7 @@ enum AskAction {
             "no_explainer"])))]
     Update {
         ask: board::AskId,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         title: Option<String>,
         /// Move it under this ask.
         #[arg(long, value_name = "ID", conflicts_with = "root")]
@@ -216,7 +223,7 @@ enum AskAction {
         #[arg(long, conflicts_with = "drop")]
         reopen: bool,
         /// It won't be done, and why. Withdraws its open questions.
-        #[arg(long, value_name = "REASON")]
+        #[arg(long, value_name = "REASON", allow_hyphen_values = true)]
         drop: Option<String>,
         /// Attach an HTML page explaining the ask: a file path or an http(s) URL. Attach it
         /// again after refreshing it, so the board shows its new age.
@@ -244,6 +251,7 @@ enum AskAction {
     /// Post in an ask's thread. From the head chef's shell, the message also goes to the sous.
     Message {
         ask: board::AskId,
+        #[arg(allow_hyphen_values = true)]
         text: String,
         #[arg(long, value_name = "KEY", help = REQUEST_ID)]
         request_id: Option<String>,
@@ -256,9 +264,10 @@ enum QuestionAction {
     File {
         ask: board::AskId,
         /// The question, written to stand alone for someone who has read nothing else.
+        #[arg(allow_hyphen_values = true)]
         text: String,
         /// One option and the short reason for it; give at least two.
-        #[arg(long = "option", value_names = ["LABEL", "REASON"], num_args = 2, required = true)]
+        #[arg(long = "option", value_names = ["LABEL", "REASON"], num_args = 2, required = true, allow_hyphen_values = true)]
         options: Vec<String>,
         /// The 1-based option you recommend.
         #[arg(long, value_name = "N")]
@@ -275,12 +284,13 @@ enum QuestionAction {
         #[arg(long, value_name = "N")]
         choice: Option<usize>,
         /// His answer in his own words.
+        #[arg(allow_hyphen_values = true)]
         text: Option<String>,
     },
     /// Withdraw an open question; its history stays in the thread.
     Withdraw {
         question: board::QuestionId,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         reason: Option<String>,
     },
     /// List questions; open ones by default.

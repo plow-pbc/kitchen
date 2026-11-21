@@ -131,7 +131,7 @@ impl Board {
         let ask = self.ask(id)?;
         if ask.state != AskState::Open {
             bail!(
-                "Refused: ask {id} is {}. Reopen it with kitchen ask update {id} --reopen, or pick an open ask from kitchen ask list.",
+                "Refused: ask {id} is {}. Run kitchen ask update {id} --reopen, then run this again; or use an open ask from kitchen ask list.",
                 ask.state.word()
             );
         }
@@ -864,10 +864,25 @@ impl State {
         let index = self
             .tickets
             .iter()
-            .position(|t| t.id == id || crate::state::short(&t.id) == id)
-            .with_context(|| {
-                format!("unknown ticket {id}; run kitchen status --full for ticket IDs")
-            })?;
+            .position(|t| t.id == id || crate::state::short(&t.id) == id);
+        let Some(index) = index else {
+            // A peer ticket's ID belongs to the kitchen that queued it.
+            if let Some(sent) = self
+                .board
+                .outgoing
+                .iter()
+                .find(|o| crate::state::short(&o.ticket) == id || o.ticket == id)
+            {
+                bail!(
+                    "Refused: ticket {id} is in kitchen {}, which you sent it to; here it is already linked to ask {}. Peer tickets and their answers are linked when they arrive, so there is nothing to relink.",
+                    sent.kitchen,
+                    sent.ask
+                );
+            }
+            bail!(
+                "unknown ticket {id}; run kitchen status --full for this kitchen's ticket IDs. A ticket you sent to another kitchen has its ID in that kitchen, not here."
+            );
+        };
         let ticket = self.tickets[index].id.clone();
         let from = self.tickets[index].ask;
         if from == Some(ask) {

@@ -105,10 +105,10 @@ impl Supervisor {
             })
             .unwrap_or_default();
         let reopen = sender_ask.map_or(String::new(), |a| {
-            format!(" Reopen it with kitchen{sender} ask update {a} --reopen, then send again.")
+            format!(" Run kitchen{sender} ask update {a} --reopen, then send again.")
         });
         bail!(
-            "Refused: {ask} on the sending board is closed, and this kitchen queued nothing under this request ID with this text, so this isn't a retry of an earlier send.{reopen}"
+            "Refused: {ask} on the sending board is closed.{reopen} This kitchen queued nothing under this request ID with this text, so the send isn't a retry of an earlier one."
         )
     }
 

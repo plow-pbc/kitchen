@@ -129,6 +129,16 @@ impl Supervisor {
         let mut response = json!({"ticket":id,"status":"queued"});
         if let Some(ask) = ask {
             response["ask"] = json!(ask);
+            // The sender reads this answer, so say whose IDs these are and that the link is made.
+            if let (Some(original), Some(_)) = (reply_to, origin) {
+                let kitchen = crate::project::read(&self.home)
+                    .map(|p| p.name)
+                    .unwrap_or_default();
+                response["answer_to"] = json!(original);
+                response["linked"] = json!(format!(
+                    "Kitchen {kitchen} queued this answer as its ticket {id} and filed it under its own ask {ask}, the ask its ticket {original} came from. Those IDs are that kitchen's; there is nothing to relink on yours."
+                ));
+            }
         }
         Ok(response)
     }
