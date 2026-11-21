@@ -195,6 +195,24 @@ fn plain_process_roundtrip_queue_replay_and_nested_hooks() {
             .unwrap()["status"],
         "queued"
     );
+    // The metadata view names who ticketed whom and when, and never the ticket's words.
+    let meta = k.call(&["status", "--metadata"]);
+    let queued = meta["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == second)
+        .unwrap();
+    assert_eq!(
+        (
+            queued["from"].clone(),
+            queued["to"].clone(),
+            queued["state"].clone()
+        ),
+        (json!("sous"), json!("worker"), json!("queued"))
+    );
+    assert!(queued["first_seen"].as_u64().is_some());
+    assert!(!meta.to_string().contains("sleep=0.6"));
     let worker = agent(&state, "worker");
     let exec = worker["execution"].as_str().unwrap();
     // A nested Claude inherits the launch marker, but its session is not this cook.

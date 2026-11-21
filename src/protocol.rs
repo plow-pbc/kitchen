@@ -71,6 +71,9 @@ pub enum Request {
     Status {
         #[serde(default)]
         full: bool,
+        // Left out when false, so a plain status request is unchanged on the wire.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        metadata: bool,
     },
     Attach {
         #[serde(default)]
@@ -217,7 +220,10 @@ mod tests {
                 cwd: "/w".into(),
                 terminal_pid: Some(42),
             },
-            Request::Status { full: true },
+            Request::Status {
+                full: true,
+                metadata: false,
+            },
             Request::Attach { name: None },
             Request::Press {
                 name: "eng".into(),
