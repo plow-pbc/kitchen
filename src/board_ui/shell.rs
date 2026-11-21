@@ -31,7 +31,7 @@ use ratatui::{
     crossterm::event::{self, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
     layout::{Constraint, Layout as Split},
     text::{Line, Span},
-    widgets::{Paragraph, Wrap},
+    widgets::Paragraph,
 };
 use std::{
     path::Path,
@@ -647,21 +647,21 @@ impl Shell {
                 scroll,
                 ..
             }) => {
+                // Wrapped here, so scrolling counts the rows on screen and stops at the end.
+                let width = usize::from(body.width);
                 let mut lines = vec![
-                    Line::from(Span::styled(title.clone(), BOLD)),
+                    Line::from(Span::styled(widgets::truncate(title, width), BOLD)),
                     Line::default(),
                 ];
-                lines.extend(text.lines().map(|l| Line::raw(l.to_owned())));
-                let last = u16::try_from(lines.len())
-                    .unwrap_or(u16::MAX)
-                    .saturating_sub(1);
-                *scroll = (*scroll).min(last);
-                frame.render_widget(
-                    Paragraph::new(lines)
-                        .wrap(Wrap { trim: false })
-                        .scroll((*scroll, 0)),
-                    body,
-                );
+                for line in text.lines() {
+                    let indent = line.len() - line.trim_start().len();
+                    for row in super::digest::wrap(line, width, indent, indent) {
+                        lines.push(Line::raw(format!("{}{row}", " ".repeat(indent))));
+                    }
+                }
+                let last = lines.len().saturating_sub(usize::from(body.height));
+                *scroll = (*scroll).min(u16::try_from(last).unwrap_or(u16::MAX));
+                frame.render_widget(Paragraph::new(lines).scroll((*scroll, 0)), body);
                 "j/k scroll · Esc back"
             }
             None => {
@@ -1087,6 +1087,26 @@ mod tests {
         shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&again)))));
         assert!(shell.input.is_none() && shell.screens.is_empty());
         assert!(screen(&mut shell, 60).contains("the board starts over"));
+    }
+
+    #[test]
+    fn a_long_text_scrolls_to_its_last_wrapped_row_and_no_further() {
+        let mut state = state();
+        let words: Vec<_> = (1..=400).map(|n| format!("word{n}")).collect();
+        state.tickets[1].text = format!("{}\n  indented END", words.join(" "));
+        let mut shell = shell();
+        shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
+        let ticket = shell.model.tickets[1].id.clone();
+        shell.apply(Action::OpenText(Item::Ticket(ticket)));
+        for _ in 0..200 {
+            press(&mut shell, KeyCode::Char('j'));
+            screen_of(&mut shell, 60, 20);
+        }
+        let text = screen_of(&mut shell, 60, 20);
+        assert!(text.contains("  indented END"), "{text}");
+        let rows: Vec<_> = text.lines().collect();
+        // The last row sits just above the hint line, not scrolled off the top.
+        assert!(rows[rows.len() - 2].contains("END"), "{text}");
     }
 
     #[test]
