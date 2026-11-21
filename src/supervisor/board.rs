@@ -273,6 +273,9 @@ impl Supervisor {
             Request::QuestionList { ask, state } => Ok(json!({
                 "questions": self.state.question_views(*ask, *state)?,
             })),
+            Request::Snapshot => Ok(serde_json::to_value(
+                self.state.snapshot(self.hub.revision(), &self.liveness)?,
+            )?),
             _ => unreachable!("board_request called with a non-board request"),
         }
     }

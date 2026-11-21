@@ -32,7 +32,7 @@ pub enum Feed {
 
 /// The board as it is now. Errors say how to open the kitchen or turn the board on.
 pub fn fetch(home: &Path) -> Result<Model> {
-    Model::from_snapshot(crate::platform::request(home, &Request::Subscribe)?)
+    Model::from_snapshot(crate::platform::request(home, &Request::Snapshot)?)
 }
 
 /// Streams snapshots from `home`'s supervisor to `feed` for as long as the receiver lives.

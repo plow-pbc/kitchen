@@ -192,6 +192,8 @@ pub enum Request {
     },
     /// Keeps the connection open and streams a board snapshot now and after every saved change.
     Subscribe,
+    /// Answers with one board snapshot of the current revision, as `Subscribe` sends first.
+    Snapshot,
     /// An `op` this build does not know; `decode_request` refuses it, so the supervisor never sees it.
     #[serde(other)]
     Unknown,

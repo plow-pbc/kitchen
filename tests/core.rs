@@ -6011,3 +6011,19 @@ fn the_board_with_the_board_off_says_how_to_turn_it_on() {
         "{off}"
     );
 }
+
+#[test]
+fn printing_the_board_never_holds_a_live_board_slot() {
+    let k = board_kitchen();
+    // More one-shot prints than a kitchen allows live boards, with no change in between to
+    // make a lingering subscriber notice its client has gone.
+    for _ in 0..20 {
+        let out = k.command().args(["board", "--json"]).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    assert!(next_snapshot(&mut subscribe(&k.instance()))["revision"].is_u64());
+}

@@ -318,6 +318,10 @@ impl Hub {
         self.subscribers.borrow_mut().push(mailbox.clone());
         Ok(mailbox)
     }
+    /// The number of saved changes so far, which the next snapshot carries.
+    pub fn revision(&self) -> u64 {
+        self.revision.get()
+    }
     /// Forgets subscribers whose writer has stopped. A writer holds its mailbox for as long as
     /// it runs, so a mailbox only the hub still holds has nobody to deliver it, whatever ended
     /// the writer; a writer that saw its client go also marks it closed.

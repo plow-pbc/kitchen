@@ -512,7 +512,8 @@ impl Supervisor {
             | Request::QuestionFile { .. }
             | Request::QuestionAnswer { .. }
             | Request::QuestionWithdraw { .. }
-            | Request::QuestionList { .. } => self.board_request(request),
+            | Request::QuestionList { .. }
+            | Request::Snapshot => self.board_request(request),
             Request::Reports { ack } => {
                 if let Some(id) = ack {
                     let matches: Vec<_> = self
