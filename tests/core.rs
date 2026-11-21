@@ -4705,7 +4705,7 @@ fn close_keeps_a_cook_it_could_not_retire_until_a_retry_succeeds() {
 }
 
 #[test]
-fn close_sweeps_only_its_own_tombstones() {
+fn close_deletes_only_the_tombstone_it_made() {
     let k = Kitchen::new();
     k.open();
     let root = k.home.path();
@@ -4716,8 +4716,9 @@ fn close_sweeps_only_its_own_tombstones() {
     fs::create_dir_all(root.join(".deleting-linked")).unwrap();
     std::os::unix::fs::symlink(root.join("outside.md"), root.join(".deleting-linked/link"))
         .unwrap();
-    // A tombstone an interrupted close left.
-    fs::create_dir_all(root.join("deleting/stale-1/notes")).unwrap();
+    // Something already in the deleting folder, such as a tombstone an interrupted close left.
+    fs::create_dir_all(root.join("deleting/personal-backup")).unwrap();
+    fs::write(root.join("deleting/personal-backup/keep.md"), "keep").unwrap();
     let home = k.instance();
     k.call(&["close"]);
     assert!(!home.exists());
@@ -4730,7 +4731,11 @@ fn close_sweeps_only_its_own_tombstones() {
         fs::read_to_string(root.join("outside.md")).unwrap(),
         "outside"
     );
-    assert_eq!(fs::read_dir(root.join("deleting")).unwrap().count(), 0);
+    assert_eq!(
+        fs::read_to_string(root.join("deleting/personal-backup/keep.md")).unwrap(),
+        "keep"
+    );
+    assert_eq!(fs::read_dir(root.join("deleting")).unwrap().count(), 1);
     // A deleting folder that is a symlink is refused, and nothing it points to is swept.
     let k = Kitchen::new();
     k.open();

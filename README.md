@@ -85,6 +85,7 @@ It works the same from any worktree of the repository. The name must be a single
 leaves `kitchen ls`. Your project files and the wiki are kept, and opening the folder again starts a new kitchen with
 the same wiki. To stop a kitchen and come back to it later, use `kitchen suspend` instead. Close warns when it deletes
 reports the sous hasn't read. If a cook may still be running, close keeps the kitchen so a later close can stop it.
+A close interrupted while deleting can leave the kitchen's folder in `deleting` under KITCHEN_HOME; remove it by hand.
 
 `kitchen close` also removes a worktree it added, unless a cook is still running there, it has files Git isn't tracking
 or hasn't committed, or its HEAD is a detached commit that no branch or tag contains. The branch is always kept.

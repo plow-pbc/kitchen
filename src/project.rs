@@ -658,22 +658,23 @@ pub fn forget(home: &Path) -> Result<usize> {
     // Checked again here, the last moment before deleting. Renaming the folder away first takes
     // the kitchen and its supervisor.lock off their paths at once, so a close interrupted while
     // deleting leaves no half-deleted kitchen, and nothing can lock a new file at that path while
-    // the old one is still locked. Tombstones live only in the kitchen-owned deleting folder,
-    // where one an interrupted close left is swept.
+    // the old one is still locked. Close deletes only the tombstone it renames here; one left by
+    // a close interrupted after the rename stays in the deleting folder.
     let home = check_deletable(root, &home)?;
     let deleting = fs::canonicalize(root)?.join("deleting");
     fs::create_dir_all(&deleting)?;
     if !fs::symlink_metadata(&deleting).is_ok_and(|meta| meta.is_dir()) {
         bail!("{} isn't a real folder", deleting.display());
     }
-    for entry in fs::read_dir(&deleting)?.flatten() {
-        let _ = fs::remove_dir_all(entry.path());
-    }
     let id = home
         .file_name()
         .context("invalid kitchen home")?
         .to_string_lossy();
     let tombstone = deleting.join(format!("{id}-{}", std::process::id()));
+    // Renaming onto an existing empty folder would replace it.
+    if fs::symlink_metadata(&tombstone).is_ok() {
+        bail!("{} already exists", tombstone.display());
+    }
     fs::rename(&home, &tombstone)?;
     fs::remove_dir_all(tombstone)?;
     Ok(unread)
