@@ -1,8 +1,8 @@
 //! The board's connection to its supervisor: one snapshot for the digest, a live subscription
 //! that reconnects on its own, and the head chef's two writes.
 //!
-//! The live subscription runs on its own thread and only ever sends whole models to the shell,
-//! so a slow parse or a dead supervisor never blocks a key press. When the stream ends it says so
+//! The live subscription runs on its own thread and only ever hands whole models to the shell,
+//! newest only, so a slow parse or a dead supervisor never blocks a key press. When the stream ends it says so
 //! once, then retries until a supervisor answers again; the fresh snapshot ends the outage.
 
 use super::model::Model;
@@ -15,7 +15,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
-    sync::mpsc::Sender,
+    sync::{Arc, Mutex},
     thread,
     time::Duration,
 };
@@ -30,30 +30,61 @@ pub enum Feed {
     Lost(String),
 }
 
+/// What the stream has said since the shell last looked. A snapshot replaces any older one,
+/// so a shell that falls behind skips to the newest board instead of queueing them.
+#[derive(Default)]
+pub struct Inbox {
+    model: Option<Box<Model>>,
+    lost: Option<String>,
+}
+impl Inbox {
+    fn put(&mut self, feed: Feed) {
+        match feed {
+            Feed::Snapshot(model) => {
+                self.model = Some(model);
+                self.lost = None;
+            }
+            Feed::Lost(why) => self.lost = Some(why),
+        }
+    }
+    /// The newest snapshot, then the outage that followed it, if any.
+    pub fn take(&mut self) -> Vec<Feed> {
+        let model = self.model.take().map(Feed::Snapshot);
+        model
+            .into_iter()
+            .chain(self.lost.take().map(Feed::Lost))
+            .collect()
+    }
+}
+pub type Mailbox = Arc<Mutex<Inbox>>;
+
 /// The board as it is now. Errors say how to open the kitchen or turn the board on.
 pub fn fetch(home: &Path) -> Result<Model> {
     Model::from_snapshot(crate::platform::request(home, &Request::Snapshot)?)
 }
 
-/// Streams snapshots from `home`'s supervisor to `feed` for as long as the receiver lives.
-pub fn subscribe<T: From<Feed> + Send + 'static>(home: PathBuf, feed: Sender<T>) {
+/// Streams snapshots from `home`'s supervisor into `inbox` for as long as the shell holds it.
+pub fn subscribe(home: PathBuf, inbox: Mailbox) {
     thread::spawn(move || {
         // Whether the shell has been told the stream is down since its last snapshot.
         let mut down = false;
-        loop {
-            match connect(&home).and_then(|socket| read(socket, &feed, &mut down)) {
-                Ok(()) => return,
-                Err(error) if !down => {
-                    down = true;
-                    if feed.send(Feed::Lost(format!("{error:#}")).into()).is_err() {
-                        return;
-                    }
-                }
-                Err(_) => {}
+        while Arc::strong_count(&inbox) > 1 {
+            if let Err(error) = connect(&home).and_then(|socket| read(socket, &inbox, &mut down))
+                && !down
+            {
+                down = true;
+                post(&inbox, Feed::Lost(format!("{error:#}")));
             }
             thread::sleep(RETRY);
         }
     });
+}
+
+fn post(inbox: &Mailbox, feed: Feed) {
+    inbox
+        .lock()
+        .expect("invariant: no panic holds the inbox lock")
+        .put(feed);
 }
 
 fn connect(home: &Path) -> Result<UnixStream> {
@@ -70,13 +101,14 @@ fn connect(home: &Path) -> Result<UnixStream> {
     Ok(socket)
 }
 
-/// Forwards each snapshot on `socket`. Returns `Ok` only when the shell has gone away.
-fn read<T: From<Feed>>(socket: UnixStream, feed: &Sender<T>, down: &mut bool) -> Result<()> {
+/// Posts each snapshot on `socket`. Returns `Ok` only when the shell has gone away.
+fn read(socket: UnixStream, inbox: &Mailbox, down: &mut bool) -> Result<()> {
     for line in BufReader::new(socket).lines() {
         let model = Model::from_snapshot(protocol::decode_response(&line?)?)?;
-        if feed.send(Feed::Snapshot(Box::new(model)).into()).is_err() {
+        if Arc::strong_count(inbox) == 1 {
             return Ok(());
         }
+        post(inbox, Feed::Snapshot(Box::new(model)));
         *down = false;
     }
     bail!("the kitchen's supervisor closed the board stream")
@@ -96,13 +128,19 @@ pub fn answer(home: &Path, by: &Caller, question: QuestionId, reply: Reply) -> R
 }
 
 /// Posts the head chef's message in an ask's thread. The supervisor queues it to the sous.
-pub fn message(home: &Path, by: &Caller, ask: AskId, text: String) -> Result<()> {
+pub fn message(
+    home: &Path,
+    by: &Caller,
+    ask: AskId,
+    text: String,
+    request_id: String,
+) -> Result<()> {
     crate::platform::request(
         home,
         &Request::AskMessage {
             ask,
             text,
-            request_id: None,
+            request_id: Some(request_id),
             by: by.clone(),
         },
     )?;
@@ -130,12 +168,8 @@ pub fn jump(
     Ok((command, answer["typed"] == true))
 }
 
-/// A report's full text, from the snapshot while unread, else from the kitchen's history.
-/// `id` is the report ID a thread entry names.
-pub fn report_text(home: &Path, model: &Model, id: &str) -> Result<String> {
-    if let Some(report) = model.reports.iter().find(|r| id.starts_with(&r.id)) {
-        return Ok(report.text.clone());
-    }
+/// A report's full text from the kitchen's history. `id` is the report ID a thread entry names.
+pub fn report_text(home: &Path, id: &str) -> Result<String> {
     let status = crate::platform::request(home, &Request::Status { full: true })?;
     let text = status["reports"]
         .as_array()
@@ -149,4 +183,32 @@ pub fn report_text(home: &Path, model: &Model, id: &str) -> Result<String> {
         .and_then(|r| r["text"].as_str())
         .context("that report is no longer in the kitchen's history")?;
     Ok(super::model::plain(text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model(revision: u64) -> Feed {
+        Feed::Snapshot(Box::new(Model {
+            revision,
+            ..Model::default()
+        }))
+    }
+
+    #[test]
+    fn the_inbox_keeps_only_the_newest_snapshot_and_a_later_outage() {
+        let mut inbox = Inbox::default();
+        for revision in 1..=3 {
+            inbox.put(model(revision));
+        }
+        inbox.put(Feed::Lost("gone".into()));
+        let taken = inbox.take();
+        assert!(matches!(&taken[..], [Feed::Snapshot(m), Feed::Lost(_)] if m.revision == 3));
+        assert!(inbox.take().is_empty());
+        // A snapshot after an outage ends it.
+        inbox.put(Feed::Lost("gone".into()));
+        inbox.put(model(4));
+        assert!(matches!(&inbox.take()[..], [Feed::Snapshot(_)]));
+    }
 }

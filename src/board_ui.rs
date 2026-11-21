@@ -9,6 +9,7 @@
 //!   every snapshot. Nothing else derives board state.
 //! - `digest`: the digest and JSON form, built from the model in one shared order.
 //! - `client`: the stream connection (reconnecting, with a stale marker meanwhile) and the writes.
+//! - `worker`: the thread that makes the board's requests, so the screen never waits on them.
 //! - `shell`: the terminal, the event loop, and everything every layout shares: the header and
 //!   hint line, the thread view, the full-text view, the answer picker and the compose line.
 //! - `widgets`: styles and drawing helpers a layout may reuse, including the thread itself.
@@ -46,6 +47,7 @@ mod layouts;
 mod model;
 mod shell;
 mod widgets;
+mod worker;
 
 pub use model::{Item, Model};
 

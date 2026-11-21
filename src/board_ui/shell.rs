@@ -9,15 +9,17 @@
 //! input panel, else the top screen, else the layout, and only then to the shell's own keys.
 //!
 //! A lost stream never clears the screen: the last snapshot stays up under a stale marker until
-//! a fresh one arrives. Writes go straight to the supervisor and their effects come back in the
-//! next snapshot, so the board never shows a change the supervisor hasn't saved.
+//! a fresh one arrives. Requests go to the supervisor through the worker, so the screen keeps
+//! drawing while one waits; their effects come back in the next snapshot, so the board never
+//! shows a change the supervisor hasn't saved.
 
 use super::{
     Action, Context, Layout, LayoutKind,
-    client::{self, Feed},
-    jump::{Jumped, Jumper, Target},
+    client::{self, Feed, Mailbox},
+    jump::{Jumped, Target},
     model::{Item, Model, age, plain_line},
     widgets::{self, BOLD, Cursor, DIM, STALE, YOU},
+    worker::{Done, Job, Worker},
 };
 use crate::{
     board::{AskId, Event, Question, QuestionId, QuestionState, Reply, Via},
@@ -32,14 +34,15 @@ use ratatui::{
     widgets::{Paragraph, Wrap},
 };
 use std::{
-    path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver},
+    path::Path,
     time::{Duration, Instant},
 };
 use unicode_width::UnicodeWidthStr;
 
 /// How often the board redraws with nothing new, so ages and the stale marker keep moving.
 const TICK: Duration = Duration::from_secs(5);
+/// Stands in a text screen for a report still being fetched.
+const LOADING: &str = "Fetching the report…";
 /// The shell's own keys, added to a layout's hint where they fit.
 const SHELL_KEYS: &str = " · L layout · q quit";
 /// The longest a new snapshot waits for the next terminal poll to end.
@@ -52,14 +55,13 @@ pub fn run(home: &Path, by: Caller, layout: LayoutKind, rex: Option<String>) -> 
     let kitchen = crate::project::read(home)
         .map(|p| p.name)
         .unwrap_or_default();
-    let (tx, rx) = mpsc::channel();
-    client::subscribe(home.to_path_buf(), tx);
-    let mut shell = Shell::new(home, by, kitchen, model, layout);
-    shell.jumper.rex = rex;
+    let inbox = Mailbox::default();
+    client::subscribe(home.to_path_buf(), inbox.clone());
+    let mut shell = Shell::new(home, by, kitchen, model, layout, rex);
     // SIGTERM, SIGINT and SIGHUP end the loop like q does, so the terminal is put back.
     crate::platform::watch_termination()?;
     let mut terminal = ratatui::init();
-    let result = shell.run(&mut terminal, &rx);
+    let result = shell.run(&mut terminal, &inbox);
     ratatui::restore();
     result
 }
@@ -84,6 +86,8 @@ enum Screen {
         title: String,
         body: String,
         scroll: u16,
+        /// The ticket whose report is still being fetched into `body`.
+        waiting: Option<String>,
     },
 }
 
@@ -94,10 +98,15 @@ enum Input {
         question: QuestionId,
         choice: usize,
         words: String,
+        /// Sent, and waiting for the supervisor's answer.
+        sending: bool,
     },
     Compose {
         ask: AskId,
         text: String,
+        /// Kept across retries, so the supervisor posts the message once.
+        request_id: String,
+        sending: bool,
     },
 }
 
@@ -107,8 +116,6 @@ struct Stale {
 }
 
 struct Shell {
-    home: PathBuf,
-    by: Caller,
     kitchen: String,
     model: Model,
     stale: Option<Stale>,
@@ -118,16 +125,21 @@ struct Shell {
     screens: Vec<Screen>,
     input: Option<Input>,
     toast: Option<String>,
-    jumper: Jumper,
+    worker: Worker,
     /// A viewer to run in the board's own terminal before the next draw.
     inline: Option<Vec<String>>,
 }
 
 impl Shell {
-    fn new(home: &Path, by: Caller, kitchen: String, model: Model, kind: LayoutKind) -> Shell {
+    fn new(
+        home: &Path,
+        by: Caller,
+        kitchen: String,
+        model: Model,
+        kind: LayoutKind,
+        rex: Option<String>,
+    ) -> Shell {
         Shell {
-            home: home.to_path_buf(),
-            by,
             kitchen: plain_line(&kitchen),
             model,
             stale: None,
@@ -136,12 +148,12 @@ impl Shell {
             screens: Vec::new(),
             input: None,
             toast: None,
-            jumper: Jumper::new(home.to_path_buf(), None),
+            worker: Worker::start(home.to_path_buf(), by, rex),
             inline: None,
         }
     }
 
-    fn run(&mut self, terminal: &mut DefaultTerminal, rx: &Receiver<Msg>) -> Result<()> {
+    fn run(&mut self, terminal: &mut DefaultTerminal, inbox: &Mailbox) -> Result<()> {
         let mut drawn = Instant::now();
         terminal.draw(|frame| self.draw(frame))?;
         loop {
@@ -159,8 +171,16 @@ impl Shell {
                 }
                 changed = true;
             }
-            for msg in rx.try_iter() {
-                self.handle(msg);
+            let feeds = inbox
+                .lock()
+                .expect("invariant: no panic holds the inbox lock")
+                .take();
+            for feed in feeds {
+                self.handle(Msg::Feed(feed));
+                changed = true;
+            }
+            for done in self.worker.done() {
+                self.finish(done);
                 changed = true;
             }
             if let Some(command) = self.inline.take() {
@@ -262,11 +282,19 @@ impl Shell {
                 self.screens.push(Screen::Thread { ask, cursor });
             }
             Action::OpenText(item) => {
-                let (title, body) = self.full_text(&item);
+                let (title, body, report) = self.full_text(&item);
+                let waiting = report.and_then(|(ticket, report)| {
+                    let job = Job::Report {
+                        ticket: ticket.clone(),
+                        report,
+                    };
+                    self.worker.send(job).ok().map(|()| ticket)
+                });
                 self.screens.push(Screen::Text {
                     title,
                     body,
                     scroll: 0,
+                    waiting,
                 });
             }
             Action::Answer(question) => match self.model.question(question) {
@@ -275,11 +303,19 @@ impl Shell {
                         question,
                         choice: q.recommend - 1,
                         words: String::new(),
+                        sending: false,
                     })
                 }
                 _ => self.say(format!("{question} is no longer open")),
             },
-            Action::Compose { ask, text } => self.input = Some(Input::Compose { ask, text }),
+            Action::Compose { ask, text } => {
+                self.input = Some(Input::Compose {
+                    ask,
+                    text,
+                    request_id: uuid::Uuid::new_v4().simple().to_string(),
+                    sending: false,
+                })
+            }
             Action::Jump(item) => match super::jump::agent_for(&self.model, &item) {
                 Ok(agent) => self.jump(Target::Agent(agent)),
                 Err(error) => self.say(format!("{error:#}")),
@@ -302,24 +338,40 @@ impl Shell {
         let Some(input) = &mut self.input else { return };
         match (input, key.code) {
             (_, KeyCode::Esc) => self.input = None,
+            // Waiting for the supervisor: nothing changes until it answers.
+            (Input::Compose { sending: true, .. } | Input::Answer { sending: true, .. }, _) => {}
             (Input::Compose { text, .. }, KeyCode::Backspace) => {
                 text.pop();
             }
             (Input::Compose { text, .. }, KeyCode::Char(c)) => text.push(c),
-            (Input::Compose { ask, text }, KeyCode::Enter) => {
-                let (ask, text) = (*ask, text.trim().to_owned());
-                if text.is_empty() {
+            (
+                Input::Compose {
+                    ask,
+                    text,
+                    request_id,
+                    sending,
+                },
+                KeyCode::Enter,
+            ) => {
+                if text.trim().is_empty() {
                     return;
                 }
-                self.send(client::message(&self.home, &self.by, ask, text), || {
-                    format!("Message queued for the sous; its delivery shows in {ask}'s thread")
-                });
+                let job = Job::Message {
+                    ask: *ask,
+                    text: text.trim().to_owned(),
+                    request_id: request_id.clone(),
+                };
+                match self.worker.send(job) {
+                    Ok(()) => *sending = true,
+                    Err(why) => self.say(why),
+                }
             }
             (
                 Input::Answer {
                     question,
                     choice,
                     words,
+                    sending,
                 },
                 code,
             ) => {
@@ -355,11 +407,14 @@ impl Shell {
                         } else {
                             Reply::Choice(*choice + 1)
                         };
-                        let question = *question;
-                        self.send(
-                            client::answer(&self.home, &self.by, question, reply),
-                            || format!("Answer to {question} sent to the sous"),
-                        );
+                        let job = Job::Answer {
+                            question: *question,
+                            reply,
+                        };
+                        match self.worker.send(job) {
+                            Ok(()) => *sending = true,
+                            Err(why) => self.say(why),
+                        }
                     }
                     _ => {}
                 }
@@ -369,15 +424,55 @@ impl Shell {
     }
 
     fn jump(&mut self, target: Target) {
-        let said = match self.jumper.jump(target) {
-            Ok((Jumped::Inline(command), said)) => {
-                self.inline = Some(command);
-                said.unwrap_or_else(|| "Back on the board".into())
+        if let Err(why) = self.worker.send(Job::Jump(target)) {
+            self.say(why);
+        }
+    }
+
+    /// Takes in a request's result. A failed write keeps its panel open, unchanged, to retry.
+    fn finish(&mut self, done: Done) {
+        match done {
+            Done::Answered(question, result) => {
+                if let Some(Input::Answer {
+                    question: open,
+                    sending,
+                    ..
+                }) = &mut self.input
+                    && *open == question
+                {
+                    *sending = false;
+                }
+                self.sent(result, format!("Answer to {question} sent to the sous"));
             }
-            Ok((Jumped::Elsewhere(opened), said)) => said.unwrap_or(opened),
-            Err(error) => format!("Can't jump: {error:#}"),
-        };
-        self.say(said);
+            Done::Messaged(ask, result) => {
+                if let Some(Input::Compose {
+                    ask: open, sending, ..
+                }) = &mut self.input
+                    && *open == ask
+                {
+                    *sending = false;
+                }
+                let done =
+                    format!("Message queued for the sous; its delivery shows in {ask}'s thread");
+                self.sent(result, done);
+            }
+            Done::Jumped(Ok((Jumped::Inline(command), said))) => {
+                self.inline = Some(command);
+                self.say(said.unwrap_or_else(|| "Back on the board".into()));
+            }
+            Done::Jumped(Ok((Jumped::Elsewhere(opened), said))) => self.say(said.unwrap_or(opened)),
+            Done::Jumped(Err(error)) => self.say(format!("Can't jump: {error:#}")),
+            Done::Report { ticket, text } => {
+                for screen in &mut self.screens {
+                    if let Screen::Text { body, waiting, .. } = screen
+                        && waiting.as_deref() == Some(ticket.as_str())
+                    {
+                        *body = body.replace(LOADING, &text);
+                        *waiting = None;
+                    }
+                }
+            }
+        }
     }
 
     /// Shows `text` on the hint line until the next key. It may carry an error from elsewhere,
@@ -387,19 +482,19 @@ impl Shell {
     }
 
     /// Closes the input panel when a write succeeded, and says how it went either way.
-    fn send(&mut self, sent: Result<()>, done: impl FnOnce() -> String) {
-        let said = match sent {
+    fn sent(&mut self, result: Result<()>, done: String) {
+        match result {
             Ok(()) => {
                 self.input = None;
-                done()
+                self.say(done);
             }
-            Err(error) => format!("Not sent: {error:#}"),
-        };
-        self.say(said);
+            Err(error) => self.say(format!("Not sent: {error:#}; Enter tries again")),
+        }
     }
 
-    /// A title and the full text for an item's text screen.
-    fn full_text(&self, item: &Item) -> (String, String) {
+    /// A title and the full text for an item's text screen, and the ticket and report whose
+    /// text still has to be fetched into it.
+    fn full_text(&self, item: &Item) -> (String, String, Option<(String, String)>) {
         let model = &self.model;
         let event = match item {
             Item::Entry(index) => model.entries.get(*index).map(|row| &row.entry.event),
@@ -411,7 +506,7 @@ impl Shell {
                     crate::board::Author::HeadChef => "You",
                     crate::board::Author::Sous => "The sous",
                 };
-                (format!("{who} wrote"), text.clone())
+                (format!("{who} wrote"), text.clone(), None)
             }
             (
                 _,
@@ -432,14 +527,14 @@ impl Shell {
                 ),
             )
             | (Item::Question(question), _) => match model.question(*question) {
-                Some(q) => (format!("{} [{}]", q.id, q.ask), question_text(q)),
-                None => (question.to_string(), String::new()),
+                Some(q) => (format!("{} [{}]", q.id, q.ask), question_text(q), None),
+                None => (question.to_string(), String::new(), None),
             },
             (Item::Report(id), _) => match model.report(id).and_then(|r| r.ticket.clone()) {
                 Some(ticket) => self.ticket_text(&ticket),
                 None => {
                     let text = model.report(id).map(|r| r.text.clone()).unwrap_or_default();
-                    ("Report".into(), text)
+                    ("Report".into(), text, None)
                 }
             },
             (Item::Cook(name), _) => {
@@ -453,6 +548,7 @@ impl Shell {
                 (
                     format!("{name} is blocked"),
                     format!("{reason}\n\nWorking on:\n{ticket}"),
+                    None,
                 )
             }
             (Item::Entry(index), _) => {
@@ -461,19 +557,21 @@ impl Shell {
                     .get(*index)
                     .map(|row| widgets::entry_text(model, row))
                     .unwrap_or_default();
-                ("Thread entry".into(), text)
+                ("Thread entry".into(), text, None)
             }
-            (Item::Ask(id), _) => (id.to_string(), String::new()),
+            (Item::Ask(id), _) => (id.to_string(), String::new(), None),
         }
     }
 
-    /// A ticket's text, and its report once it has one.
-    fn ticket_text(&self, id: &str) -> (String, String) {
+    /// A ticket's text, and its report once it has one: from the snapshot while the sous hasn't
+    /// read it, else still to fetch from the kitchen's history.
+    fn ticket_text(&self, id: &str) -> (String, String, Option<(String, String)>) {
         let model = &self.model;
         let Some(t) = model.ticket(id) else {
             return (
                 format!("Ticket {id}"),
                 "This ticket is no longer in the kitchen.".into(),
+                None,
             );
         };
         let title = format!("{} · {} · {}", t.cook, crate::state::short(&t.id), t.status);
@@ -482,17 +580,17 @@ impl Shell {
             _ => None,
         });
         let mut body = t.text.clone();
-        if let Some(report) = report {
-            let text = client::report_text(&self.home, model, report)
-                .unwrap_or_else(|error| format!("{error:#}"));
-            body.push_str(&format!("\n\nReport ({}):\n{text}", t.status));
-        } else if let Some(report) = model.report_for(&t.id) {
+        let mut fetch = None;
+        if let Some(report) = model.report_for(&t.id) {
             body.push_str(&format!(
                 "\n\nReport ({}):\n{}",
                 report.outcome, report.text
             ));
+        } else if let Some(report) = report {
+            body.push_str(&format!("\n\nReport ({}):\n{LOADING}", t.status));
+            fetch = Some((t.id.clone(), report.clone()));
         }
-        (title, body)
+        (title, body, fetch)
     }
 
     fn draw(&mut self, frame: &mut Frame) {
@@ -530,6 +628,7 @@ impl Shell {
                 title,
                 body: text,
                 scroll,
+                ..
             }) => {
                 let mut lines = vec![
                     Line::from(Span::styled(title.clone(), BOLD)),
@@ -612,14 +711,20 @@ impl Shell {
         };
         match &self.input {
             None => Vec::new(),
-            Some(Input::Compose { ask, text }) => {
+            Some(Input::Compose {
+                ask, text, sending, ..
+            }) => {
                 let title = self
                     .model
                     .ask(*ask)
                     .map(|a| a.ask.title.clone())
                     .unwrap_or_default();
                 vec![
-                    rule(format!("Message the sous about {ask} {title}")),
+                    rule(if *sending {
+                        format!("Sending to the sous about {ask} {title}…")
+                    } else {
+                        format!("Message the sous about {ask} {title}")
+                    }),
                     Line::from(vec![
                         Span::styled("› ", YOU),
                         Span::raw(tail(text, width.saturating_sub(3))),
@@ -631,6 +736,7 @@ impl Shell {
                 question,
                 choice,
                 words,
+                ..
             }) => {
                 let Some(q) = self.model.question(*question) else {
                     return Vec::new();
@@ -786,6 +892,7 @@ mod tests {
             "test".into(),
             model,
             LayoutKind::Lanes,
+            None,
         )
     }
 
@@ -844,6 +951,7 @@ mod tests {
             "pr\u{1b}]0;owned\u{7}oj\u{9b}2J".into(),
             model(&state()),
             LayoutKind::Lanes,
+            None,
         );
         shell.handle(Msg::Feed(Feed::Lost("gone\u{1b}[31m\nfor now".into())));
         let text = screen(&mut shell, 100);
@@ -871,6 +979,84 @@ mod tests {
         assert!(
             !press(&mut shell, KeyCode::Char('q')),
             "q quits the main screen"
+        );
+    }
+
+    /// The worker's results, once at least one has come back.
+    fn wait_done(shell: &Shell) -> Vec<Done> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let done = shell.worker.done();
+            if !done.is_empty() {
+                return done;
+            }
+            assert!(Instant::now() < deadline, "the worker never answered");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn compose_id(shell: &Shell) -> (String, bool) {
+        match &shell.input {
+            Some(Input::Compose {
+                request_id,
+                sending,
+                ..
+            }) => (request_id.clone(), *sending),
+            _ => panic!("the compose line closed"),
+        }
+    }
+
+    #[test]
+    fn a_supervisor_that_never_answers_never_holds_up_a_key() {
+        // A kitchen whose socket takes connections and says nothing.
+        let home = tempfile::tempdir().unwrap();
+        let socket = crate::runtime::socket_path(home.path(), "control.sock").unwrap();
+        let _ = std::fs::remove_file(&socket);
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let mut shell = Shell::new(
+            home.path(),
+            Caller::HeadChef,
+            "test".into(),
+            model(&state()),
+            LayoutKind::Lanes,
+            None,
+        );
+        shell.apply(Action::Compose {
+            ask: AskId(1),
+            text: "hello".into(),
+        });
+        let start = Instant::now();
+        press(&mut shell, KeyCode::Enter);
+        press(&mut shell, KeyCode::Enter);
+        screen(&mut shell, 60);
+        assert!(
+            start.elapsed() < Duration::from_millis(200),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(compose_id(&shell).1, "the message is on its way");
+        let _ = std::fs::remove_file(&socket);
+    }
+
+    #[test]
+    fn a_message_that_fails_keeps_its_panel_and_retries_under_the_same_id() {
+        let mut shell = shell();
+        shell.apply(Action::Compose {
+            ask: AskId(1),
+            text: "hello".into(),
+        });
+        let (id, _) = compose_id(&shell);
+        press(&mut shell, KeyCode::Enter);
+        for done in wait_done(&shell) {
+            shell.finish(done);
+        }
+        assert_eq!(compose_id(&shell), (id.clone(), false));
+        assert!(shell.toast.as_deref().unwrap().starts_with("Not sent:"));
+        press(&mut shell, KeyCode::Enter);
+        assert_eq!(
+            compose_id(&shell),
+            (id, true),
+            "a retry reuses the request ID"
         );
     }
 
