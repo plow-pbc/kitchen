@@ -131,15 +131,15 @@ fn version_of(value: &Value, what: &str) -> Result<u64> {
 /// Decodes a request in the supervisor of the kitchen with id `kitchen`. A newer request means the
 /// CLI was updated while this supervisor kept running the old build, so the refusal says how to
 /// restart it; its agents keep running and the restarted supervisor picks them up. The restart
-/// command names the kitchen because the caller may have selected it with `--kitchen` from another
-/// folder.
+/// command names the kitchen by ID because the caller may have selected it from another folder,
+/// and a name could match a different kitchen.
 pub fn decode_request(line: &str, kitchen: &str) -> Result<Request> {
     let value: Value = serde_json::from_str(line).context("invalid request")?;
     let version = version_of(&value, "request")?;
     if version > VERSION {
         let pid = std::process::id();
         bail!(
-            "UNSUPPORTED: this kitchen's supervisor (pid {pid}) runs an older build and reads up to format version {VERSION}, but the request uses version {version}. Restart it with kill {pid}, then kitchen --kitchen {kitchen} open --resume."
+            "UNSUPPORTED: this kitchen's supervisor (pid {pid}) runs an older build and reads up to format version {VERSION}, but the request uses version {version}. Restart it with kill {pid}, then kitchen --kitchen-id {kitchen} open --resume."
         );
     }
     let op = value.get("op").cloned().unwrap_or(Value::Null);
@@ -239,7 +239,7 @@ mod tests {
         assert_eq!(
             format!("{error:#}"),
             format!(
-                "UNSUPPORTED: this kitchen's supervisor (pid {pid}) runs an older build and reads up to format version {VERSION}, but the request uses version {next}. Restart it with kill {pid}, then kitchen --kitchen {KITCHEN} open --resume."
+                "UNSUPPORTED: this kitchen's supervisor (pid {pid}) runs an older build and reads up to format version {VERSION}, but the request uses version {next}. Restart it with kill {pid}, then kitchen --kitchen-id {KITCHEN} open --resume."
             )
         );
         let error = decode_response(&json!({"version":next,"ok":true}).to_string()).unwrap_err();

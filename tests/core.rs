@@ -788,7 +788,7 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     assert_eq!(
         refused,
         format!(
-            "UNSUPPORTED: this kitchen's supervisor (pid {pid}) runs an older build and reads up to format version 2, but the request uses version 3. Restart it with kill {pid}, then kitchen --kitchen {id} open --resume."
+            "UNSUPPORTED: this kitchen's supervisor (pid {pid}) runs an older build and reads up to format version 2, but the request uses version 3. Restart it with kill {pid}, then kitchen --kitchen-id {id} open --resume."
         )
     );
     // Run the two commands the refusal prints, from a folder that belongs to no kitchen.
@@ -1420,13 +1420,13 @@ fn peer_reply_uses_instance_id_when_project_names_collide() {
     let frame: Value = serde_json::from_str(received.lines().next().unwrap()).unwrap();
     let text = frame["message"]["content"].as_str().unwrap();
     assert!(
-        text.contains(&format!("--kitchen '{selector}' --reply-to")),
+        text.contains(&format!("--kitchen-id '{selector}' --reply-to")),
         "{text}"
     );
     let reply = k
         .command()
         .current_dir(&duplicate)
-        .args(["ticket", "sous", "answer", "--kitchen", selector])
+        .args(["ticket", "sous", "answer", "--kitchen-id", selector])
         .output()
         .unwrap();
     assert!(
@@ -4484,6 +4484,48 @@ fn close_on_a_stopped_kitchen_archives_its_codex_threads() {
         "{:?}",
         mock.requests()
     );
+}
+
+#[test]
+fn kitchen_and_kitchen_id_together_are_refused_on_either_side_of_the_command() {
+    let k = Kitchen::new();
+    k.open();
+    let first = k.instance();
+    let second_folder = k.home.path().join("second");
+    fs::create_dir(&second_folder).unwrap();
+    let opened = k
+        .command()
+        .args(["open", "--detach"])
+        .current_dir(&second_folder)
+        .output()
+        .unwrap();
+    assert!(
+        opened.status.success(),
+        "{}",
+        String::from_utf8_lossy(&opened.stderr)
+    );
+    let second = k
+        .home
+        .path()
+        .join("kitchens")
+        .join(runtime::path_id(&fs::canonicalize(&second_folder).unwrap()));
+    let id = second.file_name().unwrap().to_str().unwrap();
+    for args in [
+        ["--kitchen", "plain folder", "close", "--kitchen-id", id],
+        ["--kitchen-id", id, "close", "--kitchen", "plain folder"],
+        ["close", "--kitchen", "plain folder", "--kitchen-id", id],
+    ] {
+        let out = k.command().args(args).output().unwrap();
+        assert!(!out.status.success(), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr)
+                .contains("Refused: pass --kitchen NAME or --kitchen-id ID, not both."),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(first.join("project.json").exists(), "{args:?}");
+        assert!(second.join("project.json").exists(), "{args:?}");
+    }
 }
 
 #[test]

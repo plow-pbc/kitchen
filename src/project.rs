@@ -280,7 +280,9 @@ fn select(kitchens: &Path, name: &str, cwd: &Path) -> Result<PathBuf> {
         match matches.len() {
             0 => continue,
             1 => return Ok(matches.remove(0).1.clone()),
-            _ => bail!("ambiguous kitchen name: {name}; use the kitchen id from kitchen ls"),
+            _ => bail!(
+                "ambiguous kitchen name: {name}; select it with --kitchen-id and its ID from kitchen ls"
+            ),
         }
     }
     bail!("unknown kitchen: {name}; run kitchen open from that project folder first")

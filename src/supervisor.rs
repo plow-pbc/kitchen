@@ -428,7 +428,12 @@ impl Supervisor {
 
                 if !matches!(a.handle, Handle::Starting) && !a.handle.alive(&mut *self.host) {
                     if name == "sous" {
-                        let kitchen = crate::project::read(&self.home)?.name;
+                        let kitchen = self
+                            .home
+                            .file_name()
+                            .context("kitchen home has no id")?
+                            .to_string_lossy()
+                            .into_owned();
                         let kitchen = if kitchen
                             .chars()
                             .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
@@ -438,7 +443,7 @@ impl Supervisor {
                             platform::quote(&kitchen)
                         };
                         bail!(
-                            "The sous isn't running. Start it in the background with kitchen --kitchen {kitchen} open --resume --detach."
+                            "The sous isn't running. Start it in the background with kitchen --kitchen-id {kitchen} open --resume --detach."
                         );
                     }
                     bail!("Cook {name} isn't running. Hire it again with kitchen hire {name}.");

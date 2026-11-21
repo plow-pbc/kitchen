@@ -48,7 +48,8 @@ From a shell, other commands work on the nearest kitchen at or above the folder 
 repository the search stops at the checkout's top folder. Outside Git, it is only the current folder's own kitchen.
 Inside an agent, commands always work on that agent's own kitchen. To be explicit, or to reach a kitchen from
 anywhere, add `--kitchen` with the kitchen's name or ID; `kitchen ls` lists them. Inside a repository,
-`--kitchen gui` also finds the worktree kitchen that `kitchen open gui` would open.
+`--kitchen gui` also finds the worktree kitchen that `kitchen open gui` would open. `--kitchen NAME` matches
+a kitchen's display name before its ID, while `--kitchen-id ID` matches only the exact ID from `kitchen ls`.
 
 ## Commands your sous runs for you
 

@@ -37,11 +37,12 @@ struct Cli {
     /// Indent JSON output; errors are unchanged.
     #[arg(long, global = true)]
     pretty: bool,
-    /// Select a kitchen by name or ID. Inside a repo, the NAME you'd give kitchen open also works.
+    /// Select a kitchen by name or ID; a matching name takes precedence over an ID. Inside a repo,
+    /// the NAME you'd give kitchen open also works. Use --kitchen-id to select by ID only.
     #[arg(long, global = true)]
     kitchen: Option<String>,
-    /// Select a kitchen by its ID from kitchen ls only, never by name.
-    #[arg(long, global = true, conflicts_with = "kitchen")]
+    /// Select a kitchen by the exact ID shown by kitchen ls.
+    #[arg(long, global = true)]
     kitchen_id: Option<String>,
     #[command(subcommand)]
     command: Action,
@@ -198,6 +199,10 @@ fn start_supervisor(home: &std::path::Path, exe: &std::path::Path, close_only: b
     )
 }
 fn run(cli: Cli) -> Result<()> {
+    // Global flags can sit on either side of the subcommand, where clap doesn't check conflicts.
+    if cli.kitchen.is_some() && cli.kitchen_id.is_some() {
+        bail!("Refused: pass --kitchen NAME or --kitchen-id ID, not both.");
+    }
     if matches!(cli.command, Action::Roles) {
         return output(
             &json!({"roles":claude::ROLES.iter().map(|(name,_)|name).collect::<Vec<_>>()}),
@@ -218,8 +223,13 @@ fn run(cli: Cli) -> Result<()> {
         Action::Open {
             name: Some(name), ..
         } => {
-            if cli.kitchen.is_some() || cli.kitchen_id.is_some() {
-                bail!("kitchen open NAME selects its own kitchen; drop --kitchen");
+            let flag = if cli.kitchen_id.is_some() {
+                Some("--kitchen-id")
+            } else {
+                cli.kitchen.as_ref().map(|_| "--kitchen")
+            };
+            if let Some(flag) = flag {
+                bail!("kitchen open NAME selects its own kitchen; drop {flag}");
             }
             project::open_worktree(&root, &env::current_dir()?, name)?
         }
