@@ -448,20 +448,43 @@ fn wiki_id(project: &Project) -> String {
     })
 }
 
+/// Where the kitchen's wiki lives: `<root>/wiki/<id>`, for an id that is one plain folder name.
+/// An older kitchen's wiki inside its own folder moves there, so that destination must not lead
+/// out through a symlink.
+fn wiki_path(home: &Path, id: &str) -> Result<PathBuf> {
+    let one_name = !id.contains('/')
+        && matches!(
+            Path::new(id).components().collect::<Vec<_>>()[..],
+            [std::path::Component::Normal(_)]
+        );
+    if !one_name {
+        bail!("its wiki id {id:?} isn't a single folder name");
+    }
+    let wikis = home
+        .parent()
+        .and_then(Path::parent)
+        .context("invalid kitchen home")?
+        .join("wiki");
+    let path = wikis.join(id);
+    let is_link = |p: &Path| fs::symlink_metadata(p).is_ok_and(|meta| meta.is_symlink());
+    if home.join("wiki").is_dir() && (is_link(&wikis) || is_link(&path)) {
+        bail!(
+            "its old wiki would move through the symlink {}",
+            if is_link(&wikis) { &wikis } else { &path }.display()
+        );
+    }
+    Ok(path)
+}
+
 /// The kitchen's wiki folder, and whether this call created it.
 pub fn wiki(home: &Path) -> Result<(PathBuf, bool)> {
     let mut project = read(home)?;
     let id = wiki_id(&project);
+    let path = wiki_path(home, &id)?;
     if project.wiki.is_none() {
-        project.wiki = Some(id.clone());
+        project.wiki = Some(id);
         save(home, &project)?;
     }
-    let path = home
-        .parent()
-        .and_then(Path::parent)
-        .context("invalid kitchen home")?
-        .join("wiki")
-        .join(id);
     fs::create_dir_all(path.parent().unwrap())?;
     if !path.exists() && home.join("wiki").is_dir() {
         fs::rename(home.join("wiki"), &path)?;
@@ -619,6 +642,8 @@ pub fn check_deletable(root: &Path, home: &Path) -> Result<PathBuf> {
             kitchens.display()
         );
     };
+    // Checked before close stops or deletes anything.
+    wiki_path(&entry, &wiki_id(&read(&entry)?)).context("Refused")?;
     Ok(entry)
 }
 

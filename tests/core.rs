@@ -4705,6 +4705,54 @@ fn close_keeps_a_cook_it_could_not_retire_until_a_retry_succeeds() {
 }
 
 #[test]
+fn close_refuses_to_move_an_old_wiki_out_of_the_wiki_folder() {
+    // Rows: a crafted wiki id that leaves the wiki folder; a wiki folder that is a symlink.
+    for row in ["id", "symlink"] {
+        let k = Kitchen::new();
+        k.open();
+        let root = k.home.path();
+        let home = close_keeping_record(&k);
+        fs::create_dir_all(home.join("wiki")).unwrap();
+        fs::write(home.join("wiki/old.md"), "old").unwrap();
+        fs::create_dir_all(home.join("notes")).unwrap();
+        fs::write(home.join("notes/keep.md"), "keep").unwrap();
+        let elsewhere = root.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        if row == "id" {
+            let mut project: Value =
+                serde_json::from_slice(&fs::read(home.join("project.json")).unwrap()).unwrap();
+            project["wiki"] = json!("../elsewhere/escaped");
+            fs::write(home.join("project.json"), project.to_string()).unwrap();
+        } else {
+            fs::remove_dir_all(root.join("wiki")).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, root.join("wiki")).unwrap();
+        }
+        let out = k.command().arg("close").output().unwrap();
+        assert!(!out.status.success(), "{row}");
+        let error = String::from_utf8_lossy(&out.stderr);
+        let reason = if row == "id" {
+            "isn't a single folder name"
+        } else {
+            "would move through the symlink"
+        };
+        assert!(
+            error.contains("Refused: its") && error.contains(reason),
+            "{error}"
+        );
+        // Refused before close deleted anything, and nothing was moved out.
+        assert_eq!(
+            fs::read_to_string(home.join("notes/keep.md")).unwrap(),
+            "keep"
+        );
+        assert_eq!(fs::read_to_string(home.join("wiki/old.md")).unwrap(), "old");
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0, "{row}");
+        if row == "symlink" {
+            fs::remove_file(root.join("wiki")).unwrap();
+        }
+    }
+}
+
+#[test]
 fn close_deletes_only_the_tombstone_it_made() {
     let k = Kitchen::new();
     k.open();
