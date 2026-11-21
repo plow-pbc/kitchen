@@ -274,24 +274,48 @@ fn digits(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| c.is_ascii_digit())
 }
 
-/// A status line that ends with kitchen's sous segment, `| cooks 1/2 | unread 0`.
+/// A status line that ends with kitchen's sous segment, `| cooks 1/2 | unread 0`, or that is cut
+/// short with `…` somewhere in that segment, after its `| cooks ` shows.
 fn status_line(text: &str) -> bool {
     let Some((_, counts)) = text.rsplit_once(" | cooks ") else {
         return false;
     };
-    let Some((cooks, rest)) = counts.split_once(' ') else {
+    match counts.strip_suffix('…') {
+        Some(cut) => segment_prefix(cut),
+        None => counts.split_once(' ').is_some_and(|(cooks, rest)| {
+            let cooks = cooks
+                .split_once('/')
+                .is_some_and(|(busy, all)| digits(busy) && digits(all));
+            cooks && rest.strip_prefix("| unread ").is_some_and(digits)
+        }),
+    }
+}
+
+/// Whether `cut` starts the counts after `| cooks `, `BUSY/ALL | unread N`, and stops in them.
+fn segment_prefix(cut: &str) -> bool {
+    /// The digits `text` starts with, and the rest.
+    fn number(text: &str) -> (&str, &str) {
+        text.split_at(text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len())
+    }
+    let (busy, rest) = number(cut);
+    if rest.is_empty() {
+        return true;
+    }
+    let Some(rest) = rest.strip_prefix('/').filter(|_| !busy.is_empty()) else {
         return false;
     };
-    let cooks = cooks
-        .split_once('/')
-        .is_some_and(|(busy, all)| digits(busy) && digits(all));
-    let unread = match rest.strip_suffix('…') {
-        Some(cut) => {
-            "| unread ".starts_with(cut) || cut.strip_prefix("| unread ").is_some_and(digits)
-        }
-        None => rest.strip_prefix("| unread ").is_some_and(digits),
-    };
-    cooks && unread
+    let (all, rest) = number(rest);
+    if rest.is_empty() {
+        return true;
+    }
+    if all.is_empty() {
+        return false;
+    }
+    const UNREAD: &str = " | unread ";
+    match rest.strip_prefix(UNREAD) {
+        Some(count) => count.is_empty() || digits(count),
+        None => UNREAD.starts_with(rest),
+    }
 }
 
 /// The permission mode line, whole or cut short with `…` after the mode itself.
@@ -1074,7 +1098,46 @@ mod tests {
         "  context: —  claude-opus-5-5 | proj | cooks 0/0 | unread 0                                                             ◐ medium · /effort\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents                                                                         /rc",
         "  context: —  claude-opus-5-5 | proj | cooks 0/0 | unread…\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for a…\n                                        ◐ medium · /effort\n                                                       /rc",
         "  ██░░░░░░░░░░ 4%  claude-opus-5-5 | proj | cooks 0/1 | unread 0           /rc\n  ⏵⏵ auto mode on (shift+tab to cycle)",
+        // A sous window 60 columns wide cuts its status line just after the cooks count.
+        "  █░░░░░░░░░ 7%  claude-sonnet-5-5  main | proj | cooks 1…\n  ⏵⏵ auto mode on (shift+tab to cycle)\n                                                       /rc",
     ];
+
+    #[test]
+    fn a_cut_status_line_passes_only_as_a_prefix_of_the_sous_segment() {
+        let line = |end: &str| format!("  claude-opus-5-5 | proj | cooks {end}");
+        for cut in [
+            "…",
+            "1…",
+            "12…",
+            "1/…",
+            "1/2…",
+            "1/2 …",
+            "1/2 |…",
+            "1/2 | unr…",
+            "1/2 | unread…",
+            "1/2 | unread 3…",
+        ] {
+            assert!(status_line(line(cut).trim()), "{cut}");
+        }
+        for wrong in [
+            "x…",
+            "1x…",
+            "1/x…",
+            "/2…",
+            "1//…",
+            "1/2x…",
+            "1/2 | read…",
+            "1/2 | unread x…",
+            "1/2 | unread 3 4…",
+            "1",
+            "1/2",
+            "1/2 | unread",
+        ] {
+            assert!(!status_line(line(wrong).trim()), "{wrong}");
+        }
+        // Cut before the sous segment shows, nothing says it is kitchen's status line.
+        assert!(!status_line("claude-opus-5-5 | proj | coo…"));
+    }
 
     #[test]
     fn each_known_footer_passes_and_anything_else_under_the_box_does_not() {
