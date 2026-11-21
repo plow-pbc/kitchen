@@ -53,7 +53,7 @@ impl Supervisor {
         Ok(result)
     }
 
-    fn board_off(&self) -> anyhow::Error {
+    pub(super) fn board_off(&self) -> anyhow::Error {
         let files = crate::settings::files_for_kitchen(&self.home)
             .map(|[global, project]| format!("{} or {}", global.display(), project.display()))
             .unwrap_or_else(|_| "the kitchen's config.toml".into());
