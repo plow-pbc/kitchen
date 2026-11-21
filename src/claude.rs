@@ -209,13 +209,13 @@ impl Adapter for Claude {
 }
 
 /// The most lines Claude Code shows under its prompt box: its status line and mode hints.
-const FOOTER_LINES: usize = 3;
+const FOOTER_LINES: usize = 4;
 
 /// Whether Claude Code's screen positively shows its empty prompt box as the current input: the
 /// last thing on screen is a `❯` line with nothing after it, framed by a rule above and a plain
-/// rule below, with nothing under the box but a short footer of indented hint lines. Typed or
-/// suggested text, a menu or dialog (which marks an option with `❯` or draws a frame), or
-/// anything else under the box reads as not empty.
+/// rule below, with nothing under the box but Claude Code's own footer, line by line one of the
+/// forms `footer_line` knows. Typed or suggested text, a menu or dialog, or any text under the
+/// box that is not a known footer form reads as not empty.
 fn input_is_empty(screen: &str) -> bool {
     let lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
     let end = lines
@@ -236,19 +236,97 @@ fn input_is_empty(screen: &str) -> bool {
         && footer.iter().all(|l| footer_line(l))
 }
 
-/// A line of Claude Code's own footer: blank, or indented hint text that draws no box, option
-/// or input marker.
+/// The permission modes Claude Code names in its idle footer.
+const MODES: [&str; 5] = [
+    "auto mode on",
+    "manual mode on",
+    "accept edits on",
+    "plan mode on",
+    "bypass permissions on",
+];
+
+/// A line of Claude Code's own idle footer, as seen on Claude Code 2.1: blank, or indented and
+/// made only of known items. On the left: the sous's status line, which kitchen's statusline
+/// ends with `| cooks 1/2 | unread 0`; the permission mode, such as `⏵⏵ auto mode on (shift+tab
+/// to cycle) · ← for agents`; or `? for shortcuts`. Right-aligned after a wide gap, or wrapped
+/// onto lines of their own: `/rc` and the effort, such as `◐ medium · /effort`. A narrow screen
+/// cuts a line short with `…`.
 fn footer_line(line: &str) -> bool {
-    let text = line.trim_start();
-    if text.is_empty() {
+    if line.trim().is_empty() {
         return true;
     }
-    let numbered = text
-        .split_once(['.', ')'])
-        .is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-    line.starts_with("  ")
-        && !numbered
-        && !text.contains(['❯', '›', '>', '│', '┃', '╭', '╰', '┌', '└', '─', '━'])
+    if !line.starts_with("  ") {
+        return false;
+    }
+    let mut items = line
+        .trim()
+        .split("   ")
+        .map(str::trim)
+        .filter(|item| !item.is_empty());
+    let Some(first) = items.next() else {
+        return true;
+    };
+    let known = status_line(first) || mode_line(first) || first == "? for shortcuts";
+    (known || right_item(first)) && items.all(right_item)
+}
+
+fn digits(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| c.is_ascii_digit())
+}
+
+/// A status line that ends with kitchen's sous segment, `| cooks 1/2 | unread 0`.
+fn status_line(text: &str) -> bool {
+    let Some((_, counts)) = text.rsplit_once(" | cooks ") else {
+        return false;
+    };
+    let Some((cooks, rest)) = counts.split_once(' ') else {
+        return false;
+    };
+    let cooks = cooks
+        .split_once('/')
+        .is_some_and(|(busy, all)| digits(busy) && digits(all));
+    let unread = match rest.strip_suffix('…') {
+        Some(cut) => {
+            "| unread ".starts_with(cut) || cut.strip_prefix("| unread ").is_some_and(digits)
+        }
+        None => rest.strip_prefix("| unread ").is_some_and(digits),
+    };
+    cooks && unread
+}
+
+/// The permission mode line, whole or cut short with `…` after the mode itself.
+fn mode_line(text: &str) -> bool {
+    let cut = text.strip_suffix('…');
+    ["⏵⏵ ", "⏸ "].iter().any(|icon| {
+        MODES.iter().any(|mode| {
+            let start = format!("{icon}{mode}");
+            ["", " (shift+tab to cycle)"].iter().any(|cycle| {
+                ["", " · ← for agents"].iter().any(|agents| {
+                    let form = format!("{start}{cycle}{agents}");
+                    match cut {
+                        Some(cut) => cut.starts_with(&start) && form.starts_with(cut),
+                        None => text == form,
+                    }
+                })
+            })
+        })
+    })
+}
+
+/// A right-aligned footer item: `/rc`, or the effort, such as `◐ medium · /effort`.
+fn right_item(text: &str) -> bool {
+    if text == "/rc" {
+        return true;
+    }
+    let Some(effort) = text.strip_suffix(" · /effort") else {
+        return false;
+    };
+    let mut parts = effort.split(' ');
+    let glyph = parts.next().is_some_and(|g| g.chars().count() == 1);
+    let level = parts
+        .next()
+        .is_some_and(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_lowercase()));
+    glyph && level && parts.next().is_none()
 }
 
 pub fn install(home: &Path, binary: &Path) -> Result<()> {
@@ -946,7 +1024,7 @@ mod tests {
     #[test]
     fn only_an_empty_prompt_box_reads_as_empty_input() {
         let rule = "─".repeat(40);
-        let footer = "  context: —  claude-opus-5-5 | proj | cooks 0/1\n  ⏵⏵ auto mode on (shift+tab to cycle)";
+        let footer = "  context: —  claude-opus-5-5 | proj | cooks 0/1 | unread 0             ◐ medium · /effort\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents                  /rc";
         let screen = |input: &str, below: &str| {
             format!("⏺ Done.\n\n{rule} sous ─\n{input}\n{rule}\n{below}\n\n")
         };
@@ -984,6 +1062,51 @@ mod tests {
         // A bare ❯ outside a prompt box, or nothing at all.
         assert!(!input_is_empty("❯\nsome output\n"));
         assert!(!input_is_empty(""));
+    }
+
+    /// Footers captured from an idle Claude Code 2.1 sous in each permission mode, wide and at
+    /// 60 columns.
+    const REAL_FOOTERS: &[&str] = &[
+        "  context: —  claude-opus-5-5 | proj | cooks 0/0 | unread 0                                                             ◐ medium · /effort\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents                                                                                  /rc",
+        "  context: —  claude-opus-5-5 | proj | cooks 0/0 | unread 0                                                             ◐ medium · /effort\n  ⏸ manual mode on · ← for agents                                                                                                      /rc",
+        "  context: —  claude-opus-5-5 | proj | cooks 0/0 | unread 0                                                             ◐ medium · /effort\n  ⏵⏵ accept edits on (shift+tab to cycle) · ← for agents                                                                               /rc",
+        "  context: —  claude-opus-5-5 | proj | cooks 0/0 | unread 0                                                             ◐ medium · /effort\n  ⏸ plan mode on (shift+tab to cycle) · ← for agents                                                                                   /rc",
+        "  context: —  claude-opus-5-5 | proj | cooks 0/0 | unread 0                                                             ◐ medium · /effort\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents                                                                         /rc",
+        "  context: —  claude-opus-5-5 | proj | cooks 0/0 | unread…\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for a…\n                                        ◐ medium · /effort\n                                                       /rc",
+        "  ██░░░░░░░░░░ 4%  claude-opus-5-5 | proj | cooks 0/1 | unread 0           /rc\n  ⏵⏵ auto mode on (shift+tab to cycle)",
+    ];
+
+    #[test]
+    fn each_known_footer_passes_and_anything_else_under_the_box_does_not() {
+        let rule = "─".repeat(40);
+        let screen = |below: &str| format!("{rule} sous ─\n❯ \n{rule}\n{below}\n");
+        for footer in REAL_FOOTERS {
+            assert!(input_is_empty(&screen(footer)), "{footer}");
+        }
+        let status = "  context: —  claude-opus-5-5 | proj | cooks 0/0 | unread 0";
+        for unknown in [
+            // Dialog lines under an old box.
+            "  Allow once",
+            "  Do you want to proceed?",
+            "  Yes, and don't ask again for this command",
+            "  1. Yes",
+            "  Esc to cancel · Tab to amend",
+            // Text that is no footer form, or a busy footer.
+            "  Update available! Run: claude update",
+            "  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt",
+            "  ⏵⏵ yolo mode on",
+            "  ⏵⏵ a…",
+            "  proj | cooks two | unread 0",
+            "  ◐ medium · /effort · and more",
+            "Allow once",
+        ] {
+            assert!(!input_is_empty(&screen(unknown)), "{unknown}");
+            // A dialog line mixed in with a real footer is still a dialog line.
+            assert!(
+                !input_is_empty(&screen(&format!("{status}\n{unknown}"))),
+                "{unknown}"
+            );
+        }
     }
 
     #[test]
