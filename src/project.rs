@@ -33,24 +33,50 @@ pub fn agent_instance(root: &Path) -> Result<Option<PathBuf>> {
         .filter(|instance| instance.parent() == Some(kitchens.as_path()) && read(instance).is_ok()))
 }
 
-/// Finds the kitchen for `cwd`, creating it when `create` is set. Returns the kitchen and whether it is new.
+/// How `resolve` picks a kitchen when none is named.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Lookup {
+    /// The agent's own kitchen, else the nearest saved kitchen at or above the folder.
+    Find,
+    /// The kitchen saved for exactly this folder, created if there is none.
+    Open,
+    /// The kitchen saved for exactly this folder, refused if there is none.
+    Resume,
+}
+
+/// Finds the kitchen for `cwd` as `lookup` says. Returns the kitchen and whether it is new.
 pub fn resolve(
     root: &Path,
     name: Option<&str>,
     cwd: &Path,
-    create: bool,
+    lookup: Lookup,
 ) -> Result<(PathBuf, bool)> {
     let kitchens = root.join("kitchens");
     fs::create_dir_all(&kitchens)?;
     if let Some(name) = name {
         return select(&kitchens, name, cwd).map(|home| (home, false));
     }
+    let cwd = fs::canonicalize(cwd)?;
+    // Opening uses exactly this folder, even inside an agent, so nested kitchens can exist.
+    if lookup != Lookup::Find {
+        if let Some(home) = saved_home(&kitchens, &cwd)? {
+            return Ok((home, false));
+        }
+        if lookup == Lookup::Resume {
+            bail!(
+                "No saved kitchen in this folder to resume. Run kitchen open here to start a new one, or pass --kitchen NAME to resume another (kitchen ls lists them)."
+            );
+        }
+        let home = kitchens.join(key(&cwd));
+        let source = cwd.clone();
+        return Ok((add(&home, cwd, source, false)?, true));
+    }
     if let Some(instance) = agent_instance(root)? {
         return Ok((instance, false));
     }
-    let cwd = fs::canonicalize(cwd)?;
+    // Other commands use the nearest saved kitchen at or above the folder: inside git up to the
+    // checkout's top folder, outside git only this folder's own.
     let top = git(&cwd, &["rev-parse", "--show-toplevel"]).map(PathBuf::from);
-    // Inside git, a subfolder belongs to its repo's kitchen; a plain folder only to its own.
     for parent in cwd.ancestors() {
         if let Some(home) = saved_home(&kitchens, parent)? {
             return Ok((home, false));
@@ -59,13 +85,14 @@ pub fn resolve(
             break;
         }
     }
-    let cwd = top.unwrap_or(cwd);
-    if !create {
-        bail!("no kitchen for this folder; run kitchen open");
+    if top.is_some() {
+        bail!(
+            "No kitchen for this folder or any folder above it in this checkout. Run kitchen open in the folder whose kitchen you want, or pass --kitchen NAME."
+        )
     }
-    let home = kitchens.join(key(&cwd));
-    let source = cwd.clone();
-    Ok((add(&home, cwd, source, false)?, true))
+    bail!(
+        "No kitchen for this folder. Run kitchen open in the folder whose kitchen you want, or pass --kitchen NAME."
+    )
 }
 
 /// Opens the kitchen of worktree `name` beside the current one, adding the worktree when it is missing.
@@ -156,14 +183,46 @@ pub fn worktree_name(source: &Path, folder: &Path) -> Option<String> {
 fn add(home: &Path, cwd: PathBuf, source: PathBuf, created_worktree: bool) -> Result<PathBuf> {
     fs::create_dir_all(home)?;
     let repo = repo(&cwd);
-    let folder = cwd
-        .file_name()
-        .context("project folder has no name")?
-        .to_string_lossy()
-        .into_owned();
+    let prefix = repo.as_ref().map(|r| r.prefix.as_str());
+    let folder_name = |dir: &Path| -> Result<String> {
+        let folder = dir.file_name().context("project folder has no name")?;
+        Ok(name(&folder.to_string_lossy(), prefix))
+    };
+    // Below a checkout's top folder, the kitchen is named after the top folder's kitchen and the
+    // path inside it, so cos/eng in kitchen-agents is kitchen-agents-cos-eng. A saved top-folder
+    // kitchen supplies that name and its wiki, so a renamed origin or a legacy wiki id still
+    // lines up; only without one are they worked out here.
+    let top = git(&cwd, &["rev-parse", "--show-toplevel"]).map(PathBuf::from);
+    let inside = top
+        .as_deref()
+        .and_then(|top| Some((top, cwd.strip_prefix(top).ok()?)))
+        .filter(|(_, inside)| !inside.as_os_str().is_empty());
+    let saved_top = match (inside, home.parent()) {
+        (Some((top, _)), Some(kitchens)) => saved_home(kitchens, top)?
+            .map(|top_home| read(&top_home).map(|project| (wiki_id(&project), project.name)))
+            .transpose()?,
+        _ => None,
+    };
+    let (kitchen_name, wiki) = match inside {
+        Some((top, inside)) => {
+            let inside: Vec<_> = inside.iter().map(|part| part.to_string_lossy()).collect();
+            let (wiki, base) = match saved_top {
+                Some(saved) => saved,
+                None => (
+                    repo.as_ref().map_or_else(|| key(top), |r| r.wiki.clone()),
+                    folder_name(top)?,
+                ),
+            };
+            (format!("{base}-{}", inside.join("-")), wiki)
+        }
+        None => (
+            folder_name(&cwd)?,
+            repo.as_ref().map_or_else(|| key(&cwd), |r| r.wiki.clone()),
+        ),
+    };
     let project = Project {
-        name: name(&folder, repo.as_ref().map(|r| r.prefix.as_str())),
-        wiki: Some(repo.map_or_else(|| key(&cwd), |r| r.wiki)),
+        name: kitchen_name,
+        wiki: Some(wiki),
         cwd,
         source: Some(source),
         created_worktree,
@@ -197,7 +256,7 @@ fn select(kitchens: &Path, name: &str, cwd: &Path) -> Result<PathBuf> {
         match matches.len() {
             0 => continue,
             1 => return Ok(matches.remove(0).1.clone()),
-            _ => bail!("ambiguous kitchen name: {name}; use the kitchen id from status"),
+            _ => bail!("ambiguous kitchen name: {name}; use the kitchen id from kitchen ls"),
         }
     }
     bail!("unknown kitchen: {name}; run kitchen open from that project folder first")
@@ -352,22 +411,25 @@ fn git(cwd: &Path, args: &[&str]) -> Option<String> {
     (out.status.success() && !text.is_empty()).then_some(text)
 }
 
+/// The kitchen's wiki name. Kitchens saved before wiki names were stored keep the name they always
+/// had.
+fn wiki_id(project: &Project) -> String {
+    project.wiki.clone().unwrap_or_else(|| {
+        let cwd = &project.cwd;
+        origin(cwd).unwrap_or_else(|| {
+            key(git(cwd, &["rev-parse", "--show-toplevel"]).map_or(cwd.clone(), PathBuf::from))
+        })
+    })
+}
+
 /// The kitchen's wiki folder, and whether this call created it.
 pub fn wiki(home: &Path) -> Result<(PathBuf, bool)> {
     let mut project = read(home)?;
-    let id = match &project.wiki {
-        Some(id) => id.clone(),
-        None => {
-            // Kitchens saved before wiki names were stored keep the name they always had.
-            let cwd = &project.cwd;
-            let id = origin(cwd).unwrap_or_else(|| {
-                key(git(cwd, &["rev-parse", "--show-toplevel"]).map_or(cwd.clone(), PathBuf::from))
-            });
-            project.wiki = Some(id.clone());
-            save(home, &project)?;
-            id
-        }
-    };
+    let id = wiki_id(&project);
+    if project.wiki.is_none() {
+        project.wiki = Some(id.clone());
+        save(home, &project)?;
+    }
     let path = home
         .parent()
         .and_then(Path::parent)
@@ -424,6 +486,24 @@ pub fn remove_worktree(home: &Path, stopped: bool) -> Result<Option<serde_json::
         return kept(
             "kept: an agent is still running; stop it, then run git worktree remove".into(),
         );
+    }
+    // Another kitchen saved in a folder inside this worktree would lose its folder.
+    let canonical_home = fs::canonicalize(home)?;
+    for entry in fs::read_dir(home.parent().context("invalid kitchen home")?)? {
+        let other = entry?.path();
+        if fs::canonicalize(&other).ok().as_ref() == Some(&canonical_home)
+            || !other.join("project.json").exists()
+        {
+            continue;
+        }
+        let nested = read(&other)?;
+        if nested.cwd.starts_with(&cwd) {
+            return kept(format!(
+                "kept: kitchen {} is saved in {} inside it; run git worktree remove when that kitchen is no longer needed",
+                nested.name,
+                nested.cwd.display()
+            ));
+        }
     }
     let status = Command::new("git")
         .arg("-C")
@@ -538,9 +618,9 @@ mod tests {
             serde_json::to_vec(&project).unwrap(),
         )
         .unwrap();
-        for create in [false, true] {
+        for lookup in [Lookup::Find, Lookup::Open, Lookup::Resume] {
             assert_eq!(
-                resolve(root.path(), None, &cwd, create).unwrap(),
+                resolve(root.path(), None, &cwd, lookup).unwrap(),
                 (saved.clone(), false)
             );
         }
@@ -626,9 +706,39 @@ mod tests {
     }
 
     fn opened(root: &Path, cwd: &Path) -> Project {
-        let (home, created) = resolve(&root.join("home"), None, cwd, true).unwrap();
+        let (home, created) = resolve(&root.join("home"), None, cwd, Lookup::Open).unwrap();
         assert!(created);
         read(&home).unwrap()
+    }
+
+    #[test]
+    fn subfolder_kitchens_are_named_by_their_path() {
+        let root = scratch();
+        let r = root.path();
+        let agents = r.join("kitchen-agents");
+        fs::create_dir_all(agents.join("cos/eng")).unwrap();
+        plain_repo(&agents, Some("git@github.com:team/kitchen-agents.git"));
+        assert_eq!(opened(r, &agents.join("cos")).name, "kitchen-agents-cos");
+        assert_eq!(
+            opened(r, &agents.join("cos/eng")).name,
+            "kitchen-agents-cos-eng"
+        );
+        assert_eq!(opened(r, &agents).name, "kitchen-agents");
+        bare(
+            &r.join("latch-cli"),
+            Some("git@github.com:plow-pbc/latch-cli.git"),
+            &["gui"],
+        );
+        // A clone in a folder named differently from its origin.
+        let clone = r.join("agents-clone");
+        fs::create_dir_all(clone.join("cos")).unwrap();
+        plain_repo(&clone, Some("git@github.com:team/kitchen-agents.git"));
+        let top = opened(r, &clone).name;
+        assert_eq!(top, "kitchen-agents-agents-clone");
+        assert_eq!(opened(r, &clone.join("cos")).name, format!("{top}-cos"));
+        let web = r.join("latch-cli/gui/web");
+        fs::create_dir(&web).unwrap();
+        assert_eq!(opened(r, &web).name, "latch-cli-gui-web");
     }
 
     #[test]
@@ -702,13 +812,15 @@ mod tests {
         assert_ne!(a.wiki, b.wiki);
         assert!(a.wiki.unwrap().starts_with("app-"));
         let home = r.join("home");
-        let ambiguous = resolve(&home, Some("app"), r, false).unwrap_err();
+        let ambiguous = resolve(&home, Some("app"), r, Lookup::Find).unwrap_err();
         assert!(ambiguous.to_string().contains("ambiguous kitchen name"));
         assert_eq!(
-            resolve(&home, Some("gui"), &r.join("proj/main"), false)
+            resolve(&home, Some("gui"), &r.join("proj/main"), Lookup::Find)
                 .unwrap()
                 .0,
-            resolve(&home, None, &r.join("proj/gui"), false).unwrap().0
+            resolve(&home, None, &r.join("proj/gui"), Lookup::Find)
+                .unwrap()
+                .0
         );
     }
 
@@ -722,21 +834,21 @@ mod tests {
             &["main", "gui"],
         );
         let home = r.join("home");
-        let (gui, _) = resolve(&home, None, &r.join("latch-cli/gui"), true).unwrap();
-        resolve(&home, None, &r.join("latch-cli/main"), true).unwrap();
+        let (gui, _) = resolve(&home, None, &r.join("latch-cli/gui"), Lookup::Open).unwrap();
+        resolve(&home, None, &r.join("latch-cli/main"), Lookup::Open).unwrap();
         for name in [
             "gui",
             "latch-cli-gui",
             gui.file_name().unwrap().to_str().unwrap(),
         ] {
             assert_eq!(
-                resolve(&home, Some(name), &r.join("latch-cli/main"), false)
+                resolve(&home, Some(name), &r.join("latch-cli/main"), Lookup::Find)
                     .unwrap()
                     .0,
                 gui
             );
         }
-        assert!(resolve(&home, Some("gui"), &r.join("notes"), false).is_err());
+        assert!(resolve(&home, Some("gui"), &r.join("notes"), Lookup::Find).is_err());
     }
 
     #[test]
@@ -756,6 +868,83 @@ mod tests {
             true
         );
         assert!(!read(&kitchen).unwrap().created_worktree);
+    }
+
+    #[test]
+    fn close_keeps_a_created_worktree_holding_a_nested_kitchen() {
+        let root = scratch();
+        let r = root.path();
+        bare(&r.join("proj"), None, &["main"]);
+        let home = r.join("home");
+        let (kitchen, _) = open_worktree(&home, &r.join("proj/main"), "gui").unwrap();
+        let cos = r.join("proj/gui/cos");
+        fs::create_dir(&cos).unwrap();
+        let (nested, created) = resolve(&home, None, &cos, Lookup::Open).unwrap();
+        assert!(created);
+        let kept = remove_worktree(&kitchen, true).unwrap().unwrap();
+        assert_eq!(kept["removed"], false);
+        let reason = kept["reason"].as_str().unwrap();
+        assert!(
+            reason.starts_with("kept: kitchen proj-gui-cos is saved in"),
+            "{reason}"
+        );
+        assert!(r.join("proj/gui").is_dir());
+        fs::remove_dir_all(nested).unwrap();
+        assert_eq!(
+            remove_worktree(&kitchen, true).unwrap().unwrap()["removed"],
+            true
+        );
+    }
+
+    #[test]
+    fn a_saved_top_kitchen_supplies_its_subfolders_name_and_wiki() {
+        let root = scratch();
+        let r = root.path();
+        let home = r.join("home");
+        // The origin is renamed after the top kitchen was saved.
+        let agents = r.join("agents");
+        fs::create_dir_all(agents.join("cos")).unwrap();
+        plain_repo(&agents, Some("git@github.com:team/kitchen-agents.git"));
+        let top = opened(r, &agents);
+        assert_eq!(top.name, "kitchen-agents-agents");
+        sh(
+            &agents,
+            &[
+                "git",
+                "remote",
+                "set-url",
+                "origin",
+                "git@github.com:team/renamed.git",
+            ],
+        );
+        let cos = opened(r, &agents.join("cos"));
+        assert_eq!(cos.name, "kitchen-agents-agents-cos");
+        assert_eq!(cos.wiki, top.wiki);
+        // A legacy top kitchen without an origin or a saved wiki name keeps its path-based wiki.
+        let legacy = r.join("legacy");
+        fs::create_dir_all(legacy.join("cos")).unwrap();
+        plain_repo(&legacy, None);
+        let legacy = fs::canonicalize(legacy).unwrap();
+        let old = home.join("kitchens/old");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(
+            old.join("project.json"),
+            serde_json::to_vec(&serde_json::json!({"name":"legacy","cwd":legacy})).unwrap(),
+        )
+        .unwrap();
+        let child = opened(r, &legacy.join("cos"));
+        assert_eq!(child.name, "legacy-cos");
+        assert_eq!(child.wiki, Some(key(&legacy)));
+        assert_eq!(
+            wiki(&old).unwrap().0,
+            wiki(
+                &resolve(&home, None, &legacy.join("cos"), Lookup::Find)
+                    .unwrap()
+                    .0
+            )
+            .unwrap()
+            .0
+        );
     }
 
     #[test]
