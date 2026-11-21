@@ -5645,10 +5645,12 @@ fn heavy_board_history_keeps_snapshots_and_status_fast() {
         "write -> snapshot: median {:?}, max {:?}; status while writing: median {:?}, max {:?}",
         writes[5], writes[9], statuses[5], statuses[9]
     );
-    // Tests run a debug build, which serializes about eight times slower than a release: about
-    // 70 ms here against 9 ms. The bound leaves room for a slower machine.
-    assert!(writes[9] < Duration::from_millis(250), "{writes:?}");
-    assert!(statuses[9] < Duration::from_millis(250), "{statuses:?}");
+    // Tests run a debug build, which serializes about eight times slower than a release (about
+    // 80 ms here against 9 ms), and share the machine with the rest of the suite. The bound only
+    // catches a regression of a different order, such as a rescan per entry; the printed times
+    // are the measurement.
+    assert!(writes[9] < Duration::from_secs(1), "{writes:?}");
+    assert!(statuses[9] < Duration::from_secs(1), "{statuses:?}");
 }
 
 /// The CLI command `as_agent` runs, before its arguments.
