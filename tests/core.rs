@@ -6283,3 +6283,75 @@ fn a_ticket_for_a_done_ask_is_told_the_reopen_command_first() {
         "{refused}"
     );
 }
+
+#[test]
+fn an_option_given_a_flag_as_its_value_is_refused_unless_joined_with_equals() {
+    let k = board_kitchen();
+    let sous = |args: &[&str]| answer(&as_agent(&k, "sous", args));
+    sous(&["ask", "create", "Ship"]).unwrap();
+    let swallowed = sous(&["ask", "update", "A1", "--title", "--done"]).unwrap_err();
+    assert_eq!(
+        swallowed,
+        "ERR_USAGE --title needs a value, but the next word is the flag --done. Give --title its value, or to use the text --done itself, write --title=--done.\n"
+    );
+    let ask = &k.call(&["ask", "list"])["asks"][0];
+    assert_eq!(
+        (&ask["title"], &ask["state"]),
+        (&json!("Ship"), &json!("open"))
+    );
+
+    let titled = sous(&["ask", "update", "A1", "--title=--done"]).unwrap();
+    assert_eq!(
+        (&titled["ask"]["title"], &titled["ask"]["state"]),
+        (&json!("--done"), &json!("open"))
+    );
+    // A positional takes anything, flag names included.
+    assert_eq!(
+        sous(&["ask", "create", "--done"]).unwrap()["ask"]["title"],
+        "--done"
+    );
+    for (args, flag) in [
+        (vec!["ask", "update", "A1", "--drop", "--reopen"], "--drop"),
+        (
+            vec!["ticket", "eng", "x", "--new-ask", "--ask", "A1"],
+            "--new-ask",
+        ),
+    ] {
+        let refused = sous(&args).unwrap_err();
+        assert!(
+            refused.starts_with(&format!("ERR_USAGE {flag} needs a value")),
+            "{refused}"
+        );
+    }
+    // --option takes two values, which `=` can't give, so the refusal asks for other words.
+    let file = |label: &str| {
+        sous(&[
+            "question",
+            "file",
+            "A1",
+            "Q",
+            "--option",
+            label,
+            "r",
+            "--option",
+            "b",
+            "c",
+            "--recommend",
+            "1",
+        ])
+    };
+    let option = file("--recommend").unwrap_err();
+    assert!(
+        option.starts_with(
+            "ERR_USAGE --option takes LABEL and REASON, but value 1 is the flag --recommend"
+        ) && option.contains("reword it"),
+        "{option}"
+    );
+    file("--recommend flag").unwrap();
+    sous(&["question", "withdraw", "Q1", "--reason=--help"]).unwrap();
+    let dropped = sous(&["ask", "update", "A2", "--drop=--reopen"]).unwrap();
+    assert_eq!(
+        (&dropped["ask"]["state"], &dropped["ask"]["reason"]),
+        (&json!("dropped"), &json!("--reopen"))
+    );
+}
