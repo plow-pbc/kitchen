@@ -3360,50 +3360,6 @@ fn version_shows_the_build_in_parentheses() {
 }
 
 #[test]
-fn update_restarts_a_close_only_supervisor_in_close_only_mode() {
-    let (k, exe) = installed_kitchen(Kitchen::new());
-    let out = k
-        .command_with(&exe)
-        .args(["open", "--detach"])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    k.wait(|s| agent(s, "sous")["ready"] == true);
-    let name = kill_supervisor(&k)["kitchen"]["name"].clone();
-    let mut close_only = k
-        .command_with(&exe)
-        .args(["supervisor", "--close-only"])
-        .env("KITCHEN_INSTANCE", k.instance())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let refused = || {
-        let out = k.command().args(["ticket", "sous", "x"]).output().unwrap();
-        String::from_utf8_lossy(&out.stderr).contains("This kitchen is closing")
-    };
-    let start = Instant::now();
-    while !refused() {
-        assert!(start.elapsed() < Duration::from_secs(5));
-        thread::sleep(Duration::from_millis(30));
-    }
-    let releases = release::Releases::new();
-    releases.release(42, &fs::read(&exe).unwrap());
-    let out = update(&k, &exe, &releases, Some(41));
-    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(answer["restarted"], json!([name]), "{answer}");
-    close_only.wait().unwrap();
-    // The new supervisor still only closes.
-    assert!(refused());
-    let closed = k.call(&["close"]);
-    assert_eq!(closed["stopped"], true, "{closed}");
-}
-
-#[test]
 fn update_refuses_a_local_build_before_downloading() {
     let (k, exe) = installed_kitchen(Kitchen::new());
     let releases = release::Releases::new();
@@ -4710,54 +4666,32 @@ fn close_keeps_a_cook_it_could_not_retire_until_a_retry_succeeds() {
 }
 
 #[test]
-fn close_on_a_stopped_kitchen_never_dispatches_a_queued_ticket() {
-    let k = Kitchen::new();
-    k.open();
-    k.call(&["hire", "worker"]);
-    k.wait(|s| agent(s, "worker")["ready"] == true);
-    k.call(&["ticket", "worker", "sleep=0.5 first"]);
-    k.wait(|s| agent(s, "worker")["busy"] == true);
-    k.call(&["ticket", "worker", "second"]);
-    let state = kill_supervisor(&k);
-    // The first turn finishes while no supervisor runs, so the worker is free for the second.
-    thread::sleep(Duration::from_millis(1500));
-    let mut close_only = k
-        .command()
-        .args(["supervisor", "--close-only"])
-        .env("KITCHEN_INSTANCE", k.instance())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let start = Instant::now();
-    let refused = loop {
-        let out = k
+fn close_interrupted_at_any_point_leaves_a_kitchen_a_retry_closes() {
+    for delay in [0, 10, 20, 30, 40, 50, 200] {
+        let k = Kitchen::new();
+        k.open();
+        k.call(&["hire", "worker"]);
+        k.wait(|s| agent(s, "worker")["ready"] == true);
+        let home = k.instance();
+        let id = home.file_name().unwrap().to_string_lossy().into_owned();
+        kill_supervisor(&k);
+        let mut closing = k
             .command()
-            .args(["ticket", "worker", "third"])
-            .output()
+            .arg("close")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
             .unwrap();
-        let error = String::from_utf8_lossy(&out.stderr).into_owned();
-        if !error.contains("is not open") {
-            break error;
+        thread::sleep(Duration::from_millis(delay));
+        unsafe { libc::kill(closing.id() as i32, libc::SIGINT) };
+        closing.wait().unwrap();
+        if home.exists() {
+            assert!(home.join("project.json").exists(), "{delay}ms");
+            let retried = k.call(&["close", "--kitchen-id", &id]);
+            assert_eq!(retried["stopped"], true, "{delay}ms: {retried}");
         }
-        assert!(start.elapsed() < Duration::from_secs(5), "{error}");
-        thread::sleep(Duration::from_millis(30));
-    };
-    assert!(refused.contains("This kitchen is closing"), "{refused}");
-    thread::sleep(Duration::from_millis(500));
-    let received = k
-        .instance()
-        .join("agents")
-        .join(agent(&state, "worker")["execution"].as_str().unwrap())
-        .join("received.jsonl");
-    let received = fs::read_to_string(received).unwrap();
-    assert!(
-        received.contains("first") && !received.contains("second"),
-        "{received}"
-    );
-    let closed = k.call(&["close"]);
-    assert_eq!(closed["stopped"], true, "{closed}");
-    assert!(close_only.wait().unwrap().success());
+        assert!(!home.exists(), "{delay}ms");
+    }
 }
 
 /// Holds kitchen `id`'s lifecycle lock, as a close deleting it does, until the result is dropped.

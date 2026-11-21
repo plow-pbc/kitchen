@@ -623,7 +623,7 @@ pub fn check_deletable(root: &Path, home: &Path) -> Result<PathBuf> {
 }
 
 /// Deletes a closed kitchen's folder so the kitchen leaves `kitchen ls`, and returns how many
-/// reports were still unread. The closing supervisor calls it while holding the kitchen's
+/// reports were still unread. Close calls it while holding the kitchen's
 /// lifecycle lock. The project wiki lives outside the folder and is kept; one still inside an
 /// older kitchen's folder is moved out first, and a kitchen whose inside wiki can't be moved is
 /// kept.
@@ -655,8 +655,21 @@ pub fn forget(home: &Path) -> Result<usize> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
         Err(error) => return Err(error.into()),
     };
-    // Checked again here, the last moment before deleting.
-    fs::remove_dir_all(check_deletable(root, &home)?)?;
+    // Checked again here, the last moment before deleting. The record goes last, so a close
+    // interrupted while deleting leaves a kitchen that a retry finds and finishes.
+    let home = check_deletable(root, &home)?;
+    for entry in fs::read_dir(&home)? {
+        let path = entry?.path();
+        if path.file_name() == Some("project.json".as_ref()) {
+            continue;
+        }
+        if fs::symlink_metadata(&path)?.is_dir() {
+            fs::remove_dir_all(path)?;
+        } else {
+            fs::remove_file(path)?;
+        }
+    }
+    fs::remove_dir_all(home)?;
     Ok(unread)
 }
 

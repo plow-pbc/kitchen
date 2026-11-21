@@ -145,11 +145,7 @@ enum Action {
     #[command(hide = true)]
     Hook,
     #[command(hide = true)]
-    Supervisor {
-        /// Only close the kitchen: answer wake and close, and never dispatch a ticket.
-        #[arg(long)]
-        close_only: bool,
-    },
+    Supervisor,
 }
 fn home() -> Result<PathBuf> {
     let p = env::var_os("KITCHEN_HOME")
@@ -159,9 +155,6 @@ fn home() -> Result<PathBuf> {
     Ok(fs::canonicalize(p)?)
 }
 fn ensure_supervisor(home: &std::path::Path, exe: &std::path::Path) -> Result<()> {
-    start_supervisor(home, exe, false)
-}
-fn start_supervisor(home: &std::path::Path, exe: &std::path::Path, close_only: bool) -> Result<()> {
     crate::runtime::socket_path(home, "control.sock")?;
     if platform::answers(home) {
         return Ok(());
@@ -173,7 +166,6 @@ fn start_supervisor(home: &std::path::Path, exe: &std::path::Path, close_only: b
     let mut command = Command::new(exe);
     command
         .arg("supervisor")
-        .args(close_only.then_some("--close-only"))
         .env("KITCHEN_INSTANCE", home)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
@@ -216,8 +208,8 @@ fn run(cli: Cli) -> Result<()> {
     if matches!(cli.command, Action::Update) {
         return output(&update::run(&root)?, cli.pretty);
     }
-    if let Action::Supervisor { close_only } = cli.command {
-        return supervisor::run(&PathBuf::from(env::var("KITCHEN_INSTANCE")?), close_only);
+    if matches!(cli.command, Action::Supervisor) {
+        return supervisor::run(&PathBuf::from(env::var("KITCHEN_INSTANCE")?));
     }
     let (home, created) = match &cli.command {
         Action::Open {
@@ -294,12 +286,6 @@ fn run(cli: Cli) -> Result<()> {
         }
         Action::Close => {
             project::check_deletable(&root, &home)?;
-            // A stopped kitchen still has saved agents, and possibly leftover agent processes or a
-            // Codex thread. A supervisor that only closes stops and retires them as for a running
-            // kitchen, without first delivering a queued ticket.
-            if !platform::supervisor_running(&home) {
-                start_supervisor(&home, &fs::canonicalize(env::current_exe()?)?, true)?;
-            }
             warnings.extend(project::script(&home, "on-close"));
             Request::Close
         }
@@ -386,7 +372,7 @@ fn run(cli: Cli) -> Result<()> {
         Action::Peek { name, full } => Request::Peek { name, full },
         Action::Press { name, key, expect } => Request::Press { name, key, expect },
         Action::Hook
-        | Action::Supervisor { .. }
+        | Action::Supervisor
         | Action::Roles
         | Action::Ls
         | Action::Update
@@ -394,7 +380,14 @@ fn run(cli: Cli) -> Result<()> {
             unreachable!()
         }
     };
-    let mut response = platform::request(&home, &request)?;
+    // A stopped kitchen still has saved agents, and possibly leftover agent processes or a Codex
+    // thread. Close stops and retires them here as its supervisor would, without delivering a
+    // queued ticket first.
+    let mut response = if request == Request::Close && !platform::supervisor_running(&home) {
+        supervisor::close_stopped(&home)?
+    } else {
+        platform::request(&home, &request)?
+    };
     // A supervisor from an older build closes without deleting the kitchen or saying whether it did.
     if response["closed"] == true
         && response.get("deleted").is_none()

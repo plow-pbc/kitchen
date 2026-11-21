@@ -19,8 +19,6 @@ pub struct Supervisor {
     pub state: State,
     host: Box<dyn Host>,
     closing: bool,
-    /// Started only to close a stopped kitchen: it answers Wake and Close and never dispatches.
-    close_only: bool,
     last_liveness: Option<std::time::Instant>,
     claude: claude::Claude,
     codex: codex::Runtime,
@@ -60,7 +58,6 @@ impl Supervisor {
             last_liveness: None,
             claude: claude::Claude,
             codex: codex::Runtime::default(),
-            close_only: false,
         })
     }
     fn unknown_agent(&self, name: &str) -> String {
@@ -1260,13 +1257,7 @@ impl Supervisor {
                         stream.set_nonblocking(false)?;
                         stream.set_read_timeout(Some(Duration::from_secs(2)))?;
                         BufReader::new(&stream).read_line(&mut line)?;
-                        let request = protocol::decode_request(&line, &kitchen)?;
-                        if self.close_only && !matches!(request, Request::Wake | Request::Close) {
-                            bail!(
-                                "This kitchen is closing; try again after kitchen close finishes."
-                            );
-                        }
-                        self.command(&request)
+                        self.command(&protocol::decode_request(&line, &kitchen)?)
                     })();
                     let response = match result {
                         Ok(v) => v,
@@ -1280,7 +1271,7 @@ impl Supervisor {
                 }
                 Err(e) => return Err(e.into()),
             }
-            if !self.closing && !self.state.suspended && !self.close_only {
+            if !self.closing && !self.state.suspended {
                 self.tick()?;
             }
         }
@@ -1304,15 +1295,22 @@ pub fn host(home: &Path) -> Result<Box<dyn Host>> {
     };
     Ok(host)
 }
-pub fn run(home: &Path, close_only: bool) -> Result<()> {
+pub fn run(home: &Path) -> Result<()> {
     #[cfg(feature = "test-host")]
     if let Ok(reply) = std::env::var("KITCHEN_TEST_SUPERVISOR_REPLY") {
         return stand_in(home, &reply);
     }
     let lock = lifecycle_lock(home)?;
-    let mut supervisor = Supervisor::new(home.to_owned(), host(home)?)?;
-    supervisor.close_only = close_only;
-    supervisor.run(lock)
+    Supervisor::new(home.to_owned(), host(home)?)?.run(lock)
+}
+
+/// Closes kitchen `home`, whose supervisor isn't running, in this process: the close a supervisor
+/// runs, under the same lifecycle lock from shutdown through deletion, and with no ticket
+/// dispatched first. Returns the answer a supervisor would send.
+pub fn close_stopped(home: &Path) -> Result<Value> {
+    let _lock = lifecycle_lock(home)?;
+    let response = Supervisor::new(home.to_owned(), host(home)?)?.command(&Request::Close)?;
+    protocol::stamp(&response)
 }
 
 /// Takes the kitchen's lifecycle lock before the supervisor writes anything in its folder, and
