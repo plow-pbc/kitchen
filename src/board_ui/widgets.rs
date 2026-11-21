@@ -222,7 +222,8 @@ pub fn thread_rows(model: &Model, ask: AskId) -> Vec<Item> {
 }
 
 /// Draws `ask`'s thread into `area`: a title, then one row per entry, `selected` highlighted
-/// (none when the thread is only shown beside something else).
+/// and kept in view. With none selected, as when the thread is only shown beside something
+/// else, the newest entries stay in view.
 pub fn draw_thread(
     frame: &mut Frame,
     area: Rect,
@@ -275,6 +276,9 @@ pub fn draw_thread(
     }
     if cx.model.thread(ask).next().is_none() {
         lines.push(Line::from(Span::styled("  nothing yet", DIM)));
+    }
+    if selected.is_none() {
+        keep = lines.len().saturating_sub(1);
     }
     scrolled(frame, area, lines, keep);
 }
