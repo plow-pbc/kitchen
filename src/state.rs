@@ -310,8 +310,27 @@ impl State {
             .get(cook)
             .and_then(|a| a.active.clone())
             .filter(|_| self.board.on);
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        // The ask's thread shows the report beside the ticket's other events. A replayed one
+        // returned above, so it is never noted twice.
+        if let Some(t) = ticket
+            .as_ref()
+            .and_then(|id| self.tickets.iter().find(|t| t.id == *id))
+            .filter(|t| !t.head_chef)
+        {
+            let (ask, event) = (
+                t.ask,
+                Event::ReportArrived {
+                    ticket: t.id.clone(),
+                    cook: cook.into(),
+                    report: id.clone(),
+                    interim: true,
+                },
+            );
+            self.board.note(ask, event);
+        }
         self.reports.push(Report {
-            id: uuid::Uuid::new_v4().simple().to_string(),
+            id,
             cook: cook.into(),
             execution: self.agents.get(cook).map(|a| a.execution.clone()),
             interim: ticket.is_some(),
@@ -353,6 +372,7 @@ impl State {
                     ticket: t.id.clone(),
                     cook: t.cook.clone(),
                     report: report.clone(),
+                    interim: false,
                 },
             ];
             // A head-chef message's delivery shows on its own thread entry.

@@ -320,6 +320,7 @@ fn ticket_events_are_recorded_once_and_relinks_show_in_both_threads() {
                 ticket: id.clone(),
                 cook: "eng".into(),
                 report,
+                interim: false,
             },
         ]
     );
@@ -569,5 +570,43 @@ fn an_explainer_url_needs_a_host_and_a_refused_one_keeps_the_working_link() {
             .unwrap()
             .link,
         working
+    );
+}
+
+#[test]
+fn an_interim_report_shows_in_its_asks_thread_once() {
+    let mut s = on();
+    s.create_ask("ship", None, None, Source::HeadChef).unwrap();
+    let id = s.queue_ticket(Ticket {
+        cook: "eng".into(),
+        text: "work".into(),
+        ask: Some(ask(1)),
+        ..Ticket::default()
+    });
+    s.agents.insert(
+        "eng".into(),
+        serde_json::from_value(serde_json::json!({
+            "name": "eng", "role": "eng", "cwd": "/w", "execution": "e",
+            "handle": {"Hosted": "1"}, "socket": null, "ready": true, "busy": true,
+            "prompt": "p1", "active": id
+        }))
+        .unwrap(),
+    );
+    for _ in 0..2 {
+        s.untracked("eng", "attention:1".into(), "blocked".into(), "blocked");
+    }
+    let report = s.reports[0].id.clone();
+    let arrived: Vec<_> = events(&s, ask(1))
+        .into_iter()
+        .filter(|e| matches!(e, Event::ReportArrived { .. }))
+        .collect();
+    assert_eq!(
+        arrived,
+        [Event::ReportArrived {
+            ticket: id,
+            cook: "eng".into(),
+            report,
+            interim: true,
+        }]
     );
 }

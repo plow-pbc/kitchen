@@ -384,6 +384,9 @@ pub enum Event {
         ticket: String,
         cook: String,
         report: String,
+        /// A report from while the ticket ran (blocked, a notice), not the one that finished it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        interim: bool,
     },
     /// Recorded in both the old and the new ask's thread.
     TicketRelinked {
@@ -395,6 +398,12 @@ pub enum Event {
     PeerTicketSent {
         ticket: String,
         kitchen: String,
+    },
+    /// This kitchen answered `answer_to`, a peer ticket it received, with `ticket` in `kitchen`.
+    AnswerSent {
+        ticket: String,
+        kitchen: String,
+        answer_to: String,
     },
     QuestionFiled {
         question: QuestionId,
@@ -934,6 +943,27 @@ impl State {
             },
         );
         Ok(())
+    }
+
+    /// Records that this kitchen answered peer ticket `original`, which it received, with
+    /// `ticket` queued in `kitchen`. The answer shows in the thread of the ask made for the
+    /// original; recording it again changes nothing.
+    pub fn sent_answer(&mut self, original: &str, ticket: &str, kitchen: &str) {
+        let ask = self
+            .tickets
+            .iter()
+            .find(|t| {
+                t.origin.is_some() && (t.id == original || crate::state::short(&t.id) == original)
+            })
+            .and_then(|t| t.ask);
+        let event = Event::AnswerSent {
+            ticket: crate::state::short(ticket).into(),
+            kitchen: kitchen.into(),
+            answer_to: crate::state::short(original).into(),
+        };
+        if ask.is_some() && !self.board.entries.iter().any(|e| e.event == event) {
+            self.board.note(ask, event);
+        }
     }
 
     /// The ask of the peer ticket `ticket` this kitchen sent to the kitchen at `from`, which is

@@ -306,6 +306,15 @@ enum QuestionAction {
     },
 }
 
+/// An answer to a peer ticket, to record on the replying kitchen's own board once queued.
+struct Answer {
+    own: PathBuf,
+    kitchen: String,
+    instance: PathBuf,
+    /// The peer ticket being answered, as this kitchen knows it.
+    original: String,
+}
+
 /// A peer ticket to record on the sender's own board once the receiver has queued it.
 struct Peer {
     own: PathBuf,
@@ -440,6 +449,7 @@ fn run(cli: Cli) -> Result<()> {
     let mut extra = serde_json::Map::new();
     let mut stopped = None;
     let mut peer = None;
+    let mut answer = None;
     let request = match cli.command {
         Action::Open {
             name: _,
@@ -577,9 +587,17 @@ fn run(cli: Cli) -> Result<()> {
                         request_id = Some(uuid::Uuid::new_v4().simple().to_string());
                     }
                     let mut replay_only = false;
-                    // The sender's supervisor says whether its board is on. Without one running,
-                    // only settings that leave the board off let the ticket go unchecked.
-                    let board = if platform::answers(own) {
+                    // A sender whose settings leave the board off, or can't be read, sends exactly
+                    // as it did before the board: no check with its own supervisor. Otherwise
+                    // that supervisor, which decided at start whether its board is on, says.
+                    let board = if !settings::for_kitchen(own).is_ok_and(|s| s.board) {
+                        if ask.is_some() {
+                            bail!(
+                                "Refused: --ask names an ask on your own kitchen's board, and your kitchen's board is off. Send without --ask."
+                            );
+                        }
+                        false
+                    } else if platform::answers(own) {
                         let check = platform::request(
                             own,
                             &Request::PeerTicket {
@@ -589,17 +607,11 @@ fn run(cli: Cli) -> Result<()> {
                                 reply: reply_to.is_some(),
                                 ticket: None,
                                 request_id: request_id.clone().filter(|_| ask.is_some()),
+                                answer_to: None,
                             },
                         )?;
                         replay_only = check["replay_only"] == true;
                         check["board"] == true
-                    } else if settings::for_kitchen(own).is_ok_and(|s| !s.board) {
-                        if ask.is_some() {
-                            bail!(
-                                "Refused: --ask names an ask on your own kitchen's board, and that kitchen isn't running. Open it with kitchen open --resume, or send without --ask."
-                            );
-                        }
-                        false
                     } else {
                         let id = own.file_name().unwrap_or_default().to_string_lossy();
                         bail!(
@@ -607,6 +619,14 @@ fn run(cli: Cli) -> Result<()> {
                             platform::quote(&id)
                         );
                     };
+                    if let Some(original) = reply_to.clone().filter(|_| board) {
+                        answer = Some(Answer {
+                            own: own.clone(),
+                            kitchen: kitchen.clone(),
+                            instance: instance.clone(),
+                            original,
+                        });
+                    }
                     let sender_ask = ask.filter(|_| board);
                     if let Some(ask) = sender_ask {
                         let key = request_id
@@ -794,11 +814,29 @@ fn run(cli: Cli) -> Result<()> {
             reply: false,
             ticket: Some(ticket.into()),
             request_id: None,
+            answer_to: None,
         };
         if let Err(error) = platform::request(&peer.own, &record) {
             warnings.push(format!(
                 "Ticket {ticket} was queued in {}, but your board couldn't record it under {}: {error:#}. Send the same command again to record it; its request ID returns the same ticket instead of queueing another: {}",
                 peer.kitchen, peer.ask, peer.retry
+            ));
+        }
+    }
+    if let (Some(answer), Some(ticket)) = (answer, response["ticket"].as_str()) {
+        let record = Request::PeerTicket {
+            kitchen: answer.kitchen.clone(),
+            instance: answer.instance,
+            ask: None,
+            reply: true,
+            ticket: Some(ticket.into()),
+            request_id: None,
+            answer_to: Some(answer.original),
+        };
+        if let Err(error) = platform::request(&answer.own, &record) {
+            warnings.push(format!(
+                "The answer was queued in {} as ticket {ticket}, but your board couldn't record it: {error:#}",
+                answer.kitchen
             ));
         }
     }
