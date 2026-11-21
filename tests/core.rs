@@ -4609,8 +4609,19 @@ fn close_keeps_a_kitchen_whose_inside_wiki_would_be_lost() {
 #[test]
 fn close_keeps_a_cook_it_could_not_retire_until_a_retry_succeeds() {
     // Rows: Codex rejects archiving an idle cook's thread; Codex disconnects mid-ticket; Codex
-    // archives the thread but rejects interrupting its turn, so the retry finds it archived.
-    for row in ["archive", "disconnect", "interrupt"] {
+    // archives the thread but rejects interrupting its turn, so the retry finds it archived; as
+    // before, but the retry's archive error only resembles Codex's already-archived answer.
+    let near_misses = [
+        (
+            "near-code",
+            json!({"code":-326001,"message":"no rollout found for thread id thread-1"}),
+        ),
+        (
+            "nested",
+            json!({"code":-32000,"message":"failed","data":{"code":-32600,"message":"no rollout found for thread id thread-1"}}),
+        ),
+    ];
+    for row in ["archive", "disconnect", "interrupt", "near-code", "nested"] {
         let k = Kitchen::new();
         let mut mock = Some(codex_mock::Server::start(&k.home.path().join("codex.sock")));
         k.open();
@@ -4628,9 +4639,9 @@ fn close_keeps_a_cook_it_could_not_retire_until_a_retry_succeeds() {
             before = k.wait(|s| agent(s, "worker")["ticket_prompt"].is_string());
         }
         match row {
+            "archive" => {}
             "disconnect" => mock = None,
-            "interrupt" => mock.as_ref().unwrap().reject(&["turn/interrupt"]),
-            _ => {}
+            _ => mock.as_ref().unwrap().reject(&["turn/interrupt"]),
         }
         let home = k.instance();
         let id = home.file_name().unwrap().to_string_lossy().into_owned();
@@ -4670,7 +4681,16 @@ fn close_keeps_a_cook_it_could_not_retire_until_a_retry_succeeds() {
         );
         let Some(mock) = mock else { continue };
         mock.reject(&[]);
+        let near_miss = near_misses.iter().find(|(name, _)| *name == row);
+        if let Some((_, error)) = near_miss {
+            mock.archived_error(error.clone());
+        }
         let retried = k.call(&["close"]);
+        if near_miss.is_some() {
+            assert_eq!(retried["stopped"], false, "{row}: {retried}");
+            assert!(home.join("project.json").exists(), "{row}");
+            continue;
+        }
         assert_eq!(retried["stopped"], true, "{retried}");
         assert_eq!(
             mock.requests()
@@ -4682,6 +4702,52 @@ fn close_keeps_a_cook_it_could_not_retire_until_a_retry_succeeds() {
         assert!(!home.exists());
         assert_eq!(k.call(&["ls"])["kitchens"], json!([]));
     }
+}
+
+#[test]
+fn close_sweeps_only_its_own_tombstones() {
+    let k = Kitchen::new();
+    k.open();
+    let root = k.home.path();
+    // Folders that only look like tombstones, one holding a symlink to a file outside.
+    fs::create_dir_all(root.join(".deleting-x")).unwrap();
+    fs::write(root.join(".deleting-x/keep.md"), "keep").unwrap();
+    fs::write(root.join("outside.md"), "outside").unwrap();
+    fs::create_dir_all(root.join(".deleting-linked")).unwrap();
+    std::os::unix::fs::symlink(root.join("outside.md"), root.join(".deleting-linked/link"))
+        .unwrap();
+    // A tombstone an interrupted close left.
+    fs::create_dir_all(root.join("deleting/stale-1/notes")).unwrap();
+    let home = k.instance();
+    k.call(&["close"]);
+    assert!(!home.exists());
+    assert_eq!(
+        fs::read_to_string(root.join(".deleting-x/keep.md")).unwrap(),
+        "keep"
+    );
+    assert!(root.join(".deleting-linked/link").is_symlink());
+    assert_eq!(
+        fs::read_to_string(root.join("outside.md")).unwrap(),
+        "outside"
+    );
+    assert_eq!(fs::read_dir(root.join("deleting")).unwrap().count(), 0);
+    // A deleting folder that is a symlink is refused, and nothing it points to is swept.
+    let k = Kitchen::new();
+    k.open();
+    let root = k.home.path();
+    fs::create_dir_all(root.join("elsewhere/keep")).unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere"), root.join("deleting")).unwrap();
+    let home = k.instance();
+    let closed = k.call(&["close"]);
+    assert!(
+        closed["warnings"]
+            .to_string()
+            .contains("isn't a real folder"),
+        "{closed}"
+    );
+    assert!(home.join("project.json").exists());
+    assert!(root.join("elsewhere/keep").exists());
+    fs::remove_file(root.join("deleting")).unwrap();
 }
 
 #[test]

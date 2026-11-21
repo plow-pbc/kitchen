@@ -20,6 +20,7 @@ struct State {
     empty_completion_items: bool,
     rejected: Vec<String>,
     archived: Vec<String>,
+    archived_error: Option<Value>,
     threads: HashMap<String, Vec<Value>>,
 }
 pub struct Server {
@@ -68,6 +69,10 @@ impl Server {
         let mut state = self.state.lock().unwrap();
         let turns = state.threads.get_mut(thread).unwrap();
         turns.push(json!({"id":format!("{thread}-manual-{}", turns.len()),"status":"completed","items":[{"type":"agentMessage","phase":"final_answer","text":text}]}));
+    }
+    /// Answers archiving an already archived thread with `error` instead of Codex's own.
+    pub fn archived_error(&self, error: Value) {
+        self.state.lock().unwrap().archived_error = Some(error);
     }
     pub fn reject(&self, methods: &[&str]) {
         self.state.lock().unwrap().rejected = methods.iter().map(|m| m.to_string()).collect();
@@ -169,10 +174,10 @@ fn serve(stream: UnixStream, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>, di
         if method == "thread/archive" {
             let tid = p["threadId"].as_str().unwrap().to_owned();
             if state.archived.contains(&tid) {
-                send(
-                    &mut ws,
-                    json!({"id":request["id"],"error":{"code":-32600,"message":format!("no rollout found for thread id {tid}")}}),
+                let error = state.archived_error.clone().unwrap_or_else(
+                    || json!({"code":-32600,"message":format!("no rollout found for thread id {tid}")}),
                 );
+                send(&mut ws, json!({"id":request["id"],"error":error}));
                 continue;
             }
             state.archived.push(tid);
