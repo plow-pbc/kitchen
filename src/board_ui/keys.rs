@@ -67,8 +67,10 @@ impl Keys {
         Some(events)
     }
 
-    /// Stops reading until `resume`, so another program can have the terminal. False when the
-    /// reader did not stop in time, and so may still be reading.
+    /// Stops reading until `resume`, so another program can have the terminal, and throws away
+    /// every key not yet acted on: keys typed as the terminal changes hands are meant for the
+    /// other program, never the board. False when the reader did not stop in time, and so may
+    /// still be reading.
     pub fn pause(&self) -> bool {
         let (lock, changed) = &*self.reading;
         let mut reading = lock
@@ -79,14 +81,19 @@ impl Keys {
         let (mut reading, _) = changed
             .wait_timeout_while(reading, STOP, |r| *r == Reading::Pause)
             .expect("invariant: no panic holds the reading lock");
-        if *reading == Reading::Paused {
-            return true;
+        if *reading != Reading::Paused {
+            *reading = Reading::On;
+            return false;
         }
-        *reading = Reading::On;
-        false
+        drop(reading);
+        self.discard();
+        true
     }
 
+    /// Reads again, after throwing away what was typed while the other program had the terminal
+    /// and it did not read.
     pub fn resume(&self) {
+        self.discard();
         let (lock, changed) = &*self.reading;
         *lock
             .lock()
@@ -95,11 +102,32 @@ impl Keys {
     }
 }
 
+impl Keys {
+    /// Throws away the keys the reader has passed on and those still typed in the terminal.
+    fn discard(&self) {
+        while let Ok(Some(_)) = self.events.try_recv() {}
+        self.terminal.discard_typed();
+    }
+}
+
 /// Reads events into `sent` until the board goes or the terminal fails, stopping whenever the
 /// board asks. An end is sent as `None`.
 fn read(sent: &Sender<Option<Event>>, reading: &Shared) {
     let (lock, changed) = &**reading;
     loop {
+        let pause = *lock
+            .lock()
+            .expect("invariant: no panic holds the reading lock")
+            == Reading::Pause;
+        if pause {
+            // The terminal library may hold keys it has read and not handed out yet. They are
+            // read off without the lock, so a closed terminal stuck here holds up no one.
+            while let Ok(true) = event::poll(Duration::ZERO) {
+                if event::read().is_err() {
+                    break;
+                }
+            }
+        }
         {
             let mut state = lock
                 .lock()

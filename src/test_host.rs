@@ -50,7 +50,19 @@ impl Host for ProcessHost {
         Ok(vec!["echo".into(), format!("attached {h}")])
     }
     fn jump(&self, h: &str, viewer: &str) -> Result<Vec<String>> {
-        Ok(vec!["echo".into(), format!("jumped to {h} as {viewer}")])
+        let said = format!("jumped to {h} as {viewer}");
+        // A viewer that keeps the terminal for a while, as a real one does.
+        Ok(match std::env::var("KITCHEN_TEST_VIEW_SECONDS") {
+            Ok(seconds) => {
+                let seconds = seconds.parse::<u32>().unwrap_or(0);
+                vec![
+                    "sh".into(),
+                    "-c".into(),
+                    format!("sleep {seconds}; echo {said}"),
+                ]
+            }
+            Err(_) => vec!["echo".into(), said],
+        })
     }
     fn viewing(&self, _h: &str, _viewer: &str) -> Result<bool> {
         Ok(true)

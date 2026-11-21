@@ -6456,6 +6456,44 @@ fn the_live_board_ends_every_time_its_terminal_goes_away_mid_typing() {
 }
 
 #[test]
+fn keys_typed_while_a_jump_has_the_terminal_never_reach_the_board() {
+    use std::io::Write as _;
+    let k = Kitchen::new();
+    fs::write(k.home.path().join("config.toml"), "board = true\n").unwrap();
+    // A viewer that keeps the terminal for a while and reads none of it.
+    let opened = k
+        .command()
+        .env("KITCHEN_TEST_VIEW_SECONDS", "1")
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(opened.status.success());
+    k.wait(|s| agent(s, "sous")["ready"] == true);
+    let mut board = on_pty(&k, &["board"], 80, 24);
+    wait_for_output(&board.output, "Sous owes");
+    let mut keys = fs::File::from(board.master.as_ref().unwrap().try_clone().unwrap());
+    keys.write_all(b"s").unwrap();
+    // The board hands its terminal over by leaving its alternate screen.
+    wait_for_output(&board.output, "\u{1b}[?1049l");
+    keys.write_all(b"q").unwrap();
+    wait_for_output(&board.output, "Back on the board");
+    // A key the board ignores here; a held-back q arrives with it.
+    keys.write_all(b"j").unwrap();
+    thread::sleep(Duration::from_millis(500));
+    assert!(
+        board.child.try_wait().unwrap().is_none(),
+        "a q typed into the viewer quit the board"
+    );
+    // Keys typed after the handover back still work.
+    keys.write_all(b"q").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while board.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "q no longer quits the board");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
 fn the_live_board_ends_when_its_terminal_goes_away() {
     let k = board_kitchen();
     let mut board = on_pty(&k, &["board"], 80, 24);

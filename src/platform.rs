@@ -873,12 +873,24 @@ impl KeyInput {
         Ok(KeyInput { tty })
     }
 
+    fn fd(&self) -> libc::c_int {
+        self.tty
+            .as_ref()
+            .map_or(libc::STDIN_FILENO, |tty| tty.as_raw_fd())
+    }
+
+    /// Throws away whatever was typed and not yet read, a half-typed line included.
+    pub fn discard_typed(&self) {
+        // SAFETY: tcflush takes a plain descriptor and touches no memory; a failure only means
+        // there was no terminal to flush.
+        unsafe {
+            libc::tcflush(self.fd(), libc::TCIFLUSH);
+        }
+    }
+
     /// Whether the terminal has hung up or closed. It never waits, and never reads.
     pub fn hung_up(&self) -> bool {
-        let fd = self
-            .tty
-            .as_ref()
-            .map_or(libc::STDIN_FILENO, |tty| tty.as_raw_fd());
+        let fd = self.fd();
         let mut poll = libc::pollfd {
             fd,
             events: libc::POLLIN,
