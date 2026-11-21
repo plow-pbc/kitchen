@@ -86,6 +86,11 @@ pub enum Request {
         /// of the request so a retry under the same request ID can't change the sender's link.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sender_ask: Option<AskId>,
+        /// Only return what `request_id` already queued; never queue anything. A sender sets it
+        /// when its own ask has closed since the first try, so a retry can repair a missing link
+        /// but can't start new work for a closed ask.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        replay_only: bool,
     },
     /// Checks (no `ticket`) or records (with the queued `ticket`) a peer ticket the caller's own
     /// kitchen sends to `kitchen` for its ask `ask`.

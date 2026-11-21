@@ -491,6 +491,11 @@ impl Supervisor {
                 )
             }
             Request::Ticket {
+                origin,
+                replay_only: true,
+                ..
+            } => self.replay(request, origin.as_deref()),
+            Request::Ticket {
                 name,
                 text,
                 origin,
@@ -499,6 +504,7 @@ impl Supervisor {
                 new_ask,
                 request_id,
                 sender_ask: _,
+                replay_only: false,
             } => self.retry_safe(request, request_id.as_deref(), |s| {
                 s.ticket(name, text, origin, reply_to, *ask, new_ask.as_deref())
             }),
