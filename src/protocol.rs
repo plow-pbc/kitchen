@@ -7,6 +7,7 @@
 //! know may change what the request or state means. This module only encodes and decodes; it never
 //! acts on a request.
 
+use crate::board::{AskChanges, AskFilter, AskId, Choice, QuestionFilter, QuestionId, Reply};
 use crate::session::Backend;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -15,7 +16,21 @@ use std::path::PathBuf;
 
 /// The format this build writes and the newest it reads.
 /// Version 2 adds each agent's saved `permissions`; a version 1 binary would drop it on save.
-pub const VERSION: u64 = 2;
+/// Version 3 adds the board's asks, questions and threads; a version 2 binary would drop them.
+pub const VERSION: u64 = 3;
+
+/// Who sent a board request, as the CLI found it in `KITCHEN_AGENT`. Unauthenticated: it keeps
+/// honest callers in their lane, not a process that rewrites its own environment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Caller {
+    /// A person's shell: no agent environment.
+    HeadChef,
+    /// This kitchen's own sous.
+    Sous,
+    /// Any other agent: a cook, or another kitchen's sous.
+    Agent(String),
+}
 
 /// One control-socket request. Variant and field names are the wire format; old clients send them
 /// without `version`, so fields they never sent need a default.
@@ -59,6 +74,85 @@ pub enum Request {
         origin: Option<PathBuf>,
         #[serde(default)]
         reply_to: Option<String>,
+        /// The ask in the receiving kitchen this ticket serves.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ask: Option<AskId>,
+        /// Title for the ask a receiving kitchen creates for a peer ticket.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_ask: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+    },
+    /// Checks (no `ticket`) or records (with the queued `ticket`) a peer ticket the caller's own
+    /// kitchen sends to `kitchen` for its ask `ask`.
+    PeerTicket {
+        kitchen: String,
+        #[serde(default)]
+        ask: Option<AskId>,
+        #[serde(default)]
+        reply: bool,
+        #[serde(default)]
+        ticket: Option<String>,
+    },
+    TicketRelink {
+        ticket: String,
+        ask: AskId,
+        by: Caller,
+    },
+    AskCreate {
+        title: String,
+        #[serde(default)]
+        parent: Option<AskId>,
+        #[serde(default)]
+        rank: Option<usize>,
+        #[serde(default)]
+        request_id: Option<String>,
+        by: Caller,
+    },
+    AskUpdate {
+        ask: AskId,
+        changes: AskChanges,
+        by: Caller,
+    },
+    AskList {
+        #[serde(default)]
+        state: AskFilter,
+    },
+    AskThread {
+        ask: AskId,
+    },
+    AskMessage {
+        ask: AskId,
+        text: String,
+        #[serde(default)]
+        request_id: Option<String>,
+        by: Caller,
+    },
+    QuestionFile {
+        ask: AskId,
+        text: String,
+        options: Vec<Choice>,
+        recommend: usize,
+        #[serde(default)]
+        request_id: Option<String>,
+        by: Caller,
+    },
+    QuestionAnswer {
+        question: QuestionId,
+        reply: Reply,
+        by: Caller,
+    },
+    QuestionWithdraw {
+        question: QuestionId,
+        #[serde(default)]
+        reason: Option<String>,
+        by: Caller,
+    },
+    QuestionList {
+        #[serde(default)]
+        ask: Option<AskId>,
+        #[serde(default)]
+        state: QuestionFilter,
     },
     Reports {
         #[serde(default)]
@@ -110,10 +204,15 @@ pub fn stamp<T: Serialize>(body: &T) -> Result<Value> {
 /// Reads a stamped object as `T`, refusing a version newer than this build. `what` names the input
 /// in the error.
 pub fn read<T: DeserializeOwned>(value: Value, what: &str) -> Result<T> {
+    read_up_to(value, what, VERSION)
+}
+
+/// `read` for a build whose newest format is `newest`, so tests can show what an older build does.
+fn read_up_to<T: DeserializeOwned>(value: Value, what: &str, newest: u64) -> Result<T> {
     let version = version_of(&value, what)?;
-    if version > VERSION {
+    if version > newest {
         bail!(
-            "UNSUPPORTED: {what} uses kitchen format version {version}, but this kitchen reads up to version {VERSION}; run kitchen update so every kitchen binary is current"
+            "UNSUPPORTED: {what} uses kitchen format version {version}, but this kitchen reads up to version {newest}; run kitchen update so every kitchen binary is current"
         );
     }
     serde_json::from_value(value).with_context(|| format!("invalid {what}"))
@@ -344,6 +443,22 @@ mod tests {
         assert_eq!(saved["version"], json!(VERSION));
         let reloaded: crate::state::State = read(saved.clone(), "state file").unwrap();
         assert_eq!(stamp(&reloaded).unwrap(), saved);
+    }
+
+    #[test]
+    fn board_state_round_trips_and_a_version_2_build_refuses_it() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/v3/state.json");
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(root).unwrap()).unwrap();
+        let state: crate::state::State = read(saved.clone(), "state file").unwrap();
+        assert_eq!(state.board.asks.len(), 3);
+        assert_eq!(state.tickets[0].ask, Some(crate::board::AskId(2)));
+        assert!(state.agents["sous"].board);
+        assert_eq!(stamp(&state).unwrap(), saved);
+        let error = read_up_to::<Value>(saved, "state file", 2).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("uses kitchen format version 3"),
+            "{error:#}"
+        );
     }
 
     #[test]

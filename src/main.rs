@@ -1,3 +1,4 @@
+mod board;
 mod claude;
 mod codex;
 mod context;
@@ -94,14 +95,35 @@ enum Action {
     /// Stop a cook and mark its outstanding work interrupted.
     ClockOut { name: String },
     /// Queue a task for a cook or another kitchen’s sous.
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Ticket {
-        name: String,
+        #[command(subcommand)]
+        action: Option<TicketAction>,
+        #[arg(required = true)]
+        name: Option<String>,
         /// Full task instructions, including the expected result.
-        text: String,
+        #[arg(required = true)]
+        text: Option<String>,
         /// Peer ticket ID to answer without asking for another reply.
         #[arg(long)]
         reply_to: Option<String>,
+        /// The board ask this ticket serves; required while the board is on. For another
+        /// kitchen's sous, an ask on your own board.
+        #[arg(long, value_name = "ID", conflicts_with = "reply_to")]
+        ask: Option<board::AskId>,
+        /// For another kitchen's sous: the title of the ask that kitchen's board creates for this
+        /// ticket. Defaults to the ticket's first line.
+        #[arg(long, value_name = "TITLE", conflicts_with = "reply_to")]
+        new_ask: Option<String>,
+        #[arg(long, value_name = "KEY", help = REQUEST_ID)]
+        request_id: Option<String>,
     },
+    /// Keep the board's asks: what the head chef asked for, as a tree. Needs the board setting.
+    #[command(subcommand, after_help = ASK_EXAMPLE)]
+    Ask(AskAction),
+    /// File the decisions the sous needs from the head chef, and record his answers.
+    #[command(subcommand, after_help = ASK_EXAMPLE)]
+    Question(QuestionAction),
     /// List unread reports or acknowledge one.
     Reports {
         /// Unique report ID prefix to acknowledge after reading.
@@ -116,7 +138,7 @@ enum Action {
     },
     /// List cook roles.
     Roles,
-    /// Show this kitchen's permissions setting and the file it came from.
+    /// Show this kitchen's settings (permissions, board) and the file each came from.
     Config,
     /// List known kitchens and running supervisors.
     Ls,
@@ -147,6 +169,143 @@ enum Action {
     #[command(hide = true)]
     Supervisor,
 }
+const REQUEST_ID: &str = "Makes a retry safe: the same KEY with the same request returns the first result instead of doing it twice";
+
+const ASK_EXAMPLE: &str = "\
+Example, from the sous (each command prints the new ID; use the one you get):
+  kitchen ask create \"Fix the login bug\"                          -> A1
+  kitchen ask create \"Add a regression test\" --parent A1          -> A2
+  kitchen ticket eng \"Write a failing test for the login bug; report DONE.\" --ask A2
+  kitchen question file A1 \"Ship the fix today, or wait for review?\" \\
+      --option \"Ship today\" \"users are locked out now\" \\
+      --option \"Wait for review\" \"the fix touches session handling\" \\
+      --recommend 1                                                 -> Q1
+  kitchen question answer Q1 --choice 1      (the head chef said so in chat)
+  kitchen ask thread A1                      (the ask and its events, oldest first)";
+
+#[derive(Subcommand)]
+enum TicketAction {
+    /// Move a ticket to another ask; both asks' threads record it.
+    Relink {
+        ticket: String,
+        #[arg(long, value_name = "ID")]
+        ask: board::AskId,
+    },
+}
+
+#[derive(Subcommand)]
+enum AskAction {
+    /// Record something the head chef asked for. Prints the new ask.
+    Create {
+        title: String,
+        /// Put it under this ask.
+        #[arg(long, value_name = "ID")]
+        parent: Option<board::AskId>,
+        /// Its 1-based position among its siblings; last by default.
+        #[arg(long, value_name = "N")]
+        rank: Option<usize>,
+        #[arg(long, value_name = "KEY", help = REQUEST_ID)]
+        request_id: Option<String>,
+    },
+    /// Change an ask: retitle, move, re-rank, finish, reopen or drop it.
+    #[command(group(clap::ArgGroup::new("change").required(true).multiple(true)
+        .args(["title", "parent", "root", "rank", "done", "reopen", "drop"])))]
+    Update {
+        ask: board::AskId,
+        #[arg(long)]
+        title: Option<String>,
+        /// Move it under this ask.
+        #[arg(long, value_name = "ID", conflicts_with = "root")]
+        parent: Option<board::AskId>,
+        /// Move it to the top level.
+        #[arg(long)]
+        root: bool,
+        /// Its 1-based position among its siblings.
+        #[arg(long, value_name = "N")]
+        rank: Option<usize>,
+        /// It is finished. Withdraws its open questions.
+        #[arg(long, conflicts_with_all = ["reopen", "drop"])]
+        done: bool,
+        /// Make a done or dropped ask open again.
+        #[arg(long, conflicts_with = "drop")]
+        reopen: bool,
+        /// It won't be done, and why. Withdraws its open questions.
+        #[arg(long, value_name = "REASON")]
+        drop: Option<String>,
+    },
+    /// List asks in tree order, with whether each waits on the head chef or is owed a reply.
+    List {
+        #[arg(long, value_enum, default_value_t)]
+        state: board::AskFilter,
+    },
+    /// Show an ask and its thread: messages and events, oldest first.
+    Thread { ask: board::AskId },
+    /// Post in an ask's thread. From the head chef's shell, the message also goes to the sous.
+    Message {
+        ask: board::AskId,
+        text: String,
+        #[arg(long, value_name = "KEY", help = REQUEST_ID)]
+        request_id: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum QuestionAction {
+    /// File a decision for the head chef on an ask, with options and a recommendation.
+    File {
+        ask: board::AskId,
+        /// The question, written to stand alone for someone who has read nothing else.
+        text: String,
+        /// One option and the short reason for it; give at least two.
+        #[arg(long = "option", value_names = ["LABEL", "REASON"], num_args = 2, required = true)]
+        options: Vec<String>,
+        /// The 1-based option you recommend.
+        #[arg(long, value_name = "N")]
+        recommend: usize,
+        #[arg(long, value_name = "KEY", help = REQUEST_ID)]
+        request_id: Option<String>,
+    },
+    /// Record the head chef's answer: an option number, or his own words. The sous records
+    /// answers given in chat; from the head chef's shell the answer also goes to the sous.
+    #[command(group(clap::ArgGroup::new("reply").required(true).args(["choice", "text"])))]
+    Answer {
+        question: board::QuestionId,
+        /// The 1-based option he picked.
+        #[arg(long, value_name = "N")]
+        choice: Option<usize>,
+        /// His answer in his own words.
+        text: Option<String>,
+    },
+    /// Withdraw an open question; its history stays in the thread.
+    Withdraw {
+        question: board::QuestionId,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// List questions; open ones by default.
+    List {
+        #[arg(long, value_name = "ID")]
+        ask: Option<board::AskId>,
+        #[arg(long, value_enum, default_value_t)]
+        state: board::QuestionFilter,
+    },
+}
+
+/// Who is calling, from the agent environment kitchen gives each agent it launches.
+fn caller(root: &std::path::Path, home: &std::path::Path) -> Result<protocol::Caller> {
+    let Ok(name) = env::var("KITCHEN_AGENT") else {
+        return Ok(protocol::Caller::HeadChef);
+    };
+    let own = project::agent_instance(root)?;
+    Ok(
+        if name == "sous" && own.as_deref() == Some(fs::canonicalize(home)?.as_path()) {
+            protocol::Caller::Sous
+        } else {
+            protocol::Caller::Agent(name)
+        },
+    )
+}
+
 fn home() -> Result<PathBuf> {
     let p = env::var_os("KITCHEN_HOME")
         .map(PathBuf::from)
@@ -246,6 +405,8 @@ fn run(cli: Cli) -> Result<()> {
     let mut warnings = Vec::new();
     let mut extra = serde_json::Map::new();
     let mut stopped = None;
+    // A peer ticket to record on the sender's own board once the receiver has queued it.
+    let mut peer = None;
     let request = match cli.command {
         Action::Open {
             name: _,
@@ -331,10 +492,25 @@ fn run(cli: Cli) -> Result<()> {
         }
         Action::ClockOut { name } => Request::ClockOut { name },
         Action::Ticket {
+            action: Some(TicketAction::Relink { ticket, ask }),
+            ..
+        } => Request::TicketRelink {
+            ticket,
+            ask,
+            by: caller(&root, &home)?,
+        },
+        Action::Ticket {
+            action: None,
             name,
             text,
             reply_to,
+            ask,
+            new_ask,
+            request_id,
         } => {
+            let (Some(name), Some(text)) = (name, text) else {
+                unreachable!("clap requires NAME and TEXT without a subcommand")
+            };
             if reply_to.is_some() && name != "sous" {
                 bail!("--reply-to is for sous-to-sous answers only");
             }
@@ -365,11 +541,145 @@ fn run(cli: Cli) -> Result<()> {
                     "Refused: --reply-to requires a sending kitchen. Run it from the replying kitchen's sous and use --kitchen to name the original sender."
                 );
             }
-            Request::Ticket {
-                name,
-                text,
-                origin,
-                reply_to,
+            match &origin {
+                // The sender's own board links its asks to the peer tickets it sends; the
+                // receiving kitchen links the ticket to an ask of its own.
+                Some(own) => {
+                    let kitchen = project::read(&home)?.name;
+                    if platform::answers(own) {
+                        let check = platform::request(
+                            own,
+                            &Request::PeerTicket {
+                                kitchen: kitchen.clone(),
+                                ask,
+                                reply: reply_to.is_some(),
+                                ticket: None,
+                            },
+                        )?;
+                        if let Some(ask) = ask.filter(|_| check["board"] == true) {
+                            peer = Some((own.clone(), ask, kitchen));
+                        }
+                    } else if ask.is_some() {
+                        bail!(
+                            "Refused: --ask names an ask on your own kitchen's board, and that kitchen isn't running. Open it with kitchen open --resume, or send without --ask."
+                        );
+                    }
+                    Request::Ticket {
+                        name,
+                        text,
+                        origin,
+                        reply_to,
+                        ask: None,
+                        new_ask,
+                        request_id,
+                    }
+                }
+                None => Request::Ticket {
+                    name,
+                    text,
+                    origin,
+                    reply_to,
+                    ask,
+                    new_ask,
+                    request_id,
+                },
+            }
+        }
+        Action::Ask(action) => {
+            let by = caller(&root, &home)?;
+            match action {
+                AskAction::Create {
+                    title,
+                    parent,
+                    rank,
+                    request_id,
+                } => Request::AskCreate {
+                    title,
+                    parent,
+                    rank,
+                    request_id,
+                    by,
+                },
+                AskAction::Update {
+                    ask,
+                    title,
+                    parent,
+                    root: top,
+                    rank,
+                    done,
+                    reopen,
+                    drop,
+                } => Request::AskUpdate {
+                    ask,
+                    changes: board::AskChanges {
+                        title,
+                        parent: if top { Some(None) } else { parent.map(Some) },
+                        rank,
+                        state: if done {
+                            Some(board::StateChange::Done)
+                        } else if reopen {
+                            Some(board::StateChange::Reopen)
+                        } else {
+                            drop.map(board::StateChange::Drop)
+                        },
+                    },
+                    by,
+                },
+                AskAction::List { state } => Request::AskList { state },
+                AskAction::Thread { ask } => Request::AskThread { ask },
+                AskAction::Message {
+                    ask,
+                    text,
+                    request_id,
+                } => Request::AskMessage {
+                    ask,
+                    text,
+                    request_id,
+                    by,
+                },
+            }
+        }
+        Action::Question(action) => {
+            let by = caller(&root, &home)?;
+            match action {
+                QuestionAction::File {
+                    ask,
+                    text,
+                    options,
+                    recommend,
+                    request_id,
+                } => Request::QuestionFile {
+                    ask,
+                    text,
+                    options: options
+                        .chunks(2)
+                        .map(|pair| board::Choice {
+                            label: pair[0].clone(),
+                            reason: pair[1].clone(),
+                        })
+                        .collect(),
+                    recommend,
+                    request_id,
+                    by,
+                },
+                QuestionAction::Answer {
+                    question,
+                    choice,
+                    text,
+                } => Request::QuestionAnswer {
+                    question,
+                    reply: match (choice, text) {
+                        (Some(n), _) => board::Reply::Choice(n),
+                        (None, text) => board::Reply::Text(text.unwrap_or_default()),
+                    },
+                    by,
+                },
+                QuestionAction::Withdraw { question, reason } => Request::QuestionWithdraw {
+                    question,
+                    reason,
+                    by,
+                },
+                QuestionAction::List { ask, state } => Request::QuestionList { ask, state },
             }
         }
         Action::Reports { ack } => Request::Reports { ack },
@@ -394,6 +704,19 @@ fn run(cli: Cli) -> Result<()> {
         Some(_locks) => supervisor::close_stopped(&home)?,
         None => platform::request(&home, &request)?,
     };
+    if let (Some((own, ask, kitchen)), Some(ticket)) = (peer, response["ticket"].as_str()) {
+        let record = Request::PeerTicket {
+            kitchen,
+            ask: Some(ask),
+            reply: false,
+            ticket: Some(ticket.into()),
+        };
+        if let Err(error) = platform::request(&own, &record) {
+            warnings.push(format!(
+                "The ticket was queued, but your board could not record it under {ask}: {error:#}"
+            ));
+        }
+    }
     // A supervisor from an older build closes without deleting the kitchen or saying whether it did.
     if response["closed"] == true
         && response.get("deleted").is_none()

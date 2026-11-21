@@ -1,0 +1,346 @@
+use super::*;
+
+fn on() -> State {
+    let mut state = State::default();
+    state.board.on = true;
+    state
+}
+
+fn ask(n: u32) -> AskId {
+    AskId(n)
+}
+
+fn events(state: &State, id: AskId) -> Vec<Event> {
+    state
+        .thread(id)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.entry.event.clone())
+        .collect()
+}
+
+fn order(state: &State) -> Vec<(String, usize)> {
+    state
+        .ask_views(AskFilter::All)
+        .unwrap()
+        .iter()
+        .map(|v| (v.ask.id.to_string(), v.depth))
+        .collect()
+}
+
+fn choices() -> Vec<Choice> {
+    ["Ship", "Wait"]
+        .map(|label| Choice {
+            label: label.into(),
+            reason: format!("because {label}"),
+        })
+        .to_vec()
+}
+
+#[test]
+fn ids_read_either_case_and_print_uppercase() {
+    assert_eq!("a7".parse::<AskId>().unwrap(), AskId(7));
+    assert_eq!(QuestionId(2).to_string(), "Q2");
+    assert_eq!(serde_json::to_value(AskId(3)).unwrap(), "A3");
+    for bad in ["A0", "Q3", "3", "A", "Ax"] {
+        let error = bad.parse::<AskId>().unwrap_err().to_string();
+        assert!(error.contains("kitchen ask list"), "{error}");
+    }
+}
+
+#[test]
+fn asks_nest_rank_move_and_refuse_loops() {
+    let mut s = on();
+    for (title, parent, rank) in [
+        ("ship", None, None),
+        ("test", Some(ask(1)), None),
+        ("fix", Some(ask(1)), Some(1)),
+        ("docs", None, Some(1)),
+    ] {
+        s.create_ask(title, parent, rank, Source::HeadChef).unwrap();
+    }
+    let tree = |s: &State| {
+        order(s)
+            .into_iter()
+            .map(|(id, depth)| format!("{}{id}", " ".repeat(depth)))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    assert_eq!(tree(&s), "A4,A1, A3, A2");
+
+    // A move appends at the end of the new siblings; a rank reorders them.
+    let move_to = |parent| AskChanges {
+        parent: Some(parent),
+        ..Default::default()
+    };
+    s.update_ask(ask(2), &move_to(None)).unwrap();
+    assert_eq!(tree(&s), "A4,A1, A3,A2");
+    s.update_ask(
+        ask(2),
+        &AskChanges {
+            rank: Some(1),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(tree(&s), "A2,A4,A1, A3");
+    let ranks: Vec<_> = s
+        .board
+        .asks
+        .iter()
+        .filter(|a| a.parent.is_none())
+        .map(|a| (a.id.0, a.rank))
+        .collect();
+    assert_eq!(ranks, [(1, 3), (2, 1), (4, 2)]);
+
+    for (id, parent) in [(1, 3), (1, 1)] {
+        let error = s
+            .update_ask(ask(id), &move_to(Some(ask(parent))))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("loop"), "{error}");
+    }
+    let error = s
+        .create_ask("late", None, Some(9), Source::HeadChef)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("use 1 to 4"), "{error}");
+    assert_eq!(tree(&s), "A2,A4,A1, A3");
+    assert_eq!(
+        events(&s, ask(2)),
+        [
+            Event::AskCreated {
+                title: "test".into(),
+                source: Source::HeadChef,
+                parent: Some(ask(1)),
+            },
+            Event::AskMoved { parent: None },
+            Event::AskRanked { rank: 1 },
+        ]
+    );
+}
+
+#[test]
+fn ask_ids_are_never_reused_and_setters_already_applied_record_nothing() {
+    let mut s = on();
+    s.create_ask("one", None, None, Source::HeadChef).unwrap();
+    let done = AskChanges {
+        title: Some("one".into()),
+        state: Some(StateChange::Done),
+        ..Default::default()
+    };
+    s.update_ask(ask(1), &done).unwrap();
+    s.update_ask(ask(1), &done).unwrap();
+    assert_eq!(events(&s, ask(1)).len(), 2);
+    let error = s
+        .create_ask("child", Some(ask(1)), None, Source::HeadChef)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("--reopen"), "{error}");
+    let reopen = AskChanges {
+        state: Some(StateChange::Reopen),
+        ..Default::default()
+    };
+    s.update_ask(ask(1), &reopen).unwrap();
+    assert_eq!(
+        s.create_ask("two", None, None, Source::HeadChef).unwrap(),
+        ask(2)
+    );
+}
+
+#[test]
+fn questions_are_answered_once_and_withdrawn_when_their_ask_is_dropped() {
+    let mut s = on();
+    s.create_ask("ship", None, None, Source::HeadChef).unwrap();
+    for (options, recommend, wanted) in [
+        (choices()[..1].to_vec(), 1, "at least two options"),
+        (choices(), 3, "use 1 to 2"),
+    ] {
+        let error = s
+            .file_question(ask(1), "when?", options, recommend)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(wanted), "{error}");
+    }
+    let q1 = s.file_question(ask(1), "when?", choices(), 1).unwrap();
+    let q2 = s.file_question(ask(1), "where?", choices(), 2).unwrap();
+    assert_eq!((q1, q2), (QuestionId(1), QuestionId(2)));
+    assert!(s.ask_view(ask(1)).unwrap().waiting);
+
+    // Recorded from chat: no message goes back to the sous, and a repeat changes nothing.
+    assert_eq!(
+        s.answer_question(q1, &Reply::Choice(2), Via::Chat).unwrap(),
+        None
+    );
+    s.answer_question(q1, &Reply::Choice(2), Via::Chat).unwrap();
+    let error = s
+        .answer_question(q1, &Reply::Text("later".into()), Via::Chat)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("already answered (Wait)"), "{error}");
+    assert!(s.withdraw_question(q1, None).is_err());
+    let answer = s.board.question(q1).unwrap().answer.clone().unwrap();
+    assert_eq!((answer.choice, answer.text.as_str()), (Some(2), "Wait"));
+
+    s.update_ask(
+        ask(1),
+        &AskChanges {
+            state: Some(StateChange::Drop("not needed".into())),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let q2 = s.board.question(q2).unwrap();
+    assert_eq!(q2.state, QuestionState::Withdrawn);
+    assert_eq!(q2.reason.as_deref(), Some("ask A1 is dropped"));
+    assert!(!s.ask_view(ask(1)).unwrap().waiting);
+    assert!(s.ask_views(AskFilter::Open).unwrap().is_empty());
+    let thread = events(&s, ask(1));
+    assert_eq!(
+        thread[thread.len() - 2..],
+        [
+            Event::QuestionWithdrawn {
+                question: QuestionId(2),
+                reason: Some("ask A1 is dropped".into()),
+            },
+            Event::AskDropped {
+                reason: "not needed".into()
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_board_answer_and_a_head_chef_message_each_queue_one_message_to_the_sous() {
+    let mut s = on();
+    s.create_ask("ship", None, None, Source::HeadChef).unwrap();
+    let q = s.file_question(ask(1), "when?", choices(), 1).unwrap();
+    let answer = s
+        .answer_question(q, &Reply::Choice(1), Via::Board)
+        .unwrap()
+        .unwrap();
+    let message = s
+        .post(ask(1), Author::HeadChef, "also update the docs")
+        .unwrap()
+        .unwrap();
+    let to_sous: Vec<_> = s
+        .tickets
+        .iter()
+        .map(|t| (t.id.as_str(), t.cook.as_str(), t.head_chef, t.ask))
+        .collect();
+    assert_eq!(
+        to_sous,
+        [
+            (answer.as_str(), "sous", true, Some(ask(1))),
+            (message.as_str(), "sous", true, Some(ask(1))),
+        ]
+    );
+    assert_eq!(
+        s.tickets[0].text,
+        "Answer to question Q1 (when?): option 1, Ship"
+    );
+    let view = s.ask_view(ask(1)).unwrap();
+    assert!(view.owed);
+    assert!(view.tickets.is_empty(), "messages are not work tickets");
+
+    // The thread shows each message's delivery from its ticket.
+    s.tickets[1].status = "completed".into();
+    let delivery: Vec<_> = s
+        .thread(ask(1))
+        .unwrap()
+        .iter()
+        .filter_map(|e| e.delivery)
+        .collect();
+    assert_eq!(delivery, [Delivery::Queued, Delivery::Delivered]);
+
+    assert_eq!(s.post(ask(1), Author::Sous, "on it").unwrap(), None);
+    assert!(!s.ask_view(ask(1)).unwrap().owed);
+}
+
+#[test]
+fn ticket_events_are_recorded_once_and_relinks_show_in_both_threads() {
+    let mut s = on();
+    s.create_ask("ship", None, None, Source::HeadChef).unwrap();
+    s.create_ask("split off", None, None, Source::HeadChef)
+        .unwrap();
+    let id = s.queue_ticket(Ticket {
+        cook: "eng".into(),
+        text: "work".into(),
+        ask: Some(ask(1)),
+        ..Ticket::default()
+    });
+    s.ticket_started(&id);
+    s.ticket_started(&id);
+    s.report(&id, "done".into(), "completed");
+    s.report(&id, "replayed".into(), "completed");
+    let t = &s.tickets[0];
+    assert!(t.created_at.is_some() && t.started_at.is_some() && t.finished_at.is_some());
+    assert!(s.reports[0].created_at.is_some());
+    let report = s.reports[0].id.clone();
+    assert_eq!(
+        events(&s, ask(1))[1..],
+        [
+            Event::TicketQueued {
+                ticket: id.clone(),
+                cook: "eng".into()
+            },
+            Event::TicketStarted {
+                ticket: id.clone(),
+                cook: "eng".into()
+            },
+            Event::TicketFinished {
+                ticket: id.clone(),
+                cook: "eng".into(),
+                outcome: "completed".into(),
+                report,
+            },
+        ]
+    );
+
+    s.relink_ticket(&id, ask(2)).unwrap();
+    s.relink_ticket(&id, ask(2)).unwrap();
+    let relinked = Event::TicketRelinked {
+        ticket: id.clone(),
+        from: Some(ask(1)),
+        to: ask(2),
+    };
+    assert_eq!(events(&s, ask(1)).last(), Some(&relinked));
+    assert_eq!(events(&s, ask(2))[1..], [relinked]);
+    assert_eq!(s.ask_view(ask(2)).unwrap().tickets, [id.as_str()]);
+    assert!(s.relink_ticket("nope", ask(2)).is_err());
+}
+
+#[test]
+fn with_the_board_off_tickets_and_reports_carry_nothing_new() {
+    let mut s = State::default();
+    let id = s.queue_ticket(Ticket {
+        cook: "eng".into(),
+        text: "work".into(),
+        ..Ticket::default()
+    });
+    s.ticket_started(&id);
+    s.report(&id, "done".into(), "completed");
+    let saved = serde_json::to_value(&s).unwrap();
+    assert_eq!(
+        saved["tickets"][0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        ["cook", "id", "origin", "reply_to", "status", "text"]
+    );
+    assert!(saved["reports"][0].get("created_at").is_none());
+    assert!(saved.get("board").is_none() && saved.get("receipts").is_none());
+}
+
+#[test]
+fn peer_tickets_remember_their_ask_for_the_reply() {
+    let mut s = on();
+    s.create_ask("ask the other kitchen", None, None, Source::HeadChef)
+        .unwrap();
+    s.sent_peer_ticket(ask(1), "abcd1234", "other").unwrap();
+    s.sent_peer_ticket(ask(1), "abcd1234", "other").unwrap();
+    assert_eq!(s.reply_ask("abcd1234"), Some(ask(1)));
+    assert_eq!(s.reply_ask("ffff0000"), None);
+    assert_eq!(events(&s, ask(1)).len(), 2);
+}

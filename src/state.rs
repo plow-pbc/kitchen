@@ -1,3 +1,4 @@
+use crate::board::{AskId, Board, Event};
 use crate::session::Handle;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
@@ -15,6 +16,9 @@ pub struct Agent {
     /// Resolved from settings at hire; an agent saved before settings existed resumes as `auto`.
     #[serde(default)]
     pub permissions: crate::settings::Permissions,
+    /// The sous launched with the board's instructions; fixed for the life of its process.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub board: bool,
     pub cwd: PathBuf,
     pub execution: String,
     pub handle: Handle,
@@ -75,7 +79,7 @@ pub struct Blocked {
     pub since: u64,
     pub reported: bool,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Ticket {
     pub id: String,
     pub cook: String,
@@ -85,6 +89,19 @@ pub struct Ticket {
     pub origin: Option<PathBuf>,
     #[serde(default)]
     pub reply_to: Option<String>,
+    /// The board ask this ticket serves; none for unlinked tickets and with the board off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<AskId>,
+    /// A message from the head chef to the sous, sent from the board.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub head_chef: bool,
+    /// Unix times, recorded only with the board on; older tickets have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<u64>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Report {
@@ -103,6 +120,9 @@ pub struct Report {
     pub sent_to: Option<String>,
     #[serde(default)]
     pub screen: Option<String>,
+    /// Unix time, recorded only with the board on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<u64>,
 }
 #[derive(Default, Debug, Serialize, Deserialize)]
 pub struct State {
@@ -111,8 +131,85 @@ pub struct State {
     pub agents: BTreeMap<String, Agent>,
     pub tickets: Vec<Ticket>,
     pub reports: Vec<Report>,
+    #[serde(default, skip_serializing_if = "Board::is_empty")]
+    pub board: Board,
+    /// Results of retry-safe requests by request ID, saved with the change they made.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub receipts: BTreeMap<String, Receipt>,
+}
+/// A retry-safe request's payload and the answer it got; the same ID and payload get the same
+/// answer again.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Receipt {
+    pub payload: serde_json::Value,
+    pub result: serde_json::Value,
 }
 impl State {
+    /// Queues `ticket` under a new ID and returns the ID. The caller has checked its ask link.
+    pub fn queue_ticket(&mut self, ticket: Ticket) -> String {
+        let id = short_id();
+        self.board.note(
+            ticket.ask,
+            Event::TicketQueued {
+                ticket: id.clone(),
+                cook: ticket.cook.clone(),
+            },
+        );
+        self.tickets.push(Ticket {
+            id: id.clone(),
+            status: "queued".into(),
+            created_at: self.board.now(),
+            ..ticket
+        });
+        id
+    }
+    /// Records that cook `name` accepted its active ticket, named by a prompt marker. The sous
+    /// completes a ticket on acceptance; a cook's ticket now runs as `prompt`.
+    pub fn accept_ticket(&mut self, name: &str, prompt: Option<String>) {
+        let Some(a) = self.agents.get_mut(name) else {
+            return;
+        };
+        let Some(t) = a
+            .active
+            .as_ref()
+            .and_then(|id| self.tickets.iter_mut().find(|t| t.id == *id))
+        else {
+            return;
+        };
+        if name == "sous" {
+            t.status = "completed".into();
+            t.finished_at = t.finished_at.or(self.board.now());
+            a.active = None;
+        } else {
+            t.status = "delivered".into();
+            a.ticket_prompt = prompt;
+        }
+        let id = t.id.clone();
+        self.ticket_started(&id);
+    }
+    /// Records that ticket `id` reached its agent. Only the first confirmation is recorded.
+    pub fn ticket_started(&mut self, id: &str) {
+        let now = self.board.now();
+        let Some(t) = self
+            .tickets
+            .iter_mut()
+            .find(|t| t.id == id && t.started_at.is_none())
+        else {
+            return;
+        };
+        t.started_at = now;
+        // A head-chef message shows its delivery on its own thread entry.
+        if !t.head_chef {
+            let (ask, event) = (
+                t.ask,
+                Event::TicketStarted {
+                    ticket: t.id.clone(),
+                    cook: t.cook.clone(),
+                },
+            );
+            self.board.note(ask, event);
+        }
+    }
     pub fn check_in(&mut self, name: &str) {
         let a = self.agents.get_mut(name).unwrap();
         a.ready = true;
@@ -194,6 +291,7 @@ impl State {
             acknowledged: false,
             sent_to: None,
             screen: None,
+            created_at: self.board.now(),
         });
     }
     pub fn report(&mut self, ticket: &str, text: String, outcome: &str) {
@@ -204,10 +302,20 @@ impl State {
         {
             return;
         }
+        let now = self.board.now();
         if let Some(t) = self.tickets.iter_mut().find(|t| t.id == ticket) {
             t.status = outcome.into();
+            t.finished_at = t.finished_at.or(now);
+            let report = uuid::Uuid::new_v4().simple().to_string();
+            let event = Event::TicketFinished {
+                ticket: t.id.clone(),
+                cook: t.cook.clone(),
+                outcome: outcome.into(),
+                report: report.clone(),
+            };
+            let ask = t.ask;
             self.reports.push(Report {
-                id: uuid::Uuid::new_v4().simple().to_string(),
+                id: report,
                 cook: t.cook.clone(),
                 execution: self.agents.get(&t.cook).map(|a| a.execution.clone()),
                 ticket: Some(t.id.clone()),
@@ -218,7 +326,9 @@ impl State {
                 acknowledged: false,
                 sent_to: None,
                 screen: None,
+                created_at: now,
             });
+            self.board.note(ask, event);
         }
     }
 }

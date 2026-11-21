@@ -7,10 +7,17 @@
 //! stopped agent the current setting, so the agent's next launch, and any Codex resume of its
 //! thread, uses it. Kitchen only reads these files; it never writes them, and it never writes
 //! Claude's or Codex's own settings.
+//!
+//! `board` is read once when a supervisor starts, and every board check in that supervisor uses
+//! that one value; turning it on or off takes a supervisor restart.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::{fs, io::ErrorKind, path::Path};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 /// Whether agents ask before risky actions (`auto`) or never ask (`yolo`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,6 +32,7 @@ pub enum Permissions {
 #[serde(deny_unknown_fields)]
 struct File {
     permissions: Option<Permissions>,
+    board: Option<bool>,
 }
 
 /// The settings in effect for one kitchen, with the file each value came from.
@@ -33,6 +41,10 @@ pub struct Effective {
     pub permissions: Permissions,
     /// The settings file that set `permissions`, or `default`.
     pub source: String,
+    /// Whether the kitchen keeps a board of asks, questions and threads. Off by default.
+    pub board: bool,
+    /// The settings file that set `board`, or `default`.
+    pub board_source: String,
 }
 
 /// Settings for the project folder `project` under the kitchen root `root`.
@@ -40,6 +52,8 @@ pub fn resolve(root: &Path, project: &Path) -> Result<Effective> {
     let mut effective = Effective {
         permissions: Permissions::default(),
         source: "default".into(),
+        board: false,
+        board_source: "default".into(),
     };
     for path in [
         root.join("config.toml"),
@@ -49,10 +63,12 @@ pub fn resolve(root: &Path, project: &Path) -> Result<Effective> {
             continue;
         };
         if let Some(permissions) = file.permissions {
-            effective = Effective {
-                permissions,
-                source: path.display().to_string(),
-            };
+            effective.permissions = permissions;
+            effective.source = path.display().to_string();
+        }
+        if let Some(board) = file.board {
+            effective.board = board;
+            effective.board_source = path.display().to_string();
         }
     }
     Ok(effective)
@@ -61,12 +77,26 @@ pub fn resolve(root: &Path, project: &Path) -> Result<Effective> {
 /// Settings for the kitchen at `home`. A worktree kitchen reads its source checkout's project
 /// file, as it does the open and close scripts.
 pub fn for_kitchen(home: &Path) -> Result<Effective> {
+    let (root, project) = folders(home)?;
+    resolve(&root, &project)
+}
+
+/// The global and project settings files the kitchen at `home` reads.
+pub fn files_for_kitchen(home: &Path) -> Result<[PathBuf; 2]> {
+    let (root, project) = folders(home)?;
+    Ok([
+        root.join("config.toml"),
+        project.join(".kitchen/config.toml"),
+    ])
+}
+
+fn folders(home: &Path) -> Result<(PathBuf, PathBuf)> {
     let project = crate::project::read(home)?;
     let root = home
         .parent()
         .and_then(Path::parent)
         .context("invariant: a kitchen lives in <root>/kitchens/<id>")?;
-    resolve(root, &project.source.unwrap_or(project.cwd))
+    Ok((root.to_owned(), project.source.unwrap_or(project.cwd)))
 }
 
 fn read(path: &Path) -> Result<Option<File>> {
@@ -121,6 +151,28 @@ mod tests {
         let e = resolve(&root, &project).unwrap();
         assert_eq!(e.permissions, Permissions::Yolo);
         assert_eq!(e.source, global.display().to_string());
+    }
+
+    #[test]
+    fn board_is_off_by_default_and_resolves_on_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, project) = (dir.path().join("root"), dir.path().join("project"));
+        let global = root.join("config.toml");
+        let local = project.join(".kitchen/config.toml");
+
+        let e = resolve(&root, &project).unwrap();
+        assert_eq!((e.board, e.board_source.as_str()), (false, "default"));
+
+        write(&global, "permissions = \"yolo\"\n");
+        write(&local, "board = true\n");
+        let e = resolve(&root, &project).unwrap();
+        assert!(e.board);
+        assert_eq!(e.board_source, local.display().to_string());
+        assert_eq!(e.source, global.display().to_string());
+
+        write(&local, "board = \"yes\"\n");
+        let error = format!("{:#}", resolve(&root, &project).unwrap_err());
+        assert!(error.contains("board"), "{error}");
     }
 
     #[test]

@@ -171,13 +171,17 @@ impl Adapter for Claude {
         };
         // A ticket to the sous with no sending kitchen came from a shell or a script.
         let outside = agent.name == "sous" && t.origin.is_none();
-        let reply = if outside {
-            "\nFrom outside any kitchen (a shell or script). There is no reply route; report the result to the head chef.".into()
-        } else {
-            reply
+        let reply = match t.ask.filter(|_| agent.name == "sous") {
+            Some(ask) if t.head_chef => format!(
+                "\n[{ask}] From the head chef, about ask {ask}. Reply in its thread: kitchen ask message {ask} \"your reply\""
+            ),
+            Some(ask) => format!("{reply}\n[{ask}] Linked to ask {ask} on your board."),
+            None if outside => "\nFrom outside any kitchen (a shell or script). There is no reply route; report the result to the head chef.".into(),
+            None => reply,
         };
         let sender = match sender {
             Some(p) => format!("{}/sous", p.name),
+            None if t.head_chef => "head-chef".into(),
             None if outside => "outside".into(),
             None => "sous".into(),
         };
@@ -214,6 +218,14 @@ pub fn install(home: &Path, binary: &Path) -> Result<()> {
         ),
         ("roles/cook.md", include_str!("../plugin/roles/cook.md")),
         ("roles/sous.md", include_str!("../plugin/roles/sous.md")),
+        (
+            "roles/sous-board.md",
+            concat!(
+                include_str!("../plugin/roles/sous.md"),
+                "\n",
+                include_str!("../plugin/roles/sous-board.md")
+            ),
+        ),
         (
             "skills/using-kitchen/SKILL.md",
             include_str!("../plugin/skills/using-kitchen/SKILL.md"),
@@ -325,9 +337,12 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
             "--plugin-dir".into(),
             home.join("plugin").display().to_string(),
             "--append-system-prompt-file".into(),
-            home.join(format!("plugin/roles/{role}.md"))
-                .display()
-                .to_string(),
+            home.join(format!(
+                "plugin/roles/{}.md",
+                if agent.board { "sous-board" } else { role }
+            ))
+            .display()
+            .to_string(),
         ],
     };
     launch

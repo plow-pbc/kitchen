@@ -40,7 +40,7 @@ impl Supervisor {
 
         fs::create_dir_all(home.join("notes"))?;
         let path = home.join("state.json");
-        let state = if path.exists() {
+        let mut state: State = if path.exists() {
             let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
             protocol::read(
                 serde_json::from_slice(&bytes)
@@ -50,6 +50,8 @@ impl Supervisor {
         } else {
             State::default()
         };
+        // Decided once, so every board check in this supervisor agrees.
+        state.board.on = settings::for_kitchen(&home).is_ok_and(|s| s.board);
         Ok(Self {
             home,
             state,
@@ -70,6 +72,60 @@ impl Supervisor {
                 .collect::<Vec<_>>()
                 .join(", ")
         )
+    }
+    /// Queues a ticket for agent `name`, linked to its board ask when the board is on. The
+    /// caller saves.
+    fn ticket(
+        &mut self,
+        name: &str,
+        text: &str,
+        origin: &Option<PathBuf>,
+        reply_to: &Option<String>,
+        ask: Option<crate::board::AskId>,
+        new_ask: Option<&str>,
+    ) -> Result<Value> {
+        let a = self
+            .state
+            .agents
+            .get(name)
+            .with_context(|| self.unknown_agent(name))?;
+
+        if !matches!(a.handle, Handle::Starting) && !a.handle.alive(&mut *self.host) {
+            if name == "sous" {
+                let kitchen = self
+                    .home
+                    .file_name()
+                    .context("kitchen home has no id")?
+                    .to_string_lossy()
+                    .into_owned();
+                let kitchen = if kitchen
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+                {
+                    kitchen
+                } else {
+                    platform::quote(&kitchen)
+                };
+                bail!(
+                    "The sous isn't running. Start it in the background with kitchen --kitchen-id {kitchen} open --resume --detach."
+                );
+            }
+            bail!("Cook {name} isn't running. Hire it again with kitchen hire {name}.");
+        }
+        let ask = self.ticket_ask(text, origin.as_deref(), reply_to.as_deref(), ask, new_ask)?;
+        let id = self.state.queue_ticket(Ticket {
+            cook: name.into(),
+            text: text.into(),
+            origin: origin.clone(),
+            reply_to: reply_to.clone(),
+            ask,
+            ..Ticket::default()
+        });
+        let mut response = json!({"ticket":id,"status":"queued"});
+        if let Some(ask) = ask {
+            response["ask"] = json!(ask);
+        }
+        Ok(response)
     }
     fn save(&self) -> Result<()> {
         platform::atomic(
@@ -144,6 +200,7 @@ impl Supervisor {
             model: backend.model(model.as_deref())?,
             effort: backend.effort(effort.as_deref()),
             permissions,
+            board: name == "sous" && self.state.board.on,
             handle: Handle::Starting,
             socket: None,
             ready: false,
@@ -219,6 +276,7 @@ impl Supervisor {
         a.ready = false;
         a.blocked = None;
         a.startup_deadline = Some(crate::pause::now() + 30);
+        a.board = name == "sous" && self.state.board.on;
         let adapter = adapter(&mut self.claude, &mut self.codex, backend);
         let launch = adapter.launch(&self.home, &a, true)?;
         if !adapter.turns_outlive_ui() {
@@ -416,47 +474,23 @@ impl Supervisor {
                 text,
                 origin,
                 reply_to,
-            } => {
-                let a = self
-                    .state
-                    .agents
-                    .get(name)
-                    .with_context(|| self.unknown_agent(name))?;
-
-                if !matches!(a.handle, Handle::Starting) && !a.handle.alive(&mut *self.host) {
-                    if name == "sous" {
-                        let kitchen = self
-                            .home
-                            .file_name()
-                            .context("kitchen home has no id")?
-                            .to_string_lossy()
-                            .into_owned();
-                        let kitchen = if kitchen
-                            .chars()
-                            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
-                        {
-                            kitchen
-                        } else {
-                            platform::quote(&kitchen)
-                        };
-                        bail!(
-                            "The sous isn't running. Start it in the background with kitchen --kitchen-id {kitchen} open --resume --detach."
-                        );
-                    }
-                    bail!("Cook {name} isn't running. Hire it again with kitchen hire {name}.");
-                }
-                let id = crate::state::short_id();
-                self.state.tickets.push(Ticket {
-                    id: id.clone(),
-                    cook: name.clone(),
-                    text: text.clone(),
-                    status: "queued".into(),
-                    origin: origin.clone(),
-                    reply_to: reply_to.clone(),
-                });
-                self.save()?;
-                Ok(json!({"ticket":id,"status":"queued"}))
-            }
+                ask,
+                new_ask,
+                request_id,
+            } => self.retry_safe(request, request_id.as_deref(), |s| {
+                s.ticket(name, text, origin, reply_to, *ask, new_ask.as_deref())
+            }),
+            Request::PeerTicket { .. }
+            | Request::TicketRelink { .. }
+            | Request::AskCreate { .. }
+            | Request::AskUpdate { .. }
+            | Request::AskList { .. }
+            | Request::AskThread { .. }
+            | Request::AskMessage { .. }
+            | Request::QuestionFile { .. }
+            | Request::QuestionAnswer { .. }
+            | Request::QuestionWithdraw { .. }
+            | Request::QuestionList { .. } => self.board_request(request),
             Request::Reports { ack } => {
                 if let Some(id) = ack {
                     let matches: Vec<_> = self
@@ -744,15 +778,9 @@ impl Supervisor {
                     && tickets
                         .iter()
                         .any(|marker| *marker == id || *marker == crate::state::short(id))
-                    && let Some(t) = self.state.tickets.iter_mut().find(|t| t.id == *id)
                 {
-                    if name == "sous" {
-                        t.status = "completed".into();
-                        a.active = None;
-                    } else {
-                        t.status = "delivered".into();
-                        a.ticket_prompt = a.prompt.clone();
-                    }
+                    let prompt = a.prompt.clone();
+                    self.state.accept_ticket(name, prompt);
                 }
             }
             Lifecycle::Blocked { prompt, text } => {
@@ -1133,12 +1161,15 @@ impl Supervisor {
                 adapter(&mut self.claude, &mut self.codex, a.backend).deliver(&self.home, &a, &t);
             match delivered {
                 Ok(prompt) => {
+                    self.state.tickets[index].status = "delivered".into();
+                    // A turn ID means the backend accepted the ticket; otherwise its prompt hook
+                    // confirms it later.
                     if let Some(turn) = prompt {
                         let a = self.state.agents.get_mut(&name).unwrap();
                         a.prompt = Some(turn.clone());
                         a.ticket_prompt = Some(turn);
+                        self.state.ticket_started(&t.id);
                     }
-                    self.state.tickets[index].status = "delivered".into();
                 }
                 Err(e) => {
                     self.state
@@ -1370,5 +1401,6 @@ fn stand_in(home: &Path, reply: &str) -> Result<()> {
     }
 }
 
+mod board;
 #[cfg(test)]
 mod tests;

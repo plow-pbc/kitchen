@@ -1,0 +1,385 @@
+{
+  "agents": {
+    "reviewer": {
+      "active": null,
+      "backend": "codex",
+      "blocked": null,
+      "busy": false,
+      "context": null,
+      "cwd": "/fixture/project",
+      "effort": null,
+      "execution": "d370893a-450b-4715-b0f6-4f4adb2d3b5b",
+      "handle": {
+        "Hosted": "15931"
+      },
+      "imported": false,
+      "last_observed_turn": "thread-1-turn-0",
+      "model": null,
+      "name": "reviewer",
+      "pause_until": null,
+      "paused": null,
+      "permissions": "auto",
+      "prompt": null,
+      "ready": false,
+      "role": "reviewer",
+      "session": "thread-1",
+      "socket": null,
+      "startup_deadline": null,
+      "ticket_prompt": null,
+      "transcript": null
+    },
+    "sous": {
+      "active": null,
+      "backend": "claude",
+      "blocked": null,
+      "board": true,
+      "busy": false,
+      "context": null,
+      "cwd": "/fixture/project",
+      "effort": null,
+      "execution": "9b12e567-c961-4a35-9105-5df1e05eac01",
+      "handle": {
+        "Hosted": "15861"
+      },
+      "imported": false,
+      "last_observed_turn": null,
+      "model": null,
+      "name": "sous",
+      "pause_until": null,
+      "paused": null,
+      "permissions": "auto",
+      "prompt": null,
+      "ready": false,
+      "role": "sous",
+      "session": "9b12e567-c961-4a35-9105-5df1e05eac01",
+      "socket": null,
+      "startup_deadline": null,
+      "ticket_prompt": null,
+      "transcript": "/fixture/home/kitchens/06bf8c3610a2f0ed/agents/9b12e567-c961-4a35-9105-5df1e05eac01/saved-transcript.jsonl"
+    },
+    "worker": {
+      "active": "3030f209",
+      "backend": "claude",
+      "blocked": null,
+      "busy": true,
+      "context": null,
+      "cwd": "/fixture/project",
+      "effort": null,
+      "execution": "2b458e1c-b493-41c3-bdd6-fd3cda23df7d",
+      "handle": {
+        "Hosted": "15908"
+      },
+      "imported": false,
+      "last_observed_turn": null,
+      "model": null,
+      "name": "worker",
+      "pause_until": null,
+      "paused": null,
+      "permissions": "auto",
+      "prompt": "a276552f-e0aa-49dc-a324-0f88399750e3",
+      "ready": false,
+      "role": "_default",
+      "session": "2b458e1c-b493-41c3-bdd6-fd3cda23df7d",
+      "socket": null,
+      "startup_deadline": null,
+      "ticket_prompt": "a276552f-e0aa-49dc-a324-0f88399750e3",
+      "transcript": "/fixture/home/kitchens/06bf8c3610a2f0ed/agents/2b458e1c-b493-41c3-bdd6-fd3cda23df7d/saved-transcript.jsonl"
+    }
+  },
+  "board": {
+    "asks": [
+      {
+        "created_at": 1794999990,
+        "id": "A1",
+        "rank": 1,
+        "source": "head_chef",
+        "state": "open",
+        "title": "Ship the login fix",
+        "updated_at": 1794999990
+      },
+      {
+        "created_at": 1794999995,
+        "id": "A2",
+        "parent": "A1",
+        "rank": 1,
+        "source": "head_chef",
+        "state": "done",
+        "title": "Write the regression test",
+        "updated_at": 1795000061
+      },
+      {
+        "created_at": 1795000200,
+        "id": "A3",
+        "rank": 2,
+        "reason": "docs kitchen took it back",
+        "source": {
+          "kitchen": "docs"
+        },
+        "state": "dropped",
+        "title": "Review the release notes",
+        "updated_at": 1795000300
+      }
+    ],
+    "entries": [
+      {
+        "ask": "A1",
+        "at": 1794999990,
+        "kind": "ask_created",
+        "source": "head_chef",
+        "title": "Ship the login fix"
+      },
+      {
+        "ask": "A2",
+        "at": 1794999995,
+        "kind": "ask_created",
+        "parent": "A1",
+        "source": "head_chef",
+        "title": "Write the regression test"
+      },
+      {
+        "ask": "A2",
+        "at": 1795000000,
+        "cook": "worker",
+        "kind": "ticket_queued",
+        "ticket": "6bff3140"
+      },
+      {
+        "ask": "A2",
+        "at": 1795000002,
+        "cook": "worker",
+        "kind": "ticket_started",
+        "ticket": "6bff3140"
+      },
+      {
+        "ask": "A1",
+        "at": 1795000040,
+        "kind": "question_filed",
+        "question": "Q1"
+      },
+      {
+        "answer": "Ship today",
+        "ask": "A1",
+        "at": 1795000050,
+        "kind": "question_answered",
+        "question": "Q1",
+        "via": "chat"
+      },
+      {
+        "ask": "A2",
+        "at": 1795000060,
+        "cook": "worker",
+        "kind": "ticket_finished",
+        "outcome": "completed",
+        "report": "01fb2d253abd4ae09161d519a57aad8e",
+        "ticket": "6bff3140"
+      },
+      {
+        "ask": "A2",
+        "at": 1795000061,
+        "kind": "ask_done"
+      },
+      {
+        "ask": "A1",
+        "at": 1795000100,
+        "from": "head_chef",
+        "kind": "message",
+        "text": "Please keep the old flag working too",
+        "ticket": "5e1f00c2"
+      },
+      {
+        "ask": "A1",
+        "at": 1795000110,
+        "from": "sous",
+        "kind": "message",
+        "text": "Will do; the test covers both flags."
+      },
+      {
+        "ask": "A3",
+        "at": 1795000200,
+        "kind": "ask_created",
+        "source": {
+          "kitchen": "docs"
+        },
+        "title": "Review the release notes"
+      },
+      {
+        "ask": "A3",
+        "at": 1795000210,
+        "kind": "question_filed",
+        "question": "Q2"
+      },
+      {
+        "ask": "A3",
+        "at": 1795000300,
+        "kind": "question_withdrawn",
+        "question": "Q2",
+        "reason": "ask A3 is dropped"
+      },
+      {
+        "ask": "A3",
+        "at": 1795000300,
+        "kind": "ask_dropped",
+        "reason": "docs kitchen took it back"
+      },
+      {
+        "ask": "A1",
+        "at": 1795000400,
+        "kind": "peer_ticket_sent",
+        "kitchen": "docs",
+        "ticket": "77aa0b1c"
+      },
+      {
+        "ask": "A1",
+        "at": 1795000500,
+        "from": "A1",
+        "kind": "ticket_relinked",
+        "ticket": "3030f209",
+        "to": "A2"
+      },
+      {
+        "ask": "A2",
+        "at": 1795000500,
+        "from": "A1",
+        "kind": "ticket_relinked",
+        "ticket": "3030f209",
+        "to": "A2"
+      }
+    ],
+    "last_ask": 3,
+    "last_question": 2,
+    "outgoing": [
+      {
+        "ask": "A1",
+        "kitchen": "docs",
+        "ticket": "77aa0b1c"
+      }
+    ],
+    "questions": [
+      {
+        "answer": {
+          "at": 1795000050,
+          "choice": 1,
+          "text": "Ship today",
+          "via": "chat"
+        },
+        "ask": "A1",
+        "created_at": 1795000040,
+        "id": "Q1",
+        "options": [
+          {
+            "label": "Ship today",
+            "reason": "users are locked out"
+          },
+          {
+            "label": "Wait",
+            "reason": "touches sessions"
+          }
+        ],
+        "recommend": 1,
+        "state": "answered",
+        "text": "Ship today or wait for review?",
+        "updated_at": 1795000050
+      },
+      {
+        "ask": "A3",
+        "created_at": 1795000210,
+        "id": "Q2",
+        "options": [
+          {
+            "label": "Short",
+            "reason": "fast"
+          },
+          {
+            "label": "Long",
+            "reason": "complete"
+          }
+        ],
+        "reason": "ask A3 is dropped",
+        "recommend": 2,
+        "state": "withdrawn",
+        "text": "Which notes format?",
+        "updated_at": 1795000300
+      }
+    ]
+  },
+  "receipts": {
+    "create-a1": {
+      "payload": {
+        "by": "sous",
+        "op": "ask-create",
+        "parent": null,
+        "rank": null,
+        "title": "Ship the login fix"
+      },
+      "result": {
+        "ask": {
+          "id": "A1"
+        }
+      }
+    }
+  },
+  "reports": [
+    {
+      "acknowledged": false,
+      "context": null,
+      "cook": "worker",
+      "created_at": 1795000060,
+      "execution": "2b458e1c-b493-41c3-bdd6-fd3cda23df7d",
+      "id": "01fb2d253abd4ae09161d519a57aad8e",
+      "outcome": "completed",
+      "prompt": null,
+      "screen": null,
+      "sent_to": "9b12e567-c961-4a35-9105-5df1e05eac01",
+      "text": "Completed by worker: <cross-session-message from-name=\"sous\" from-mode=\"prompting\">\nKitchen ticket 6bff3140\nfirst task\n</cross-session-message>",
+      "ticket": "6bff3140"
+    }
+  ],
+  "suspended": true,
+  "tickets": [
+    {
+      "ask": "A2",
+      "cook": "worker",
+      "created_at": 1795000000,
+      "finished_at": 1795000060,
+      "id": "6bff3140",
+      "origin": null,
+      "reply_to": null,
+      "started_at": 1795000002,
+      "status": "completed",
+      "text": "first task"
+    },
+    {
+      "ask": "A2",
+      "cook": "worker",
+      "created_at": 1795000070,
+      "id": "3030f209",
+      "origin": null,
+      "reply_to": null,
+      "started_at": 1795000071,
+      "status": "delivered",
+      "text": "sleep=30 second task"
+    },
+    {
+      "cook": "worker",
+      "id": "35337e33",
+      "origin": null,
+      "reply_to": null,
+      "status": "queued",
+      "text": "third task"
+    },
+    {
+      "ask": "A1",
+      "cook": "sous",
+      "created_at": 1795000100,
+      "finished_at": 1795000101,
+      "head_chef": true,
+      "id": "5e1f00c2",
+      "origin": null,
+      "reply_to": null,
+      "started_at": 1795000101,
+      "status": "completed",
+      "text": "Please keep the old flag working too"
+    }
+  ],
+  "version": 3
+}

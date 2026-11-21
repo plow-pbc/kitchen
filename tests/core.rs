@@ -50,6 +50,7 @@ impl Kitchen {
     fn command_with(&self, program: &Path) -> Command {
         let mut c = Command::new(program);
         c.env_remove("KITCHEN_INSTANCE")
+            .env_remove("KITCHEN_AGENT")
             .env("KITCHEN_RUNTIME_DIR", runtime::test_runtime())
             .env("KITCHEN_HOME", self.home.path())
             .env(
@@ -298,7 +299,7 @@ fn hook_ignores_state_from_a_newer_kitchen() {
     // The test host owns a hook whose parent is the handle's process, so this cook owns the hook.
     state["agents"]["worker"]["handle"] = json!({"Hosted": std::process::id().to_string()});
     let execution = state["agents"]["worker"]["execution"].clone();
-    for (version, recorded) in [(1, true), (2, true), (3, false), (0, false)] {
+    for (version, recorded) in [(1, true), (2, true), (3, true), (4, false), (0, false)] {
         let home = k.home.path().join(format!("kitchens/v{version}"));
         fs::create_dir_all(home.join("events")).unwrap();
         state["version"] = json!(version);
@@ -748,7 +749,7 @@ fn control_request_can_arrive_after_accept() {
     stream.read_to_string(&mut response).unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&response).unwrap(),
-        json!({"ok":true,"backends":["claude","codex"],"version":2})
+        json!({"ok":true,"backends":["claude","codex"],"version":3})
     );
 }
 
@@ -757,10 +758,10 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     use std::{io::Read, os::unix::net::UnixStream};
     let k = Kitchen::new();
     k.open();
-    assert_eq!(k.call(&["status"])["version"], 2);
+    assert_eq!(k.call(&["status"])["version"], 3);
     let state_path = k.instance().join("state.json");
     let state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
-    assert_eq!(state["version"], 2);
+    assert_eq!(state["version"], 3);
     let send = |line: &str| {
         let mut stream =
             UnixStream::connect(runtime::socket_path(&k.instance(), "control.sock").unwrap())
@@ -771,15 +772,15 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
         serde_json::from_str::<Value>(&response).unwrap()
     };
     assert_eq!(
-        send(r#"{"op":"wake","version":2,"added_later":1}"#)["ok"],
+        send(r#"{"op":"wake","version":3,"added_later":1}"#)["ok"],
         true
     );
     assert_eq!(
-        send(r#"{"op":"frobnicate","version":2}"#)["error"],
+        send(r#"{"op":"frobnicate","version":3}"#)["error"],
         r#"UNSUPPORTED: this kitchen doesn't know the request op "frobnicate"."#
     );
     let before = k.call(&["status", "--full"]);
-    let refused = send(r#"{"op":"wake","version":3}"#)["error"]
+    let refused = send(r#"{"op":"wake","version":4}"#)["error"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -788,7 +789,7 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     assert_eq!(
         refused,
         format!(
-            "UNSUPPORTED: this kitchen's supervisor (pid {pid}) runs an older build and reads up to format version 2, but the request uses version 3. Restart it with kill {pid}, then kitchen --kitchen-id {id} open --resume."
+            "UNSUPPORTED: this kitchen's supervisor (pid {pid}) runs an older build and reads up to format version 3, but the request uses version 4. Restart it with kill {pid}, then kitchen --kitchen-id {id} open --resume."
         )
     );
     // Run the two commands the refusal prints, from a folder that belongs to no kitchen.
@@ -842,13 +843,13 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     let saved = fs::read(&state_path).unwrap();
     close_keeping_record(&k);
     let mut state: Value = serde_json::from_slice(&saved).unwrap();
-    state["version"] = json!(3);
+    state["version"] = json!(4);
     fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let out = k.command().args(["open", "--detach"]).output().unwrap();
     assert!(!out.status.success());
     let log = fs::read_to_string(k.instance().join("supervisor.log")).unwrap();
     assert!(
-        log.contains("UNSUPPORTED: state file") && log.contains("uses kitchen format version 3"),
+        log.contains("UNSUPPORTED: state file") && log.contains("uses kitchen format version 4"),
         "{log}"
     );
 }
@@ -3685,7 +3686,7 @@ fn auto_is_the_default_and_hidden_from_status() {
     k.open();
     assert_eq!(
         k.call(&["config"]),
-        json!({"permissions":"auto","source":"default"})
+        json!({"permissions":"auto","source":"default","board":false,"board_source":"default"})
     );
     k.call(&["hire", "claude"]);
     let state = k.wait(|s| agent(s, "claude")["ready"] == true);
@@ -4098,7 +4099,7 @@ fn release_state_from_version_1_resumes_its_agents_as_auto() {
     }
     let saved: Value =
         serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved["version"], 2);
+    assert_eq!(saved["version"], 3);
 }
 
 fn wait_for_exit(pid: i64) {
@@ -4253,7 +4254,7 @@ fn release_state_from_version_2_resumes_its_agents() {
     }
     let saved: Value =
         serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved["version"], 2);
+    assert_eq!(saved["version"], 3);
 }
 
 #[test]
@@ -4959,4 +4960,308 @@ fn a_supervisor_refused_by_the_kitchen_lock_writes_nothing_in_the_kitchen() {
         .collect();
     assert_eq!(entries, ["project.json"]);
     drop(lock);
+}
+
+/// Runs the CLI as agent `name` of the kitchen, the way a launched agent's environment says.
+fn as_agent(k: &Kitchen, name: &str, args: &[&str]) -> Output {
+    k.command()
+        .env("KITCHEN_AGENT", name)
+        .env("KITCHEN_INSTANCE", k.instance())
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+/// The JSON a successful command printed, or the error line a refused one wrote.
+fn answer(out: &Output) -> Result<Value, String> {
+    if out.status.success() {
+        Ok(serde_json::from_slice(&out.stdout).unwrap())
+    } else {
+        assert!(out.stdout.is_empty(), "a refusal prints nothing on stdout");
+        Err(String::from_utf8_lossy(&out.stderr).into_owned())
+    }
+}
+
+fn board_kitchen() -> Kitchen {
+    let k = Kitchen::new();
+    fs::write(k.home.path().join("config.toml"), "board = true\n").unwrap();
+    k.open();
+    k
+}
+
+fn thread_kinds(k: &Kitchen, ask: &str) -> Vec<String> {
+    k.call(&["ask", "thread", ask])["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn board_links_tickets_and_keeps_writes_to_the_sous() {
+    let k = board_kitchen();
+    let sous = |args: &[&str]| answer(&as_agent(&k, "sous", args));
+    assert_eq!(
+        sous(&["ask", "create", "Ship the login fix"]).unwrap()["ask"]["id"],
+        "A1"
+    );
+    let child = sous(&["ask", "create", "Regression test", "--parent", "a1"]).unwrap();
+    assert_eq!(
+        (
+            &child["ask"]["id"],
+            &child["ask"]["parent"],
+            &child["ask"]["depth"]
+        ),
+        (&json!("A2"), &json!("A1"), &json!(1))
+    );
+
+    // The same request ID returns the first answer; a different request under it is refused.
+    let first = sous(&["ask", "create", "Docs", "--request-id", "k1"]).unwrap();
+    assert_eq!(
+        sous(&["ask", "create", "Docs", "--request-id", "k1"]).unwrap(),
+        first
+    );
+    let reused = sous(&["ask", "create", "Other", "--request-id", "k1"]).unwrap_err();
+    assert!(
+        reused.starts_with("ERR_KITCHEN Refused: request ID k1"),
+        "{reused}"
+    );
+    assert_eq!(
+        k.call(&["ask", "list"])["asks"].as_array().unwrap().len(),
+        3
+    );
+
+    // Cooks and the head chef's shell read the board but can't keep its asks.
+    let cook = answer(&as_agent(&k, "worker", &["ask", "create", "Mine"])).unwrap_err();
+    assert!(
+        cook.starts_with("ERR_KITCHEN Refused: worker is not this kitchen's sous"),
+        "{cook}"
+    );
+    let shell = answer(
+        &k.command()
+            .args(["ask", "create", "Mine"])
+            .output()
+            .unwrap(),
+    );
+    assert!(shell.unwrap_err().contains("the sous keeps the asks"));
+    assert_eq!(
+        k.call(&["ask", "thread", "A1"])["ask"]["title"],
+        "Ship the login fix"
+    );
+
+    // An unlinked ticket is refused before it is queued, and the refusal names the way on.
+    sous(&["hire", "worker"]).unwrap();
+    let unlinked = sous(&["ticket", "worker", "Write the test"]).unwrap_err();
+    assert!(
+        unlinked.contains("every ticket names the ask it serves")
+            && unlinked.contains("A1 Ship the login fix; A2 Regression test")
+            && unlinked.contains("kitchen ask create"),
+        "{unlinked}"
+    );
+    let ticket = sous(&["ticket", "worker", "Write the test", "--ask", "A1"]).unwrap();
+    assert_eq!(ticket["ask"], "A1");
+    let id = ticket["ticket"].as_str().unwrap().to_owned();
+    k.wait(|s| {
+        s["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == id.as_str() && t["status"] == "completed")
+    });
+    assert_eq!(
+        thread_kinds(&k, "A1"),
+        [
+            "ask_created",
+            "ticket_queued",
+            "ticket_started",
+            "ticket_finished"
+        ]
+    );
+    sous(&["ticket", "relink", &id, "--ask", "A2"]).unwrap();
+    assert_eq!(thread_kinds(&k, "A1").last().unwrap(), "ticket_relinked");
+    assert_eq!(
+        k.call(&["ask", "list"])["asks"][1]["tickets"],
+        json!([id.as_str()])
+    );
+}
+
+#[test]
+fn head_chef_messages_and_board_answers_reach_the_sous_tagged_with_their_ask() {
+    let k = board_kitchen();
+    let sous = |args: &[&str]| answer(&as_agent(&k, "sous", args));
+    sous(&["ask", "create", "Ship"]).unwrap();
+    let filed = sous(&[
+        "question",
+        "file",
+        "A1",
+        "Ship today?",
+        "--option",
+        "Yes",
+        "users wait",
+        "--option",
+        "No",
+        "needs review",
+        "--recommend",
+        "2",
+    ])
+    .unwrap();
+    assert_eq!(filed["question"]["id"], "Q1");
+    assert_eq!(k.call(&["ask", "list"])["asks"][0]["waiting"], true);
+
+    let message = k.call(&["ask", "message", "A1", "Keep the old flag"]);
+    let answered = k.call(&["question", "answer", "Q1", "--choice", "1"]);
+    assert_eq!(answered["question"]["answer"]["via"], "board");
+    let tickets = [&message["ticket"], &answered["ticket"]].map(|t| t.as_str().unwrap().to_owned());
+    let state = k.wait(|s| {
+        tickets.iter().all(|id| {
+            s["tickets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["id"] == id.as_str() && t["status"] == "completed")
+        })
+    });
+    let received = fs::read_to_string(
+        k.instance()
+            .join("agents")
+            .join(agent(&state, "sous")["execution"].as_str().unwrap())
+            .join("received.jsonl"),
+    )
+    .unwrap();
+    let frames: Vec<String> = received
+        .lines()
+        .map(|l| {
+            serde_json::from_str::<Value>(l).unwrap()["message"]["content"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .filter(|c| c.contains("[A1]"))
+        .collect();
+    assert_eq!(frames.len(), 2, "{received}");
+    assert!(frames[0].starts_with("<cross-session-message from-name=\"head-chef\""));
+    assert!(
+        frames[0].contains("kitchen ask message A1") && frames[0].contains("Keep the old flag")
+    );
+    assert!(frames[1].contains("Answer to question Q1 (Ship today?): option 1, Yes"));
+
+    let thread = k.call(&["ask", "thread", "A1"]);
+    let delivered: Vec<_> = thread["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["delivery"].as_str())
+        .collect();
+    assert_eq!(delivered, ["delivered", "delivered"]);
+    assert_eq!(thread["ask"]["owed"], true);
+    sous(&["ask", "message", "A1", "Will keep it"]).unwrap();
+    assert_eq!(k.call(&["ask", "list"])["asks"][0]["owed"], false);
+}
+
+#[test]
+fn with_the_board_off_board_commands_say_how_to_turn_it_on() {
+    let k = Kitchen::new();
+    k.open();
+    let off = answer(&as_agent(&k, "sous", &["ask", "list"])).unwrap_err();
+    assert!(
+        off.starts_with(
+            "ERR_KITCHEN The board is off in this kitchen. To turn it on, put board = true in"
+        ),
+        "{off}"
+    );
+    k.call(&["hire", "worker"]);
+    let linked = answer(&as_agent(
+        &k,
+        "sous",
+        &["ticket", "worker", "x", "--ask", "A1"],
+    ));
+    assert!(linked.unwrap_err().contains("The board is off"));
+    let plain = answer(&as_agent(&k, "sous", &["ticket", "worker", "x"])).unwrap();
+    assert_eq!(
+        plain.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["status", "ticket", "version"]
+    );
+}
+
+#[test]
+fn peer_tickets_link_an_ask_on_each_board_and_the_reply_finds_the_senders() {
+    let k = board_kitchen();
+    let main = k.instance();
+    let other = k.home.path().join("peer");
+    fs::create_dir(&other).unwrap();
+    k.command()
+        .current_dir(&other)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    let peer = fs::read_dir(k.home.path().join("kitchens"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| *p != main)
+        .unwrap();
+    let sous_of = |home: &Path, args: &[&str]| {
+        answer(
+            &k.command()
+                .env("KITCHEN_AGENT", "sous")
+                .env("KITCHEN_INSTANCE", home)
+                .args(args)
+                .output()
+                .unwrap(),
+        )
+    };
+    sous_of(&main, &["ask", "create", "Get the notes reviewed"]).unwrap();
+    let unlinked = sous_of(
+        &main,
+        &["ticket", "sous", "Review the notes", "--kitchen", "peer"],
+    );
+    assert!(
+        unlinked
+            .unwrap_err()
+            .contains("names the ask it serves here")
+    );
+
+    let sent = sous_of(
+        &main,
+        &[
+            "ticket",
+            "sous",
+            "Please review the notes",
+            "--kitchen",
+            "peer",
+            "--ask",
+            "A1",
+            "--new-ask",
+            "Review plain folder's notes",
+        ],
+    )
+    .unwrap();
+    let id = sent["ticket"].as_str().unwrap().to_owned();
+    assert_eq!(sent["ask"], "A1", "the receiver's own new ask");
+    let theirs = k.call(&["ask", "list", "--kitchen", "peer"])["asks"][0].clone();
+    assert_eq!(theirs["title"], "Review plain folder's notes");
+    assert_eq!(theirs["source"], json!({"kitchen": "plain folder"}));
+    assert_eq!(theirs["tickets"], json!([id.as_str()]));
+    assert_eq!(
+        k.call(&["ask", "thread", "A1"])["entries"][1]["kind"],
+        "peer_ticket_sent"
+    );
+
+    let reply = sous_of(
+        &peer,
+        &[
+            "ticket",
+            "sous",
+            "Reviewed",
+            "--kitchen",
+            "plain folder",
+            "--reply-to",
+            &id,
+        ],
+    )
+    .unwrap();
+    assert_eq!(reply["ask"], "A1");
+    let mine = k.call(&["ask", "list"])["asks"][0].clone();
+    assert_eq!(mine["tickets"], json!([reply["ticket"].clone()]));
 }

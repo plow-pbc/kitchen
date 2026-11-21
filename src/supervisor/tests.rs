@@ -39,6 +39,7 @@ fn active() -> (TestHome, Supervisor) {
         status: "delivered".into(),
         origin: None,
         reply_to: None,
+        ..Ticket::default()
     });
     (home, s)
 }
