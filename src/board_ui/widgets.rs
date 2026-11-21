@@ -1,7 +1,7 @@
 //! Drawing pieces every layout may reuse: the state colours, one-line rows that fit any width,
 //! a selection that survives snapshots, one-line wording for thread entries, the thread itself
 //! and a short card for any item. Colour marks state only: yellow waits on you, magenta waits on
-//! the sous, cyan is working, green is done.
+//! the sous, cyan is working, green is done, red is a problem.
 
 use super::{
     Context,
@@ -23,6 +23,8 @@ pub const SOUS: Style = Style::new().fg(Color::Magenta);
 pub const WORKING: Style = Style::new().fg(Color::Cyan);
 pub const DONE: Style = Style::new().fg(Color::Green);
 pub const STALE: Style = Style::new().fg(Color::Red);
+/// A finished ticket that did not complete: blocked, failed, interrupted.
+pub const PROBLEM: Style = Style::new().fg(Color::Red);
 pub const DIM: Style = Style::new().fg(Color::DarkGray);
 pub const BOLD: Style = Style::new().add_modifier(Modifier::BOLD);
 /// The background of the selected row.
@@ -117,6 +119,15 @@ pub fn scrolled(frame: &mut Frame, area: Rect, lines: Vec<Line<'static>>, keep: 
     let skip = (keep + 1).saturating_sub(height);
     let lines: Vec<_> = lines.into_iter().skip(skip).take(height).collect();
     frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// The colour of a finished ticket's outcome: only a completed one reads as done.
+pub fn outcome_style(outcome: &str) -> Style {
+    if outcome == "completed" {
+        DONE
+    } else {
+        PROBLEM
+    }
 }
 
 /// A head-chef message's delivery as a word and its colour.
@@ -333,19 +344,19 @@ fn item_card(cx: &Context, item: &Item, show_tag: bool) -> Vec<Line<'static>> {
             };
             let mut lines = vec![Line::from(Span::styled(a.ask.title.clone(), BOLD))];
             let questions = a.open_questions.len();
-            let s = if a.tickets.len() == 1 { "" } else { "s" };
-            let mut about = if show_tag {
-                format!("{id} · {} ticket{s}", a.tickets.len())
-            } else {
-                format!("{} ticket{s}", a.tickets.len())
-            };
+            let mut about = Vec::new();
+            if show_tag {
+                about.push(id.to_string());
+            }
             if let Source::Kitchen(kitchen) = &a.ask.source {
-                about.push_str(&format!(" · from {kitchen}"));
+                about.push(format!("from {kitchen}"));
             }
             if let Some(explainer) = explainer_age(cx, *id) {
-                about.push_str(&format!(" · {explainer}: e open, E refresh"));
+                about.push(format!("{explainer}: e open, E refresh"));
             }
-            lines.push(Line::from(Span::styled(about, DIM)));
+            if !about.is_empty() {
+                lines.push(Line::from(Span::styled(about.join(" · "), DIM)));
+            }
             if questions > 0 {
                 lines.push(Line::from(Span::styled("Waiting on you: a to answer", YOU)));
             }

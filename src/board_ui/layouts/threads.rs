@@ -139,7 +139,10 @@ fn work_line(cx: &Context, item: &Item, selected: bool, width: usize) -> Line<'s
                 let elapsed = ticket
                     .finished_at
                     .map_or_else(String::new, |t| format!(" {}", age(cx.now, t)));
-                Span::styled(format!("{outcome}{elapsed}"), DONE)
+                Span::styled(
+                    format!("{outcome}{elapsed}"),
+                    widgets::outcome_style(outcome),
+                )
             }
         };
         let text = format!("{} · {}", ticket.cook, first_line(&ticket.text));
@@ -435,6 +438,8 @@ impl Layout for Threads {
             }
             KeyCode::Char('c') => return cursor.selected(rows).map(Action::Jump),
             KeyCode::Char('s') => return Some(Action::JumpToSous(ask)),
+            KeyCode::Char('e') => return Some(Action::OpenExplainer(ask?)),
+            KeyCode::Char('E') => return Some(Action::RefreshExplainer(ask?)),
             _ => {}
         }
         None

@@ -109,8 +109,7 @@ fn ticket_state(ticket: &Ticket, now: u64) -> Span<'static> {
     let (state, since, style) = match ticket.status.as_str() {
         "queued" => ("queued", None, DIM),
         "delivering" | "delivered" => ("working", ticket.started_at, WORKING),
-        "completed" => ("completed", ticket.finished_at, DONE),
-        outcome => (outcome, ticket.finished_at, DIM),
+        outcome => (outcome, ticket.finished_at, widgets::outcome_style(outcome)),
     };
     let text = since.map_or_else(
         || state.to_owned(),

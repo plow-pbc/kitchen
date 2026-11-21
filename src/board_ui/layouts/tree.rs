@@ -486,7 +486,10 @@ fn ticket_state(model: &Model, t: &crate::state::Ticket, now: u64) -> Span<'stat
             Span::styled(format!("{outcome}, unread"), SOUS)
         }
         "completed" => Span::styled(format!("done{}", since(t.finished_at)), DONE),
-        outcome => Span::raw(format!("{outcome}{}", since(t.finished_at))),
+        outcome => Span::styled(
+            format!("{outcome}{}", since(t.finished_at)),
+            widgets::outcome_style(outcome),
+        ),
     }
 }
 

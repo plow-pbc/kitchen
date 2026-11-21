@@ -345,7 +345,7 @@ impl Shell {
             KeyCode::Esc | KeyCode::Char('q') => Some(Action::Quit),
             _ => None,
         });
-        if action.is_none() && self.screens.is_empty() && self.kind == LayoutKind::Lanes {
+        if action.is_none() && self.screens.is_empty() {
             self.toast = match key.code {
                 KeyCode::Char('a') => Some("No open question here".into()),
                 KeyCode::Char('m') => Some("Select an ask to message the sous".into()),
@@ -1245,14 +1245,131 @@ mod tests {
         assert!(lines[28].ends_with('…'), "{text}");
     }
 
-    #[test]
-    fn lanes_explains_when_answer_and_message_have_no_target() {
+    fn shell_in(kind: LayoutKind) -> Shell {
         let mut shell = shell();
-        shell.model = Model::default();
-        press(&mut shell, KeyCode::Char('a'));
-        assert!(screen(&mut shell, 60).contains("No open question here"));
-        press(&mut shell, KeyCode::Char('m'));
-        assert!(screen(&mut shell, 60).contains("Select an ask to message the sous"));
+        shell.kind = kind;
+        shell
+    }
+
+    /// The selected row on the main screen.
+    fn selected_row(shell: &mut Shell, width: u16) -> String {
+        let text = screen(shell, width);
+        let row = text.lines().find(|line| line.trim_start().starts_with('›'));
+        row.unwrap_or_else(|| panic!("nothing selected in\n{text}"))
+            .trim_end()
+            .to_owned()
+    }
+
+    #[test]
+    fn every_layout_explains_when_answer_and_message_have_no_target() {
+        for kind in LayoutKind::ALL {
+            let mut shell = shell_in(kind);
+            shell.model = Model::default();
+            press(&mut shell, KeyCode::Char('a'));
+            let text = screen(&mut shell, 60);
+            assert!(text.contains("No open question here"), "{kind:?}\n{text}");
+            press(&mut shell, KeyCode::Char('m'));
+            let text = screen(&mut shell, 60);
+            assert!(
+                text.contains("Select an ask to message the sous"),
+                "{kind:?}\n{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn enter_on_a_question_opens_the_picker_in_every_layout() {
+        for kind in LayoutKind::ALL {
+            let mut shell = shell_in(kind);
+            // Threads first opens the waiting ask's conversation, landing on its question.
+            if kind == LayoutKind::Threads {
+                press(&mut shell, KeyCode::Enter);
+            }
+            press(&mut shell, KeyCode::Enter);
+            assert!(
+                matches!(shell.input, Some(Input::Answer { question, .. }) if question == shell.model.waiting[0]),
+                "{kind:?} did not open the picker"
+            );
+            assert!(shell.screens.is_empty(), "{kind:?} opened a screen too");
+        }
+    }
+
+    #[test]
+    fn every_layouts_hint_keeps_layout_and_quit_at_sixty_columns() {
+        for kind in LayoutKind::ALL {
+            let text = screen(&mut shell_in(kind), 60);
+            let hint = text.lines().last().unwrap().trim_end();
+            assert!(hint.ends_with("L layout · q quit"), "{kind:?}: {hint:?}");
+        }
+    }
+
+    #[test]
+    fn the_layout_key_cycles_lanes_tree_threads_and_each_keeps_its_selection() {
+        let mut shell = shell();
+        let mut picked = Vec::new();
+        for kind in LayoutKind::ALL {
+            assert_eq!(shell.kind, kind);
+            press(&mut shell, KeyCode::Down);
+            picked.push(selected_row(&mut shell, 120));
+            press(&mut shell, KeyCode::Char('L'));
+        }
+        assert_eq!(shell.kind, LayoutKind::Lanes);
+        for (kind, row) in LayoutKind::ALL.into_iter().zip(picked) {
+            assert_eq!(shell.kind, kind);
+            assert_eq!(selected_row(&mut shell, 120), row, "{kind:?}");
+            press(&mut shell, KeyCode::Char('L'));
+        }
+    }
+
+    #[test]
+    fn every_layout_opens_and_refreshes_the_selected_asks_explainer() {
+        for kind in LayoutKind::ALL {
+            let mut shell = shell_in(kind);
+            press(&mut shell, KeyCode::Char('e'));
+            assert_eq!(
+                shell.toast.as_deref(),
+                Some("A1 has no explainer yet"),
+                "{kind:?}"
+            );
+            press(&mut shell, KeyCode::Char('E'));
+            assert_eq!(
+                shell.toast.as_deref(),
+                Some("A1 has no explainer to refresh"),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_ticket_that_did_not_complete_reads_as_a_problem() {
+        let mut state = state();
+        let failed = state.queue_ticket(crate::state::Ticket {
+            cook: "eng".into(),
+            text: "Run the migration".into(),
+            ask: Some(AskId(2)),
+            ..Default::default()
+        });
+        let ticket = state.tickets.iter_mut().find(|t| t.id == failed).unwrap();
+        ticket.status = "failed".into();
+        ticket.finished_at = Some(1);
+        let mut shell = shell();
+        shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        terminal.draw(|frame| shell.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        // The last match is a ticket's state at the right edge, not a sentence about it.
+        let colour_of = |word: &str| {
+            (0..buffer.area.height).rev().find_map(|y| {
+                let line: String = (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect();
+                let x = line.rfind(word)?;
+                let x = line[..x].chars().count();
+                Some(buffer[(u16::try_from(x).unwrap(), y)].fg)
+            })
+        };
+        assert_eq!(colour_of("failed"), widgets::PROBLEM.fg);
+        assert_eq!(colour_of("completed"), widgets::DONE.fg);
     }
 
     #[test]
@@ -1357,6 +1474,7 @@ mod tests {
             card[1].contains("explainer 3h old: e open, E refresh"),
             "{card:?}"
         );
+        assert!(!card.concat().contains("ticket"), "no counts: {card:?}");
         shell.apply(Action::OpenThread(AskId(2)));
         assert!(screen(&mut shell, 60).contains("open · explainer 3h old"));
         // An ask without one says so instead of asking anybody.
