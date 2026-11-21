@@ -12,6 +12,7 @@
 //! - `shell`: the terminal, the event loop, and everything every layout shares: the header and
 //!   hint line, the thread view, the full-text view, the answer picker and the compose line.
 //! - `widgets`: styles and drawing helpers a layout may reuse, including the thread itself.
+//! - `jump`: showing an agent's own screen from the board, and coming back.
 //! - `layouts`: one module per layout (Lanes, Tree, Threads).
 //!
 //! # Writing a layout
@@ -30,7 +31,8 @@
 //! The shell handles a key only after the open overlay or screen, then the layout, decline it
 //! (`key` returns `None`): `L` switches layout, `q` and Esc quit from the main screen. So a layout
 //! may claim any other key, but should keep `j`/`k`/arrows for moving, Enter for drilling down,
-//! `m` for messaging the sous about the selected item's ask, and `a` for answering.
+//! `m` for messaging the sous about the selected item's ask, `a` for answering, `c` for jumping to
+//! the selected item's cook and `s` for jumping to the sous with the item's ask typed.
 //!
 //! What every layout shows, and the house taste, are in the board spec (§6): waiting on you,
 //! owed by the sous, cooks working and queued, done newest first with age, asks with their
@@ -39,6 +41,7 @@
 
 mod client;
 mod digest;
+mod jump;
 mod layouts;
 mod model;
 mod shell;
@@ -68,8 +71,11 @@ pub enum Action {
         ask: AskId,
         text: String,
     },
-    /// Jump to the cook working on the item, or to the sous (a later build).
+    /// Show the screen of the cook working, or who worked, on the item.
     Jump(Item),
+    /// Show the sous's screen, with `[A3] ` typed in its input when it is idle at an empty
+    /// prompt, never submitted.
+    JumpToSous(Option<AskId>),
     /// Open the ask's explainer, or ask the sous to refresh it (a later build).
     OpenExplainer(AskId),
     RefreshExplainer(AskId),
@@ -122,9 +128,10 @@ impl LayoutKind {
 }
 
 /// How `kitchen board` shows the board.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Form {
-    Live(LayoutKind),
+    /// The live board; jumps open in a split of the Rex session when one is named.
+    Live(LayoutKind, Option<String>),
     Digest,
     Json,
 }
@@ -134,7 +141,7 @@ pub enum Form {
 pub fn run(home: &Path, by: Caller, form: Form, pretty: bool) -> Result<()> {
     let out = std::io::stdout();
     let form = match form {
-        Form::Live(_) if !out.is_terminal() => Form::Digest,
+        Form::Live(..) if !out.is_terminal() => Form::Digest,
         form => form,
     };
     match form {
@@ -153,7 +160,7 @@ pub fn run(home: &Path, by: Caller, form: Form, pretty: bool) -> Result<()> {
             let digest = digest::Digest::new(&model, crate::pause::now());
             print!("{}", digest.text(digest_width(&out)));
         }
-        Form::Live(layout) => shell::run(home, by, layout)?,
+        Form::Live(layout, rex) => shell::run(home, by, layout, rex)?,
     }
     Ok(())
 }

@@ -168,6 +168,8 @@ pub fn entry_text(model: &Model, row: &EntryRow) -> String {
         Event::AskDone => "Done".into(),
         Event::AskDropped { reason } => format!("Dropped: {reason}"),
         Event::AskReopened => "Reopened".into(),
+        Event::ExplainerSet { link: Some(link) } => format!("Explainer: {link}"),
+        Event::ExplainerSet { link: None } => "Explainer removed".into(),
         Event::TicketQueued { ticket: id, cook } => format!("{cook} queued: {}", ticket(id)),
         Event::TicketStarted { ticket: id, cook } => format!("{cook} started: {}", ticket(id)),
         Event::TicketFinished {

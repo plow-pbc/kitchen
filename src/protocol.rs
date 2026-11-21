@@ -86,6 +86,11 @@ pub enum Request {
         /// of the request so a retry under the same request ID can't change the sender's link.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sender_ask: Option<AskId>,
+        /// Only return what `request_id` already queued; never queue anything. A sender sets it
+        /// when its own ask has closed since the first try, so a retry can repair a missing link
+        /// but can't start new work for a closed ask.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        replay_only: bool,
     },
     /// Checks (no `ticket`) or records (with the queued `ticket`) a peer ticket the caller's own
     /// kitchen sends to `kitchen` for its ask `ask`.
@@ -122,6 +127,11 @@ pub enum Request {
     AskUpdate {
         ask: AskId,
         changes: AskChanges,
+        by: Caller,
+    },
+    /// Asks the sous, as a head-chef message, to refresh an ask's explainer.
+    AskRefreshExplainer {
+        ask: AskId,
         by: Caller,
     },
     AskList {
@@ -190,8 +200,18 @@ pub enum Request {
         key: String,
         expect: String,
     },
+    /// The command that shows agent `name` through a viewer session of the caller's own,
+    /// `viewer`. With `prefix`, an idle agent at an empty input also gets it typed there first.
+    Jump {
+        name: String,
+        viewer: String,
+        #[serde(default)]
+        prefix: Option<String>,
+    },
     /// Keeps the connection open and streams a board snapshot now and after every saved change.
     Subscribe,
+    /// Answers with one board snapshot of the current revision, as `Subscribe` sends first.
+    Snapshot,
     /// An `op` this build does not know; `decode_request` refuses it, so the supervisor never sees it.
     #[serde(other)]
     Unknown,

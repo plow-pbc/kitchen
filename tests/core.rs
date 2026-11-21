@@ -5645,10 +5645,12 @@ fn heavy_board_history_keeps_snapshots_and_status_fast() {
         "write -> snapshot: median {:?}, max {:?}; status while writing: median {:?}, max {:?}",
         writes[5], writes[9], statuses[5], statuses[9]
     );
-    // Tests run a debug build, which serializes about eight times slower than a release: about
-    // 70 ms here against 9 ms. The bound leaves room for a slower machine.
-    assert!(writes[9] < Duration::from_millis(250), "{writes:?}");
-    assert!(statuses[9] < Duration::from_millis(250), "{statuses:?}");
+    // Tests run a debug build, which serializes about eight times slower than a release (about
+    // 80 ms here against 9 ms), and share the machine with the rest of the suite. The bound only
+    // catches a regression of a different order, such as a rescan per entry; the printed times
+    // are the measurement.
+    assert!(writes[9] < Duration::from_secs(1), "{writes:?}");
+    assert!(statuses[9] < Duration::from_secs(1), "{statuses:?}");
 }
 
 /// The CLI command `as_agent` runs, before its arguments.
@@ -6010,4 +6012,224 @@ fn the_board_with_the_board_off_says_how_to_turn_it_on() {
         off.starts_with("ERR_KITCHEN The board is off in this kitchen. To turn it on"),
         "{off}"
     );
+}
+
+#[test]
+fn printing_the_board_never_holds_a_live_board_slot() {
+    let k = board_kitchen();
+    // More one-shot prints than a kitchen allows live boards, with no change in between to
+    // make a lingering subscriber notice its client has gone.
+    for _ in 0..20 {
+        let out = k.command().args(["board", "--json"]).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    assert!(next_snapshot(&mut subscribe(&k.instance()))["revision"].is_u64());
+}
+
+#[test]
+fn a_sender_receipt_for_a_closed_ask_can_only_replay_never_queue_new_work() {
+    let k = board_kitchen();
+    let main = k.instance();
+    let other = k.home.path().join("peer");
+    fs::create_dir(&other).unwrap();
+    k.command()
+        .current_dir(&other)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    let peer = fs::read_dir(k.home.path().join("kitchens"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| *p != main)
+        .unwrap();
+    let peer_id = peer.file_name().unwrap().to_str().unwrap().to_owned();
+    let sous = |args: &[&str]| answer(&as_agent_in(&k, &main, args));
+    sous(&["ask", "create", "Get it reviewed"]).unwrap();
+    let send = |text: &str| {
+        sous(&[
+            "ticket",
+            "sous",
+            text,
+            "--kitchen",
+            "peer",
+            "--ask",
+            "A1",
+            "--request-id",
+            "send-1",
+        ])
+    };
+
+    // The first send passes the sender's check, then finds the receiver suspended.
+    k.call(&["suspend", "--kitchen-id", &peer_id]);
+    assert!(send("Review the notes").is_err());
+    sous(&["ask", "update", "A1", "--done"]).unwrap();
+    k.call(&["open", "--resume", "--detach", "--kitchen-id", &peer_id]);
+    k.wait(|_| {
+        k.command()
+            .args(["status", "--kitchen-id", &peer_id])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    });
+
+    // Under the same request ID, neither other text nor the same text queues anything now.
+    for text in ["Something else entirely", "Review the notes"] {
+        let refused = send(text).unwrap_err();
+        assert!(
+            refused.contains("ask A1 on the sending board is closed")
+                && refused.contains(&format!(
+                    "Reopen it with kitchen --kitchen-id {} ask update A1 --reopen",
+                    main.file_name().unwrap().to_str().unwrap()
+                )),
+            "{refused}"
+        );
+    }
+    let queued = k.call(&["status", "--full", "--kitchen-id", &peer_id])["tickets"].clone();
+    assert_eq!(queued, json!([]), "{queued}");
+
+    // Reopened, the ask takes the send again.
+    sous(&["ask", "update", "A1", "--reopen"]).unwrap();
+    assert_eq!(send("Review the notes").unwrap()["status"], "queued");
+}
+
+/// Sends one request line to kitchen `home` and returns its answer.
+fn raw_request(home: &Path, request: Value) -> Value {
+    let mut stream = std::os::unix::net::UnixStream::connect(
+        runtime::socket_path(home, "control.sock").unwrap(),
+    )
+    .unwrap();
+    writeln!(stream, "{request}").unwrap();
+    next_snapshot(&mut std::io::BufReader::new(stream))
+}
+
+#[test]
+fn a_jump_names_its_own_viewer_and_types_nothing_it_cannot_see() {
+    let k = Kitchen::new();
+    k.open();
+    let jump = raw_request(
+        &k.instance(),
+        json!({"op": "jump", "name": "sous", "viewer": "board-1", "prefix": "[A1] "}),
+    );
+    // The test host has no screen, so the sous's input can't be seen to be empty.
+    assert_eq!(jump["typed"], false, "{jump}");
+    let shown = jump["jump"][1].as_str().unwrap();
+    assert!(
+        shown.contains("as board-1")
+            && shown.contains(
+                "sous isn't at an empty prompt, so nothing was typed: start your message with [A1]"
+            ),
+        "{jump}"
+    );
+    let unknown = raw_request(
+        &k.instance(),
+        json!({"op": "jump", "name": "nobody", "viewer": "board-1"}),
+    );
+    assert!(
+        unknown["error"].as_str().unwrap().contains("nobody"),
+        "{unknown}"
+    );
+}
+
+#[test]
+fn explainers_show_in_listings_and_snapshots_and_the_head_chef_can_ask_for_a_refresh() {
+    let k = board_kitchen();
+    let sous = |args: &[&str]| answer(&as_agent(&k, "sous", args));
+    sous(&["ask", "create", "Pick a layout"]).unwrap();
+    fs::write(k.cwd.join("layouts.html"), "<h1>Layouts</h1>").unwrap();
+    // A relative path is the caller's: the CLI makes it absolute.
+    let attached = sous(&["ask", "update", "A1", "--explainer", "layouts.html"]).unwrap();
+    let link = attached["ask"]["explainer"]["link"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        fs::canonicalize(&link).unwrap(),
+        fs::canonicalize(k.cwd.join("layouts.html")).unwrap()
+    );
+    assert!(attached["ask"]["explainer"]["set_at"].is_u64());
+    assert_eq!(
+        k.call(&["ask", "list"])["asks"][0]["explainer"]["link"],
+        link.as_str()
+    );
+    let snapshot = next_snapshot(&mut subscribe(&k.instance()));
+    assert_eq!(snapshot["asks"][0]["explainer"]["link"], link.as_str());
+
+    let own = answer(&as_agent(&k, "sous", &["ask", "refresh-explainer", "A1"])).unwrap_err();
+    assert!(
+        own.contains("Refresh it yourself and attach it with kitchen ask update A1"),
+        "{own}"
+    );
+    let cook = answer(&as_agent(&k, "worker", &["ask", "refresh-explainer", "A1"])).unwrap_err();
+    assert!(
+        cook.contains("worker is not this kitchen's sous")
+            && cook.contains("say so in your report"),
+        "{cook}"
+    );
+    // A URL with no host is refused and leaves the working page attached.
+    let hostless = answer(&as_agent(
+        &k,
+        "sous",
+        &["ask", "update", "A1", "--explainer", "https://"],
+    ));
+    assert!(
+        hostless
+            .unwrap_err()
+            .contains("Give a full URL with its host")
+    );
+    assert_eq!(
+        k.call(&["ask", "list"])["asks"][0]["explainer"]["link"],
+        link.as_str()
+    );
+    let refresh = k.call(&["ask", "refresh-explainer", "A1"]);
+    let ticket = refresh["ticket"].as_str().unwrap().to_owned();
+    let state = k.wait(|s| {
+        s["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == ticket.as_str() && t["status"] == "completed")
+    });
+    let received = fs::read_to_string(
+        k.instance()
+            .join("agents")
+            .join(agent(&state, "sous")["execution"].as_str().unwrap())
+            .join("received.jsonl"),
+    )
+    .unwrap();
+    assert!(
+        received.contains("[A1] From the head chef")
+            && received.contains("Please refresh the explainer for this ask"),
+        "{received}"
+    );
+
+    sous(&["ask", "update", "A1", "--no-explainer"]).unwrap();
+    assert!(
+        k.call(&["ask", "list"])["asks"][0]
+            .get("explainer")
+            .is_none()
+    );
+    let none = answer(
+        &k.command()
+            .args(["ask", "refresh-explainer", "A1"])
+            .output()
+            .unwrap(),
+    );
+    assert!(none.unwrap_err().contains("no explainer to refresh"));
+}
+
+#[test]
+fn root_reaches_the_supervisor_as_a_change() {
+    let k = board_kitchen();
+    let sous = |args: &[&str]| answer(&as_agent(&k, "sous", args));
+    sous(&["ask", "create", "Parent"]).unwrap();
+    sous(&["ask", "create", "Child", "--parent", "A1"]).unwrap();
+    let moved = sous(&["ask", "update", "A2", "--root"]).unwrap();
+    assert!(moved["ask"].get("parent").is_none(), "{moved}");
+    assert_eq!(moved["ask"]["depth"], 0);
 }

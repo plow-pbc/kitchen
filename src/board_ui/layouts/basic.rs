@@ -188,7 +188,8 @@ impl Layout for Basic {
                         .map(|q| Action::Answer(q.id)),
                 };
             }
-            KeyCode::Char('J') => return Some(Action::Jump(item?)),
+            KeyCode::Char('c') => return Some(Action::Jump(item?)),
+            KeyCode::Char('s') => return Some(Action::JumpToSous(ask)),
             KeyCode::Char('e') => return Some(Action::OpenExplainer(ask?)),
             KeyCode::Char('E') => return Some(Action::RefreshExplainer(ask?)),
             KeyCode::Char('m') => {
@@ -203,6 +204,6 @@ impl Layout for Basic {
     }
 
     fn hint(&self) -> &'static str {
-        "j/k · Enter open · a answer · m message"
+        "Enter open · a answer · m msg · c/s jump"
     }
 }
