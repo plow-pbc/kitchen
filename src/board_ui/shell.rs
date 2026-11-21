@@ -1,7 +1,9 @@
 //! The live board's shell: terminal lifecycle, the event loop, and everything layouts share.
 //!
-//! One loop owns all state. Snapshots (from the client thread) and key presses (from a reader
-//! thread) arrive on one channel, so the screen redraws as soon as either lands. The shell
+//! One loop owns all state. It polls the terminal for keys and takes snapshots from the client
+//! thread's channel between polls, so the screen redraws soon after either lands. Only this
+//! loop reads the terminal, so an inline jump can hand it to an agent's viewer and take it back
+//! without a reader thread stealing keys meanwhile. The shell
 //! stacks screens over the layout's main screen (an ask's thread, then an item's full text) and
 //! at most one input panel over those (the answer picker or the compose line). A key goes to the
 //! input panel, else the top screen, else the layout, and only then to the shell's own keys.
@@ -13,6 +15,7 @@
 use super::{
     Action, Context, Layout, LayoutKind,
     client::{self, Feed},
+    jump::{Jumped, Jumper, Target},
     model::{Item, Model, age},
     widgets::{self, BOLD, Cursor, DIM, STALE, YOU},
 };
@@ -30,16 +33,19 @@ use ratatui::{
 };
 use std::{
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
-    thread,
-    time::Duration,
+    sync::mpsc::{self, Receiver},
+    time::{Duration, Instant},
 };
 use unicode_width::UnicodeWidthStr;
 
 /// How often the board redraws with nothing new, so ages and the stale marker keep moving.
 const TICK: Duration = Duration::from_secs(5);
+/// The shell's own keys, added to a layout's hint where they fit.
+const SHELL_KEYS: &str = " · L layout · q quit";
+/// The longest a new snapshot waits for the next terminal poll to end.
+const POLL: Duration = Duration::from_millis(20);
 
-pub fn run(home: &Path, by: Caller, layout: LayoutKind) -> Result<()> {
+pub fn run(home: &Path, by: Caller, layout: LayoutKind, rex: Option<String>) -> Result<()> {
     // The first snapshot comes before the terminal changes, so a closed kitchen or a board that
     // is off ends with the command's ordinary error.
     let model = client::fetch(home)?;
@@ -47,9 +53,9 @@ pub fn run(home: &Path, by: Caller, layout: LayoutKind) -> Result<()> {
         .map(|p| p.name)
         .unwrap_or_default();
     let (tx, rx) = mpsc::channel();
-    client::subscribe(home.to_path_buf(), tx.clone());
-    read_keys(tx);
+    client::subscribe(home.to_path_buf(), tx);
     let mut shell = Shell::new(home, by, kitchen, model, layout);
+    shell.jumper.rex = rex;
     let mut terminal = ratatui::init();
     let result = shell.run(&mut terminal, &rx);
     ratatui::restore();
@@ -59,28 +65,11 @@ pub fn run(home: &Path, by: Caller, layout: LayoutKind) -> Result<()> {
 enum Msg {
     Feed(Feed),
     Key(KeyEvent),
-    Redraw,
 }
 impl From<Feed> for Msg {
     fn from(feed: Feed) -> Msg {
         Msg::Feed(feed)
     }
-}
-
-fn read_keys(tx: Sender<Msg>) {
-    thread::spawn(move || {
-        loop {
-            let msg = match event::read() {
-                Ok(event::Event::Key(key)) if key.kind != KeyEventKind::Release => Msg::Key(key),
-                Ok(event::Event::Resize(..)) => Msg::Redraw,
-                Ok(_) => continue,
-                Err(_) => return,
-            };
-            if tx.send(msg).is_err() {
-                return;
-            }
-        }
-    });
 }
 
 /// A screen stacked over the layout's main screen.
@@ -127,6 +116,9 @@ struct Shell {
     screens: Vec<Screen>,
     input: Option<Input>,
     toast: Option<String>,
+    jumper: Jumper,
+    /// A viewer to run in the board's own terminal before the next draw.
+    inline: Option<Vec<String>>,
 }
 
 impl Shell {
@@ -142,24 +134,52 @@ impl Shell {
             screens: Vec::new(),
             input: None,
             toast: None,
+            jumper: Jumper::new(home.to_path_buf(), None),
+            inline: None,
         }
     }
 
     fn run(&mut self, terminal: &mut DefaultTerminal, rx: &Receiver<Msg>) -> Result<()> {
+        let mut drawn = Instant::now();
+        terminal.draw(|frame| self.draw(frame))?;
         loop {
-            terminal.draw(|frame| self.draw(frame))?;
-            let first = match rx.recv_timeout(TICK) {
-                Ok(msg) => msg,
-                Err(RecvTimeoutError::Timeout) => continue,
-                Err(RecvTimeoutError::Disconnected) => return Ok(()),
-            };
-            // Everything already waiting is handled before the next draw.
-            for msg in std::iter::once(first).chain(rx.try_iter()) {
-                if !self.handle(msg) {
+            let mut changed = false;
+            if event::poll(POLL)? {
+                // Resizes and other events only need the redraw.
+                if let event::Event::Key(key) = event::read()?
+                    && key.kind != KeyEventKind::Release
+                    && !self.handle(Msg::Key(key))
+                {
                     return Ok(());
                 }
+                changed = true;
+            }
+            for msg in rx.try_iter() {
+                self.handle(msg);
+                changed = true;
+            }
+            if let Some(command) = self.inline.take() {
+                self.run_inline(terminal, &command)?;
+                changed = true;
+            }
+            if changed || drawn.elapsed() >= TICK {
+                terminal.draw(|frame| self.draw(frame))?;
+                drawn = Instant::now();
             }
         }
+    }
+
+    /// Gives the terminal to `command` until it exits, then takes it back.
+    fn run_inline(&mut self, terminal: &mut DefaultTerminal, command: &[String]) -> Result<()> {
+        ratatui::restore();
+        let status = std::process::Command::new(&command[0])
+            .args(&command[1..])
+            .status();
+        *terminal = ratatui::init();
+        if let Err(error) = status {
+            self.toast = Some(format!("Could not open the agent's screen: {error}"));
+        }
+        Ok(())
     }
 
     /// Takes in one message; false to quit.
@@ -176,7 +196,6 @@ impl Shell {
                 })
             }
             Msg::Key(key) => return self.key(key),
-            Msg::Redraw => {}
         }
         true
     }
@@ -256,7 +275,12 @@ impl Shell {
                 _ => self.toast = Some(format!("{question} is no longer open")),
             },
             Action::Compose { ask, text } => self.input = Some(Input::Compose { ask, text }),
-            Action::Jump(_) | Action::OpenExplainer(_) | Action::RefreshExplainer(_) => {
+            Action::Jump(item) => match super::jump::agent_for(&self.model, &item) {
+                Ok(agent) => self.jump(Target::Agent(agent)),
+                Err(error) => self.toast = Some(format!("{error:#}")),
+            },
+            Action::JumpToSous(ask) => self.jump(Target::Sous(ask)),
+            Action::OpenExplainer(_) | Action::RefreshExplainer(_) => {
                 self.toast = Some("Not in this build of the board yet".into())
             }
             Action::NextLayout => {
@@ -337,6 +361,17 @@ impl Shell {
             }
             _ => {}
         }
+    }
+
+    fn jump(&mut self, target: Target) {
+        self.toast = Some(match self.jumper.jump(target) {
+            Ok((Jumped::Inline(command), said)) => {
+                self.inline = Some(command);
+                said.unwrap_or_else(|| "Back on the board".into())
+            }
+            Ok((Jumped::Elsewhere(opened), said)) => said.unwrap_or(opened),
+            Err(error) => format!("Can't jump: {error:#}"),
+        });
     }
 
     /// Closes the input panel when a write succeeded, and says how it went either way.
@@ -476,7 +511,7 @@ impl Shell {
                     _ => unreachable!("thread rows are entries"),
                 });
                 widgets::draw_thread(frame, body, &cx, *ask, selected);
-                "j/k move · Enter open · m message · a answer · Esc back"
+                "j/k · Enter open · m msg · a answer · c/s jump · Esc back"
             }
             Some(Screen::Text {
                 title,
@@ -512,8 +547,11 @@ impl Shell {
                 "j/k pick · or type · Enter send · Esc cancel".to_owned()
             }
             (Some(Input::Compose { .. }), _) => "Enter send · Esc cancel".to_owned(),
-            (None, true) => format!("{hint_text} · L layout · q quit"),
-            (None, false) => hint_text.to_owned(),
+            // The shell's own keys go last, and only while the layout's keys fit beside them.
+            (None, true) if hint_text.width() + SHELL_KEYS.width() <= width => {
+                format!("{hint_text}{SHELL_KEYS}")
+            }
+            (None, _) => hint_text.to_owned(),
         };
         let hint_line = match &self.toast {
             Some(toast) => Span::styled(widgets::truncate(toast, width), YOU),
@@ -671,6 +709,8 @@ fn thread_key(model: &Model, ask: AskId, cursor: &mut Cursor, key: KeyEvent) -> 
                 .next()
                 .map(|q| Action::Answer(q.id));
         }
+        KeyCode::Char('c') => return cursor.selected(&rows).map(Action::Jump),
+        KeyCode::Char('s') => return Some(Action::JumpToSous(Some(ask))),
         _ => {}
     }
     None

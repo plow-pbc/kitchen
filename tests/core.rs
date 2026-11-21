@@ -6097,3 +6097,41 @@ fn a_sender_receipt_for_a_closed_ask_can_only_replay_never_queue_new_work() {
     sous(&["ask", "update", "A1", "--reopen"]).unwrap();
     assert_eq!(send("Review the notes").unwrap()["status"], "queued");
 }
+
+/// Sends one request line to kitchen `home` and returns its answer.
+fn raw_request(home: &Path, request: Value) -> Value {
+    let mut stream = std::os::unix::net::UnixStream::connect(
+        runtime::socket_path(home, "control.sock").unwrap(),
+    )
+    .unwrap();
+    writeln!(stream, "{request}").unwrap();
+    next_snapshot(&mut std::io::BufReader::new(stream))
+}
+
+#[test]
+fn a_jump_names_its_own_viewer_and_types_nothing_it_cannot_see() {
+    let k = Kitchen::new();
+    k.open();
+    let jump = raw_request(
+        &k.instance(),
+        json!({"op": "jump", "name": "sous", "viewer": "board-1", "prefix": "[A1] "}),
+    );
+    // The test host has no screen, so the sous's input can't be seen to be empty.
+    assert_eq!(jump["typed"], false, "{jump}");
+    let shown = jump["jump"][1].as_str().unwrap();
+    assert!(
+        shown.contains("as board-1")
+            && shown.contains(
+                "sous isn't at an empty prompt, so nothing was typed: start your message with [A1]"
+            ),
+        "{jump}"
+    );
+    let unknown = raw_request(
+        &k.instance(),
+        json!({"op": "jump", "name": "nobody", "viewer": "board-1"}),
+    );
+    assert!(
+        unknown["error"].as_str().unwrap().contains("nobody"),
+        "{unknown}"
+    );
+}

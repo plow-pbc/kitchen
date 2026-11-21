@@ -49,6 +49,12 @@ impl Host for ProcessHost {
         }
         Ok(vec!["echo".into(), format!("attached {h}")])
     }
+    fn jump(&self, h: &str, viewer: &str, note: Option<&str>) -> Result<Vec<String>> {
+        Ok(vec![
+            "echo".into(),
+            format!("jumped to {h} as {viewer}: {}", note.unwrap_or("")),
+        ])
+    }
     fn attach_kitchen(&self) -> Result<Vec<String>> {
         Ok(vec!["echo".into(), "whole test kitchen".into()])
     }

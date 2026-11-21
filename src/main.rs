@@ -132,6 +132,10 @@ enum Action {
         /// Print the board once as JSON, in the digest's order.
         #[arg(long)]
         json: bool,
+        /// Inside Rex: open jumps to an agent in a split of this Rex session instead of in
+        /// the board's own pane.
+        #[arg(long, value_name = "SESSION", conflicts_with_all = ["digest", "json"])]
+        rex_session: Option<String>,
     },
     /// List unread reports or acknowledge one.
     Reports {
@@ -415,12 +419,13 @@ fn run(cli: Cli) -> Result<()> {
         layout,
         digest,
         json,
+        rex_session,
     } = cli.command
     {
         let form = match (digest, json) {
             (_, true) => board_ui::Form::Json,
             (true, _) => board_ui::Form::Digest,
-            _ => board_ui::Form::Live(layout),
+            _ => board_ui::Form::Live(layout, rex_session),
         };
         return board_ui::run(&home, caller(&root, &home)?, form, cli.pretty);
     }

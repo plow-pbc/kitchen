@@ -63,6 +63,16 @@ pub trait Host {
     fn attach_kitchen(&self) -> Result<Vec<String>> {
         bail!("UNSUPPORTED: host cannot attach")
     }
+    /// The command that shows the agent through a viewer of its own named `viewer`, so every
+    /// other viewer keeps the agent it shows and its size, showing `note` briefly on arrival.
+    /// The viewer ends when it detaches.
+    fn jump(&self, _handle: &str, _viewer: &str, _note: Option<&str>) -> Result<Vec<String>> {
+        bail!("UNSUPPORTED: host cannot attach")
+    }
+    /// Puts `text` in the agent's input as one paste. Never presses Enter.
+    fn paste(&self, _handle: &str, _text: &str) -> Result<()> {
+        bail!("UNSUPPORTED: host cannot paste")
+    }
     fn screen(&self, _handle: &str, _full: bool) -> Result<String> {
         bail!("UNSUPPORTED: host has no screen")
     }
@@ -329,4 +339,9 @@ pub trait Adapter {
     }
     /// Facts the backend reported since the last call.
     fn poll(&mut self, home: &Path, state: &crate::state::State) -> Result<Events<'static>>;
+    /// Whether `screen` shows the agent's own input, empty, with no menu or dialog open: the
+    /// only screen where pasted text is sure to land as typed input. False when unsure.
+    fn input_is_empty(&self, _screen: &str) -> bool {
+        false
+    }
 }
