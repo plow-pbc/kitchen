@@ -43,36 +43,25 @@ pub struct Cursor {
 }
 impl Cursor {
     /// Keeps the selection on its ask when a snapshot has taken its item away: on the ask's
-    /// own row, else the ask's row nearest where it was. False when `rows` hold nothing of that
-    /// ask, so the selection would fall to another ask's row.
-    pub fn follow(&mut self, rows: &[Item], model: &Model) -> bool {
+    /// own row, else the ask's row nearest where it was. With nothing of that ask in `rows`,
+    /// the selection falls to the row where it was.
+    pub fn follow(&mut self, rows: &[Item], model: &Model) {
         let found = self
             .selected
             .as_ref()
-            .and_then(|item| rows.iter().position(|r| r == item));
-        let kept = match (found, self.ask) {
-            (Some(_), _) | (None, None) => true,
-            (None, Some(ask)) => {
-                let near = |i: &usize| i.abs_diff(self.index);
-                let index = rows.iter().position(|r| *r == Item::Ask(ask)).or_else(|| {
-                    (0..rows.len())
-                        .filter(|i| model.ask_of(&rows[*i]) == Some(ask))
-                        .min_by_key(near)
-                });
-                if let Some(index) = index {
-                    self.select(rows, index);
-                }
-                index.is_some()
+            .is_some_and(|item| rows.contains(item));
+        if let (false, Some(ask)) = (found, self.ask) {
+            let near = |i: &usize| i.abs_diff(self.index);
+            let index = rows.iter().position(|r| *r == Item::Ask(ask)).or_else(|| {
+                (0..rows.len())
+                    .filter(|i| model.ask_of(&rows[*i]) == Some(ask))
+                    .min_by_key(near)
+            });
+            if let Some(index) = index {
+                self.select(rows, index);
             }
-        };
-        if kept {
-            self.ask = self.selected(rows).and_then(|item| model.ask_of(&item));
         }
-        kept
-    }
-    /// The ask the selection keeps to.
-    pub fn ask(&self) -> Option<AskId> {
-        self.ask
+        self.ask = self.selected(rows).and_then(|item| model.ask_of(&item));
     }
     /// The selected row among `rows`, after a snapshot may have moved or removed it.
     pub fn resolve(&mut self, rows: &[Item]) -> Option<usize> {

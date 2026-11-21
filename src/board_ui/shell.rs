@@ -1400,14 +1400,29 @@ mod tests {
         shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
         let row = selected_row(&mut shell, 120);
         assert!(row.trim_start().starts_with("› [A1]"), "{row}");
-        // With nothing of A1 left in the lanes, the ask tree takes the focus on A1.
+        // With nothing of A1 left in the lanes, the selection falls to the nearest lane row,
+        // and the footer names that row's ask; the lanes keep the focus.
         let model = &mut shell.model;
         let of_a1 = |id: &String| model.ticket(id).and_then(|t| t.ask) == Some(AskId(1));
         let keep: Vec<_> = model.queued.iter().filter(|t| !of_a1(t)).cloned().collect();
         model.queued = keep;
         model.owed.retain(|o| o.ask != Some(AskId(1)));
-        let text = screen(&mut shell, 120);
-        assert!(text.contains("› [A1] Fix the login bug"), "{text}");
+        let text = screen(&mut shell, 60);
+        let row = selected_row(&mut shell, 60);
+        assert!(row.trim_start().starts_with("› [A2]"), "{text}");
+        let footer = text
+            .lines()
+            .rev()
+            .skip(1)
+            .take(4)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(footer.contains("Add a test"), "{text}");
+        assert!(
+            !text.contains("Fix the login bug"),
+            "the tree took the focus\n{text}"
+        );
+        press(&mut shell, KeyCode::Tab);
         let hint = screen(&mut shell, 60).lines().last().unwrap().to_owned();
         assert!(hint.starts_with("Tab lanes"), "{hint}");
         assert!(hint.trim_end().ends_with("L layout · q quit"), "{hint}");

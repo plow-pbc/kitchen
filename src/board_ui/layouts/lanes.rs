@@ -231,21 +231,13 @@ fn draw_card(frame: &mut Frame, area: Rect, cx: &Context, item: &Item) {
 
 impl Lanes {
     /// Keeps the selection on its ask across snapshots. When the lanes hold nothing more of
-    /// that ask, as once its question is answered, the ask tree takes the focus on the ask.
+    /// that ask, as once its only question is answered, it falls to the nearest lane row, whose
+    /// ask the footer names.
     fn follow(&mut self, cx: &Context) {
-        let tree = items(&tree_rows(cx));
         if self.tree_focused {
-            self.tree.follow(&tree, cx.model);
-            return;
-        }
-        if self.lanes.follow(&items(&lane_rows(cx)), cx.model) {
-            return;
-        }
-        let ask = self.lanes.ask().map(Item::Ask);
-        if let Some(index) = tree.iter().position(|item| Some(item) == ask.as_ref()) {
-            self.tree.select(&tree, index);
-            self.tree.follow(&tree, cx.model);
-            self.tree_focused = true;
+            self.tree.follow(&items(&tree_rows(cx)), cx.model);
+        } else {
+            self.lanes.follow(&items(&lane_rows(cx)), cx.model);
         }
     }
 }
