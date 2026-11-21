@@ -6096,7 +6096,7 @@ fn a_sender_receipt_for_a_closed_ask_can_only_replay_never_queue_new_work() {
         assert!(
             refused.contains("ask A1 on the sending board is closed")
                 && refused.contains(&format!(
-                    "Reopen it with kitchen --kitchen-id {} ask update A1 --reopen",
+                    "closed. Run kitchen --kitchen-id {} ask update A1 --reopen, then send again.",
                     main.file_name().unwrap().to_str().unwrap()
                 )),
             "{refused}"
@@ -6569,4 +6569,274 @@ fn a_wake_names_the_board_revision_a_current_stream_has_seen() {
     let newer = raw_request(&k.instance(), json!({"op": "wake"}))["board_revision"].clone();
     assert!(newer.as_u64() > seen.as_u64(), "{newer} after {seen}");
     assert_eq!(next_snapshot(&mut stream)["revision"], newer);
+}
+
+#[test]
+fn free_text_may_start_with_a_hyphen() {
+    let k = board_kitchen();
+    let sous = |args: &[&str]| answer(&as_agent(&k, "sous", args));
+    let created = sous(&["ask", "create", "--coupon CODE flag"]).unwrap();
+    assert_eq!(created["ask"]["title"], "--coupon CODE flag");
+    let retitled = sous(&["ask", "update", "A1", "--title", "--json receipt output"]).unwrap();
+    assert_eq!(retitled["ask"]["title"], "--json receipt output");
+    sous(&["ask", "message", "A1", "-v is the verbose flag"]).unwrap();
+    let filed = sous(&[
+        "question",
+        "file",
+        "A1",
+        "--dry-run by default?",
+        "--option",
+        "-n",
+        "short flag",
+        "--option",
+        "--no-dry-run",
+        "-- long only",
+        "--recommend",
+        "1",
+    ])
+    .unwrap();
+    assert_eq!(filed["question"]["text"], "--dry-run by default?");
+    assert_eq!(
+        filed["question"]["options"],
+        json!([{"label":"-n","reason":"short flag"},{"label":"--no-dry-run","reason":"-- long only"}])
+    );
+    sous(&[
+        "question",
+        "file",
+        "A1",
+        "Second?",
+        "--option",
+        "a",
+        "b",
+        "--option",
+        "c",
+        "d",
+        "--recommend",
+        "1",
+    ])
+    .unwrap();
+    let answered = sous(&["question", "answer", "Q1", "-n, but only for imports"]).unwrap();
+    assert_eq!(
+        answered["question"]["answer"]["text"],
+        "-n, but only for imports"
+    );
+    let withdrawn = sous(&["question", "withdraw", "Q2", "--reason", "-- not needed"]).unwrap();
+    assert_eq!(withdrawn["question"]["reason"], "-- not needed");
+    sous(&["hire", "worker"]).unwrap();
+    let ticket = sous(&["ticket", "worker", "--help is wrong; fix it", "--ask", "A1"]).unwrap();
+    let id = ticket["ticket"].as_str().unwrap().to_owned();
+    let state = k.call(&["status", "--full"]);
+    let queued = state["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == id.as_str())
+        .unwrap();
+    assert_eq!(queued["text"], "--help is wrong; fix it");
+    // Flags still read as flags beside these values, before or after them.
+    let child = sous(&["ask", "create", "--parent", "A1", "--rank", "1", "-x child"]).unwrap();
+    assert_eq!(
+        (&child["ask"]["title"], &child["ask"]["parent"]),
+        (&json!("-x child"), &json!("A1"))
+    );
+    let after = sous(&["ask", "create", "-y sibling", "--parent", "A1"]).unwrap();
+    assert_eq!(
+        (&after["ask"]["title"], &after["ask"]["parent"]),
+        (&json!("-y sibling"), &json!("A1"))
+    );
+    sous(&[
+        "question",
+        "file",
+        "A1",
+        "Third?",
+        "--option",
+        "a",
+        "b",
+        "--option",
+        "c",
+        "d",
+        "--recommend",
+        "2",
+    ])
+    .unwrap();
+    let chosen = sous(&["question", "answer", "Q3", "--choice", "2"]).unwrap();
+    assert_eq!(chosen["question"]["answer"]["choice"], 2);
+    let dropped = sous(&["ask", "update", "A1", "--drop", "-1 from the head chef"]).unwrap();
+    assert_eq!(dropped["ask"]["reason"], "-1 from the head chef");
+}
+
+#[test]
+fn a_peer_answer_says_how_it_was_linked_and_relink_points_at_the_other_kitchen() {
+    let k = board_kitchen();
+    let main = k.instance();
+    let other = k.home.path().join("peer");
+    fs::create_dir(&other).unwrap();
+    k.command()
+        .current_dir(&other)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    let peer = fs::read_dir(k.home.path().join("kitchens"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| *p != main)
+        .unwrap();
+    as_agent_in(&k, &main, &["ask", "create", "Get it reviewed"]);
+    let sent = answer(&as_agent_in(
+        &k,
+        &main,
+        &[
+            "ticket",
+            "sous",
+            "Review it",
+            "--kitchen",
+            "peer",
+            "--ask",
+            "A1",
+            "--new-ask",
+            "-r review",
+        ],
+    ))
+    .unwrap();
+    let id = sent["ticket"].as_str().unwrap().to_owned();
+    assert_eq!(
+        k.call(&["ask", "list", "--kitchen", "peer"])["asks"][0]["title"],
+        "-r review"
+    );
+    let reply = answer(&as_agent_in(
+        &k,
+        &peer,
+        &[
+            "ticket",
+            "sous",
+            "Reviewed",
+            "--kitchen",
+            "plain folder",
+            "--reply-to",
+            &id,
+        ],
+    ))
+    .unwrap();
+    assert_eq!(
+        (&reply["ask"], &reply["answer_to"]),
+        (&json!("A1"), &json!(id.as_str()))
+    );
+    let linked = reply["linked"].as_str().unwrap();
+    assert!(
+        linked.contains("Kitchen plain folder queued this answer")
+            && linked.contains("filed it under its own ask A1")
+            && linked.contains("nothing to relink"),
+        "{linked}"
+    );
+    // The sender's sous trying to relink the ticket it sent gets told where that ticket lives.
+    let relink = answer(&as_agent_in(
+        &k,
+        &main,
+        &["ask", "relink", &id, "--ask", "A1"],
+    ))
+    .unwrap_err();
+    assert!(
+        relink.contains(&format!("ticket {id} is in kitchen peer"))
+            && relink.contains("already linked to ask A1"),
+        "{relink}"
+    );
+    let stray = answer(&as_agent_in(
+        &k,
+        &main,
+        &["ask", "relink", "beefcafe", "--ask", "A1"],
+    ))
+    .unwrap_err();
+    assert!(
+        stray.contains("has its ID in that kitchen, not here"),
+        "{stray}"
+    );
+}
+
+#[test]
+fn a_ticket_for_a_done_ask_is_told_the_reopen_command_first() {
+    let k = board_kitchen();
+    let sous = |args: &[&str]| answer(&as_agent(&k, "sous", args));
+    sous(&["ask", "create", "Ship"]).unwrap();
+    sous(&["ask", "update", "A1", "--done"]).unwrap();
+    sous(&["hire", "worker"]).unwrap();
+    let refused = sous(&["ticket", "worker", "One more fix", "--ask", "A1"]).unwrap_err();
+    assert!(
+        refused.starts_with(
+            "ERR_KITCHEN Refused: ask A1 is done. Run kitchen ask update A1 --reopen, then run this again"
+        ),
+        "{refused}"
+    );
+}
+
+#[test]
+fn an_option_given_a_flag_as_its_value_is_refused_unless_joined_with_equals() {
+    let k = board_kitchen();
+    let sous = |args: &[&str]| answer(&as_agent(&k, "sous", args));
+    sous(&["ask", "create", "Ship"]).unwrap();
+    let swallowed = sous(&["ask", "update", "A1", "--title", "--done"]).unwrap_err();
+    assert_eq!(
+        swallowed,
+        "ERR_USAGE --title needs a value, but the next word is the flag --done. Give --title its value, or to use the text --done itself, write --title=--done.\n"
+    );
+    let ask = &k.call(&["ask", "list"])["asks"][0];
+    assert_eq!(
+        (&ask["title"], &ask["state"]),
+        (&json!("Ship"), &json!("open"))
+    );
+
+    let titled = sous(&["ask", "update", "A1", "--title=--done"]).unwrap();
+    assert_eq!(
+        (&titled["ask"]["title"], &titled["ask"]["state"]),
+        (&json!("--done"), &json!("open"))
+    );
+    // A positional takes anything, flag names included.
+    assert_eq!(
+        sous(&["ask", "create", "--done"]).unwrap()["ask"]["title"],
+        "--done"
+    );
+    for (args, flag) in [
+        (vec!["ask", "update", "A1", "--drop", "--reopen"], "--drop"),
+        (
+            vec!["ticket", "eng", "x", "--new-ask", "--ask", "A1"],
+            "--new-ask",
+        ),
+    ] {
+        let refused = sous(&args).unwrap_err();
+        assert!(
+            refused.starts_with(&format!("ERR_USAGE {flag} needs a value")),
+            "{refused}"
+        );
+    }
+    // --option takes two values, which `=` can't give, so the refusal asks for other words.
+    let file = |label: &str| {
+        sous(&[
+            "question",
+            "file",
+            "A1",
+            "Q",
+            "--option",
+            label,
+            "r",
+            "--option",
+            "b",
+            "c",
+            "--recommend",
+            "1",
+        ])
+    };
+    let option = file("--recommend").unwrap_err();
+    assert!(
+        option.starts_with(
+            "ERR_USAGE --option takes LABEL and REASON, but value 1 is the flag --recommend"
+        ) && option.contains("reword it"),
+        "{option}"
+    );
+    file("--recommend flag").unwrap();
+    sous(&["question", "withdraw", "Q1", "--reason=--help"]).unwrap();
+    let dropped = sous(&["ask", "update", "A2", "--drop=--reopen"]).unwrap();
+    assert_eq!(
+        (&dropped["ask"]["state"], &dropped["ask"]["reason"]),
+        (&json!("dropped"), &json!("--reopen"))
+    );
 }

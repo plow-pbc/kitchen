@@ -100,6 +100,7 @@ enum Action {
     Ticket {
         name: String,
         /// Full task instructions, including the expected result.
+        #[arg(allow_hyphen_values = true)]
         text: String,
         /// Peer ticket ID to answer without asking for another reply.
         #[arg(long)]
@@ -109,8 +110,14 @@ enum Action {
         #[arg(long, value_name = "ID", conflicts_with = "reply_to")]
         ask: Option<board::AskId>,
         /// For another kitchen's sous: the title of the ask that kitchen's board creates for this
-        /// ticket. Defaults to the ticket's first line.
-        #[arg(long, value_name = "TITLE", conflicts_with = "reply_to")]
+        /// ticket. Defaults to the ticket's first line. A title that is exactly a flag is
+        /// written --new-ask=--TITLE.
+        #[arg(
+            long,
+            value_name = "TITLE",
+            conflicts_with = "reply_to",
+            allow_hyphen_values = true
+        )]
         new_ask: Option<String>,
         #[arg(long, value_name = "KEY", help = REQUEST_ID)]
         request_id: Option<String>,
@@ -195,12 +202,16 @@ Example, from the sous (each command prints the new ID; use the one you get):
       --option \"Wait for review\" \"the fix touches session handling\" \\
       --recommend 1                                                 -> Q1
   kitchen question answer Q1 --choice 1      (the head chef said so in chat)
-  kitchen ask thread A1                      (the ask and its events, oldest first)";
+  kitchen ask thread A1                      (the ask and its events, oldest first)
+
+Text may start with a hyphen. When the text of --title, --drop or --reason is exactly one of
+the command's flags, join them with =, as in --title=--done.";
 
 #[derive(Subcommand)]
 enum AskAction {
     /// Record something the head chef asked for. Prints the new ask.
     Create {
+        #[arg(allow_hyphen_values = true)]
         title: String,
         /// Put it under this ask.
         #[arg(long, value_name = "ID")]
@@ -217,7 +228,7 @@ enum AskAction {
             "no_explainer"])))]
     Update {
         ask: board::AskId,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         title: Option<String>,
         /// Move it under this ask.
         #[arg(long, value_name = "ID", conflicts_with = "root")]
@@ -235,7 +246,7 @@ enum AskAction {
         #[arg(long, conflicts_with = "drop")]
         reopen: bool,
         /// It won't be done, and why. Withdraws its open questions.
-        #[arg(long, value_name = "REASON")]
+        #[arg(long, value_name = "REASON", allow_hyphen_values = true)]
         drop: Option<String>,
         /// Attach an HTML page explaining the ask: a file path or an http(s) URL. Attach it
         /// again after refreshing it, so the board shows its new age.
@@ -263,6 +274,7 @@ enum AskAction {
     /// Post in an ask's thread. From the head chef's shell, the message also goes to the sous.
     Message {
         ask: board::AskId,
+        #[arg(allow_hyphen_values = true)]
         text: String,
         #[arg(long, value_name = "KEY", help = REQUEST_ID)]
         request_id: Option<String>,
@@ -275,9 +287,10 @@ enum QuestionAction {
     File {
         ask: board::AskId,
         /// The question, written to stand alone for someone who has read nothing else.
+        #[arg(allow_hyphen_values = true)]
         text: String,
         /// One option and the short reason for it; give at least two.
-        #[arg(long = "option", value_names = ["LABEL", "REASON"], num_args = 2, required = true)]
+        #[arg(long = "option", value_names = ["LABEL", "REASON"], num_args = 2, required = true, allow_hyphen_values = true)]
         options: Vec<String>,
         /// The 1-based option you recommend.
         #[arg(long, value_name = "N")]
@@ -294,12 +307,13 @@ enum QuestionAction {
         #[arg(long, value_name = "N")]
         choice: Option<usize>,
         /// His answer in his own words.
+        #[arg(allow_hyphen_values = true)]
         text: Option<String>,
     },
     /// Withdraw an open question; its history stays in the thread.
     Withdraw {
         question: board::QuestionId,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         reason: Option<String>,
     },
     /// List questions; open ones by default.
@@ -896,6 +910,80 @@ fn one_line(text: &str) -> String {
         .collect()
 }
 
+/// Free-text options take values that start with a hyphen, so `ask update A1 --title --done`
+/// would title the ask "--done" and never mark it done. A value that is exactly one of the
+/// command's own flags is refused instead; `--title=--done` still sets that text.
+fn swallowed_flag(args: &[String]) -> Option<String> {
+    use clap::CommandFactory;
+    let mut command = Cli::command();
+    command.build();
+    let mut at = 1;
+    // Find the subcommand being run, skipping options and their values on the way.
+    while let Some(word) = args.get(at) {
+        if let Some(sub) = command.find_subcommand(word).cloned() {
+            command = sub;
+        } else if word.starts_with("--") && !word.contains('=') {
+            let name = &word[2..];
+            let takes = command
+                .get_arguments()
+                .find(|a| a.get_long() == Some(name))
+                .is_some_and(|a| a.get_action().takes_values());
+            at += usize::from(takes);
+        } else if !word.starts_with('-') && command.has_subcommands() {
+            return None;
+        } else if !command.has_subcommands() {
+            break;
+        }
+        at += 1;
+        if !command.has_subcommands() {
+            break;
+        }
+    }
+    let flags: Vec<String> = command
+        .get_arguments()
+        .filter_map(|a| a.get_long())
+        .map(|long| format!("--{long}"))
+        .chain(["--help".into(), "-h".into()])
+        .collect();
+    for (i, word) in args.iter().enumerate().skip(at) {
+        let Some(arg) = word.strip_prefix("--").and_then(|name| {
+            command
+                .get_arguments()
+                .find(|a| a.get_long() == Some(name) && a.is_allow_hyphen_values_set())
+        }) else {
+            continue;
+        };
+        let count = arg.get_num_args().map_or(1, |n| n.min_values().max(1));
+        for (n, value) in args.iter().skip(i + 1).take(count).enumerate() {
+            if flags.contains(value) {
+                // `--flag=value` gives a flag only its first value, so it helps only when there
+                // is one.
+                return Some(if count == 1 {
+                    format!(
+                        "{word} needs a value, but the next word is the flag {value}. Give {word} its value, or to use the text {value} itself, write {word}={value}."
+                    )
+                } else {
+                    let names = arg
+                        .get_value_names()
+                        .map(|names| {
+                            names
+                                .iter()
+                                .map(|n| n.as_str())
+                                .collect::<Vec<_>>()
+                                .join(" and ")
+                        })
+                        .unwrap_or_else(|| format!("{count} values"));
+                    format!(
+                        "{word} takes {names}, but value {} is the flag {value}. Give it all its values; a value can't be exactly one of this command's flags, so reword it, as in \"{value} flag\".",
+                        n + 1
+                    )
+                });
+            }
+        }
+    }
+    None
+}
+
 fn main() {
     let mut args = env::args().skip(1);
     let command = loop {
@@ -925,6 +1013,11 @@ fn main() {
     if command.as_deref() == Some("hook") {
         let _ = claude::hook();
         return;
+    }
+    let args: Vec<String> = env::args().collect();
+    if let Some(problem) = swallowed_flag(&args) {
+        eprintln!("ERR_USAGE {}", one_line(&problem));
+        std::process::exit(2);
     }
     let cli = match Cli::try_parse() {
         Ok(c) => c,
