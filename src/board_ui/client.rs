@@ -258,19 +258,45 @@ pub fn jump(home: &Path, name: &str, viewer: &str) -> Result<Option<Vec<String>>
 }
 
 /// Asks for `[ask] ` in the sous's input. Returns whether it was typed, or none while `viewer`
-/// doesn't show the sous yet.
-pub fn tag_sous(home: &Path, by: &Caller, tag: &Tag, viewer: Option<&str>) -> Result<Option<bool>> {
+/// doesn't show the sous yet. `last` is the board's last try, which the viewer reports on.
+pub fn tag_sous(
+    home: &Path,
+    by: &Caller,
+    tag: &Tag,
+    viewer: Option<&str>,
+    last: bool,
+) -> Result<Option<bool>> {
     let answer = crate::platform::request(
         home,
         &Request::TagSous {
             ask: tag.ask,
             viewer: viewer.map(String::from),
             check: false,
+            last,
             by: by.clone(),
             history: Some(tag.history.clone()),
         },
     )?;
     Ok((answer["viewing"] == true).then(|| answer["typed"] == true))
+}
+
+/// How long a new viewer has to show the sous, its screen settled, before the board stops
+/// asking for its tag.
+const VIEWER_ARRIVES: Duration = Duration::from_secs(3);
+
+/// `tag_sous` for viewer `viewer`, asked again until it is typed or the time is up: a viewer
+/// takes a moment to arrive, and the sous redraws when one does. Each try types only when
+/// every check passes, so the tag is typed at most once.
+pub fn tag_when_viewing(home: &Path, by: &Caller, tag: &Tag, viewer: &str) -> Result<Option<bool>> {
+    let deadline = std::time::Instant::now() + VIEWER_ARRIVES;
+    loop {
+        let last = std::time::Instant::now() >= deadline;
+        let typed = tag_sous(home, by, tag, Some(viewer), last)?;
+        if typed == Some(true) || last {
+            return Ok(typed);
+        }
+        thread::sleep(Duration::from_millis(150));
+    }
 }
 
 /// For a sous in its own Rex tab, whether its tag would be typed if the tab came forward now;
@@ -282,28 +308,12 @@ pub fn check_tag(home: &Path, by: &Caller, tag: &Tag) -> Result<Option<bool>> {
             ask: tag.ask,
             viewer: None,
             check: true,
+            last: false,
             by: by.clone(),
             history: Some(tag.history.clone()),
         },
     )?;
     Ok((answer["own_tab"] == true).then(|| answer["would_type"] == true))
-}
-
-/// How long a new viewer has to show the sous before the board stops asking for its tag.
-const VIEWER_ARRIVES: Duration = Duration::from_secs(3);
-
-/// `tag_sous` for viewer `viewer`, asked again until the viewer shows the sous.
-pub fn tag_when_viewing(home: &Path, by: &Caller, tag: &Tag, viewer: &str) -> Result<Option<bool>> {
-    let deadline = std::time::Instant::now() + VIEWER_ARRIVES;
-    loop {
-        if let Some(typed) = tag_sous(home, by, tag, Some(viewer))? {
-            return Ok(Some(typed));
-        }
-        if std::time::Instant::now() >= deadline {
-            return Ok(None);
-        }
-        thread::sleep(Duration::from_millis(100));
-    }
 }
 
 /// Ends every board viewer nobody is attached to. Quick, so a board can ask on its way out.

@@ -629,11 +629,12 @@ impl Supervisor {
                 ask,
                 viewer,
                 check,
+                last,
                 by,
                 ..
             } => {
                 self.same_board(request)?;
-                self.tag_sous(*ask, viewer.as_deref(), *check, by)
+                self.tag_sous(*ask, viewer.as_deref(), *check, *last, by)
             }
             Request::SweepViews => Ok(json!({"swept": self.host.sweep_views()?})),
             Request::EndView { viewer } => {

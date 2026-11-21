@@ -229,6 +229,10 @@ pub enum Request {
         /// typed there now; type nothing and bring nothing forward.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         check: bool,
+        /// The board's last try: when nothing is typed, the viewer says so. Earlier tries that
+        /// type nothing stay quiet, since a screen still redrawing can read as not empty.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        last: bool,
         by: Caller,
         /// The board history the caller read its IDs from; a different one is refused.
         #[serde(default, skip_serializing_if = "Option::is_none")]

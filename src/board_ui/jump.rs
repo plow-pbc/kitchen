@@ -87,7 +87,10 @@ impl Jumper {
         let Some(command) = client::jump(&self.home, &name, &viewer)? else {
             // The sous's own Rex tab is in front now, so its tag can be asked for at once.
             let said = match ask {
-                Some(tag) => tagged(tag.ask, client::tag_sous(&self.home, &self.by, &tag, None)),
+                Some(tag) => tagged(
+                    tag.ask,
+                    client::tag_sous(&self.home, &self.by, &tag, None, true),
+                ),
                 None => format!("{name}'s own Rex tab is in front"),
             };
             return Ok(Jumped::Elsewhere(said));

@@ -40,6 +40,7 @@ impl Supervisor {
         ask: AskId,
         viewer: Option<&str>,
         check: bool,
+        last: bool,
         by: &Caller,
     ) -> Result<Value> {
         if *by != Caller::HeadChef {
@@ -85,13 +86,15 @@ impl Supervisor {
                         .is_ok_and(|screen| input.input_is_empty(&screen))
                     && self.host.paste(h, &text).is_ok();
                 let note = if typed {
-                    format!(
+                    Some(format!(
                         "[{ask}] is typed in the sous's input: finish your message, then press Enter"
-                    )
+                    ))
                 } else {
-                    format!("Nothing was typed: start your message with [{ask}]")
+                    last.then(|| format!("Nothing was typed: start your message with [{ask}]"))
                 };
-                let _ = self.host.tell(viewer, &note);
+                if let Some(note) = note {
+                    let _ = self.host.tell(viewer, &note);
+                }
                 typed
             }
             (Handle::Terminal(process), Some(place), None) => {
