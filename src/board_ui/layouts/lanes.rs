@@ -1,15 +1,13 @@
-//! The lanes show whose move comes next. The ranked ask tree gives the same work a home.
-//! Each view keeps its own selection by item ID while the shell owns all drill-downs.
+//! The lanes show whose move comes next: questions for you, what the sous owes, the cooks'
+//! work and what finished. On a wide screen everything about the selected row sits beside them;
+//! on a narrow one a short card sits below and Enter drills down. The ranked ask tree is the
+//! Tree layout's.
 
-use crate::{
-    board::AskState,
-    board_ui::{
-        Action, Context, Layout, Model,
-        digest::owed_text,
-        model::{Item, age, first_line},
-        widgets::{self, BOLD, Cursor, DIM, DONE, SOUS, WORKING, YOU, ask_tag},
-    },
-    state::Ticket,
+use crate::board_ui::{
+    Action, Context, Layout, detail,
+    digest::owed_text,
+    model::{Item, first_line},
+    widgets::{self, BOLD, Cursor, DIM, SOUS, YOU, ask_tag},
 };
 use ratatui::{
     Frame,
@@ -30,14 +28,15 @@ pub fn new() -> Box<dyn Layout> {
 #[derive(Default)]
 struct Lanes {
     lanes: Cursor,
-    tree: Cursor,
-    tree_focused: bool,
+    /// The item the detail pane showed last frame, and how far it is scrolled.
+    shown: Option<Item>,
+    scroll: usize,
 }
 
 enum Row {
     Heading(&'static str),
     Empty,
-    Item { item: Item, depth: usize },
+    Item(Item),
 }
 
 fn lane_rows(cx: &Context) -> Vec<Row> {
@@ -69,29 +68,7 @@ fn lane_rows(cx: &Context) -> Vec<Row> {
         if items.is_empty() {
             rows.push(Row::Empty);
         }
-        rows.extend(items.into_iter().map(|item| Row::Item { item, depth: 0 }));
-    }
-    rows
-}
-
-fn tree_rows(cx: &Context) -> Vec<Row> {
-    let mut rows = vec![Row::Heading("Asks by priority")];
-    for ask in cx.model.shown_asks() {
-        rows.push(Row::Item {
-            item: Item::Ask(ask.ask.id),
-            depth: ask.depth,
-        });
-        rows.extend(ask.open_questions.iter().map(|id| Row::Item {
-            item: Item::Question(*id),
-            depth: ask.depth + 1,
-        }));
-        rows.extend(ask.tickets.iter().map(|id| Row::Item {
-            item: Item::Ticket(id.clone()),
-            depth: ask.depth + 1,
-        }));
-    }
-    if rows.len() == 1 {
-        rows.push(Row::Empty);
+        rows.extend(items.into_iter().map(Row::Item));
     }
     rows
 }
@@ -99,55 +76,15 @@ fn tree_rows(cx: &Context) -> Vec<Row> {
 fn items(rows: &[Row]) -> Vec<Item> {
     rows.iter()
         .filter_map(|row| match row {
-            Row::Item { item, .. } => Some(item.clone()),
+            Row::Item(item) => Some(item.clone()),
             _ => None,
         })
         .collect()
 }
 
-fn ticket_state(model: &Model, ticket: &Ticket, now: u64) -> Span<'static> {
-    let (state, since, style) = match ticket.status.as_str() {
-        "queued" => ("queued", None, DIM),
-        "delivering" | "delivered" if model.blocked_on(&ticket.id).is_some() => {
-            ("blocked", None, SOUS)
-        }
-        "delivering" | "delivered" => ("working", ticket.started_at, WORKING),
-        outcome => (outcome, ticket.finished_at, widgets::outcome_style(outcome)),
-    };
-    let text = since.map_or_else(
-        || state.to_owned(),
-        |at| format!("{state} {}", age(now, at)),
-    );
-    Span::styled(text, style)
-}
-
-fn item_line(
-    cx: &Context,
-    item: &Item,
-    depth: usize,
-    selected: bool,
-    width: usize,
-) -> Line<'static> {
+fn item_line(cx: &Context, item: &Item, selected: bool, width: usize) -> Line<'static> {
     let m = cx.model;
     let (text, status) = match item {
-        Item::Ask(id) => {
-            let Some(ask) = m.ask(*id) else {
-                return Line::default();
-            };
-            let state = if ask.waiting {
-                Some(Span::styled("needs you", YOU))
-            } else if ask.owed || m.owed.iter().any(|owed| owed.ask == Some(*id)) {
-                Some(Span::styled("needs sous", SOUS))
-            } else if ask.ask.state == AskState::Done {
-                Some(Span::styled("done", DONE))
-            } else {
-                None
-            };
-            (
-                Span::styled(first_line(&ask.ask.title).to_owned(), BOLD),
-                state,
-            )
-        }
         Item::Question(id) => {
             let text = m.question(*id).map_or("", |q| first_line(&q.text));
             (Span::styled(text.to_owned(), YOU), None)
@@ -157,7 +94,10 @@ fn item_line(
                 return Line::default();
             };
             let text = format!("{} · {}", ticket.cook, first_line(&ticket.text));
-            (Span::raw(text), Some(ticket_state(m, ticket, cx.now)))
+            (
+                Span::raw(text),
+                Some(widgets::ticket_state(m, ticket, cx.now)),
+            )
         }
         _ => {
             let text = m
@@ -169,13 +109,10 @@ fn item_line(
             (Span::styled(text, SOUS), None)
         }
     };
-    // Deep trees still leave room for the ask ID and a readable summary.
-    let indent = Span::raw("  ".repeat(depth.min(width / 12)));
-    let mut left = vec![indent];
-    if depth == 0 || matches!(item, Item::Ask(_)) {
-        left.push(Span::styled(format!("{} ", ask_tag(m.ask_of(item))), DIM));
-    }
-    left.push(text);
+    let left = vec![
+        Span::styled(format!("{} ", ask_tag(m.ask_of(item))), DIM),
+        text,
+    ];
     widgets::row(selected, left, status, width)
 }
 
@@ -191,12 +128,12 @@ fn draw_rows(frame: &mut Frame, area: Rect, cx: &Context, rows: &[Row], selected
                 lines.push(Line::styled(*title, BOLD));
             }
             Row::Empty => lines.push(Line::styled("  —", DIM)),
-            Row::Item { item, depth } => {
+            Row::Item(item) => {
                 let active = selected == Some(item);
                 if active {
                     keep = lines.len();
                 }
-                lines.push(item_line(cx, item, *depth, active, usize::from(area.width)));
+                lines.push(item_line(cx, item, active, usize::from(area.width)));
             }
         }
     }
@@ -229,67 +166,67 @@ fn draw_card(frame: &mut Frame, area: Rect, cx: &Context, item: &Item) {
     }
 }
 
-impl Lanes {
-    /// Keeps the selection on its ask across snapshots. When the lanes hold nothing more of
-    /// that ask, as once its only question is answered, it falls to the nearest lane row, whose
-    /// ask the footer names.
-    fn follow(&mut self, cx: &Context) {
-        if self.tree_focused {
-            self.tree.follow(&items(&tree_rows(cx)), cx.model);
-        } else {
-            self.lanes.follow(&items(&lane_rows(cx)), cx.model);
-        }
+/// Draws `item`'s whole detail into `area` from line `scroll`, keeping the last line in view,
+/// and returns the scroll it drew at.
+fn draw_detail(frame: &mut Frame, area: Rect, cx: &Context, item: &Item, scroll: usize) -> usize {
+    let border = Block::default().borders(Borders::LEFT).border_style(DIM);
+    let content = border.inner(area);
+    frame.render_widget(border, area);
+    let content = Rect {
+        x: content.x + 1,
+        width: content.width.saturating_sub(1),
+        ..content
+    };
+    let lines = detail::lines(cx, item, usize::from(content.width));
+    let height = usize::from(content.height);
+    let scroll = scroll.min(lines.len().saturating_sub(height));
+    let more = lines.len() > scroll + height;
+    let shown: Vec<_> = lines.into_iter().skip(scroll).take(height).collect();
+    frame.render_widget(Paragraph::new(shown), content);
+    if more && content.width > 0 && content.height > 0 {
+        frame
+            .buffer_mut()
+            .set_string(content.right() - 1, content.bottom() - 1, "↓", DIM);
     }
+    scroll
 }
 
 impl Layout for Lanes {
     fn draw(&mut self, frame: &mut Frame, area: Rect, cx: &Context) {
+        let rows = lane_rows(cx);
+        let items = items(&rows);
+        self.lanes.follow(&items, cx.model);
+        let item = self.lanes.selected(&items);
+        if item != self.shown {
+            self.scroll = 0;
+        }
+        self.shown = item.clone();
+        if area.width >= WIDE {
+            let [left, right] = Split::horizontal([Constraint::Fill(1), Constraint::Fill(1)])
+                .spacing(1)
+                .areas(area);
+            draw_rows(frame, left, cx, &rows, item.as_ref());
+            if let Some(item) = &item {
+                self.scroll = draw_detail(frame, right, cx, item, self.scroll);
+            }
+            return;
+        }
+        self.shown = None;
         let [body, footer] = Split::vertical([
             Constraint::Fill(1),
             Constraint::Length(5.min(area.height / 3)),
         ])
         .areas(area);
-        self.follow(cx);
-        let lanes = lane_rows(cx);
-        let tree = tree_rows(cx);
-        let (active, cursor) = if self.tree_focused {
-            (&tree, &mut self.tree)
-        } else {
-            (&lanes, &mut self.lanes)
-        };
-        let item = cursor.selected(&items(active));
-        if body.width >= WIDE {
-            let [left, right] = Split::horizontal([Constraint::Fill(3), Constraint::Fill(2)])
-                .spacing(3)
-                .areas(body);
-            let (lane_item, tree_item) = if self.tree_focused {
-                (None, item.as_ref())
-            } else {
-                (item.as_ref(), None)
-            };
-            draw_rows(frame, left, cx, &lanes, lane_item);
-            draw_rows(frame, right, cx, &tree, tree_item);
-        } else {
-            draw_rows(frame, body, cx, active, item.as_ref());
-        }
-
+        draw_rows(frame, body, cx, &rows, item.as_ref());
         if let Some(item) = item {
             draw_card(frame, footer, cx, &item);
         }
     }
 
     fn key(&mut self, key: KeyEvent, cx: &Context) -> Option<Action> {
-        if key.code == KeyCode::Tab {
-            self.tree_focused = !self.tree_focused;
-            return None;
-        }
-        self.follow(cx);
-        let (rows, cursor) = if self.tree_focused {
-            (tree_rows(cx), &mut self.tree)
-        } else {
-            (lane_rows(cx), &mut self.lanes)
-        };
-        let items = items(&rows);
+        let items = items(&lane_rows(cx));
+        self.lanes.follow(&items, cx.model);
+        let cursor = &mut self.lanes;
         let item = cursor.selected(&items);
         let ask = item.as_ref().and_then(|item| cx.model.ask_of(item));
         match key.code {
@@ -297,6 +234,8 @@ impl Layout for Lanes {
             KeyCode::Up | KeyCode::Char('k') => cursor.step(&items, -1),
             KeyCode::Char('g') => cursor.select(&items, 0),
             KeyCode::Char('G') => cursor.select(&items, items.len().saturating_sub(1)),
+            KeyCode::Char('J') | KeyCode::PageDown | KeyCode::Char(' ') => self.scroll += 3,
+            KeyCode::Char('K') | KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(3),
             KeyCode::Enter => {
                 return match (ask, item?) {
                     (_, Item::Question(id)) => Some(Action::Answer(id)),
@@ -330,10 +269,14 @@ impl Layout for Lanes {
     }
 
     fn hint(&self) -> &'static str {
-        if self.tree_focused {
-            "Tab lanes · ↵ open · a answer · m msg"
+        if self.shown.is_some() {
+            "↵ open · J/K scroll detail · a answer · m message"
         } else {
-            "Tab asks · ↵ open · a answer · m message"
+            "↵ open · a answer · m message"
         }
+    }
+
+    fn detail(&self) -> Option<Item> {
+        self.shown.clone()
     }
 }

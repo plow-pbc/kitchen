@@ -791,6 +791,7 @@ mod tests {
         let cx = Context {
             model,
             now: crate::pause::now(),
+            fetched: &Default::default(),
         };
         terminal
             .draw(|frame| tree.draw(frame, frame.area(), &cx))
@@ -810,6 +811,7 @@ mod tests {
         let cx = Context {
             model,
             now: crate::pause::now(),
+            fetched: &Default::default(),
         };
         tree.key(KeyEvent::from(code), &cx)
     }

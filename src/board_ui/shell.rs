@@ -23,7 +23,7 @@ use super::{
     worker::{Done, Job, Worker},
 };
 use crate::{
-    board::{AskId, Event, Question, QuestionId, QuestionState, Reply, Via},
+    board::{AskId, Event, Question, QuestionId, QuestionState, Reply},
     protocol::Caller,
 };
 use anyhow::Result;
@@ -35,6 +35,7 @@ use ratatui::{
     widgets::Paragraph,
 };
 use std::{
+    collections::BTreeMap,
     path::Path,
     time::{Duration, Instant},
 };
@@ -43,7 +44,7 @@ use unicode_width::UnicodeWidthStr;
 /// How often the board redraws with nothing new, so ages and the stale marker keep moving.
 const TICK: Duration = Duration::from_secs(5);
 /// Stands in a text screen for a report still being fetched.
-const LOADING: &str = "Fetching the report…";
+const LOADING: &str = super::detail::FETCHING;
 /// How much of the chosen option's label must show for Enter to send it.
 const LABEL_SEEN: usize = 3;
 /// The shell's own keys, added to a layout's hint where they fit, the shorter form if only that
@@ -146,6 +147,11 @@ struct Shell {
     /// Where the inline viewer's helper reaches the supervisor.
     home: std::path::PathBuf,
     by: Caller,
+    /// Report texts fetched from the kitchen's history, by report ID, for detail panes.
+    fetched: BTreeMap<String, String>,
+    /// The report being fetched for a detail pane; one at a time, so the head chef's own
+    /// requests always find room in the worker's queue.
+    fetching: Option<String>,
 }
 
 impl Shell {
@@ -172,6 +178,8 @@ impl Shell {
             inline: None,
             home: home.to_path_buf(),
             by: by.clone(),
+            fetched: BTreeMap::new(),
+            fetching: None,
         }
     }
 
@@ -354,6 +362,7 @@ impl Shell {
                 let cx = Context {
                     model: &self.model,
                     now,
+                    fetched: &self.fetched,
                 };
                 self.layouts[index].key(key, &cx)
             }
@@ -613,9 +622,17 @@ impl Shell {
                 self.say(format!("Asked the sous to refresh {ask}'s explainer"))
             }
             Done::Refreshed(_, Err(error)) => self.say(format!("Not sent: {error:#}")),
-            Done::Report { ticket, text } => {
+            Done::Report {
+                ticket,
+                report,
+                text,
+            } => {
                 // The text, or the error in its place, comes from outside the board.
                 let text = super::model::plain(&text);
+                if self.fetching.as_deref() == Some(report.as_str()) {
+                    self.fetching = None;
+                }
+                self.fetched.insert(report, text.clone());
                 for screen in &mut self.screens {
                     if let Screen::Text { body, waiting, .. } = screen
                         && waiting.as_deref() == Some(ticket.as_str())
@@ -697,7 +714,11 @@ impl Shell {
                 ),
             )
             | (Item::Question(question), _) => match model.question(*question) {
-                Some(q) => (format!("{} [{}]", q.id, q.ask), question_text(q), None),
+                Some(q) => (
+                    format!("{} [{}]", q.id, q.ask),
+                    widgets::question_text(q),
+                    None,
+                ),
                 None => (question.to_string(), String::new(), None),
             },
             (Item::Report(id), _) => match model.report(id).and_then(|r| r.ticket.clone()) {
@@ -750,29 +771,9 @@ impl Shell {
             );
         };
         let title = format!("{} · {} · {}", t.cook, crate::state::short(&t.id), t.status);
-        // Newest first, the report that finished the ticket ahead of those from while it ran.
-        let mut reports: Vec<(&str, bool)> = model
-            .entries
-            .iter()
-            .rev()
-            .filter_map(|row| match &row.entry.event {
-                Event::ReportArrived {
-                    ticket,
-                    report,
-                    interim,
-                    ..
-                } if ticket == &t.id => Some((report.as_str(), *interim)),
-                _ => None,
-            })
-            .collect();
-        reports.sort_by_key(|(_, interim)| *interim);
-        let report = chosen.or(reports.first().map(|(id, _)| *id));
-        // The snapshot names an unread report by the shortest prefix that tells it apart.
+        let report = chosen.or(model.latest_report(&t.id));
         let unread = match report {
-            Some(id) => model
-                .reports
-                .iter()
-                .find(|r| !r.id.is_empty() && id.starts_with(r.id.as_str())),
+            Some(id) => model.unread_report(id),
             None => model.report_for(&t.id),
         };
         let mut body = t.text.clone();
@@ -782,6 +783,8 @@ impl Shell {
                 "\n\nReport ({}):\n{}",
                 report.outcome, report.text
             ));
+        } else if let Some(text) = report.and_then(|r| self.fetched.get(r)) {
+            body.push_str(&format!("\n\nReport ({}):\n{text}", t.status));
         } else if let Some(report) = report {
             body.push_str(&format!("\n\nReport ({}):\n{LOADING}", t.status));
             fetch = Some((t.id.clone(), report.to_owned()));
@@ -816,6 +819,7 @@ impl Shell {
         let cx = Context {
             model: &self.model,
             now,
+            fetched: &self.fetched,
         };
         let hint_text = match self.screens.last_mut() {
             Some(Screen::Thread { ask, cursor }) => {
@@ -856,6 +860,12 @@ impl Shell {
                 self.layouts[index].hint()
             }
         };
+        let wanted = match self.screens.is_empty() {
+            true => self.layouts[self.kind as usize]
+                .detail()
+                .and_then(|item| super::detail::report_to_fetch(&cx, &item)),
+            false => None,
+        };
         frame.render_widget(Paragraph::new(panel), panel_area);
         let hint_text = match (&self.input, self.screens.is_empty()) {
             (Some(Input::Answer { editing: true, .. }), _) => {
@@ -887,6 +897,18 @@ impl Shell {
             None => Span::styled(widgets::truncate(&hint_text, width), DIM),
         };
         frame.render_widget(Paragraph::new(Line::from(hint_line)), hint);
+        if let Some((ticket, report)) = wanted
+            && self.fetching.is_none()
+            && self
+                .worker
+                .send(Job::Report {
+                    ticket,
+                    report: report.clone(),
+                })
+                .is_ok()
+        {
+            self.fetching = Some(report);
+        }
     }
 
     fn header(&self, width: usize, now: u64) -> Line<'static> {
@@ -1128,42 +1150,6 @@ fn thread_key(model: &Model, ask: AskId, cursor: &mut Cursor, key: KeyEvent) -> 
     None
 }
 
-/// A question, its options and what became of it, as text.
-fn question_text(q: &Question) -> String {
-    let mut text = format!("{}\n", q.text);
-    for (n, option) in q.options.iter().enumerate() {
-        let recommended = if n + 1 == q.recommend {
-            " (recommended)"
-        } else {
-            ""
-        };
-        text.push_str(&format!(
-            "\n{}. {}{recommended}\n   {}",
-            n + 1,
-            option.label,
-            option.reason
-        ));
-    }
-    match (&q.state, &q.answer, &q.reason) {
-        (QuestionState::Answered, Some(answer), _) => {
-            let place = if answer.via == Via::Board {
-                "on the board"
-            } else {
-                "in chat"
-            };
-            text.push_str(&format!("\n\nAnswered {place}: {}", answer.text));
-        }
-        (QuestionState::Withdrawn, _, reason) => {
-            text.push_str("\n\nWithdrawn");
-            if let Some(reason) = reason {
-                text.push_str(&format!(": {reason}"));
-            }
-        }
-        _ => {}
-    }
-    text
-}
-
 /// The end of `text` that fits `width` columns, so the cursor stays in view while typing.
 fn tail(text: &str, width: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
@@ -1175,6 +1161,7 @@ fn tail(text: &str, width: usize) -> String {
 mod tests {
     use super::super::model::tests::{model, state};
     use super::*;
+    use crate::board::Via;
     use ratatui::{Terminal, backend::TestBackend};
 
     fn shell() -> Shell {
@@ -1221,7 +1208,7 @@ mod tests {
             "\nSous owes ",
             "[A2] eng's report (completed) is unread",
             "[A1] qa · Check the fix",
-            "Tab asks · ↵ open · a answer · m message · L layout · q quit",
+            "↵ open · a answer · m message · L layout · q quit",
         ] {
             assert!(text.contains(want), "missing {want:?} in\n{text}");
         }
@@ -1229,67 +1216,137 @@ mod tests {
     }
 
     #[test]
-    fn the_ranked_tree_shares_the_wide_screen_and_is_a_tab_away_at_sixty() {
+    fn wide_lanes_show_everything_about_the_selected_row_beside_them() {
+        let mut state = state();
+        let detail = "Review is a day out; the fix touches session handling.";
+        state.board.questions[0].text = format!("Ship today, or wait for review?\n{detail}");
         let mut shell = shell();
+        shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
         let wide = screen(&mut shell, 120);
-        assert!(wide.contains("Asks by priority"));
-        assert!(wide.contains("[A2] Add a test"));
-        assert!(!wide.contains("Old idea"));
-        assert!(!screen(&mut shell, 60).contains("Asks by priority"));
+        assert!(!wide.contains("Asks by priority"), "{wide}");
+        for want in [
+            "│ Ship today, or wait for review?",
+            "│ Review is a day out; the fix touches session handling.",
+            "│ 1. Ship today (recommended)",
+            "│    users are locked out",
+            "│ 2. Wait",
+            "│ ── Ask",
+            "│ A1 Fix the login bug",
+            "now You: Any news?",
+            "J/K scroll detail",
+        ] {
+            assert!(wide.contains(want), "missing {want:?} in\n{wide}");
+        }
+        let row = selected_row(&mut shell, 120);
+        let row = row.split('│').next().unwrap();
+        assert!(!row.contains("Review is a day out"), "{row}");
 
-        press(&mut shell, KeyCode::Down);
-        press(&mut shell, KeyCode::Tab);
+        // The finished ticket: its whole text and the report that finished it.
+        press(&mut shell, KeyCode::Char('G'));
+        let wide = screen(&mut shell, 120);
+        for want in [
+            "│ eng · completed now",
+            "│ Write a failing test",
+            "│ for the login bug.",
+            "│ Latest report (completed)",
+            "│ DONE: test is red",
+            "│ A2 Add a test",
+        ] {
+            assert!(wide.contains(want), "missing {want:?} in\n{wide}");
+        }
+
+        // Narrow: no pane, the card below, and Enter drills down as before.
         let narrow = screen(&mut shell, 60);
-        assert!(narrow.contains("› [A1] Fix the login bug"));
-        assert!(narrow.contains("    [A2] Add a test"));
-        assert!(narrow.contains("    Ship today, or wait for review?"));
-        assert!(!narrow.contains("[A1] Ship today"));
-        assert!(narrow.contains("Waiting on you: a to answer"));
-        press(&mut shell, KeyCode::Down);
-        press(&mut shell, KeyCode::Enter);
-        assert!(screen(&mut shell, 60).contains("── Q1 [A1]"));
-        press(&mut shell, KeyCode::Esc);
-        assert!(!narrow.contains("\nSous "));
-        press(&mut shell, KeyCode::Tab);
-        assert!(screen(&mut shell, 60).contains("› [A2] eng's report"));
-
+        assert!(!narrow.contains('│'), "{narrow}");
+        assert!(!narrow.contains("DONE: test is red"), "{narrow}");
         press(&mut shell, KeyCode::Enter);
         assert!(screen(&mut shell, 60).contains("A2 Add a test"));
     }
 
     #[test]
-    fn the_ask_tree_shows_owed_work_even_without_a_head_chef_message() {
+    fn a_long_detail_scrolls_and_starts_over_for_the_next_row() {
+        let mut state = state();
+        let body: Vec<_> = (1..=60).map(|n| format!("line {n}")).collect();
+        state.tickets[0].text = format!("Write a failing test\n{}", body.join("\n"));
         let mut shell = shell();
-        let ask = AskId(2);
-        shell
-            .model
-            .asks
-            .iter_mut()
-            .find(|row| row.ask.id == ask)
-            .unwrap()
-            .owed = false;
-        shell
-            .model
-            .owed
-            .retain(|owed| matches!(owed.item, Item::Report(_)));
-        assert!(shell.model.owed.iter().any(|owed| owed.ask == Some(ask)));
-        let text = screen(&mut shell, 120);
+        shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
+        press(&mut shell, KeyCode::Char('G'));
+        let top = screen(&mut shell, 120);
+        assert!(top.contains("│ line 1 ") && top.contains('↓'), "{top}");
+        for _ in 0..30 {
+            press(&mut shell, KeyCode::Char('J'));
+        }
+        let end = screen(&mut shell, 120);
         assert!(
-            text.lines()
-                .any(|line| line.contains("[A2] Add a test") && line.contains("needs sous")),
-            "{text}"
+            end.contains("│ line 60 ") && !end.contains("│ line 1 "),
+            "{end}"
         );
+        assert!(!end.contains('↓'), "the end is in view\n{end}");
+        press(&mut shell, KeyCode::Char('k'));
+        let next = screen(&mut shell, 120);
+        assert!(next.contains("│ qa · queued"), "{next}");
+        assert!(next.contains("│ Check the fix"), "{next}");
     }
 
     #[test]
-    fn a_long_wrapped_ask_card_marks_overflow() {
+    fn a_detail_fetches_a_read_report_once_and_shows_it() {
+        let mut state = state();
+        state.reports.iter_mut().for_each(|r| r.acknowledged = true);
+        let ticket = state.tickets[0].id.clone();
         let mut shell = shell();
-        shell.model.asks[0].ask.title = "Long ask title ".repeat(24);
-        press(&mut shell, KeyCode::Tab);
+        shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
+        press(&mut shell, KeyCode::Char('G'));
+        assert!(screen(&mut shell, 120).contains(LOADING));
+        let report = shell.model.latest_report(&ticket).unwrap().to_owned();
+        assert_eq!(shell.fetching.as_deref(), Some(report.as_str()));
+        shell.finish(Done::Report {
+            ticket: ticket.clone(),
+            report: report.clone(),
+            text: "DONE: \u{1b}[31mred".into(),
+        });
+        assert!(shell.fetching.is_none());
+        let text = screen(&mut shell, 120);
+        assert!(text.contains("│ DONE: red"), "{text}");
+        assert!(
+            shell.fetching.is_none(),
+            "a fetched report is not fetched again"
+        );
+        // The text screen uses it too, without fetching.
+        shell.apply(Action::OpenText(Item::Ticket(ticket)));
+        let Some(Screen::Text { body, waiting, .. }) = shell.screens.last() else {
+            panic!("no text screen")
+        };
+        assert!(body.contains("DONE: red") && waiting.is_none(), "{body}");
+    }
+
+    #[test]
+    fn every_list_row_shows_only_a_questions_and_tickets_first_line() {
+        let mut state = state();
+        state.board.questions[0].text = "Ship today?\nHIDDEN question detail".into();
+        state.tickets[0].text = "Write a failing test\nHIDDEN ticket detail".into();
+        for kind in LayoutKind::ALL {
+            let mut shell = shell_in(kind);
+            shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
+            // Threads shows a question inside its ask's conversation.
+            if kind == LayoutKind::Threads {
+                press(&mut shell, KeyCode::Enter);
+            }
+            for width in [60, 99] {
+                let text = screen(&mut shell, width);
+                assert!(text.contains("Ship today?"), "{kind:?}\n{text}");
+                assert!(!text.contains("HIDDEN"), "{kind:?} at {width}\n{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_wrapped_card_marks_overflow() {
+        let mut shell = shell();
+        shell.model.questions[0].text = "Long question title ".repeat(24);
         let text = screen(&mut shell, 60);
         let lines: Vec<_> = text.lines().collect();
         assert!(lines[24].starts_with('─'));
-        assert!(lines[28].starts_with("title") || lines[28].starts_with("Long"));
+        assert!(lines[28].starts_with("Long"), "{text}");
         assert!(lines[28].ends_with('…'), "{text}");
     }
 
@@ -1418,14 +1475,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(footer.contains("Add a test"), "{text}");
-        assert!(
-            !text.contains("Fix the login bug"),
-            "the tree took the focus\n{text}"
-        );
-        press(&mut shell, KeyCode::Tab);
-        let hint = screen(&mut shell, 60).lines().last().unwrap().to_owned();
-        assert!(hint.starts_with("Tab lanes"), "{hint}");
-        assert!(hint.trim_end().ends_with("L layout · q quit"), "{hint}");
+        assert!(!text.contains("Fix the login bug"), "{text}");
     }
 
     #[test]
@@ -1596,6 +1646,7 @@ mod tests {
         let cx = Context {
             model: &shell.model,
             now,
+            fetched: &shell.fetched,
         };
         let card: Vec<String> = widgets::card(&cx, &Item::Ask(AskId(2)))
             .iter()
@@ -1628,8 +1679,10 @@ mod tests {
         shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
         shell.apply(Action::OpenText(Item::Ticket(ticket.clone())));
         assert!(screen(&mut shell, 60).contains(LOADING));
+        let report = shell.model.latest_report(&ticket).unwrap().to_owned();
         shell.finish(Done::Report {
             ticket,
+            report,
             text: "kitchen not open: \u{1b}[2J\u{1b}]0;owned\u{7}\u{9b}31mgone".into(),
         });
         let text = screen(&mut shell, 60);

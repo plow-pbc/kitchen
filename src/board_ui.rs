@@ -12,6 +12,7 @@
 //! - `worker`: the thread that makes the board's requests, so the screen never waits on them.
 //! - `shell`: the terminal, the event loop, and everything every layout shares: the header and
 //!   hint line, the thread view, the full-text view, the answer picker and the compose line.
+//! - `detail`: everything about one item, unabridged, for a pane beside a list.
 //! - `widgets`: styles and drawing helpers a layout may reuse, including the thread itself.
 //! - `jump`: showing an agent's own screen from the board, and coming back.
 //! - `keys`: the thread that reads the terminal, so a closed one can never hold up the board.
@@ -43,6 +44,7 @@
 //! columns; colour only on state; no counts or meters.
 
 mod client;
+mod detail;
 mod digest;
 mod jump;
 mod keys;
@@ -96,6 +98,8 @@ pub struct Context<'a> {
     pub model: &'a Model,
     /// Unix seconds.
     pub now: u64,
+    /// Report texts fetched from the kitchen's history, by report ID.
+    pub fetched: &'a std::collections::BTreeMap<String, String>,
 }
 
 /// One way to arrange the main screen. See the module docs.
@@ -106,6 +110,10 @@ pub trait Layout {
     fn key(&mut self, key: KeyEvent, cx: &Context) -> Option<Action>;
     /// This layout's keys for the hint line, shortest first; the shell adds its own.
     fn hint(&self) -> &'static str;
+    /// The item the last frame showed in full, so the shell can fetch a report it lacks.
+    fn detail(&self) -> Option<Item> {
+        None
+    }
 }
 
 /// The layouts, in the order the layout key cycles through them. `as usize` indexes `ALL`.

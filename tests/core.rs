@@ -6678,6 +6678,38 @@ fn a_wake_names_the_board_revision_a_current_stream_has_seen() {
 }
 
 #[test]
+fn a_question_keeps_its_title_line_and_the_detail_after_it() {
+    let k = board_kitchen();
+    let sous = |args: &[&str]| answer(&as_agent(&k, "sous", args));
+    sous(&["ask", "create", "Pick a layout"]).unwrap();
+    let text = "Which layout to keep?\nLanes reads at a glance; Tree shows every ask.";
+    let filed = sous(&[
+        "question",
+        "file",
+        "A1",
+        text,
+        "--option",
+        "Lanes",
+        "glance",
+        "--option",
+        "Tree",
+        "every ask",
+        "--recommend",
+        "1",
+    ])
+    .unwrap();
+    assert_eq!(filed["question"]["text"], text);
+    let digest = k.command().args(["board", "--digest"]).output().unwrap();
+    assert!(digest.status.success());
+    let digest = String::from_utf8_lossy(&digest.stdout);
+    assert!(
+        digest.contains("Q1 [A1] Which layout to keep?\n"),
+        "{digest}"
+    );
+    assert!(!digest.contains("Lanes reads at a glance"), "{digest}");
+}
+
+#[test]
 fn free_text_may_start_with_a_hyphen() {
     let k = board_kitchen();
     let sous = |args: &[&str]| answer(&as_agent(&k, "sous", args));

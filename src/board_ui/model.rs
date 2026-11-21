@@ -259,6 +259,33 @@ impl Model {
             .iter()
             .find(|r| r.ticket.as_deref() == Some(crate::state::short(ticket)))
     }
+    /// The ID of a ticket's report to show: the one that finished it, else its newest from
+    /// while it ran.
+    pub fn latest_report(&self, ticket: &str) -> Option<&str> {
+        let mut reports: Vec<(&str, bool)> = self
+            .entries
+            .iter()
+            .rev()
+            .filter_map(|row| match &row.entry.event {
+                Event::ReportArrived {
+                    ticket: of,
+                    report,
+                    interim,
+                    ..
+                } if of == ticket => Some((report.as_str(), *interim)),
+                _ => None,
+            })
+            .collect();
+        reports.sort_by_key(|(_, interim)| *interim);
+        reports.first().map(|(id, _)| *id)
+    }
+    /// Report `id` while the sous hasn't read it; the snapshot names an unread report by the
+    /// shortest prefix that tells it apart.
+    pub fn unread_report(&self, id: &str) -> Option<&Report> {
+        self.reports
+            .iter()
+            .find(|r| !r.id.is_empty() && id.starts_with(r.id.as_str()))
+    }
     pub fn agent(&self, name: &str) -> Option<&AgentRow> {
         self.agents.iter().find(|a| a.name == name)
     }

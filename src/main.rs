@@ -197,7 +197,8 @@ Example, from the sous (each command prints the new ID; use the one you get):
   kitchen ask create \"Fix the login bug\"                          -> A1
   kitchen ask create \"Add a regression test\" --parent A1          -> A2
   kitchen ticket eng \"Write a failing test for the login bug; report DONE.\" --ask A2
-  kitchen question file A1 \"Ship the fix today, or wait for review?\" \\
+  kitchen question file A1 \"Ship today?
+The login fix is ready; review would take a day.\" \\
       --option \"Ship today\" \"users are locked out now\" \\
       --option \"Wait for review\" \"the fix touches session handling\" \\
       --recommend 1                                                 -> Q1
@@ -286,7 +287,10 @@ enum QuestionAction {
     /// File a decision for the head chef on an ask, with options and a recommendation.
     File {
         ask: board::AskId,
-        /// The question, written to stand alone for someone who has read nothing else.
+        /// The question, written to stand alone for someone who has read nothing else. Its
+        /// first line is a pithy title of a few words, such as "Which layout to keep?": the
+        /// board's lists show only that line. Put the detail after a newline; the board shows
+        /// it all where the question is opened.
         #[arg(allow_hyphen_values = true)]
         text: String,
         /// One option and the short reason for it; give at least two.

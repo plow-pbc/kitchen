@@ -175,7 +175,7 @@ impl<'a> Digest<'a> {
 
         out.section("Waiting on the head chef");
         for q in &self.waiting {
-            out.line(2, &format!("{} [{}] {}", q.id, q.ask, q.text));
+            out.line(2, &format!("{} [{}] {}", q.id, q.ask, first_line(&q.text)));
             for (n, choice) in q.options.iter().enumerate() {
                 let recommended = if n + 1 == q.recommend {
                     " (recommended)"
@@ -385,6 +385,21 @@ mod tests {
             assert!(text.contains(want), "missing {want:?} in\n{text}");
         }
         assert!(!text.contains("Old idea"));
+    }
+
+    #[test]
+    fn the_digest_lists_a_question_by_its_first_line_and_json_keeps_it_whole() {
+        let mut state = state();
+        state.board.questions[0].text = "Ship today?\nThe fix touches sessions.".into();
+        let model = model(&state);
+        let text = Digest::new(&model, 0).text(80);
+        assert!(text.contains("Q1 [A1] Ship today?\n"), "{text}");
+        assert!(!text.contains("touches sessions."), "{text}");
+        let json = serde_json::to_value(Digest::new(&model, 0)).unwrap();
+        assert_eq!(
+            json["waiting"][0]["text"],
+            "Ship today?\nThe fix touches sessions."
+        );
     }
 
     #[test]

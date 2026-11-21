@@ -8,7 +8,9 @@ use super::{
     digest::{owed_text, tag},
     model::{EntryRow, Item, Model, age, first_line},
 };
-use crate::board::{AskId, AskState, Author, Delivery, Event, QuestionState, Source, Via};
+use crate::board::{
+    AskId, AskState, Author, Delivery, Event, Question, QuestionState, Source, Via,
+};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -412,7 +414,7 @@ fn item_card(cx: &Context, item: &Item, show_tag: bool) -> Vec<Line<'static>> {
                 })
                 .collect();
             vec![
-                Line::from(Span::styled(q.text.replace('\n', " "), BOLD)),
+                Line::from(Span::styled(first_line(&q.text).to_owned(), BOLD)),
                 Line::from(Span::styled(options.join(" · "), YOU)),
                 ask_line(),
             ]
@@ -445,4 +447,57 @@ fn item_card(cx: &Context, item: &Item, show_tag: bool) -> Vec<Line<'static>> {
             ]
         }
     }
+}
+
+/// A question, its options and what became of it, as text.
+pub fn question_text(q: &Question) -> String {
+    let mut text = format!("{}\n", q.text);
+    for (n, option) in q.options.iter().enumerate() {
+        let recommended = if n + 1 == q.recommend {
+            " (recommended)"
+        } else {
+            ""
+        };
+        text.push_str(&format!(
+            "\n{}. {}{recommended}\n   {}",
+            n + 1,
+            option.label,
+            option.reason
+        ));
+    }
+    match (&q.state, &q.answer, &q.reason) {
+        (QuestionState::Answered, Some(answer), _) => {
+            let place = if answer.via == Via::Board {
+                "on the board"
+            } else {
+                "in chat"
+            };
+            text.push_str(&format!("\n\nAnswered {place}: {}", answer.text));
+        }
+        (QuestionState::Withdrawn, _, reason) => {
+            text.push_str("\n\nWithdrawn");
+            if let Some(reason) = reason {
+                text.push_str(&format!(": {reason}"));
+            }
+        }
+        _ => {}
+    }
+    text
+}
+
+/// A ticket's state in a word or two and its colour, with how long it has been so.
+pub fn ticket_state(model: &Model, ticket: &crate::state::Ticket, now: u64) -> Span<'static> {
+    let (state, since, style) = match ticket.status.as_str() {
+        "queued" => ("queued", None, DIM),
+        "delivering" | "delivered" if model.blocked_on(&ticket.id).is_some() => {
+            ("blocked", None, SOUS)
+        }
+        "delivering" | "delivered" => ("working", ticket.started_at, WORKING),
+        outcome => (outcome, ticket.finished_at, outcome_style(outcome)),
+    };
+    let text = since.map_or_else(
+        || state.to_owned(),
+        |at| format!("{state} {}", age(now, at)),
+    );
+    Span::styled(text, style)
 }

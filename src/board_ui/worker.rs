@@ -65,6 +65,7 @@ pub enum Done {
     Refreshed(AskId, Result<()>),
     Report {
         ticket: String,
+        report: String,
         text: String,
     },
 }
@@ -116,6 +117,7 @@ impl Worker {
                         ticket,
                         text: client::report_text(&home, &report)
                             .unwrap_or_else(|error| format!("{error:#}")),
+                        report,
                     },
                 };
                 if finished.send(result).is_err() {
