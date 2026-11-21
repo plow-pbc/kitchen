@@ -953,11 +953,12 @@ fn role_catalog_is_installed_and_listed_for_the_sous() {
     let entries = catalog["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 4);
     for entry in entries {
-        assert!(
-            entry["identifier"]
-                .as_str()
-                .unwrap()
-                .starts_with("urn:air:")
+        assert_eq!(
+            entry["identifier"],
+            format!(
+                "urn:air:plow.co:kitchen:{}",
+                entry["displayName"].as_str().unwrap()
+            )
         );
         assert_eq!(entry["type"], "text/markdown");
         assert!(entry.get("data").is_some() && entry.get("url").is_none());

@@ -701,7 +701,7 @@ pub fn catalog() -> Result<Value> {
         .into_iter()
         .map(|role| {
             json!({
-                "identifier": format!("urn:air:plow.co:kitchen:role:{}", role.name),
+                "identifier": format!("urn:air:plow.co:kitchen:{}", role.name),
                 "displayName": role.name,
                 "type": "text/markdown",
                 "data": role.body,
