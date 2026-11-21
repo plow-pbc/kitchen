@@ -6515,6 +6515,10 @@ fn keys_typed_while_a_jump_has_the_terminal_never_reach_the_board() {
     wait_for_output(&board.output, "\u{1b}[?1049l");
     keys.write_all(b"q").unwrap();
     wait_for_output(&board.output, "Back on the board");
+    // What the viewer prints for itself on the way out, as tmux's "[detached …]" line, stays
+    // out of the head chef's terminal.
+    let seen = String::from_utf8_lossy(&board.output.lock().unwrap()).into_owned();
+    assert!(!seen.contains("jumped to"), "{seen:?}");
     // A key the board ignores here; a held-back q arrives with it.
     keys.write_all(b"j").unwrap();
     thread::sleep(Duration::from_millis(500));

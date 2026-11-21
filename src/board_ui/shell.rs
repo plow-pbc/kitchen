@@ -243,8 +243,11 @@ impl Shell {
             return;
         }
         ratatui::restore();
+        // The viewer draws on the terminal it reads; what it prints on the way out, as tmux's
+        // "[detached …]", would stay in the head chef's terminal after the board quits.
         let child = std::process::Command::new(&command[0])
             .args(&command[1..])
+            .stdout(std::process::Stdio::null())
             .spawn();
         let ask = ask.filter(|_| child.is_ok());
         let tag = ask.clone().map(|tag| {
