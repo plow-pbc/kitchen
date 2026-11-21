@@ -645,11 +645,12 @@ impl Layout for Tree {
                     text: String::new(),
                 });
             }
-            KeyCode::Char('J') => {
+            KeyCode::Char('c') => {
                 if let Node::Item(item) = node {
                     return Some(Action::Jump(item));
                 }
             }
+            KeyCode::Char('s') => return Some(Action::JumpToSous(ask)),
             KeyCode::Char('e') => return Some(Action::OpenExplainer(ask?)),
             KeyCode::Char('E') => return Some(Action::RefreshExplainer(ask?)),
             _ => {}
@@ -658,7 +659,7 @@ impl Layout for Tree {
     }
 
     fn hint(&self) -> &'static str {
-        "j/k · Enter · a answer · m message · Tab question · Space fold"
+        "Enter open · a answer · m msg · Tab question · Space fold · c/s jump"
     }
 }
 
