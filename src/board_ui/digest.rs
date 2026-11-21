@@ -33,7 +33,80 @@ pub struct Digest<'a> {
 #[derive(Debug, Serialize)]
 pub struct OwedLine {
     pub ask: Option<AskId>,
+    pub kind: OwedWhat,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cook: Option<String>,
+    /// The unread report.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report: Option<String>,
+    /// The cook's ticket, or the ticket carrying a head-chef message to the sous.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<Delivery>,
+    /// When the report arrived or the message was sent, as Unix seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
     pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OwedWhat {
+    /// A cook is blocked and waits for the sous.
+    Blocked,
+    /// A report the sous hasn't read.
+    Unread,
+    /// A head-chef message or board answer that hasn't reached the sous.
+    Undelivered,
+    /// A delivered head-chef message the sous hasn't replied to.
+    Unanswered,
+}
+
+impl OwedLine {
+    fn new(model: &Model, owed: &Owed, now: u64) -> OwedLine {
+        let mut line = OwedLine {
+            ask: owed.ask,
+            kind: match owed.kind {
+                OwedKind::Blocked { .. } => OwedWhat::Blocked,
+                OwedKind::Unread { .. } => OwedWhat::Unread,
+                OwedKind::Undelivered(_) => OwedWhat::Undelivered,
+                OwedKind::Unanswered => OwedWhat::Unanswered,
+            },
+            cook: None,
+            report: None,
+            ticket: None,
+            delivery: None,
+            at: None,
+            text: owed_text(model, owed, now),
+        };
+        match &owed.item {
+            Item::Cook(name) => {
+                line.cook = Some(name.clone());
+                line.ticket = model.agent(name).and_then(|a| a.active.clone());
+            }
+            Item::Report(id) => {
+                let report = model.report(id);
+                line.report = Some(id.clone());
+                line.cook = report.map(|r| r.cook.clone());
+                line.ticket = report.and_then(|r| r.ticket.clone());
+                line.at = report.and_then(|r| r.created_at);
+            }
+            Item::Entry(index) => {
+                let row = model.entries.get(*index);
+                line.delivery = row.and_then(|row| row.delivery);
+                line.at = row.map(|row| row.entry.at);
+                line.ticket = row.and_then(|row| match &row.entry.event {
+                    Event::Message { ticket, .. } | Event::QuestionAnswered { ticket, .. } => {
+                        ticket.clone()
+                    }
+                    _ => None,
+                });
+            }
+            _ => {}
+        }
+        line
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -81,10 +154,7 @@ impl<'a> Digest<'a> {
             owed: model
                 .owed
                 .iter()
-                .map(|owed| OwedLine {
-                    ask: owed.ask,
-                    text: owed_text(model, owed, now),
-                })
+                .map(|owed| OwedLine::new(model, owed, now))
                 .collect(),
             cooks: model
                 .working
@@ -324,6 +394,40 @@ mod tests {
         let json = serde_json::to_value(Digest::new(&model, 0)).unwrap();
         assert_eq!(json["waiting"][0]["id"], "Q1");
         assert_eq!(json["owed"][0]["ask"], "A2");
+        let unread = &json["owed"][0];
+        assert_eq!(
+            (&unread["kind"], &unread["cook"], &unread["ticket"]),
+            (
+                &serde_json::json!("unread"),
+                &serde_json::json!("eng"),
+                &json["done"][0]["ticket"]
+            )
+        );
+        assert!(
+            unread["report"].is_string() && unread["at"].is_u64(),
+            "{unread}"
+        );
+        let unanswered = &json["owed"][1];
+        assert_eq!(unanswered["kind"], "unanswered");
+        assert_eq!(unanswered["delivery"], "delivered");
+        assert!(
+            unanswered["ticket"].is_string() && unanswered["at"].is_u64(),
+            "{unanswered}"
+        );
+        let queued = &json["owed"][2];
+        assert_eq!(
+            (&queued["kind"], &queued["delivery"]),
+            (
+                &serde_json::json!("undelivered"),
+                &serde_json::json!("queued")
+            )
+        );
+        assert!(
+            queued["text"]
+                .as_str()
+                .unwrap()
+                .contains("queued for the sous")
+        );
         assert_eq!(json["cooks"][0]["status"], "queued");
         assert_eq!(json["done"][0]["cook"], "eng");
         assert_eq!(json["asks"][1]["depth"], 1);
