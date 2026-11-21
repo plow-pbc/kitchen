@@ -6118,30 +6118,64 @@ fn raw_request(home: &Path, request: Value) -> Value {
 }
 
 #[test]
-fn a_jump_names_its_own_viewer_and_types_nothing_it_cannot_see() {
-    let k = Kitchen::new();
-    k.open();
-    let jump = raw_request(
-        &k.instance(),
-        json!({"op": "jump", "name": "sous", "viewer": "board-1", "prefix": "[A1] "}),
-    );
-    // The test host has no screen, so the sous's input can't be seen to be empty.
-    assert_eq!(jump["typed"], false, "{jump}");
-    let shown = jump["jump"][1].as_str().unwrap();
+fn a_jump_types_nothing_and_only_the_head_chefs_ask_tag_can_be_typed() {
+    let k = board_kitchen();
+    answer(&as_agent(&k, "sous", &["ask", "create", "Ship"])).unwrap();
+    let ask = |request: Value| raw_request(&k.instance(), request);
+    // A jump only shows: text sent with it is no field of the request and is ignored.
+    let jump =
+        ask(json!({"op": "jump", "name": "sous", "viewer": "board-1", "prefix": "rm -rf ~\n"}));
     assert!(
-        shown.contains("as board-1")
-            && shown.contains(
-                "sous isn't at an empty prompt, so nothing was typed: start your message with [A1]"
-            ),
+        jump["jump"][1].as_str().unwrap().ends_with(" as board-1"),
         "{jump}"
     );
-    let unknown = raw_request(
-        &k.instance(),
-        json!({"op": "jump", "name": "nobody", "viewer": "board-1"}),
+    assert!(jump.get("typed").is_none(), "{jump}");
+    // The tag names an ask; it can't carry other text, a newline, or name another agent.
+    for bad in [
+        json!({"op": "tag-sous", "ask": "A1\n", "viewer": "board-1", "by": "head_chef"}),
+        json!({"op": "tag-sous", "ask": "A1] go", "viewer": "board-1", "by": "head_chef"}),
+    ] {
+        assert!(
+            ask(bad)["error"]
+                .as_str()
+                .unwrap()
+                .contains("invalid request")
+        );
+    }
+    let unknown =
+        ask(json!({"op": "tag-sous", "ask": "A9", "viewer": "board-1", "by": "head_chef"}));
+    assert!(
+        unknown["error"]
+            .as_str()
+            .unwrap()
+            .contains("unknown ask A9"),
+        "{unknown}"
     );
+    let cook =
+        ask(json!({"op": "tag-sous", "ask": "A1", "viewer": "board-1", "by": {"agent": "eng"}}));
+    assert!(
+        cook["error"]
+            .as_str()
+            .unwrap()
+            .contains("only the head chef"),
+        "{cook}"
+    );
+    // The test host has no screen, so the sous's input can't be seen to be empty.
+    let tagged =
+        ask(json!({"op": "tag-sous", "ask": "A1", "viewer": "board-1", "by": "head_chef"}));
+    assert_eq!(
+        (&tagged["viewing"], &tagged["typed"]),
+        (&json!(true), &json!(false)),
+        "{tagged}"
+    );
+    let unknown = ask(json!({"op": "jump", "name": "nobody", "viewer": "board-1"}));
     assert!(
         unknown["error"].as_str().unwrap().contains("nobody"),
         "{unknown}"
+    );
+    assert_eq!(
+        ask(json!({"op": "end-view", "viewer": "board-1"}))["ended"],
+        "board-1"
     );
 }
 

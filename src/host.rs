@@ -32,6 +32,18 @@ const SETTINGS: &[&[&str]] = &[
     &["-g", "window-status-current-format", "#[bold,fg=cyan] #W "],
 ];
 
+/// The tmux session of viewer `viewer`, whose name the caller chose.
+fn viewer_session(viewer: &str) -> Result<String> {
+    if viewer.is_empty()
+        || !viewer
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        bail!("invalid viewer name {viewer:?}; use letters, digits and dashes");
+    }
+    Ok(format!("view-{viewer}"))
+}
+
 pub struct Multiplexer {
     socket: PathBuf,
 }
@@ -207,24 +219,22 @@ impl Host for Multiplexer {
         .map(String::from)
         .collect())
     }
-    fn jump(&self, h: &str, viewer: &str, note: Option<&str>) -> Result<Vec<String>> {
+    fn jump(&self, h: &str, viewer: &str) -> Result<Vec<String>> {
         let pane = self.target(h)?;
-        if viewer.is_empty()
-            || !viewer
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-')
-        {
-            bail!("invalid viewer name {viewer:?}; use letters, digits and dashes");
-        }
+        let session = viewer_session(viewer)?;
         let window = self.run(&["display-message", "-p", "-t", &pane, "#{window_id}"])?;
         // A session grouped with the kitchen's shares its windows but has its own current
-        // window, so selecting the agent's window here moves no other viewer.
-        let session = format!("view-{viewer}");
-        let mut command: Vec<String> = [
+        // window, so selecting the agent's window here moves no other viewer, and an
+        // ignore-size client leaves every window at the size its other viewers give it. tmux
+        // runs the chain at once and stops at a failing command; the viewer's caller ends the
+        // session with `end_view` whatever happened.
+        Ok([
             "tmux",
             "-S",
             &self.socket.to_string_lossy(),
             "new-session",
+            "-f",
+            "ignore-size",
             "-t",
             "=kitchen",
             "-s",
@@ -243,16 +253,66 @@ impl Host for Multiplexer {
         ]
         .into_iter()
         .map(String::from)
-        .collect();
-        if let Some(note) = note {
-            // `#` starts a tmux format; doubled, it is shown as itself.
-            let note = note.replace('#', "##");
-            command.extend([";", "display-message", "-d", "6000", &note].map(String::from));
+        .collect())
+    }
+    fn viewing(&self, h: &str, viewer: &str) -> Result<bool> {
+        let pane = self.target(h)?;
+        let session = viewer_session(viewer)?;
+        let window = self.run(&["display-message", "-p", "-t", &pane, "#{window_id}"])?;
+        let Ok(shown) = self.run(&[
+            "list-clients",
+            "-t",
+            &format!("={session}"),
+            "-F",
+            "#{window_id}",
+        ]) else {
+            return Ok(false);
+        };
+        Ok(shown.lines().any(|w| w == window))
+    }
+    fn tell(&self, viewer: &str, text: &str) -> Result<()> {
+        let session = viewer_session(viewer)?;
+        let clients = self.run(&[
+            "list-clients",
+            "-t",
+            &format!("={session}"),
+            "-F",
+            "#{client_name}",
+        ])?;
+        // `#` starts a tmux format; doubled, it is shown as itself.
+        let text = text.replace('#', "##");
+        for client in clients.lines() {
+            self.run(&["display-message", "-c", client, "-d", "6000", &text])?;
         }
-        Ok(command)
+        Ok(())
+    }
+    fn end_view(&self, viewer: &str) -> Result<()> {
+        let session = viewer_session(viewer)?;
+        if self
+            .run(&["has-session", "-t", &format!("={session}")])
+            .is_ok()
+        {
+            self.run(&["kill-session", "-t", &format!("={session}")])?;
+        }
+        Ok(())
     }
     fn paste(&self, h: &str, text: &str) -> Result<()> {
-        // -p pastes as a bracketed paste when the agent asked for one, so it arrives as text.
+        // A paste is text only: tmux would turn a newline into Enter.
+        if text.chars().any(char::is_control) {
+            bail!("refusing to paste control characters");
+        }
+        let pane = self.target(h)?;
+        // Only an agent that turned bracketed paste on reads a paste as text, not keys.
+        if self.run(&[
+            "display-message",
+            "-p",
+            "-t",
+            &pane,
+            "#{bracket_paste_flag}",
+        ])? != "1"
+        {
+            bail!("the agent has not turned on bracketed paste");
+        }
         self.run(&[
             "set-buffer",
             "-b",
@@ -266,7 +326,7 @@ impl Host for Multiplexer {
             "-b",
             "kitchen-paste",
             "-t",
-            &self.target(h)?,
+            &pane,
         ])?;
         Ok(())
     }

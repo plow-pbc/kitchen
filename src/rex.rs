@@ -67,6 +67,10 @@ impl Place {
 
     /// Pastes `text` as one bracketed paste, if the program in the block asked for those.
     pub fn paste(&self, text: &str) -> Result<()> {
+        // A paste is text only: a newline in it would be Enter.
+        if text.chars().any(char::is_control) {
+            bail!("refusing to paste control characters");
+        }
         if !bracketed_of(&self.call("modes", None)?) {
             bail!("the program in the Rex block has not turned on bracketed paste");
         }

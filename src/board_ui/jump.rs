@@ -5,8 +5,8 @@
 //! hands its terminal to that viewer and takes it back when the viewer detaches. With a Rex
 //! session, the viewer opens in a split of that session and the board keeps running beside it.
 
-use super::model::Model;
-use crate::board::AskId;
+use super::{client, model::Model};
+use crate::{board::AskId, protocol::Caller};
 use anyhow::{Result, bail};
 use std::path::PathBuf;
 
@@ -20,56 +20,73 @@ pub enum Target {
 
 /// What a jump needs from the shell.
 pub enum Jumped {
-    /// Run this command in the board's own terminal, then come back.
-    Inline(Vec<String>),
-    /// The viewer opened elsewhere; say this.
+    /// Run `command` in the board's own terminal until it exits, then end `viewer`. With
+    /// `ask`, ask for its tag once the viewer shows the sous.
+    Inline {
+        command: Vec<String>,
+        viewer: String,
+        ask: Option<AskId>,
+    },
+    /// The agent is in front elsewhere; say this.
     Elsewhere(String),
 }
 
 pub struct Jumper {
-    pub home: PathBuf,
+    home: PathBuf,
+    by: Caller,
     /// The Rex session that jumps open a split in.
-    pub rex: Option<String>,
-    /// Jumps so far, so each viewer gets a name of its own.
-    count: u32,
+    rex: Option<String>,
 }
 
 impl Jumper {
-    pub fn new(home: PathBuf, rex: Option<String>) -> Jumper {
-        Jumper {
-            home,
-            rex,
-            count: 0,
-        }
+    pub fn new(home: PathBuf, by: Caller, rex: Option<String>) -> Jumper {
+        Jumper { home, by, rex }
     }
 
-    /// Asks for the viewer and opens it, and says whether the prefix was typed.
-    pub fn jump(&mut self, target: Target) -> Result<(Jumped, Option<String>)> {
-        let (name, prefix) = match target {
+    /// Asks for the viewer and opens it, or says where the agent came to the front.
+    pub fn jump(&self, target: Target) -> Result<Jumped> {
+        let (name, ask) = match target {
             Target::Agent(name) => (name, None),
-            Target::Sous(ask) => ("sous".to_owned(), ask.map(|a| format!("[{a}] "))),
+            Target::Sous(ask) => ("sous".to_owned(), ask),
         };
-        self.count += 1;
-        let viewer = format!("board-{}-{}", std::process::id(), self.count);
-        let (command, typed) = super::client::jump(&self.home, &name, &viewer, prefix.clone())?;
-        let said = prefix.map(|p| {
-            let p = p.trim();
-            if typed {
-                format!("Typed {p} in the sous's input; it is not sent")
-            } else {
-                format!("The sous wasn't at an empty prompt; start your message with {p}")
-            }
-        });
-        let Some(command) = command else {
-            let focused = format!("{name}'s own Rex tab is in front");
-            return Ok((Jumped::Elsewhere(focused), said));
+        // A fresh name for every jump, so no viewer is ever taken for another.
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let viewer = format!("board-{}", &id[..12]);
+        let Some(command) = client::jump(&self.home, &name, &viewer)? else {
+            // The sous's own Rex tab is in front now, so its tag can be asked for at once.
+            let said = match ask {
+                Some(ask) => tagged(ask, client::tag_sous(&self.home, &self.by, ask, None)),
+                None => format!("{name}'s own Rex tab is in front"),
+            };
+            return Ok(Jumped::Elsewhere(said));
         };
         let Some(session) = &self.rex else {
-            return Ok((Jumped::Inline(command), said));
+            return Ok(Jumped::Inline {
+                command,
+                viewer,
+                ask,
+            });
         };
-        crate::rex::split(session, &name, &command)?;
-        let opened = format!("{name} opened in a split of Rex session {session}");
-        Ok((Jumped::Elsewhere(opened), said))
+        if let Err(error) = crate::rex::split(session, &name, &command) {
+            let _ = client::end_view(&self.home, &viewer);
+            return Err(error);
+        }
+        Ok(Jumped::Elsewhere(match ask {
+            Some(ask) => tagged(
+                ask,
+                client::tag_when_viewing(&self.home, &self.by, ask, &viewer),
+            ),
+            None => format!("{name} opened in a split of Rex session {session}"),
+        }))
+    }
+}
+
+/// What the head chef needs to know about the tag he asked for.
+pub fn tagged(ask: AskId, result: Result<Option<bool>>) -> String {
+    match result {
+        Ok(Some(true)) => format!("Typed [{ask}] in the sous's input; it is not sent"),
+        Ok(_) => format!("Start your message to the sous with [{ask}]; nothing was typed"),
+        Err(error) => format!("Start your message with [{ask}]; nothing was typed: {error:#}"),
     }
 }
 

@@ -204,6 +204,6 @@ impl Layout for Basic {
     }
 
     fn hint(&self) -> &'static str {
-        "Enter open · a answer · m msg · c/s jump"
+        "Enter open · a answer · m msg · c cook · s sous"
     }
 }

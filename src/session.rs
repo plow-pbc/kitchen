@@ -64,12 +64,24 @@ pub trait Host {
         bail!("UNSUPPORTED: host cannot attach")
     }
     /// The command that shows the agent through a viewer of its own named `viewer`, so every
-    /// other viewer keeps the agent it shows and its size, showing `note` briefly on arrival.
-    /// The viewer ends when it detaches.
-    fn jump(&self, _handle: &str, _viewer: &str, _note: Option<&str>) -> Result<Vec<String>> {
+    /// other viewer keeps the agent it shows and its size. The viewer ends when it detaches.
+    fn jump(&self, _handle: &str, _viewer: &str) -> Result<Vec<String>> {
         bail!("UNSUPPORTED: host cannot attach")
     }
-    /// Puts `text` in the agent's input as one paste. Never presses Enter.
+    /// Whether viewer `viewer` is attached and showing the agent.
+    fn viewing(&self, _handle: &str, _viewer: &str) -> Result<bool> {
+        bail!("UNSUPPORTED: host cannot attach")
+    }
+    /// Shows `text` briefly in viewer `viewer`.
+    fn tell(&self, _viewer: &str, _text: &str) -> Result<()> {
+        bail!("UNSUPPORTED: host cannot attach")
+    }
+    /// Ends viewer `viewer` if it is still there.
+    fn end_view(&self, _viewer: &str) -> Result<()> {
+        bail!("UNSUPPORTED: host cannot attach")
+    }
+    /// Puts `text` in the agent's input as one bracketed paste, refusing when the agent did not
+    /// ask for bracketed paste or the text holds control characters. Never presses Enter.
     fn paste(&self, _handle: &str, _text: &str) -> Result<()> {
         bail!("UNSUPPORTED: host cannot paste")
     }

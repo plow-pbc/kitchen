@@ -204,12 +204,23 @@ pub enum Request {
         expect: String,
     },
     /// The command that shows agent `name` through a viewer session of the caller's own,
-    /// `viewer`. With `prefix`, an idle agent at an empty input also gets it typed there first.
+    /// `viewer`, or, for an agent in a Rex tab of its own, brings that tab forward. Types nothing.
     Jump {
         name: String,
         viewer: String,
+    },
+    /// Types `[ask] ` in the sous's input, never pressing Enter, once the sous is in front
+    /// (shown by `viewer`, or in its own Rex tab) and only while it is idle at an empty prompt.
+    /// The text is built here from `ask`; a request can't choose it.
+    TagSous {
+        ask: AskId,
         #[serde(default)]
-        prefix: Option<String>,
+        viewer: Option<String>,
+        by: Caller,
+    },
+    /// Ends viewer session `viewer` if it is still there.
+    EndView {
+        viewer: String,
     },
     /// Keeps the connection open and streams a board snapshot now and after every saved change.
     Subscribe,

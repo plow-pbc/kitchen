@@ -221,29 +221,71 @@ pub fn message(
     Ok(())
 }
 
-/// Asks for the command that shows agent `name` through viewer `viewer`, with `prefix` typed
-/// in its input when that is safe. Returns the command, or none when the supervisor brought
-/// the agent's own terminal forward instead, and whether the prefix was typed.
-pub fn jump(
-    home: &Path,
-    name: &str,
-    viewer: &str,
-    prefix: Option<String>,
-) -> Result<(Option<Vec<String>>, bool)> {
+/// Asks for the command that shows agent `name` through viewer `viewer`. Returns none when the
+/// supervisor brought the agent's own Rex tab forward instead.
+pub fn jump(home: &Path, name: &str, viewer: &str) -> Result<Option<Vec<String>>> {
     let answer = crate::platform::request(
         home,
         &Request::Jump {
             name: name.into(),
             viewer: viewer.into(),
-            prefix,
         },
     )?;
-    let command = match answer.get("jump") {
-        Some(command) => Some(serde_json::from_value(command.clone())?),
-        None if answer.get("focused").is_some() => None,
+    match answer.get("jump") {
+        Some(command) => Ok(Some(serde_json::from_value(command.clone())?)),
+        None if answer.get("focused").is_some() => Ok(None),
         None => bail!("the supervisor sent no jump command"),
+    }
+}
+
+/// Asks for `[ask] ` in the sous's input. Returns whether it was typed, or none while `viewer`
+/// doesn't show the sous yet.
+pub fn tag_sous(
+    home: &Path,
+    by: &Caller,
+    ask: AskId,
+    viewer: Option<&str>,
+) -> Result<Option<bool>> {
+    let answer = crate::platform::request(
+        home,
+        &Request::TagSous {
+            ask,
+            viewer: viewer.map(String::from),
+            by: by.clone(),
+        },
+    )?;
+    Ok((answer["viewing"] == true).then(|| answer["typed"] == true))
+}
+
+/// How long a new viewer has to show the sous before the board stops asking for its tag.
+const VIEWER_ARRIVES: Duration = Duration::from_secs(3);
+
+/// `tag_sous` for viewer `viewer`, asked again until the viewer shows the sous.
+pub fn tag_when_viewing(
+    home: &Path,
+    by: &Caller,
+    ask: AskId,
+    viewer: &str,
+) -> Result<Option<bool>> {
+    let deadline = std::time::Instant::now() + VIEWER_ARRIVES;
+    loop {
+        if let Some(typed) = tag_sous(home, by, ask, Some(viewer))? {
+            return Ok(Some(typed));
+        }
+        if std::time::Instant::now() >= deadline {
+            return Ok(None);
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Ends viewer `viewer`, whether or not it ever opened.
+pub fn end_view(home: &Path, viewer: &str) -> Result<()> {
+    let request = Request::EndView {
+        viewer: viewer.into(),
     };
-    Ok((command, answer["typed"] == true))
+    crate::platform::request(home, &request)?;
+    Ok(())
 }
 
 /// Asks the sous, as a head-chef message, to refresh ask `ask`'s explainer.

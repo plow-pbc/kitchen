@@ -380,31 +380,6 @@ impl Supervisor {
             }
         }
     }
-    /// Brings forward the Rex block agent `name` runs in, after checking the block still runs
-    /// it, typing `prefix` first only where the hosted jump would.
-    fn jump_in_rex(
-        &mut self,
-        name: &str,
-        pid: u32,
-        place: crate::rex::Place,
-        prefix: &Option<String>,
-    ) -> Result<Value> {
-        if place.foreground()? != pid {
-            bail!("{name}'s Rex tab no longer runs {name}; switch to the terminal it runs in");
-        }
-        let a = &self.state.agents[name];
-        let alive = a.handle.alive(&mut *self.host);
-        let idle = a.state(alive) == "idle";
-        let input = adapter(&mut self.claude, &mut self.codex, a.backend);
-        let typed = prefix.as_ref().is_some_and(|prefix| {
-            idle && place
-                .screen()
-                .is_ok_and(|screen| input.input_is_empty(&screen))
-                && place.paste(prefix).is_ok()
-        });
-        place.focus()?;
-        Ok(json!({"focused": "rex", "typed": typed}))
-    }
     /// Records the Rex block the sous's own terminal is; a hosted sous has none.
     fn place_sous(&mut self, rex: &Option<crate::rex::Place>) {
         if let Some(a) = self.state.agents.get_mut("sous") {
@@ -645,46 +620,11 @@ impl Supervisor {
                 };
                 Ok(json!({"attach":self.host.attach(h)?}))
             }
-            Request::Jump {
-                name,
-                viewer,
-                prefix,
-            } => {
-                let a = self
-                    .state
-                    .agents
-                    .get(name)
-                    .with_context(|| self.unknown_agent(name))?;
-                let h = match (&a.handle, &a.rex) {
-                    (Handle::Hosted(h), _) => h,
-                    (Handle::Terminal(process), Some(place)) => {
-                        return self.jump_in_rex(name, process.pid, place.clone(), prefix);
-                    }
-                    _ => bail!(
-                        "UNSUPPORTED: {name} runs in a terminal of its own, not in the kitchen's sessions; switch to that terminal"
-                    ),
-                };
-                // Typed only where it is sure to land as input: an idle agent showing its
-                // own empty input, checked just before the paste.
-                let typed = prefix.as_ref().is_some_and(|prefix| {
-                    let alive = a.handle.alive(&mut *self.host);
-                    let input = adapter(&mut self.claude, &mut self.codex, a.backend);
-                    a.state(alive) == "idle"
-                        && self
-                            .host
-                            .screen(h, false)
-                            .is_ok_and(|screen| input.input_is_empty(&screen))
-                        && self.host.paste(h, prefix).is_ok()
-                });
-                let note = prefix.as_deref().map(str::trim).map(|prefix| {
-                    if typed {
-                        format!("{prefix} is typed in {name}'s input: finish your message, then press Enter")
-                    } else {
-                        format!("{name} isn't at an empty prompt, so nothing was typed: start your message with {prefix}")
-                    }
-                });
-                let command = self.host.jump(h, viewer, note.as_deref())?;
-                Ok(json!({"jump": command, "typed": typed}))
+            Request::Jump { name, viewer } => self.jump(name, viewer),
+            Request::TagSous { ask, viewer, by } => self.tag_sous(*ask, viewer.as_deref(), by),
+            Request::EndView { viewer } => {
+                self.host.end_view(viewer)?;
+                Ok(json!({"ended": viewer}))
             }
             Request::Unknown => bail!("unknown request op"),
             Request::Subscribe => bail!("subscribe needs a connection that stays open"),
@@ -1550,6 +1490,7 @@ fn stand_in(home: &Path, reply: &str) -> Result<()> {
 }
 
 mod board;
+mod jump;
 mod stream;
 #[cfg(test)]
 mod tests;

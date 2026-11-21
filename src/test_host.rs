@@ -49,11 +49,17 @@ impl Host for ProcessHost {
         }
         Ok(vec!["echo".into(), format!("attached {h}")])
     }
-    fn jump(&self, h: &str, viewer: &str, note: Option<&str>) -> Result<Vec<String>> {
-        Ok(vec![
-            "echo".into(),
-            format!("jumped to {h} as {viewer}: {}", note.unwrap_or("")),
-        ])
+    fn jump(&self, h: &str, viewer: &str) -> Result<Vec<String>> {
+        Ok(vec!["echo".into(), format!("jumped to {h} as {viewer}")])
+    }
+    fn viewing(&self, _h: &str, _viewer: &str) -> Result<bool> {
+        Ok(true)
+    }
+    fn tell(&self, _viewer: &str, _text: &str) -> Result<()> {
+        Ok(())
+    }
+    fn end_view(&self, _viewer: &str) -> Result<()> {
+        Ok(())
     }
     fn attach_kitchen(&self) -> Result<Vec<String>> {
         Ok(vec!["echo".into(), "whole test kitchen".into()])

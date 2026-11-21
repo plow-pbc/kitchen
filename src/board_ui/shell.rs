@@ -43,8 +43,9 @@ use unicode_width::UnicodeWidthStr;
 const TICK: Duration = Duration::from_secs(5);
 /// Stands in a text screen for a report still being fetched.
 const LOADING: &str = "Fetching the report…";
-/// The shell's own keys, added to a layout's hint where they fit.
-const SHELL_KEYS: &str = " · L layout · q quit";
+/// The shell's own keys, added to a layout's hint where they fit, the shorter form if only that
+/// does.
+const SHELL_KEYS: [&str; 2] = [" · L layout · q quit", " · q quit"];
 /// The longest a new snapshot waits for the next terminal poll to end.
 const POLL: Duration = Duration::from_millis(20);
 
@@ -129,7 +130,10 @@ struct Shell {
     toast: Option<String>,
     worker: Worker,
     /// A viewer to run in the board's own terminal before the next draw.
-    inline: Option<Vec<String>>,
+    inline: Option<Jumped>,
+    /// Where the inline viewer's helper reaches the supervisor.
+    home: std::path::PathBuf,
+    by: Caller,
 }
 
 impl Shell {
@@ -150,8 +154,10 @@ impl Shell {
             screens: Vec::new(),
             input: None,
             toast: None,
-            worker: Worker::start(home.to_path_buf(), by, rex),
+            worker: Worker::start(home.to_path_buf(), by.clone(), rex),
             inline: None,
+            home: home.to_path_buf(),
+            by: by.clone(),
         }
     }
 
@@ -185,8 +191,13 @@ impl Shell {
                 self.finish(done);
                 changed = true;
             }
-            if let Some(command) = self.inline.take() {
-                self.run_inline(terminal, &command)?;
+            if let Some(Jumped::Inline {
+                command,
+                viewer,
+                ask,
+            }) = self.inline.take()
+            {
+                self.run_inline(terminal, &command, viewer, ask);
                 changed = true;
             }
             if changed || drawn.elapsed() >= TICK {
@@ -196,17 +207,48 @@ impl Shell {
         }
     }
 
-    /// Gives the terminal to `command` until it exits, then takes it back.
-    fn run_inline(&mut self, terminal: &mut DefaultTerminal, command: &[String]) -> Result<()> {
+    /// Gives the terminal to `command`, the viewer `viewer`, until it exits, then takes it back
+    /// and ends the viewer. With `ask`, a helper asks for its tag once the viewer shows the sous.
+    fn run_inline(
+        &mut self,
+        terminal: &mut DefaultTerminal,
+        command: &[String],
+        viewer: String,
+        ask: Option<AskId>,
+    ) {
         ratatui::restore();
-        let status = std::process::Command::new(&command[0])
+        let child = std::process::Command::new(&command[0])
             .args(&command[1..])
-            .status();
+            .spawn();
+        let tag = ask.filter(|_| child.is_ok()).map(|ask| {
+            let (home, by, viewer) = (self.home.clone(), self.by.clone(), viewer.clone());
+            let (sent, tag) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = sent.send(client::tag_when_viewing(&home, &by, ask, &viewer));
+            });
+            (ask, tag)
+        });
+        let status = child.and_then(|mut child| child.wait());
         *terminal = ratatui::init();
-        if let Err(error) = status {
-            self.say(format!("Could not open the agent's screen: {error}"));
+        // The helper gives up on its own once the viewer has had time to arrive.
+        let tag = tag.map(|(ask, tag)| (ask, tag.recv().unwrap_or(Ok(None))));
+        if let Err(why) = self.worker.send(Job::EndView(viewer)) {
+            self.say(why);
         }
-        Ok(())
+        let typed = matches!(tag, Some((_, Ok(Some(true)))));
+        let said = match (status, tag) {
+            (Err(error), _) => format!("Could not open the agent's screen: {error}"),
+            (Ok(status), _) if !status.success() => {
+                let left = match (typed, ask) {
+                    (true, Some(ask)) => format!("; [{ask}] is still typed in the sous's input"),
+                    _ => String::new(),
+                };
+                format!("The agent's screen closed with an error ({status}){left}")
+            }
+            (Ok(_), Some((ask, result))) => super::jump::tagged(ask, result),
+            (Ok(_), None) => "Back on the board".into(),
+        };
+        self.say(said);
     }
 
     /// Takes in one message; false to quit.
@@ -492,12 +534,12 @@ impl Shell {
                     format!("Message queued for the sous; its delivery shows in {ask}'s thread");
                 self.sent(result, done);
             }
-            Done::Jumped(Ok((Jumped::Inline(command), said))) => {
-                self.inline = Some(command);
-                self.say(said.unwrap_or_else(|| "Back on the board".into()));
-            }
-            Done::Jumped(Ok((Jumped::Elsewhere(opened), said))) => self.say(said.unwrap_or(opened)),
-            Done::Jumped(Err(error)) => self.say(format!("Can't jump: {error:#}")),
+            Done::Jumped(Ok(inline @ Jumped::Inline { .. })) => self.inline = Some(inline),
+            Done::Jumped(Ok(Jumped::Elsewhere(said))) => self.say(said),
+            // A refusal already leads with what to do instead.
+            Done::Jumped(Err(error)) => self.say(format!("{error:#}")),
+            Done::Ended(Ok(())) => {}
+            Done::Ended(Err(error)) => self.say(format!("Could not close the viewer: {error:#}")),
             Done::Opened(Ok(())) => self.say("The explainer is open in your browser"),
             Done::Opened(Err(error)) => self.say(format!("Can't open the explainer: {error:#}")),
             Done::Refreshed(ask, Ok(())) => {
@@ -664,7 +706,7 @@ impl Shell {
                     _ => unreachable!("thread rows are entries"),
                 });
                 widgets::draw_thread(frame, body, &cx, *ask, selected);
-                "j/k · Enter open · m msg · a answer · c/s jump · Esc back"
+                "Enter open · m msg · a answer · c cook · s sous · Esc back"
             }
             Some(Screen::Text {
                 title,
@@ -713,10 +755,13 @@ impl Shell {
             }
             (Some(Input::Compose { .. }), _) => "Enter send · Esc cancel".to_owned(),
             // The shell's own keys go last, and only while the layout's keys fit beside them.
-            (None, true) if hint_text.width() + SHELL_KEYS.width() <= width => {
-                format!("{hint_text}{SHELL_KEYS}")
+            (None, true) => {
+                let keys = SHELL_KEYS
+                    .iter()
+                    .find(|keys| hint_text.width() + keys.width() <= width);
+                format!("{hint_text}{}", keys.unwrap_or(&""))
             }
-            (None, _) => hint_text.to_owned(),
+            (None, false) => hint_text.to_owned(),
         };
         let hint_line = match &self.toast {
             Some(toast) => Span::styled(widgets::truncate(toast, width), YOU),
@@ -1049,7 +1094,7 @@ mod tests {
             "[A2] eng's report (completed) is unread",
             "qa [A1] Check the fix",
             "A2 Add a test",
-            "L layout · q quit",
+            "c cook · s sous · q quit",
         ] {
             assert!(text.contains(want), "missing {want:?} in\n{text}");
         }
