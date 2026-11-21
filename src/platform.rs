@@ -2,6 +2,7 @@ use crate::protocol::Request;
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::{
+    env,
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Write},
     os::unix::{
@@ -43,8 +44,8 @@ pub fn kill(pid: u32) {
     }
 }
 /// Opens explainer `link` in the desktop's web browser, never in whatever app a file type
-/// opens with: on macOS through the app that handles https links, elsewhere with `xdg-open`
-/// of the page's URL. The link is checked again here, as it is about to open.
+/// opens with: on macOS through the app that handles https links, elsewhere through the
+/// browser `browser_command` names. The link is checked again here, as it is about to open.
 pub fn open_page(link: &str) -> Result<()> {
     let url = page_url(link)?;
     let mut command = if cfg!(target_os = "macos") {
@@ -52,8 +53,12 @@ pub fn open_page(link: &str) -> Result<()> {
         command.args(["-b", &default_browser()]).arg(&url);
         command
     } else {
-        let mut command = Command::new("xdg-open");
-        command.arg(&url);
+        let browser = env::var("BROWSER").ok();
+        let argv = browser_command(browser.as_deref(), &url, on_path).context(
+            "no web browser found to open the explainer; set BROWSER to one, such as firefox",
+        )?;
+        let mut command = Command::new(&argv[0]);
+        command.args(&argv[1..]);
         command
     };
     let status = command
@@ -87,20 +92,58 @@ fn page_url(link: &str) -> Result<String> {
         }
         return Ok(link.to_owned());
     }
-    let path = std::path::Path::new(link);
+    let not_a_page =
+        || anyhow::anyhow!("an explainer is an http(s) address or a local .html file, not {link}");
+    if !std::path::Path::new(link).is_absolute() {
+        return Err(not_a_page());
+    }
+    // What opens is what the link resolves to, so that is what must be an HTML file.
+    let path = fs::canonicalize(link)
+        .map_err(|error| anyhow::anyhow!("the explainer {link} can't be read: {error}"))?;
     let html = path
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
-    if !path.is_absolute() || !html {
-        anyhow::bail!("an explainer is an http(s) address or a local .html file, not {link}");
-    }
-    let path = fs::canonicalize(path)
-        .map_err(|error| anyhow::anyhow!("the explainer {link} can't be read: {error}"))?;
-    if !fs::metadata(&path).is_ok_and(|m| m.is_file()) {
-        anyhow::bail!("the explainer {link} is not a file");
+    if !html || !fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+        return Err(not_a_page());
     }
     Ok(format!("file://{}", url_path(&path.to_string_lossy())))
+}
+
+/// The command that opens `url` in a web browser outside macOS: the first of `BROWSER`'s
+/// commands (its `%s` standing for the URL, else the URL added last), else `x-www-browser` or
+/// `sensible-browser` when `on_path` finds one. Never a generic opener, which would hand a
+/// file to whatever app its type opens with.
+fn browser_command(
+    browser: Option<&str>,
+    url: &str,
+    on_path: impl Fn(&str) -> bool,
+) -> Option<Vec<String>> {
+    if let Some(first) = browser.and_then(|b| b.split(':').map(str::trim).find(|b| !b.is_empty())) {
+        let mut argv: Vec<String> = first.split_whitespace().map(String::from).collect();
+        if argv.iter().any(|a| a.contains("%s")) {
+            argv.iter_mut().for_each(|a| *a = a.replace("%s", url));
+        } else {
+            argv.push(url.into());
+        }
+        return Some(argv);
+    }
+    ["x-www-browser", "sensible-browser"]
+        .into_iter()
+        .find(|b| on_path(b))
+        .map(|b| vec![b.to_owned(), url.to_owned()])
+}
+
+/// Whether an executable named `name` is on `PATH`.
+fn on_path(name: &str) -> bool {
+    env::var_os("PATH").is_some_and(|path| {
+        env::split_paths(&path).any(|dir| {
+            fs::metadata(dir.join(name)).is_ok_and(|m| {
+                use std::os::unix::fs::PermissionsExt;
+                m.is_file() && m.permissions().mode() & 0o111 != 0
+            })
+        })
+    })
 }
 
 /// `path` with every byte a URL path can't hold as itself written as `%XX`.
@@ -499,6 +542,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn outside_macos_a_page_opens_only_in_a_named_browser() {
+        let url = "file:///tmp/a.html";
+        let none = |_: &str| false;
+        assert_eq!(
+            browser_command(Some("firefox --new-tab"), url, none).unwrap(),
+            ["firefox", "--new-tab", url]
+        );
+        assert_eq!(
+            browser_command(Some(":chromium %s --incognito:firefox"), url, none).unwrap(),
+            ["chromium", url, "--incognito"]
+        );
+        let found = |name: &str| name == "sensible-browser";
+        assert_eq!(
+            browser_command(None, url, found).unwrap(),
+            ["sensible-browser", url]
+        );
+        assert_eq!(
+            browser_command(Some(""), url, |n: &str| n == "x-www-browser").unwrap(),
+            ["x-www-browser", url]
+        );
+        assert_eq!(browser_command(None, url, none), None, "no generic opener");
+    }
+
+    #[test]
     fn only_web_addresses_and_local_html_files_open_as_explainers() {
         assert_eq!(
             page_url("https://example.com/a?b#c").unwrap(),
@@ -521,6 +588,13 @@ mod tests {
         fs::write(&text, "x").unwrap();
         let app = dir.path().join("Thing.app.html");
         fs::create_dir(&app).unwrap();
+        // A link resolves before it is judged: an .html name for a text file is refused, and
+        // another name for an HTML file opens that file.
+        let disguised = dir.path().join("looks.html");
+        std::os::unix::fs::symlink(&text, &disguised).unwrap();
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&page, &alias).unwrap();
+        assert_eq!(page_url(&alias.to_string_lossy()).unwrap(), url);
         for refused in [
             "https://",
             "http:///path",
@@ -533,6 +607,7 @@ mod tests {
             &text.to_string_lossy(),
             &dir.path().join("gone.html").to_string_lossy(),
             &app.to_string_lossy(),
+            &disguised.to_string_lossy(),
         ] {
             assert!(page_url(refused).is_err(), "{refused} opened");
         }
