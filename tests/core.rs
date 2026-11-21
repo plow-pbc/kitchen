@@ -5846,3 +5846,74 @@ fn as_agent_in(k: &Kitchen, home: &Path, args: &[&str]) -> Output {
         .output()
         .unwrap()
 }
+
+#[test]
+fn a_request_line_may_be_exactly_the_size_limit_and_no_longer() {
+    use std::io::Read;
+    use std::os::unix::net::UnixStream;
+    const LIMIT: usize = 1 << 20;
+    let k = Kitchen::new();
+    k.open();
+    let socket = runtime::socket_path(&k.instance(), "control.sock").unwrap();
+    let ask = |size: usize| {
+        // A wake request padded with spaces to `size` bytes, its newline included.
+        let mut line = br#"{"op":"wake""#.to_vec();
+        line.resize(size - 2, b' ');
+        line.extend_from_slice(b"}\n");
+        let mut stream = UnixStream::connect(&socket).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut writer = stream.try_clone().unwrap();
+        // A short first write, read on its own, puts the supervisor's later reads out of step
+        // with the limit, so the newline arrives in a read that crosses it.
+        let sending = thread::spawn(move || {
+            let _ = writer.write_all(&line[..100]);
+            thread::sleep(Duration::from_millis(50));
+            let _ = writer.write_all(&line[100..]);
+        });
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        sending.join().unwrap();
+        answer
+    };
+    let at_limit = ask(LIMIT);
+    assert!(at_limit.contains(r#""ok":true"#), "{at_limit}");
+    let past = ask(LIMIT + 1);
+    assert!(past.contains("longer than 1048576 bytes"), "{past}");
+}
+
+#[test]
+fn open_boards_are_capped_so_the_cli_always_gets_through() {
+    let k = board_kitchen();
+    let mut boards: Vec<_> = (0..16)
+        .map(|_| {
+            let mut reader = subscribe(&k.instance());
+            reader
+                .get_ref()
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            assert!(next_snapshot(&mut reader)["revision"].is_u64());
+            reader
+        })
+        .collect();
+    let refused = next_snapshot(&mut subscribe(&k.instance()));
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("already has 16 live boards open"),
+        "{refused}"
+    );
+    // Every board stays live, and the CLI still answers at once.
+    for _ in 0..5 {
+        let start = Instant::now();
+        assert_eq!(k.call(&["status"])["agents"][0]["name"], "sous");
+        assert!(start.elapsed() < Duration::from_millis(500));
+    }
+    // A board that closes gives its place back without any change to the kitchen.
+    drop(boards.pop());
+    thread::sleep(Duration::from_millis(1500));
+    let mut again = subscribe(&k.instance());
+    assert!(next_snapshot(&mut again)["revision"].is_u64());
+}

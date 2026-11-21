@@ -39,6 +39,9 @@ const MAX_REQUEST: usize = 1 << 20;
 /// Connections served at once, subscribers included. Past this, a new connection gets a busy
 /// answer and is closed, so a flood of clients can't exhaust threads or memory.
 pub(super) const MAX_CONNECTIONS: usize = 64;
+/// Subscribers at once, well under `MAX_CONNECTIONS`, so open boards can never take the slots
+/// the CLI needs.
+const MAX_SUBSCRIBERS: usize = 16;
 /// How often an idle subscriber's writer checks whether its client has gone.
 const IDLE_CHECK: Duration = Duration::from_secs(1);
 /// How long the acceptor waits after a failed accept, so a lasting failure (out of file
@@ -179,12 +182,15 @@ fn read_request(mut stream: &UnixStream) -> Result<String> {
             bail!("the request ended without a newline");
         }
         line.extend_from_slice(&chunk[..n]);
-        if let Some(end) = line.iter().position(|b| *b == b'\n') {
+        let end = line.iter().position(|b| *b == b'\n');
+        // A read can carry the newline past the limit, so the limit applies to where the
+        // line ends, not only to what has been read before it.
+        if end.map_or(line.len(), |end| end + 1) > MAX_REQUEST {
+            bail!("the request line is longer than {MAX_REQUEST} bytes");
+        }
+        if let Some(end) = end {
             line.truncate(end + 1);
             return String::from_utf8(line).context("the request is not UTF-8");
-        }
-        if line.len() >= MAX_REQUEST {
-            bail!("the request line is longer than {MAX_REQUEST} bytes");
         }
     }
 }
@@ -298,19 +304,33 @@ pub(super) struct Hub {
     revision: Cell<u64>,
 }
 impl Hub {
-    /// Adds a subscriber whose first message is `snapshot` of the current revision. `snapshot`
-    /// returns the whole line to send.
+    /// Adds a subscriber whose first message is `snapshot` of the current revision, unless
+    /// `MAX_SUBSCRIBERS` are already open. `snapshot` returns the whole line to send.
     pub fn subscribe(&self, snapshot: impl FnOnce(u64) -> Result<String>) -> Result<Arc<Mailbox>> {
+        self.prune();
+        if self.subscribers.borrow().len() >= MAX_SUBSCRIBERS {
+            bail!(
+                "this kitchen already has {MAX_SUBSCRIBERS} live boards open; close one and retry"
+            );
+        }
         let mailbox = Arc::new(Mailbox::default());
         mailbox.put(snapshot(self.revision.get())?.into());
         self.subscribers.borrow_mut().push(mailbox.clone());
         Ok(mailbox)
     }
+    /// Forgets subscribers whose writer has stopped. A writer holds its mailbox for as long as
+    /// it runs, so a mailbox only the hub still holds has nobody to deliver it, whatever ended
+    /// the writer; a writer that saw its client go also marks it closed.
+    pub fn prune(&self) {
+        self.subscribers
+            .borrow_mut()
+            .retain(|s| Arc::strong_count(s) > 1 && !s.closed());
+    }
     /// Counts a saved change and gives every live subscriber the snapshot after it. Builds the
     /// snapshot only when someone is listening.
     pub fn publish(&self, snapshot: impl FnOnce(u64) -> Result<String>) -> Result<()> {
-        let mut subscribers = self.subscribers.borrow_mut();
-        subscribers.retain(|s| !s.closed());
+        self.prune();
+        let subscribers = self.subscribers.borrow();
         let revision = self.revision.get() + 1;
         self.revision.set(revision);
         if subscribers.is_empty() {
@@ -355,5 +375,34 @@ mod tests {
             .unwrap();
         assert!(hub.subscribers.borrow().is_empty());
         assert_eq!(hub.revision.get(), 1);
+    }
+
+    #[test]
+    fn subscribers_that_come_and_go_on_a_quiet_kitchen_leave_nothing_behind() {
+        let hub = Hub::default();
+        for _ in 0..100 {
+            // The writer is gone as soon as its handle is dropped, with no publish between.
+            drop(hub.subscribe(snapshot).unwrap());
+            assert!(hub.subscribers.borrow().len() <= 1);
+        }
+        hub.prune();
+        assert!(hub.subscribers.borrow().is_empty());
+        assert_eq!(hub.revision.get(), 0);
+    }
+
+    #[test]
+    fn subscribers_are_capped_and_a_freed_place_can_be_taken_again() {
+        let hub = Hub::default();
+        let mut open: Vec<_> = (0..MAX_SUBSCRIBERS)
+            .map(|_| hub.subscribe(snapshot).unwrap())
+            .collect();
+        let Err(error) = hub.subscribe(snapshot) else {
+            panic!("a subscriber past the cap was accepted");
+        };
+        let error = error.to_string();
+        assert!(error.contains("16 live boards open"), "{error}");
+        open.pop();
+        open.push(hub.subscribe(snapshot).unwrap());
+        assert_eq!(hub.subscribers.borrow().len(), MAX_SUBSCRIBERS);
     }
 }

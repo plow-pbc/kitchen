@@ -1356,7 +1356,8 @@ impl Supervisor {
         while !self.closing && !platform::termination_requested() {
             match incoming.recv_timeout(Duration::from_millis(50)) {
                 Ok(call) => self.answer(call),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                // An idle moment: forget subscribers whose clients have gone.
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => self.hub.prune(),
                 Err(error) => return Err(error.into()),
             }
             if !self.closing && !self.state.suspended {
