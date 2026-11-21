@@ -677,11 +677,14 @@ impl Shell {
                 Some(
                     Event::TicketQueued { ticket, .. }
                     | Event::TicketStarted { ticket, .. }
-                    | Event::TicketFinished { ticket, .. }
-                    | Event::ReportArrived { ticket, .. },
+                    | Event::TicketFinished { ticket, .. },
                 ),
             )
-            | (Item::Ticket(ticket), _) => self.ticket_text(ticket),
+            | (Item::Ticket(ticket), _) => self.ticket_text(ticket, None),
+            // A report entry shows that report, a mid-ticket one included.
+            (_, Some(Event::ReportArrived { ticket, report, .. })) => {
+                self.ticket_text(ticket, Some(report))
+            }
             (
                 _,
                 Some(
@@ -695,7 +698,7 @@ impl Shell {
                 None => (question.to_string(), String::new(), None),
             },
             (Item::Report(id), _) => match model.report(id).and_then(|r| r.ticket.clone()) {
-                Some(ticket) => self.ticket_text(&ticket),
+                Some(ticket) => self.ticket_text(&ticket, Some(id)),
                 None => {
                     let text = model.report(id).map(|r| r.text.clone()).unwrap_or_default();
                     ("Report".into(), text, None)
@@ -727,9 +730,14 @@ impl Shell {
         }
     }
 
-    /// A ticket's text, and its report once it has one: from the snapshot while the sous hasn't
-    /// read it, else still to fetch from the kitchen's history.
-    fn ticket_text(&self, id: &str) -> (String, String, Option<(String, String)>) {
+    /// A ticket's text, and report `chosen` or else the report that finished it, or its latest
+    /// from while it ran: from the snapshot while the sous hasn't read it, else still to fetch
+    /// from the kitchen's history.
+    fn ticket_text(
+        &self,
+        id: &str,
+        chosen: Option<&str>,
+    ) -> (String, String, Option<(String, String)>) {
         let model = &self.model;
         let Some(t) = model.ticket(id) else {
             return (
@@ -739,20 +747,41 @@ impl Shell {
             );
         };
         let title = format!("{} · {} · {}", t.cook, crate::state::short(&t.id), t.status);
-        let report = model.entries.iter().find_map(|row| match &row.entry.event {
-            Event::ReportArrived { ticket, report, .. } if ticket == &t.id => Some(report),
-            _ => None,
-        });
+        // Newest first, the report that finished the ticket ahead of those from while it ran.
+        let mut reports: Vec<(&str, bool)> = model
+            .entries
+            .iter()
+            .rev()
+            .filter_map(|row| match &row.entry.event {
+                Event::ReportArrived {
+                    ticket,
+                    report,
+                    interim,
+                    ..
+                } if ticket == &t.id => Some((report.as_str(), *interim)),
+                _ => None,
+            })
+            .collect();
+        reports.sort_by_key(|(_, interim)| *interim);
+        let report = chosen.or(reports.first().map(|(id, _)| *id));
+        // The snapshot names an unread report by the shortest prefix that tells it apart.
+        let unread = match report {
+            Some(id) => model
+                .reports
+                .iter()
+                .find(|r| !r.id.is_empty() && id.starts_with(r.id.as_str())),
+            None => model.report_for(&t.id),
+        };
         let mut body = t.text.clone();
         let mut fetch = None;
-        if let Some(report) = model.report_for(&t.id) {
+        if let Some(report) = unread {
             body.push_str(&format!(
                 "\n\nReport ({}):\n{}",
                 report.outcome, report.text
             ));
         } else if let Some(report) = report {
             body.push_str(&format!("\n\nReport ({}):\n{LOADING}", t.status));
-            fetch = Some((t.id.clone(), report.clone()));
+            fetch = Some((t.id.clone(), report.to_owned()));
         }
         (title, body, fetch)
     }
@@ -1964,6 +1993,79 @@ mod tests {
         let channels = screen(&mut shell, 60);
         assert!(channels.contains("Add a test"));
         assert!(!channels.contains("Message the sous"));
+    }
+
+    #[test]
+    fn a_thread_names_answers_sent_and_mid_ticket_reports_and_opens_each_report() {
+        let mut state = state();
+        let ticket = state.queue_ticket(crate::state::Ticket {
+            cook: "eng".into(),
+            text: "Migrate the store".into(),
+            ask: Some(AskId(2)),
+            ..Default::default()
+        });
+        state.reports.push(crate::state::Report {
+            id: "mid1".into(),
+            cook: "eng".into(),
+            execution: None,
+            ticket: Some(ticket.clone()),
+            prompt: None,
+            context: None,
+            text: "BLOCKED: needs the store's key".into(),
+            outcome: "blocked".into(),
+            acknowledged: false,
+            sent_to: None,
+            screen: None,
+            created_at: None,
+            interim: true,
+        });
+        state.board.note(
+            Some(AskId(2)),
+            Event::ReportArrived {
+                ticket: ticket.clone(),
+                cook: "eng".into(),
+                report: "mid1".into(),
+                interim: true,
+            },
+        );
+        state.report(&ticket, "DONE: migrated".into(), "completed");
+        state.board.note(
+            Some(AskId(2)),
+            Event::AnswerSent {
+                ticket: "abc123".into(),
+                kitchen: "billing".into(),
+                answer_to: "def456".into(),
+            },
+        );
+        let mut shell = shell();
+        shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
+        shell.apply(Action::OpenThread(AskId(2)));
+        let text = screen(&mut shell, 60);
+        assert!(
+            text.contains("eng reported (mid-ticket): Migrate the store"),
+            "{text}"
+        );
+        assert!(
+            text.contains("eng reported on: Migrate the store"),
+            "{text}"
+        );
+        assert!(text.contains("Answer sent to billing"), "{text}");
+        let entry = |interim: bool| {
+            let index = shell.model.entries.iter().position(|row| {
+                matches!(&row.entry.event, Event::ReportArrived { ticket: t, interim: i, .. }
+                    if *t == ticket && *i == interim)
+            });
+            Item::Entry(index.unwrap())
+        };
+        let (_, mid, _) = shell.full_text(&entry(true));
+        assert!(mid.contains("BLOCKED: needs the store's key"), "{mid}");
+        let (_, last, _) = shell.full_text(&entry(false));
+        assert!(last.contains("DONE: migrated"), "{last}");
+        let (_, whole, _) = shell.full_text(&Item::Ticket(ticket.clone()));
+        assert!(
+            whole.contains("DONE: migrated"),
+            "the finishing report: {whole}"
+        );
     }
 
     #[test]

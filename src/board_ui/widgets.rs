@@ -194,6 +194,12 @@ pub fn entry_text(model: &Model, row: &EntryRow) -> String {
             format!("{cook} finished ({outcome}): {}", ticket(id))
         }
         Event::ReportArrived {
+            ticket: id,
+            cook,
+            interim: true,
+            ..
+        } => format!("{cook} reported (mid-ticket): {}", ticket(id)),
+        Event::ReportArrived {
             ticket: id, cook, ..
         } => {
             format!("{cook} reported on: {}", ticket(id))
@@ -207,6 +213,7 @@ pub fn entry_text(model: &Model, row: &EntryRow) -> String {
             None => format!("Ticket {id} linked to {to}"),
         },
         Event::PeerTicketSent { kitchen, .. } => format!("Sent to {kitchen}"),
+        Event::AnswerSent { kitchen, .. } => format!("Answer sent to {kitchen}"),
         Event::QuestionFiled { question: id } => format!("{id} asked: {}", question(*id)),
         Event::QuestionAnswered {
             question: id,
