@@ -6284,19 +6284,34 @@ fn root_reaches_the_supervisor_as_a_change() {
     assert_eq!(moved["ask"]["depth"], 0);
 }
 
-/// Runs the CLI on a new pseudo-terminal of `cols` by `rows`, with its output collected in the
-/// background. Returns the child, the terminal's controlling side and the output so far.
-fn on_pty(
-    k: &Kitchen,
-    args: &[&str],
-    cols: u16,
-    rows: u16,
-) -> (
-    std::process::Child,
-    std::os::fd::OwnedFd,
-    std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
-) {
-    use std::os::fd::{FromRawFd, OwnedFd};
+/// The CLI running on a pseudo-terminal, with its output collected in the background. Dropping
+/// it kills the child, so a test that fails early leaves nothing running.
+struct OnPty {
+    child: std::process::Child,
+    /// The terminal's controlling side, for reading its modes.
+    master: Option<std::os::fd::OwnedFd>,
+    output: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    /// Tells the reader to close its side too, so the terminal hangs up.
+    hang_up: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+impl OnPty {
+    /// Closes every handle on the controlling side, as a closed terminal window does.
+    fn hang_up(&mut self) {
+        self.master = None;
+        self.hang_up
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+impl Drop for OnPty {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Runs the CLI on a new pseudo-terminal of `cols` by `rows`.
+fn on_pty(k: &Kitchen, args: &[&str], cols: u16, rows: u16) -> OnPty {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     let (mut master, mut slave) = (0, 0);
     let mut size = libc::winsize {
         ws_row: rows,
@@ -6317,6 +6332,12 @@ fn on_pty(
     assert_eq!(opened, 0, "openpty failed");
     // SAFETY: both descriptors were just opened and nothing else owns them.
     let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+    // The child must not inherit the controlling side, or closing ours would not hang it up.
+    // SAFETY: fcntl only sets a flag on a descriptor this test owns.
+    assert_eq!(
+        unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) },
+        0
+    );
     let child = k
         .command()
         .args(args)
@@ -6327,19 +6348,35 @@ fn on_pty(
         .spawn()
         .unwrap();
     let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hang_up = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut reader = fs::File::from(master.try_clone().unwrap());
-    let sink = output.clone();
+    let (sink, stop) = (output.clone(), hang_up.clone());
     thread::spawn(move || {
         use std::io::Read;
         let mut buffer = [0; 4096];
-        while let Ok(n) = reader.read(&mut buffer) {
-            if n == 0 {
-                break;
+        // Waits in short polls, so a hang-up request closes this side promptly.
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            let mut fd = libc::pollfd {
+                fd: reader.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: poll reads and writes the one pollfd it is given.
+            if unsafe { libc::poll(&mut fd, 1, 50) } <= 0 {
+                continue;
             }
-            sink.lock().unwrap().extend_from_slice(&buffer[..n]);
+            match reader.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => sink.lock().unwrap().extend_from_slice(&buffer[..n]),
+            }
         }
     });
-    (child, master, output)
+    OnPty {
+        child,
+        master: Some(master),
+        output,
+        hang_up,
+    }
 }
 
 fn wait_for_output(output: &std::sync::Mutex<Vec<u8>>, want: &str) {
@@ -6355,12 +6392,13 @@ fn the_live_board_gives_the_terminal_back_when_it_is_signalled() {
     use std::os::fd::AsRawFd;
     let k = board_kitchen();
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
-        let (mut child, master, output) = on_pty(&k, &["board"], 80, 24);
+        let mut board = on_pty(&k, &["board"], 80, 24);
+        let output = board.output.clone();
         wait_for_output(&output, "Sous owes");
         // SAFETY: kill only sends a signal to the child this test started.
-        assert_eq!(unsafe { libc::kill(child.id() as i32, signal) }, 0);
+        assert_eq!(unsafe { libc::kill(board.child.id() as i32, signal) }, 0);
         let deadline = Instant::now() + Duration::from_secs(5);
-        while child.try_wait().unwrap().is_none() {
+        while board.child.try_wait().unwrap().is_none() {
             assert!(
                 Instant::now() < deadline,
                 "signal {signal} did not end the board"
@@ -6371,7 +6409,7 @@ fn the_live_board_gives_the_terminal_back_when_it_is_signalled() {
         // SAFETY: tcgetattr fills the zeroed struct for a descriptor this test owns.
         let mut modes: libc::termios = unsafe { std::mem::zeroed() };
         assert_eq!(
-            unsafe { libc::tcgetattr(master.as_raw_fd(), &mut modes) },
+            unsafe { libc::tcgetattr(board.master.as_ref().unwrap().as_raw_fd(), &mut modes) },
             0
         );
         assert_ne!(
@@ -6384,6 +6422,22 @@ fn the_live_board_gives_the_terminal_back_when_it_is_signalled() {
             0,
             "signal {signal} left echo off"
         );
+    }
+}
+
+#[test]
+fn the_live_board_ends_when_its_terminal_goes_away() {
+    let k = board_kitchen();
+    let mut board = on_pty(&k, &["board"], 80, 24);
+    wait_for_output(&board.output, "Sous owes");
+    board.hang_up();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while board.child.try_wait().unwrap().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the board kept running with no terminal"
+        );
+        thread::sleep(Duration::from_millis(20));
     }
 }
 

@@ -175,16 +175,30 @@ impl Shell {
     }
 
     fn run(&mut self, terminal: &mut DefaultTerminal, inbox: &Mailbox) -> Result<()> {
+        let keys = crate::platform::KeyInput::open()?;
         let mut drawn = Instant::now();
         terminal.draw(|frame| self.draw(frame))?;
         loop {
-            if crate::platform::termination_requested() {
+            // The board waits on the terminal itself, so a terminal that has gone away ends it
+            // here: the terminal library would read a closed one forever.
+            if !keys.wait(POLL) || crate::platform::termination_requested() {
                 return Ok(());
             }
             let mut changed = false;
-            if event::poll(POLL)? {
+            // Every event already here, without waiting, so a paste's keys and a resize with
+            // no key behind it all arrive now.
+            loop {
+                let Ok(ready) = event::poll(Duration::ZERO) else {
+                    return Ok(());
+                };
+                if !ready {
+                    break;
+                }
+                let Ok(event) = event::read() else {
+                    return Ok(());
+                };
                 // Resizes and other events only need the redraw.
-                if let event::Event::Key(key) = event::read()?
+                if let event::Event::Key(key) = event
                     && key.kind != KeyEventKind::Release
                     && !self.handle(Msg::Key(key))
                 {

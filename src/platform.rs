@@ -850,6 +850,61 @@ pub fn termination_requested() -> bool {
     TERMINATING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The terminal a full-screen command reads keys from, as its terminal library picks it:
+/// standard input when that is a terminal, else `/dev/tty`.
+pub struct KeyInput {
+    /// `/dev/tty` when standard input is not a terminal.
+    tty: Option<File>,
+}
+impl KeyInput {
+    pub fn open() -> Result<KeyInput> {
+        // SAFETY: isatty takes a plain descriptor and touches no memory.
+        let tty = if unsafe { libc::isatty(libc::STDIN_FILENO) } == 1 {
+            None
+        } else {
+            Some(
+                OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open("/dev/tty")
+                    .context("no terminal to read keys from")?,
+            )
+        };
+        Ok(KeyInput { tty })
+    }
+
+    /// Waits up to `timeout` for a key or for the terminal to go away. False once it has gone:
+    /// hung up, closed, or readable with nothing to read, which is how a closed terminal ends.
+    pub fn wait(&self, timeout: Duration) -> bool {
+        let fd = self
+            .tty
+            .as_ref()
+            .map_or(libc::STDIN_FILENO, |tty| tty.as_raw_fd());
+        let mut poll = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ms = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
+        // SAFETY: poll reads and writes the one pollfd it is given.
+        let ready = unsafe { libc::poll(&mut poll, 1, ms) };
+        if ready < 0 {
+            // A signal cut the wait short; the caller looks at why.
+            return std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted;
+        }
+        if ready == 0 {
+            return true;
+        }
+        if poll.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+            return false;
+        }
+        let mut pending: libc::c_int = 0;
+        // SAFETY: FIONREAD writes one c_int, the count of bytes waiting, through the pointer.
+        let counted = unsafe { libc::ioctl(fd, libc::FIONREAD, &mut pending) };
+        counted == 0 && pending > 0
+    }
+}
+
 pub fn parent_pid() -> u32 {
     // SAFETY: getppid takes no arguments, touches no memory we own, and cannot fail.
     unsafe { libc::getppid() as u32 }
