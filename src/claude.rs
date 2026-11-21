@@ -208,19 +208,47 @@ impl Adapter for Claude {
     }
 }
 
-/// Whether Claude Code's screen shows its prompt box empty: a `❯` line with nothing after it,
-/// between the two rules that frame the box. A menu or dialog marks its chosen option with `❯`,
-/// and typed or suggested text follows the `❯`, so either reads as not empty.
+/// The most lines Claude Code shows under its prompt box: its status line and mode hints.
+const FOOTER_LINES: usize = 3;
+
+/// Whether Claude Code's screen positively shows its empty prompt box as the current input: the
+/// last thing on screen is a `❯` line with nothing after it, framed by a rule above and a plain
+/// rule below, with nothing under the box but a short footer of indented hint lines. Typed or
+/// suggested text, a menu or dialog (which marks an option with `❯` or draws a frame), or
+/// anything else under the box reads as not empty.
 fn input_is_empty(screen: &str) -> bool {
-    let lines: Vec<&str> = screen.lines().collect();
+    let lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
+    let end = lines
+        .iter()
+        .rposition(|l| !l.trim().is_empty())
+        .map_or(0, |i| i + 1);
+    let lines = &lines[..end];
     let Some(prompt) = lines.iter().rposition(|l| l.trim_start().starts_with('❯')) else {
         return false;
     };
-    let rule = |line: Option<&&str>| line.is_some_and(|l| l.trim_start().starts_with('─'));
+    let top = prompt.checked_sub(1).and_then(|i| lines.get(i));
+    let bottom = lines.get(prompt + 1);
+    let footer = lines.get(prompt + 2..).unwrap_or_default();
     lines[prompt].trim() == "❯"
-        && prompt > 0
-        && rule(lines.get(prompt - 1))
-        && rule(lines.get(prompt + 1))
+        && top.is_some_and(|l| l.trim_start().starts_with('─'))
+        && bottom.is_some_and(|l| !l.is_empty() && l.chars().all(|c| c == '─'))
+        && footer.len() <= FOOTER_LINES
+        && footer.iter().all(|l| footer_line(l))
+}
+
+/// A line of Claude Code's own footer: blank, or indented hint text that draws no box, option
+/// or input marker.
+fn footer_line(line: &str) -> bool {
+    let text = line.trim_start();
+    if text.is_empty() {
+        return true;
+    }
+    let numbered = text
+        .split_once(['.', ')'])
+        .is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    line.starts_with("  ")
+        && !numbered
+        && !text.contains(['❯', '›', '>', '│', '┃', '╭', '╰', '┌', '└', '─', '━'])
 }
 
 pub fn install(home: &Path, binary: &Path) -> Result<()> {
@@ -918,14 +946,42 @@ mod tests {
     #[test]
     fn only_an_empty_prompt_box_reads_as_empty_input() {
         let rule = "─".repeat(40);
-        let screen =
-            |input: &str| format!("⏺ Done.\n\n{rule} sous ─\n{input}\n{rule}\n  context: —\n");
-        assert!(input_is_empty(&screen("❯ ")));
-        assert!(input_is_empty(&screen("❯\u{a0}")));
-        assert!(!input_is_empty(&screen("❯ half a thought")));
-        let menu = format!("{rule}\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n");
+        let footer = "  context: —  claude-opus-5-5 | proj | cooks 0/1\n  ⏵⏵ auto mode on (shift+tab to cycle)";
+        let screen = |input: &str, below: &str| {
+            format!("⏺ Done.\n\n{rule} sous ─\n{input}\n{rule}\n{below}\n\n")
+        };
+        assert!(input_is_empty(&screen("❯ ", footer)));
+        assert!(input_is_empty(&screen("❯\u{a0}", footer)));
+        assert!(input_is_empty(&screen("❯ ", "")));
+        // Typed text, or a suggestion shown in the box.
+        assert!(!input_is_empty(&screen("❯ half a thought", footer)));
+        assert!(!input_is_empty(&screen(
+            "❯ Try \"fix lint errors\"",
+            footer
+        )));
+        // A prompt wrapped onto a second line inside the box.
+        let wrapped =
+            format!("{rule} sous ─\n❯ a long thought that\n  carries on here\n{rule}\n{footer}\n");
+        assert!(!input_is_empty(&wrapped));
+        // A menu drawn under an old, empty box.
+        let menu = screen("❯ ", "  Choose a model\n  1. Opus\n  2. Sonnet");
         assert!(!input_is_empty(&menu));
-        // A bare ❯ outside the prompt box, such as one in scrollback, is not the input.
+        // A permission dialog in place of the box, or framed beneath it.
+        let dialog = format!(
+            "╭{rule}╮\n│ Do you want to proceed? │\n│ ❯ 1. Yes │\n│   2. No  │\n╰{rule}╯\n"
+        );
+        assert!(!input_is_empty(&dialog));
+        assert!(!input_is_empty(&screen(
+            "❯ ",
+            &format!("  ╭{rule}╮\n  │ Allow? │")
+        )));
+        // More under the box than a footer, or output after it.
+        assert!(!input_is_empty(&screen(
+            "❯ ",
+            &format!("{footer}\n  one\n  two")
+        )));
+        assert!(!input_is_empty(&screen("❯ ", "⏺ Still working")));
+        // A bare ❯ outside a prompt box, or nothing at all.
         assert!(!input_is_empty("❯\nsome output\n"));
         assert!(!input_is_empty(""));
     }
