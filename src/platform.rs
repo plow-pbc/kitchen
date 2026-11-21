@@ -42,29 +42,101 @@ pub fn kill(pid: u32) {
         }
     }
 }
-/// Opens `link`, an absolute file path or an http(s) URL, in the desktop's browser.
+/// Opens explainer `link` in the desktop's web browser, never in whatever app a file type
+/// opens with: on macOS through the app that handles https links, elsewhere with `xdg-open`
+/// of the page's URL. The link is checked again here, as it is about to open.
 pub fn open_page(link: &str) -> Result<()> {
-    // A link the opener could read as one of its own options is not a page.
-    if link.starts_with('-') {
-        anyhow::bail!("{link} is not a page to open");
-    }
-    let opener = if cfg!(target_os = "macos") {
-        "open"
+    let url = page_url(link)?;
+    let mut command = if cfg!(target_os = "macos") {
+        let mut command = Command::new("open");
+        command.args(["-b", &default_browser()]).arg(&url);
+        command
     } else {
-        "xdg-open"
+        let mut command = Command::new("xdg-open");
+        command.arg(&url);
+        command
     };
-    let status = Command::new(opener)
-        .arg(link)
+    let status = command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
-        .map_err(|error| anyhow::anyhow!("could not run {opener}: {error}"))?;
+        .map_err(|error| anyhow::anyhow!("could not start the browser: {error}"))?;
     if !status.success() {
-        anyhow::bail!("{opener} could not open {link}");
+        anyhow::bail!("the browser could not open {url}");
     }
     Ok(())
 }
+
+/// The URL a browser opens for explainer `link`: an http(s) URL with a host, as given, or a
+/// `file://` URL for an existing local `.html` or `.htm` file named by its absolute path.
+fn page_url(link: &str) -> Result<String> {
+    if link
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() && c != ' ')
+    {
+        anyhow::bail!("an explainer link has no control characters or line breaks");
+    }
+    if let Some(rest) = link
+        .strip_prefix("https://")
+        .or_else(|| link.strip_prefix("http://"))
+    {
+        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        if host.is_empty() || link.contains(' ') {
+            anyhow::bail!("{link} is not a web address a browser can open");
+        }
+        return Ok(link.to_owned());
+    }
+    let path = std::path::Path::new(link);
+    let html = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
+    if !path.is_absolute() || !html {
+        anyhow::bail!("an explainer is an http(s) address or a local .html file, not {link}");
+    }
+    let path = fs::canonicalize(path)
+        .map_err(|error| anyhow::anyhow!("the explainer {link} can't be read: {error}"))?;
+    if !fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+        anyhow::bail!("the explainer {link} is not a file");
+    }
+    Ok(format!("file://{}", url_path(&path.to_string_lossy())))
+}
+
+/// `path` with every byte a URL path can't hold as itself written as `%XX`.
+fn url_path(path: &str) -> String {
+    path.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(b).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// The bundle ID of the app macOS opens https links with, Safari when none is set.
+fn default_browser() -> String {
+    let prefs = account_home()
+        .unwrap_or_default()
+        .join("Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure.plist");
+    Command::new("plutil")
+        .args(["-convert", "json", "-o", "-"])
+        .arg(&prefs)
+        .output()
+        .ok()
+        .and_then(|out| serde_json::from_slice::<serde_json::Value>(&out.stdout).ok())
+        .and_then(|prefs| {
+            prefs["LSHandlers"]
+                .as_array()?
+                .iter()
+                .find(|h| h["LSHandlerURLScheme"] == "https")?["LSHandlerRoleAll"]
+                .as_str()
+                .map(String::from)
+        })
+        .unwrap_or_else(|| "com.apple.Safari".into())
+}
+
 pub fn exec(mut command: Command) -> Result<()> {
     Err(command.exec().into())
 }
@@ -425,6 +497,46 @@ impl Drop for Endpoint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_web_addresses_and_local_html_files_open_as_explainers() {
+        assert_eq!(
+            page_url("https://example.com/a?b#c").unwrap(),
+            "https://example.com/a?b#c"
+        );
+        assert_eq!(
+            page_url("http://example.com").unwrap(),
+            "http://example.com"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let page = dir.path().join("my page.HTML");
+        fs::write(&page, "<p>hi</p>").unwrap();
+        let url = page_url(&page.to_string_lossy()).unwrap();
+        let real = fs::canonicalize(&page).unwrap();
+        assert_eq!(
+            url,
+            format!("file://{}", real.to_string_lossy().replace(' ', "%20"))
+        );
+        let text = dir.path().join("notes.txt");
+        fs::write(&text, "x").unwrap();
+        let app = dir.path().join("Thing.app.html");
+        fs::create_dir(&app).unwrap();
+        for refused in [
+            "https://",
+            "http:///path",
+            "https://example.com/a b",
+            "https://example.com/\nrm",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "-a Terminal",
+            "page.html",
+            &text.to_string_lossy(),
+            &dir.path().join("gone.html").to_string_lossy(),
+            &app.to_string_lossy(),
+        ] {
+            assert!(page_url(refused).is_err(), "{refused} opened");
+        }
+    }
     #[test]
     fn instance_values_are_whole_canonical_folders() {
         let root = tempfile::tempdir().unwrap();
