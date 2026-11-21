@@ -13,7 +13,7 @@ terminal unless detached; `attach` takes over the terminal without printing JSON
 - `kitchen open`: start the sous. If it is already running in the background, kitchen open from a terminal attaches to it. If it is running in another terminal, switch to that terminal.
 - `kitchen open --resume`: restore saved conversations and restart stopped agents. Check warnings for fresh replacements and interrupted tickets; retry this command if a resumed process exits.
 - `kitchen suspend`: stop agents and keep conversations, queued tickets, reports, and notes for `kitchen open --resume`. Check warnings for processes or remote turns still running.
-- `kitchen close`: stop the kitchen and delete it (agents, notes, tickets, reports); keep the wiki. Check warnings for unread reports it deleted.
+- `kitchen close`: stop the kitchen and delete it (agents, conversations, notes, tickets, reports); the wiki is kept. Read and acknowledge reports first, since close deletes unread ones; use `kitchen suspend` to come back later.
 - `kitchen hire eng`: start a cook. Use `kitchen hire --help` for options.
 - `kitchen ticket eng "Implement the assigned change and report the result."`: queue a ticket, even before the cook is ready.
 - `kitchen roles`: list roles; the default is `_default`.

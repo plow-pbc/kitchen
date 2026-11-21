@@ -565,20 +565,47 @@ pub fn remove_worktree(home: &Path, stopped: bool) -> Result<Option<serde_json::
     Ok(Some(serde_json::json!({"path":cwd,"removed":true})))
 }
 
-/// Deletes a closed kitchen's folder once its supervisor has exited, so the kitchen leaves
-/// `kitchen ls`. The project wiki lives outside it and is kept. Returns how many reports were
-/// still unread.
-pub fn forget(home: &Path) -> Result<usize> {
+/// Refuses a kitchen record that close must not act on: anything but a real folder directly
+/// under `<root>/kitchens`, such as a symlink to a folder elsewhere.
+pub fn check_deletable(root: &Path, home: &Path) -> Result<()> {
+    let real = fs::symlink_metadata(home).is_ok_and(|meta| meta.is_dir());
+    let kitchens = fs::canonicalize(root.join("kitchens"))?;
+    let parent = home.parent().map(fs::canonicalize).transpose()?;
+    if !real || parent.as_deref() != Some(kitchens.as_path()) {
+        bail!(
+            "Refused: {} isn't a kitchen folder in {}, so close won't stop or delete it. Remove it by hand if it is stale.",
+            home.display(),
+            kitchens.display()
+        );
+    }
+    Ok(())
+}
+
+/// Deletes a closed kitchen's folder so the kitchen leaves `kitchen ls`, and returns how many
+/// reports were still unread. It holds the kitchen's lock throughout, which a running supervisor
+/// also holds, so no supervisor can start in the folder while it is deleted. The project wiki
+/// lives outside the folder and is kept; one still inside an older kitchen's folder is moved out
+/// first, and a kitchen whose inside wiki can't be moved is kept.
+pub fn forget(root: &Path, home: &Path) -> Result<usize> {
+    let lock = crate::platform::kitchen_lock(home)?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while crate::platform::supervisor_running(home) {
+    while !crate::platform::try_lock(&lock) || crate::platform::supervisor_running(home) {
         if std::time::Instant::now() > deadline {
-            bail!("its supervisor did not exit");
+            bail!("its supervisor is still running");
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    // A wiki still kept inside an old kitchen folder moves out to the shared wiki root first.
-    if home.join("wiki").is_dir() {
-        wiki(home)?;
+    check_deletable(root, home)?;
+    let inside = home.join("wiki");
+    if fs::symlink_metadata(&inside).is_ok_and(|meta| meta.is_dir()) {
+        let (shared, _) = wiki(home)?;
+        if fs::symlink_metadata(&inside).is_ok_and(|meta| meta.is_dir()) {
+            bail!(
+                "it still keeps a wiki at {}, and the project wiki at {} already exists. Move what you need from the first into the second and remove the first",
+                inside.display(),
+                shared.display()
+            );
+        }
     }
     let unread = match fs::read(home.join("state.json")) {
         Ok(bytes) => crate::protocol::read::<crate::state::State>(
@@ -593,6 +620,7 @@ pub fn forget(home: &Path) -> Result<usize> {
         Err(error) => return Err(error.into()),
     };
     fs::remove_dir_all(home)?;
+    crate::platform::unlock(&lock);
     Ok(unread)
 }
 

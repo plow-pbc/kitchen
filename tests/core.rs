@@ -1880,9 +1880,21 @@ fn close_finishes_when_codex_retire_fails() {
     // A Codex turn may still run, so the kitchen keeps its record for a later close.
     assert_eq!(result["stopped"], false, "{result}");
     assert_eq!(k.call(&["ls"])["kitchens"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        result["warnings"].as_array().unwrap().last().unwrap(),
+        "The kitchen wasn't deleted: an agent may still be running. Run kitchen close again."
+    );
+    // Only the cook whose Codex turn close couldn't confirm stopped is kept, for that retry.
     let saved: Value =
         serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
-    assert!(saved["agents"].as_object().unwrap().is_empty());
+    assert_eq!(
+        saved["agents"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        ["worker"]
+    );
     assert!(
         saved["reports"]
             .as_array()
@@ -4372,7 +4384,7 @@ fn close_on_a_stopped_kitchen_stops_leftover_agents_and_forgets_them() {
     let status = k.command().arg("status").output().unwrap();
     let error = String::from_utf8_lossy(&status.stderr);
     assert!(
-        error.contains("kitchen plain folder is not open"),
+        error.contains("kitchen plain folder is not open; run kitchen open --resume in"),
         "{error}"
     );
     assert!(!error.contains("os error"), "{error}");
@@ -4464,4 +4476,161 @@ fn close_on_a_stopped_kitchen_archives_its_codex_threads() {
         "{:?}",
         mock.requests()
     );
+}
+
+#[test]
+fn close_keeps_a_cook_it_could_not_retire_until_a_retry_succeeds() {
+    let k = Kitchen::new();
+    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    k.open();
+    k.call(&["hire", "worker", "--backend", "codex"]);
+    k.wait(|s| agent(s, "worker")["ready"] == true);
+    mock.reject(&["thread/archive"]);
+    let home = k.instance();
+    let first = k.call(&["close"]);
+    assert_eq!(first["stopped"], false, "{first}");
+    assert_eq!(k.call(&["ls"])["kitchens"].as_array().unwrap().len(), 1);
+    let saved: Value = serde_json::from_slice(&fs::read(home.join("state.json")).unwrap()).unwrap();
+    assert_eq!(
+        saved["agents"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        ["worker"]
+    );
+    mock.reject(&[]);
+    let retried = k.call(&["close"]);
+    assert_eq!(retried["stopped"], true, "{retried}");
+    assert_eq!(
+        mock.requests()
+            .iter()
+            .filter(|r| r["method"] == "thread/archive")
+            .count(),
+        2
+    );
+    assert!(!home.exists());
+    assert_eq!(k.call(&["ls"])["kitchens"], json!([]));
+}
+
+#[test]
+fn close_keeps_a_kitchen_whose_inside_wiki_would_be_lost() {
+    let k = Kitchen::new();
+    k.open();
+    let wiki = PathBuf::from(k.call(&["status", "--full"])["wiki"].as_str().unwrap());
+    fs::write(wiki.join("shared.md"), "shared").unwrap();
+    // An older kitchen kept its own wiki inside its folder, and the project wiki exists too.
+    let home = close_keeping_record(&k);
+    let inside = home.join("wiki");
+    fs::create_dir(&inside).unwrap();
+    fs::write(inside.join("old.md"), "old").unwrap();
+    let closed = k.call(&["close"]);
+    let warning = closed["warnings"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .as_str()
+        .unwrap();
+    assert!(
+        warning.starts_with("The kitchen wasn't deleted: it still keeps a wiki at ")
+            && warning.contains(&inside.display().to_string())
+            && warning.contains(&wiki.display().to_string())
+            && warning.ends_with("Run kitchen close again."),
+        "{warning}"
+    );
+    assert_eq!(fs::read_to_string(inside.join("old.md")).unwrap(), "old");
+    assert_eq!(
+        fs::read_to_string(wiki.join("shared.md")).unwrap(),
+        "shared"
+    );
+    // Once the old wiki is merged and removed, close deletes the kitchen.
+    fs::remove_dir_all(&inside).unwrap();
+    k.call(&["close"]);
+    assert!(!home.exists());
+    assert_eq!(
+        fs::read_to_string(wiki.join("shared.md")).unwrap(),
+        "shared"
+    );
+}
+
+#[test]
+fn close_refuses_a_kitchen_record_that_is_a_symlink() {
+    let k = Kitchen::new();
+    let outside = k.home.path().join("outside");
+    fs::create_dir_all(outside.join("notes")).unwrap();
+    fs::write(outside.join("notes/keep.md"), "keep").unwrap();
+    fs::write(
+        outside.join("project.json"),
+        json!({"name":"linked","cwd":k.cwd}).to_string(),
+    )
+    .unwrap();
+    fs::create_dir_all(k.home.path().join("kitchens")).unwrap();
+    std::os::unix::fs::symlink(&outside, k.home.path().join("kitchens/linked")).unwrap();
+    let out = k
+        .command()
+        .args(["--kitchen", "linked", "close"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("isn't a kitchen folder in"), "{error}");
+    assert_eq!(
+        fs::read_to_string(outside.join("notes/keep.md")).unwrap(),
+        "keep"
+    );
+    // No supervisor was started there.
+    assert!(!outside.join("supervisor.log").exists());
+    assert!(k.home.path().join("kitchens/linked").is_symlink());
+}
+
+#[test]
+fn close_on_a_stopped_kitchen_never_dispatches_a_queued_ticket() {
+    let k = Kitchen::new();
+    k.open();
+    k.call(&["hire", "worker"]);
+    k.wait(|s| agent(s, "worker")["ready"] == true);
+    k.call(&["ticket", "worker", "sleep=0.5 first"]);
+    k.wait(|s| agent(s, "worker")["busy"] == true);
+    k.call(&["ticket", "worker", "second"]);
+    let state = kill_supervisor(&k);
+    // The first turn finishes while no supervisor runs, so the worker is free for the second.
+    thread::sleep(Duration::from_millis(1500));
+    let mut close_only = k
+        .command()
+        .args(["supervisor", "--close-only"])
+        .env("KITCHEN_INSTANCE", k.instance())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let refused = loop {
+        let out = k
+            .command()
+            .args(["ticket", "worker", "third"])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr).into_owned();
+        if !error.contains("is not open") {
+            break error;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "{error}");
+        thread::sleep(Duration::from_millis(30));
+    };
+    assert!(refused.contains("this kitchen is closing"), "{refused}");
+    thread::sleep(Duration::from_millis(500));
+    let received = k
+        .instance()
+        .join("agents")
+        .join(agent(&state, "worker")["execution"].as_str().unwrap())
+        .join("received.jsonl");
+    let received = fs::read_to_string(received).unwrap();
+    assert!(
+        received.contains("first") && !received.contains("second"),
+        "{received}"
+    );
+    let closed = k.call(&["close"]);
+    assert_eq!(closed["stopped"], true, "{closed}");
+    assert!(close_only.wait().unwrap().success());
 }

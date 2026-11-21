@@ -19,6 +19,8 @@ pub struct Supervisor {
     pub state: State,
     host: Box<dyn Host>,
     closing: bool,
+    /// Started only to close a stopped kitchen: it answers Wake and Close and never dispatches.
+    close_only: bool,
     last_liveness: Option<std::time::Instant>,
     claude: claude::Claude,
     codex: codex::Runtime,
@@ -58,6 +60,7 @@ impl Supervisor {
             last_liveness: None,
             claude: claude::Claude,
             codex: codex::Runtime::default(),
+            close_only: false,
         })
     }
     fn unknown_agent(&self, name: &str) -> String {
@@ -597,11 +600,17 @@ impl Supervisor {
                 let mut warnings = Vec::new();
                 // An unconfirmed Codex retirement may leave a turn running, so close counts it as not stopped.
                 let mut stop_failures = Vec::new();
+                // Agents whose shutdown close couldn't confirm; close keeps them for a retry.
+                let mut unconfirmed = std::collections::BTreeSet::new();
                 for a in self.state.agents.values() {
                     if suspend {
                         warnings.extend(self.codex.interrupt(a));
                     } else {
-                        stop_failures.extend(self.codex.retire(a));
+                        let failures = self.codex.retire(a);
+                        if !failures.is_empty() {
+                            unconfirmed.insert(a.name.clone());
+                        }
+                        stop_failures.extend(failures);
                     }
                 }
                 self.drain_events()?;
@@ -613,10 +622,16 @@ impl Supervisor {
                     .collect();
                 for a in self.state.agents.values() {
                     if let Err(error) = a.handle.stop(&mut *self.host) {
+                        unconfirmed.insert(a.name.clone());
                         stop_failures.push(format!("could not stop agent {}: {error}", a.name));
                     }
                 }
                 stop_failures.extend(crate::session::wait_for_exit(&processes));
+                for (name, process) in &processes {
+                    if process.alive() {
+                        unconfirmed.insert(name.clone());
+                    }
+                }
                 let stopped = stop_failures.is_empty();
                 warnings.extend(stop_failures);
                 self.host.close()?;
@@ -629,11 +644,17 @@ impl Supervisor {
                         a.blocked = None;
                     }
                 } else {
-                    let names: Vec<_> = self.state.agents.keys().cloned().collect();
+                    let names: Vec<_> = self
+                        .state
+                        .agents
+                        .keys()
+                        .filter(|name| !unconfirmed.contains(*name))
+                        .cloned()
+                        .collect();
                     for name in names {
                         self.interrupt(&name, "kitchen closed");
+                        self.state.agents.remove(&name);
                     }
-                    self.state.agents.clear();
                     if self.home.join("notes").exists() {
                         fs::remove_dir_all(self.home.join("notes"))?;
                     }
@@ -1198,7 +1219,13 @@ impl Supervisor {
                         stream.set_nonblocking(false)?;
                         stream.set_read_timeout(Some(Duration::from_secs(2)))?;
                         BufReader::new(&stream).read_line(&mut line)?;
-                        self.command(&protocol::decode_request(&line, &kitchen)?)
+                        let request = protocol::decode_request(&line, &kitchen)?;
+                        if self.close_only && !matches!(request, Request::Wake | Request::Close) {
+                            bail!(
+                                "this kitchen is closing; try again after kitchen close finishes"
+                            );
+                        }
+                        self.command(&request)
                     })();
                     let response = match result {
                         Ok(v) => v,
@@ -1212,7 +1239,7 @@ impl Supervisor {
                 }
                 Err(e) => return Err(e.into()),
             }
-            if !self.closing && !self.state.suspended {
+            if !self.closing && !self.state.suspended && !self.close_only {
                 self.tick()?;
             }
         }
@@ -1236,12 +1263,14 @@ pub fn host(home: &Path) -> Result<Box<dyn Host>> {
     };
     Ok(host)
 }
-pub fn run(home: &Path) -> Result<()> {
+pub fn run(home: &Path, close_only: bool) -> Result<()> {
     #[cfg(feature = "test-host")]
     if let Ok(reply) = std::env::var("KITCHEN_TEST_SUPERVISOR_REPLY") {
         return stand_in(home, &reply);
     }
-    Supervisor::new(home.to_owned(), host(home)?)?.run()
+    let mut supervisor = Supervisor::new(home.to_owned(), host(home)?)?;
+    supervisor.close_only = close_only;
+    supervisor.run()
 }
 
 /// A supervisor from another release, for tests: it holds the lock and answers every request

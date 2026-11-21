@@ -62,7 +62,7 @@ enum Action {
         #[arg(long)]
         effort: Option<String>,
     },
-    /// Stop the kitchen, forget its agents, and clear its notes while keeping its wiki.
+    /// Stop the kitchen and delete it: its agents, their conversations, notes, tickets and reports. The project wiki is kept.
     ///
     /// If kitchen open NAME added this kitchen's worktree, close also removes it, unless an agent is still running, it has uncommitted, untracked or ignored files, or its detached HEAD is on no branch or tag. The branch is never deleted.
     Close,
@@ -141,7 +141,11 @@ enum Action {
     #[command(hide = true)]
     Hook,
     #[command(hide = true)]
-    Supervisor,
+    Supervisor {
+        /// Only close the kitchen: answer wake and close, and never dispatch a ticket.
+        #[arg(long)]
+        close_only: bool,
+    },
 }
 fn home() -> Result<PathBuf> {
     let p = env::var_os("KITCHEN_HOME")
@@ -151,6 +155,9 @@ fn home() -> Result<PathBuf> {
     Ok(fs::canonicalize(p)?)
 }
 fn ensure_supervisor(home: &std::path::Path, exe: &std::path::Path) -> Result<()> {
+    start_supervisor(home, exe, false)
+}
+fn start_supervisor(home: &std::path::Path, exe: &std::path::Path, close_only: bool) -> Result<()> {
     crate::runtime::socket_path(home, "control.sock")?;
     if platform::answers(home) {
         return Ok(());
@@ -162,6 +169,7 @@ fn ensure_supervisor(home: &std::path::Path, exe: &std::path::Path) -> Result<()
     let mut command = Command::new(exe);
     command
         .arg("supervisor")
+        .args(close_only.then_some("--close-only"))
         .env("KITCHEN_INSTANCE", home)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
@@ -200,8 +208,8 @@ fn run(cli: Cli) -> Result<()> {
     if matches!(cli.command, Action::Update) {
         return output(&update::run(&root)?, cli.pretty);
     }
-    if matches!(cli.command, Action::Supervisor) {
-        return supervisor::run(&PathBuf::from(env::var("KITCHEN_INSTANCE")?));
+    if let Action::Supervisor { close_only } = cli.command {
+        return supervisor::run(&PathBuf::from(env::var("KITCHEN_INSTANCE")?), close_only);
     }
     let (home, created) = match &cli.command {
         Action::Open {
@@ -264,10 +272,12 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Action::Close => {
+            project::check_deletable(&root, &home)?;
             // A stopped kitchen still has saved agents, and possibly leftover agent processes or a
-            // Codex thread. Its own supervisor stops and retires them as for a running kitchen.
+            // Codex thread. A supervisor that only closes stops and retires them as for a running
+            // kitchen, without first delivering a queued ticket.
             if !platform::supervisor_running(&home) {
-                ensure_supervisor(&home, &fs::canonicalize(env::current_exe()?)?)?;
+                start_supervisor(&home, &fs::canonicalize(env::current_exe()?)?, true)?;
             }
             warnings.extend(project::script(&home, "on-close"));
             Request::Close
@@ -355,7 +365,7 @@ fn run(cli: Cli) -> Result<()> {
         Action::Peek { name, full } => Request::Peek { name, full },
         Action::Press { name, key, expect } => Request::Press { name, key, expect },
         Action::Hook
-        | Action::Supervisor
+        | Action::Supervisor { .. }
         | Action::Roles
         | Action::Ls
         | Action::Update
@@ -371,19 +381,29 @@ fn run(cli: Cli) -> Result<()> {
             extra.insert("worktree".into(), worktree);
         }
         // An agent that may still run keeps its record, so a later close can find it.
-        if stopped {
-            match project::forget(&home) {
-                Ok(0) => {}
-                Ok(unread) => warnings.push(format!(
-                    "{unread} unread {} deleted with the kitchen",
-                    if unread == 1 {
-                        "report was"
-                    } else {
-                        "reports were"
-                    }
-                )),
-                Err(error) => warnings.push(format!("kept the kitchen's record: {error:#}")),
+        let kept = if stopped {
+            match project::forget(&root, &home) {
+                Ok(0) => None,
+                Ok(unread) => {
+                    warnings.push(format!(
+                        "{unread} unread {} deleted with the kitchen",
+                        if unread == 1 {
+                            "report was"
+                        } else {
+                            "reports were"
+                        }
+                    ));
+                    None
+                }
+                Err(error) => Some(format!("{error:#}")),
             }
+        } else {
+            Some("an agent may still be running".into())
+        };
+        if let Some(reason) = kept {
+            warnings.push(format!(
+                "The kitchen wasn't deleted: {reason}. Run kitchen close again."
+            ));
         }
     }
     if !warnings.is_empty() {
