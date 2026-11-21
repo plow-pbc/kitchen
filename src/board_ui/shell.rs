@@ -547,6 +547,8 @@ impl Shell {
             }
             Done::Refreshed(_, Err(error)) => self.say(format!("Not sent: {error:#}")),
             Done::Report { ticket, text } => {
+                // The text, or the error in its place, comes from outside the board.
+                let text = super::model::plain(&text);
                 for screen in &mut self.screens {
                     if let Screen::Text { body, waiting, .. } = screen
                         && waiting.as_deref() == Some(ticket.as_str())
@@ -1213,6 +1215,28 @@ mod tests {
         );
         shell.apply(Action::OpenExplainer(AskId(1)));
         assert_eq!(shell.toast.as_deref(), Some("A1 has no explainer yet"));
+    }
+
+    #[test]
+    fn a_fetched_report_or_its_error_reaches_the_text_screen_plain() {
+        let mut state = state();
+        let ticket = state.tickets[0].id.clone();
+        // Read already, so the screen fetches it from the kitchen's history.
+        state.reports.iter_mut().for_each(|r| r.acknowledged = true);
+        let mut shell = shell();
+        shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
+        shell.apply(Action::OpenText(Item::Ticket(ticket.clone())));
+        assert!(screen(&mut shell, 60).contains(LOADING));
+        shell.finish(Done::Report {
+            ticket,
+            text: "kitchen not open: \u{1b}[2J\u{1b}]0;owned\u{7}\u{9b}31mgone".into(),
+        });
+        let text = screen(&mut shell, 60);
+        assert!(text.contains("kitchen not open: gone"), "{text}");
+        let Some(Screen::Text { body, .. }) = shell.screens.last() else {
+            panic!("the text screen closed")
+        };
+        assert!(!body.contains(['\u{1b}', '\u{9b}', '\u{7}']), "{body:?}");
     }
 
     #[test]
