@@ -2,7 +2,7 @@
 //! delivery, answers, and full-text views belong to the shared board shell.
 
 use crate::{
-    board::{AskId, AskState, Event},
+    board::{AskId, AskState, Event, QuestionId},
     board_ui::{
         Action, Context, Item, Layout, Model,
         digest::owed_text,
@@ -88,6 +88,8 @@ fn channels(model: &Model) -> Vec<Item> {
         .collect()
 }
 
+/// What a conversation shows, oldest first, then its open questions, which sit pinned under
+/// the timeline as answerable cards.
 fn conversation(model: &Model, ask: AskId) -> Vec<Item> {
     let recorded_work: HashSet<_> = model
         .thread(ask)
@@ -98,6 +100,11 @@ fn conversation(model: &Model, ask: AskId) -> Vec<Item> {
             _ => None,
         })
         .collect();
+    let open = |question: &QuestionId| {
+        model
+            .ask(ask)
+            .is_some_and(|a| a.open_questions.contains(question))
+    };
     model
         .owed
         .iter()
@@ -108,18 +115,16 @@ fn conversation(model: &Model, ask: AskId) -> Vec<Item> {
             matches!(item, Item::Ticket(id) if !recorded_work.contains(id.as_str()))
                 && model.ask_of(item) == Some(ask)
         }))
-        .chain(model.thread(ask).map(|(index, row)| {
-            match row.entry.event {
-                Event::QuestionFiled { question }
-                    if model
-                        .ask(ask)
-                        .is_some_and(|a| a.open_questions.contains(&question)) =>
-                {
-                    Item::Question(question)
-                }
-                _ => Item::Entry(index),
-            }
-        }))
+        // An open question shows as its card instead.
+        .chain(
+            model
+                .thread(ask)
+                .filter_map(|(index, row)| match &row.entry.event {
+                    Event::QuestionFiled { question } if open(question) => None,
+                    _ => Some(Item::Entry(index)),
+                }),
+        )
+        .chain(model.open_questions(ask).map(|q| Item::Question(q.id)))
         .collect()
 }
 
@@ -314,24 +319,38 @@ fn draw_conversation(
             explainer,
         );
     }
+    let card_width = usize::from(timeline.width);
+    let mut cards = Vec::new();
+    let mut card_keep = 0;
     let mut lines = Vec::new();
-    let mut keep = 0;
+    // Without a selected entry the timeline shows its newest.
+    let mut keep = None;
     for (index, item) in items.iter().enumerate() {
         let on = selected == Some(index);
-        lines.extend(thread_lines(
-            cx,
-            item,
-            on && focused,
-            usize::from(timeline.width),
-        ));
+        if matches!(item, Item::Question(_)) {
+            cards.extend(thread_lines(cx, item, on && focused, card_width));
+            if on {
+                card_keep = cards.len().saturating_sub(1);
+            }
+            continue;
+        }
+        lines.extend(thread_lines(cx, item, on && focused, card_width));
         if on {
-            keep = lines.len().saturating_sub(1);
+            keep = Some(lines.len().saturating_sub(1));
         }
     }
-    if items.is_empty() {
+    if lines.is_empty() && cards.is_empty() {
         lines.push(Line::styled("No messages or events yet", DIM));
     }
+    // The open questions stay in view under the timeline, taking at most half its room.
+    let card_rows = u16::try_from(cards.len())
+        .unwrap_or(u16::MAX)
+        .min(timeline.height / 2);
+    let [timeline, pinned] =
+        Split::vertical([Constraint::Fill(1), Constraint::Length(card_rows)]).areas(timeline);
+    let keep = keep.unwrap_or(lines.len().saturating_sub(1));
     widgets::scrolled(frame, timeline, lines, keep);
+    widgets::scrolled(frame, pinned, cards, card_keep);
     frame.render_widget(
         Paragraph::new(Line::styled("Message the sous…  (m)", DIM))
             .block(Block::new().borders(Borders::TOP).border_style(DIM)),
@@ -514,6 +533,42 @@ mod tests {
         );
         press(&mut layout, &cx, KeyCode::Left);
         assert!(!screen(&mut layout, &cx, 60, 28).contains("Message the sous"));
+    }
+
+    #[test]
+    fn a_long_thread_shows_its_newest_entries_with_its_open_question_pinned_in_view() {
+        let mut state = state();
+        for n in 1..=40 {
+            state
+                .post(AskId(1), crate::board::Author::Sous, &format!("Update {n}"))
+                .unwrap();
+        }
+        let model = model(&state);
+        let cx = Context {
+            model: &model,
+            now: 0,
+        };
+        let mut layout = Threads::default();
+        let preview = screen(&mut layout, &cx, 120, 35);
+        for want in [
+            "Sous: Update 40",
+            "Q1 · Decision",
+            "Ship today, or wait for review?",
+            "Ship today (recommended) / Wait",
+            "Message the sous",
+        ] {
+            assert!(preview.contains(want), "missing {want:?} in\n{preview}");
+        }
+        assert!(!preview.contains("Sous: Update 1\n"), "{preview}");
+        // Opened at 60 columns: the question is where the selection lands, still with the newest.
+        assert_eq!(press(&mut layout, &cx, KeyCode::Enter), None);
+        let thread = screen(&mut layout, &cx, 60, 28);
+        assert!(thread.contains("Sous: Update 40"), "{thread}");
+        assert!(thread.contains("Enter answer"), "{thread}");
+        assert_eq!(
+            press(&mut layout, &cx, KeyCode::Enter),
+            Some(Action::Answer(model.waiting[0]))
+        );
     }
 
     #[test]
