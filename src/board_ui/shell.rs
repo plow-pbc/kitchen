@@ -345,6 +345,13 @@ impl Shell {
             KeyCode::Esc | KeyCode::Char('q') => Some(Action::Quit),
             _ => None,
         });
+        if action.is_none() && self.screens.is_empty() && self.kind == LayoutKind::Lanes {
+            self.toast = match key.code {
+                KeyCode::Char('a') => Some("No open question here".into()),
+                KeyCode::Char('m') => Some("Select an ask to message the sous".into()),
+                _ => None,
+            };
+        }
         match action {
             Some(Action::Quit) => false,
             Some(action) => {
@@ -1161,17 +1168,91 @@ mod tests {
         let text = screen(&mut shell(), 60);
         for want in [
             "kitchen board · test",
-            "Waiting on you",
+            "\nYou ",
             "[A1] Ship today, or wait for review?",
-            "Owed by the sous",
+            "\nSous owes ",
             "[A2] eng's report (completed) is unread",
-            "qa [A1] Check the fix",
-            "A2 Add a test",
-            "c cook · s sous · q quit",
+            "[A1] qa · Check the fix",
+            "Tab asks · ↵ open · a answer · m message · L layout · q quit",
         ] {
             assert!(text.contains(want), "missing {want:?} in\n{text}");
         }
         assert!(!text.contains("Old idea"), "dropped asks are folded away");
+    }
+
+    #[test]
+    fn the_ranked_tree_shares_the_wide_screen_and_is_a_tab_away_at_sixty() {
+        let mut shell = shell();
+        let wide = screen(&mut shell, 120);
+        assert!(wide.contains("Asks by priority"));
+        assert!(wide.contains("[A2] Add a test"));
+        assert!(!wide.contains("Old idea"));
+        assert!(!screen(&mut shell, 60).contains("Asks by priority"));
+
+        press(&mut shell, KeyCode::Down);
+        press(&mut shell, KeyCode::Tab);
+        let narrow = screen(&mut shell, 60);
+        assert!(narrow.contains("› [A1] Fix the login bug"));
+        assert!(narrow.contains("    [A2] Add a test"));
+        assert!(narrow.contains("    Ship today, or wait for review?"));
+        assert!(!narrow.contains("[A1] Ship today"));
+        assert!(narrow.contains("Waiting on you: a to answer"));
+        press(&mut shell, KeyCode::Down);
+        press(&mut shell, KeyCode::Enter);
+        assert!(screen(&mut shell, 60).contains("── Q1 [A1]"));
+        press(&mut shell, KeyCode::Esc);
+        assert!(!narrow.contains("\nSous "));
+        press(&mut shell, KeyCode::Tab);
+        assert!(screen(&mut shell, 60).contains("› [A2] eng's report"));
+
+        press(&mut shell, KeyCode::Enter);
+        assert!(screen(&mut shell, 60).contains("A2 Add a test"));
+    }
+
+    #[test]
+    fn the_ask_tree_shows_owed_work_even_without_a_head_chef_message() {
+        let mut shell = shell();
+        let ask = AskId(2);
+        shell
+            .model
+            .asks
+            .iter_mut()
+            .find(|row| row.ask.id == ask)
+            .unwrap()
+            .owed = false;
+        shell
+            .model
+            .owed
+            .retain(|owed| matches!(owed.item, Item::Report(_)));
+        assert!(shell.model.owed.iter().any(|owed| owed.ask == Some(ask)));
+        let text = screen(&mut shell, 120);
+        assert!(
+            text.lines()
+                .any(|line| line.contains("[A2] Add a test") && line.contains("needs sous")),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_long_wrapped_ask_card_marks_overflow() {
+        let mut shell = shell();
+        shell.model.asks[0].ask.title = "Long ask title ".repeat(24);
+        press(&mut shell, KeyCode::Tab);
+        let text = screen(&mut shell, 60);
+        let lines: Vec<_> = text.lines().collect();
+        assert!(lines[24].starts_with('─'));
+        assert!(lines[28].starts_with("title") || lines[28].starts_with("Long"));
+        assert!(lines[28].ends_with('…'), "{text}");
+    }
+
+    #[test]
+    fn lanes_explains_when_answer_and_message_have_no_target() {
+        let mut shell = shell();
+        shell.model = Model::default();
+        press(&mut shell, KeyCode::Char('a'));
+        assert!(screen(&mut shell, 60).contains("No open question here"));
+        press(&mut shell, KeyCode::Char('m'));
+        assert!(screen(&mut shell, 60).contains("Select an ask to message the sous"));
     }
 
     #[test]
@@ -1688,6 +1769,6 @@ mod tests {
             press(&mut shell, KeyCode::Esc),
             "Esc leaves the thread, not the board"
         );
-        assert!(screen(&mut shell, 60).contains("Waiting on you"));
+        assert!(screen(&mut shell, 60).contains("\nYou "));
     }
 }

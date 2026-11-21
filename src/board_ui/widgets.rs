@@ -299,6 +299,15 @@ pub fn explainer_age(cx: &Context, ask: AskId) -> Option<String> {
 
 /// A few lines about `item`, for a footer or a card beside a list.
 pub fn card(cx: &Context, item: &Item) -> Vec<Line<'static>> {
+    item_card(cx, item, true)
+}
+
+/// A card whose selected row already identifies its ask.
+pub fn card_in_context(cx: &Context, item: &Item) -> Vec<Line<'static>> {
+    item_card(cx, item, false)
+}
+
+fn item_card(cx: &Context, item: &Item, show_tag: bool) -> Vec<Line<'static>> {
     let model = cx.model;
     let ask = model.ask_of(item);
     let ask_line = || {
@@ -306,7 +315,12 @@ pub fn card(cx: &Context, item: &Item) -> Vec<Line<'static>> {
             .and_then(|a| model.ask(a))
             .map(|a| a.ask.title.clone())
             .unwrap_or_default();
-        Line::from(Span::styled(format!("{} {title}", tag(ask)), DIM))
+        let label = if show_tag {
+            format!("{} {title}", tag(ask))
+        } else {
+            title
+        };
+        Line::from(Span::styled(label, DIM))
     };
     match item {
         Item::Ask(id) => {
@@ -316,7 +330,11 @@ pub fn card(cx: &Context, item: &Item) -> Vec<Line<'static>> {
             let mut lines = vec![Line::from(Span::styled(a.ask.title.clone(), BOLD))];
             let questions = a.open_questions.len();
             let s = if a.tickets.len() == 1 { "" } else { "s" };
-            let mut about = format!("{id} · {} ticket{s}", a.tickets.len());
+            let mut about = if show_tag {
+                format!("{id} · {} ticket{s}", a.tickets.len())
+            } else {
+                format!("{} ticket{s}", a.tickets.len())
+            };
             if let Source::Kitchen(kitchen) = &a.ask.source {
                 about.push_str(&format!(" · from {kitchen}"));
             }
