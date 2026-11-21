@@ -6878,3 +6878,75 @@ fn an_option_given_a_flag_as_its_value_is_refused_unless_joined_with_equals() {
         (&json!("dropped"), &json!("--reopen"))
     );
 }
+
+#[test]
+fn a_sender_with_its_board_off_sends_peer_tickets_without_asking_its_supervisor() {
+    let k = Kitchen::new();
+    k.open();
+    // A supervisor that refuses everything: any check with it would stop the send.
+    let _stand_in = replace_supervisor(&k, r#"{"version":2,"error":"older supervisor"}"#, None);
+    let other = k.home.path().join("peer");
+    fs::create_dir(&other).unwrap();
+    k.command()
+        .current_dir(&other)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    let sent = k.call(&["ticket", "sous", "Review it", "--kitchen", "peer"]);
+    assert_eq!(sent["status"], "queued");
+    assert_eq!(
+        sent.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["status", "ticket", "version"]
+    );
+}
+
+#[test]
+fn an_answer_from_a_board_kitchen_shows_in_the_thread_of_the_ask_it_answers() {
+    let k = Kitchen::new();
+    k.open();
+    let main = k.instance();
+    // Only the receiving kitchen keeps a board; the sender's is off.
+    let other = k.home.path().join("peer");
+    fs::create_dir_all(other.join(".kitchen")).unwrap();
+    fs::write(other.join(".kitchen/config.toml"), "board = true\n").unwrap();
+    k.command()
+        .current_dir(&other)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    let peer = fs::read_dir(k.home.path().join("kitchens"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| *p != main)
+        .unwrap();
+    let id = k.call(&["ticket", "sous", "Review it", "--kitchen", "peer"])["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let reply = answer(&as_agent_in(
+        &k,
+        &peer,
+        &[
+            "ticket",
+            "sous",
+            "Reviewed: fine",
+            "--kitchen",
+            "plain folder",
+            "--reply-to",
+            &id,
+        ],
+    ))
+    .unwrap();
+    let entries = k.call(&["ask", "thread", "A1", "--kitchen", "peer"])["entries"].clone();
+    let answers: Vec<_> = entries
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "answer_sent")
+        .collect();
+    assert_eq!(answers.len(), 1, "{entries}");
+    assert_eq!(answers[0]["answer_to"], id.as_str());
+    assert_eq!(answers[0]["ticket"], reply["ticket"]);
+    assert_eq!(answers[0]["kitchen"], "plain folder");
+}

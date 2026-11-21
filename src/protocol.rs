@@ -111,6 +111,10 @@ pub enum Request {
         /// same check, so retrying a send repairs its link even after the ask has closed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
+        /// With `reply` and a queued `ticket`: the peer ticket this kitchen received and has
+        /// just answered.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer_to: Option<String>,
     },
     TicketRelink {
         ticket: String,

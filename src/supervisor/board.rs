@@ -211,6 +211,7 @@ impl Supervisor {
                 reply,
                 ticket,
                 request_id,
+                answer_to,
             } => match (ask, ticket) {
                 (Some(ask), Some(ticket)) => self.retry_safe(request, None, |s| {
                     s.state.sent_peer_ticket(*ask, ticket, kitchen, instance)?;
@@ -228,6 +229,12 @@ impl Supervisor {
                     let open = self.state.board.open_ask(*ask).is_ok();
                     Ok(json!({"board": true, "replay_only": !open}))
                 }
+                (None, Some(ticket)) if *reply => self.retry_safe(request, None, |s| {
+                    if let Some(original) = answer_to {
+                        s.state.sent_answer(original, ticket, kitchen);
+                    }
+                    Ok(json!({"board": true}))
+                }),
                 (None, _) if *reply => Ok(json!({"board": true})),
                 (None, _) => bail!(
                     "Refused: this kitchen keeps a board, so a ticket to another kitchen names the ask it serves here. Open asks: {}. Add --ask ID, or first run kitchen ask create \"TITLE\". --new-ask TITLE names the ask the other kitchen creates.",
