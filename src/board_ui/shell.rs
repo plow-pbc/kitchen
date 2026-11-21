@@ -43,6 +43,8 @@ use unicode_width::UnicodeWidthStr;
 const TICK: Duration = Duration::from_secs(5);
 /// Stands in a text screen for a report still being fetched.
 const LOADING: &str = "Fetching the report…";
+/// How much of the chosen option's label must show for Enter to send it.
+const LABEL_SEEN: usize = 3;
 /// The shell's own keys, added to a layout's hint where they fit, the shorter form if only that
 /// does.
 const SHELL_KEYS: [&str; 2] = [" · L layout · q quit", " · q quit"];
@@ -535,7 +537,7 @@ impl Shell {
                 // Enter never sends an option the head chef couldn't see.
                 let reply = match reply {
                     Some(_) if !self.choice_shown => {
-                        self.say("Make the terminal taller to see the option you'd send");
+                        self.say("Make the terminal larger to see the option you'd send");
                         return;
                     }
                     reply => reply,
@@ -737,8 +739,13 @@ impl Shell {
         let now = crate::pause::now();
         let width = usize::from(area.width);
         let panel = self.panel(width, usize::from(area.height / 2));
-        // The rule, then the chosen option's label, lead the picker's lines.
-        self.choice_shown = panel.len() >= 2;
+        // The rule, then the chosen option's row, lead the picker's lines; the row must be wide
+        // enough for its marker, its number and the start of its label.
+        let number = match &self.input {
+            Some(Input::Answer { choice, .. }) => (choice + 1).to_string().len() + 1,
+            _ => 0,
+        };
+        self.choice_shown = panel.len() >= 2 && width >= 2 + number + LABEL_SEEN;
         let [header, body, panel_area, hint] = Split::vertical([
             Constraint::Length(1),
             Constraint::Fill(1),
@@ -1471,7 +1478,7 @@ mod tests {
                 .toast
                 .as_deref()
                 .unwrap()
-                .starts_with("Make the terminal taller")
+                .starts_with("Make the terminal larger")
         );
         // Back at a size that shows it, Enter sends it.
         screen_of(&mut shell, 60, 12);
@@ -1545,6 +1552,38 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         let _ = std::fs::remove_file(&socket);
+    }
+
+    #[test]
+    fn a_narrow_terminal_sends_only_an_option_it_shows_the_number_and_label_of() {
+        let mut shell = shell();
+        shell.apply(Action::Answer(QuestionId(1)));
+        for width in [1, 2, 4, 6] {
+            screen_of(&mut shell, width, 30);
+            press(&mut shell, KeyCode::Enter);
+            assert!(
+                matches!(shell.input, Some(Input::Answer { pending: None, .. })),
+                "{width} columns sent it"
+            );
+            assert!(
+                shell
+                    .toast
+                    .as_deref()
+                    .unwrap()
+                    .starts_with("Make the terminal larger")
+            );
+        }
+        // Marker, number and the first letters of the label: enough to send.
+        let text = screen_of(&mut shell, 7, 30);
+        assert!(text.contains("› 1 Sh"), "{text}");
+        press(&mut shell, KeyCode::Enter);
+        assert!(matches!(
+            shell.input,
+            Some(Input::Answer {
+                pending: Some(_),
+                ..
+            })
+        ));
     }
 
     /// The worker's results, once at least one has come back.
