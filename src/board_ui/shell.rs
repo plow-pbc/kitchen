@@ -1386,6 +1386,28 @@ mod tests {
     }
 
     #[test]
+    fn lanes_keeps_the_selection_on_its_ask_when_its_row_goes() {
+        let mut state = state();
+        let mut shell = shell();
+        assert!(selected_row(&mut shell, 120).contains("[A1] Ship today"));
+        // The question is answered elsewhere: the selection stays on another of A1's rows.
+        state
+            .answer_question(QuestionId(1), &Reply::Choice(1), Via::Chat)
+            .unwrap();
+        shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
+        let row = selected_row(&mut shell, 120);
+        assert!(row.trim_start().starts_with("› [A1]"), "{row}");
+        // With nothing of A1 left in the lanes, the ask tree takes the focus on A1.
+        let model = &mut shell.model;
+        let of_a1 = |id: &String| model.ticket(id).and_then(|t| t.ask) == Some(AskId(1));
+        let keep: Vec<_> = model.queued.iter().filter(|t| !of_a1(t)).cloned().collect();
+        model.queued = keep;
+        model.owed.retain(|o| o.ask != Some(AskId(1)));
+        let text = screen(&mut shell, 120);
+        assert!(text.contains("› [A1] Fix the login bug"), "{text}");
+    }
+
+    #[test]
     fn a_blocked_cook_reads_as_blocked_not_working() {
         let mut shell = shell();
         let id = shell.model.queued.remove(0);

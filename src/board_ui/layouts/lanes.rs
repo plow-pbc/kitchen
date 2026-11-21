@@ -229,6 +229,27 @@ fn draw_card(frame: &mut Frame, area: Rect, cx: &Context, item: &Item) {
     }
 }
 
+impl Lanes {
+    /// Keeps the selection on its ask across snapshots. When the lanes hold nothing more of
+    /// that ask, as once its question is answered, the ask tree takes the focus on the ask.
+    fn follow(&mut self, cx: &Context) {
+        let tree = items(&tree_rows(cx));
+        if self.tree_focused {
+            self.tree.follow(&tree, cx.model);
+            return;
+        }
+        if self.lanes.follow(&items(&lane_rows(cx)), cx.model) {
+            return;
+        }
+        let ask = self.lanes.ask().map(Item::Ask);
+        if let Some(index) = tree.iter().position(|item| Some(item) == ask.as_ref()) {
+            self.tree.select(&tree, index);
+            self.tree.follow(&tree, cx.model);
+            self.tree_focused = true;
+        }
+    }
+}
+
 impl Layout for Lanes {
     fn draw(&mut self, frame: &mut Frame, area: Rect, cx: &Context) {
         let [body, footer] = Split::vertical([
@@ -236,6 +257,7 @@ impl Layout for Lanes {
             Constraint::Length(5.min(area.height / 3)),
         ])
         .areas(area);
+        self.follow(cx);
         let lanes = lane_rows(cx);
         let tree = tree_rows(cx);
         let (active, cursor) = if self.tree_focused {
@@ -269,6 +291,7 @@ impl Layout for Lanes {
             self.tree_focused = !self.tree_focused;
             return None;
         }
+        self.follow(cx);
         let (rows, cursor) = if self.tree_focused {
             (tree_rows(cx), &mut self.tree)
         } else {

@@ -362,6 +362,7 @@ impl Layout for Threads {
     fn draw(&mut self, frame: &mut Frame, area: Rect, cx: &Context) {
         let wide = area.width >= WIDE;
         let channels = channels(cx.model);
+        self.channels.follow(&channels, cx.model);
         let selected = self.channels.resolve(&channels);
         let ask = selected.and_then(|i| cx.model.ask_of(&channels[i]));
         let items = self.select_ask(cx.model, ask);
@@ -385,6 +386,7 @@ impl Layout for Threads {
 
     fn key(&mut self, key: KeyEvent, cx: &Context) -> Option<Action> {
         let channels = channels(cx.model);
+        self.channels.follow(&channels, cx.model);
         let channel = self.channels.selected(&channels);
         let ask = channel.as_ref().and_then(|item| cx.model.ask_of(item));
         let was_focused = self.focused;

@@ -53,6 +53,8 @@ struct Tree {
     selected: Option<Node>,
     /// The selected row's position, for when its node goes away.
     index: usize,
+    /// The selected row's ask, which the selection keeps to when its node goes away.
+    ask: Option<AskId>,
     /// Set by the head chef's first key. Until then the selection rests on the first open
     /// question, so one arriving after the board opened is where he lands.
     driven: bool,
@@ -262,6 +264,29 @@ impl Tree {
         self.set_open(node, !open);
     }
 
+    /// The rows, with the selected row's ask unfolded into view when its node has gone and
+    /// the ask itself is folded away, so the selection never moves to another ask.
+    fn kept_rows(&mut self, shape: &Shape) -> Vec<Row> {
+        let rows = self.rows(shape);
+        let Some(ask) = self.ask.filter(|a| shape.shown.contains(a)) else {
+            return rows;
+        };
+        let gone = self
+            .selected
+            .as_ref()
+            .is_some_and(|node| !rows.iter().any(|r| &r.node == node));
+        let hidden = !rows.iter().any(|r| r.node == Node::Item(Item::Ask(ask)));
+        if !(gone && hidden) {
+            return rows;
+        }
+        let mut parent = shape.model.ask(ask).and_then(|a| a.ask.parent);
+        while let Some(id) = parent.filter(|p| shape.shown.contains(p)) {
+            self.set_open(Node::Item(Item::Ask(id)), true);
+            parent = shape.model.ask(id).and_then(|a| a.ask.parent);
+        }
+        self.rows(shape)
+    }
+
     fn rows(&self, shape: &Shape) -> Vec<Row> {
         let mut rows = Vec::new();
         for ask in shape.children(None) {
@@ -321,8 +346,9 @@ impl Tree {
         }
     }
 
-    /// The selected row after a snapshot may have moved or removed it.
-    fn resolve(&mut self, rows: &[Row]) -> Option<usize> {
+    /// The selected row after a snapshot may have moved or removed it: the same node, else its
+    /// ask's row, else the row where it was.
+    fn resolve(&mut self, rows: &[Row], model: &Model) -> Option<usize> {
         if rows.is_empty() {
             return None;
         }
@@ -332,12 +358,18 @@ impl Tree {
         if let Some(question) = question.filter(|_| !self.driven) {
             self.select(rows, question);
         }
+        let ask_row = || {
+            let ask = Node::Item(Item::Ask(self.ask?));
+            rows.iter().position(|r| r.node == ask)
+        };
         let index = self
             .selected
             .as_ref()
             .and_then(|node| rows.iter().position(|r| &r.node == node))
+            .or_else(ask_row)
             .unwrap_or(self.index.min(rows.len() - 1));
         self.select(rows, index);
+        self.ask = ask_of(model, &rows[index].node);
         Some(index)
     }
 
@@ -544,7 +576,7 @@ fn ask_of(model: &Model, node: &Node) -> Option<AskId> {
 
 impl Tree {
     fn draw_tree(&mut self, frame: &mut Frame, area: Rect, shape: &Shape, rows: &[Row], now: u64) {
-        let selected = self.resolve(rows);
+        let selected = self.resolve(rows, shape.model);
         let width = usize::from(area.width);
         let mut lines = Vec::new();
         let mut keep = 0;
@@ -580,7 +612,7 @@ impl Tree {
 impl Layout for Tree {
     fn draw(&mut self, frame: &mut Frame, area: Rect, cx: &Context) {
         let shape = Shape::new(cx.model);
-        let rows = self.rows(&shape);
+        let rows = self.kept_rows(&shape);
         // On a short terminal the spacer goes first, then the footer shrinks, and with only a
         // few rows the status line goes too, so tree rows stay.
         let status_line = u16::from(area.height > STATUS_TREE);
@@ -592,7 +624,7 @@ impl Layout for Tree {
         ])
         .areas(area);
         frame.render_widget(Paragraph::new(status(cx.model)), top);
-        let selected = self.resolve(&rows).map(|i| rows[i].node.clone());
+        let selected = self.resolve(&rows, cx.model).map(|i| rows[i].node.clone());
         if area.width >= WIDE {
             let left = (area.width * 11 / 20).clamp(56, 72);
             let [tree, _, rule, _, side] = Split::horizontal([
@@ -629,8 +661,8 @@ impl Layout for Tree {
 
     fn key(&mut self, key: KeyEvent, cx: &Context) -> Option<Action> {
         let shape = Shape::new(cx.model);
-        let rows = self.rows(&shape);
-        let index = self.resolve(&rows)?;
+        let rows = self.kept_rows(&shape);
+        let index = self.resolve(&rows, cx.model)?;
         self.driven = true;
         let node = rows[index].node.clone();
         let ask = ask_of(cx.model, &node);
@@ -1055,6 +1087,42 @@ mod tests {
         set_state(&mut state, AskId(1), crate::board::StateChange::Reopen);
         let text = screen(&mut tree, &model(&state), 60, 20);
         assert!(text.contains("A3 Child"), "the unfold was reversed\n{text}");
+    }
+
+    #[test]
+    fn a_selected_ask_that_finishes_and_folds_away_keeps_the_selection_and_its_tag() {
+        let mut state = two_roots();
+        let child = state
+            .create_ask("Child", Some(AskId(1)), None, Source::HeadChef)
+            .unwrap();
+        let ticket = state.queue_ticket(crate::state::Ticket {
+            cook: "eng".into(),
+            text: "Child work".into(),
+            ask: Some(child),
+            ..crate::state::Ticket::default()
+        });
+        let mut tree = Tree::default();
+        screen(&mut tree, &model(&state), 60, 20);
+        let wanted = Some(Node::Item(Item::Ticket(ticket.clone())));
+        press(&mut tree, &model(&state), KeyCode::Char('g'));
+        while tree.selected != wanted {
+            press(&mut tree, &model(&state), KeyCode::Down);
+        }
+        // Meanwhile, as during a jump: the work finishes, is read, and both asks are done, so
+        // the child folds away under its parent.
+        state.report(&ticket, "DONE: finished".into(), "completed");
+        for report in &mut state.reports {
+            report.acknowledged = true;
+        }
+        set_state(&mut state, child, crate::board::StateChange::Done);
+        set_state(&mut state, AskId(1), crate::board::StateChange::Done);
+        let later = model(&state);
+        let text = screen(&mut tree, &later, 60, 20);
+        assert!(text.contains("› ") && text.contains("A3 Child"), "{text}");
+        assert_eq!(
+            press(&mut tree, &later, KeyCode::Char('s')),
+            Some(Action::JumpToSous(Some(child)))
+        );
     }
 
     #[test]
