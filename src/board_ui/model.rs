@@ -263,6 +263,23 @@ impl Model {
         }
     }
 
+    /// The agent working, or who worked, on an item; `None` for an ask or a question.
+    pub fn cook_of(&self, item: &Item) -> Option<&str> {
+        match item {
+            Item::Ticket(id) => self.ticket(id).map(|t| t.cook.as_str()),
+            Item::Cook(name) => self.agent(name).map(|a| a.name.as_str()),
+            Item::Report(id) => self.report(id).map(|r| r.cook.as_str()),
+            Item::Entry(index) => match &self.entries.get(*index)?.entry.event {
+                Event::TicketQueued { cook, .. }
+                | Event::TicketStarted { cook, .. }
+                | Event::TicketFinished { cook, .. }
+                | Event::ReportArrived { cook, .. } => Some(cook),
+                _ => None,
+            },
+            Item::Ask(_) | Item::Question(_) => None,
+        }
+    }
+
     /// Thread entries of `ask` with their positions, oldest first.
     pub fn thread(&self, ask: AskId) -> impl Iterator<Item = (usize, &EntryRow)> {
         self.entries

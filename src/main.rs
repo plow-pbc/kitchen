@@ -132,6 +132,10 @@ enum Action {
         /// Print the board once as JSON, in the digest's order.
         #[arg(long)]
         json: bool,
+        /// Inside Rex: open jumps to an agent in a split of this Rex session instead of in
+        /// the board's own pane.
+        #[arg(long, value_name = "SESSION", conflicts_with_all = ["digest", "json"])]
+        rex_session: Option<String>,
     },
     /// List unread reports or acknowledge one.
     Reports {
@@ -208,7 +212,8 @@ enum AskAction {
     },
     /// Change an ask: retitle, move, re-rank, finish, reopen or drop it.
     #[command(group(clap::ArgGroup::new("change").required(true).multiple(true)
-        .args(["title", "parent", "root", "rank", "done", "reopen", "drop"])))]
+        .args(["title", "parent", "root", "rank", "done", "reopen", "drop", "explainer",
+            "no_explainer"])))]
     Update {
         ask: board::AskId,
         #[arg(long)]
@@ -231,7 +236,16 @@ enum AskAction {
         /// It won't be done, and why. Withdraws its open questions.
         #[arg(long, value_name = "REASON")]
         drop: Option<String>,
+        /// Attach an HTML page explaining the ask: a file path or an http(s) URL. Attach it
+        /// again after refreshing it, so the board shows its new age.
+        #[arg(long, value_name = "LINK", conflicts_with = "no_explainer")]
+        explainer: Option<String>,
+        /// Detach the ask's explainer.
+        #[arg(long)]
+        no_explainer: bool,
     },
+    /// From the head chef's shell: ask the sous to refresh an ask's explainer.
+    RefreshExplainer { ask: board::AskId },
     /// List asks in tree order, with whether each waits on the head chef or is owed a reply.
     List {
         #[arg(long, value_enum, default_value_t)]
@@ -304,6 +318,15 @@ struct Peer {
     instance: PathBuf,
     /// The command that retries this send under the same request ID.
     retry: String,
+}
+
+/// An explainer link as the supervisor stores it: a URL as given, a path made absolute
+/// against the caller's folder.
+fn absolute_link(link: &str) -> Result<String> {
+    if link.starts_with("https://") || link.starts_with("http://") {
+        return Ok(link.into());
+    }
+    Ok(env::current_dir()?.join(link).display().to_string())
 }
 
 /// Who is calling, from the agent environment kitchen gives each agent it launches.
@@ -415,12 +438,13 @@ fn run(cli: Cli) -> Result<()> {
         layout,
         digest,
         json,
+        rex_session,
     } = cli.command
     {
         let form = match (digest, json) {
             (_, true) => board_ui::Form::Json,
             (true, _) => board_ui::Form::Digest,
-            _ => board_ui::Form::Live(layout),
+            _ => board_ui::Form::Live(layout, rex_session),
         };
         return board_ui::run(&home, caller(&root, &home)?, form, cli.pretty);
     }
@@ -673,6 +697,8 @@ fn run(cli: Cli) -> Result<()> {
                     done,
                     reopen,
                     drop,
+                    explainer,
+                    no_explainer,
                 } => Request::AskUpdate {
                     ask,
                     changes: board::AskChanges {
@@ -686,11 +712,20 @@ fn run(cli: Cli) -> Result<()> {
                         } else {
                             drop.map(board::StateChange::Drop)
                         },
+                        explainer: if no_explainer {
+                            Some(None)
+                        } else {
+                            explainer
+                                .map(|link| absolute_link(&link))
+                                .transpose()?
+                                .map(Some)
+                        },
                     },
                     by,
                 },
                 AskAction::List { state } => Request::AskList { state },
                 AskAction::Thread { ask } => Request::AskThread { ask },
+                AskAction::RefreshExplainer { ask } => Request::AskRefreshExplainer { ask, by },
                 AskAction::Relink { ticket, ask } => Request::TicketRelink { ticket, ask, by },
                 AskAction::Message {
                     ask,

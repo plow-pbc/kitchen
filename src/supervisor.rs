@@ -513,6 +513,7 @@ impl Supervisor {
             | Request::AskCreate { .. }
             | Request::AskUpdate { .. }
             | Request::AskList { .. }
+            | Request::AskRefreshExplainer { .. }
             | Request::AskThread { .. }
             | Request::AskMessage { .. }
             | Request::QuestionFile { .. }
@@ -603,6 +604,43 @@ impl Supervisor {
                     bail!("UNSUPPORTED: agent already runs in a user terminal");
                 };
                 Ok(json!({"attach":self.host.attach(h)?}))
+            }
+            Request::Jump {
+                name,
+                viewer,
+                prefix,
+            } => {
+                let a = self
+                    .state
+                    .agents
+                    .get(name)
+                    .with_context(|| self.unknown_agent(name))?;
+                let Handle::Hosted(h) = &a.handle else {
+                    bail!(
+                        "UNSUPPORTED: {name} runs in a terminal of its own, not in the kitchen's sessions; switch to that terminal"
+                    );
+                };
+                // Typed only where it is sure to land as input: an idle agent showing its
+                // own empty input, checked just before the paste.
+                let typed = prefix.as_ref().is_some_and(|prefix| {
+                    let alive = a.handle.alive(&mut *self.host);
+                    let input = adapter(&mut self.claude, &mut self.codex, a.backend);
+                    a.state(alive) == "idle"
+                        && self
+                            .host
+                            .screen(h, false)
+                            .is_ok_and(|screen| input.input_is_empty(&screen))
+                        && self.host.paste(h, prefix).is_ok()
+                });
+                let note = prefix.as_deref().map(str::trim).map(|prefix| {
+                    if typed {
+                        format!("{prefix} is typed in {name}'s input: finish your message, then press Enter")
+                    } else {
+                        format!("{name} isn't at an empty prompt, so nothing was typed: start your message with {prefix}")
+                    }
+                });
+                let command = self.host.jump(h, viewer, note.as_deref())?;
+                Ok(json!({"jump": command, "typed": typed}))
             }
             Request::Unknown => bail!("unknown request op"),
             Request::Subscribe => bail!("subscribe needs a connection that stays open"),

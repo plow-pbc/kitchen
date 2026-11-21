@@ -207,6 +207,69 @@ impl Host for Multiplexer {
         .map(String::from)
         .collect())
     }
+    fn jump(&self, h: &str, viewer: &str, note: Option<&str>) -> Result<Vec<String>> {
+        let pane = self.target(h)?;
+        if viewer.is_empty()
+            || !viewer
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            bail!("invalid viewer name {viewer:?}; use letters, digits and dashes");
+        }
+        let window = self.run(&["display-message", "-p", "-t", &pane, "#{window_id}"])?;
+        // A session grouped with the kitchen's shares its windows but has its own current
+        // window, so selecting the agent's window here moves no other viewer.
+        let session = format!("view-{viewer}");
+        let mut command: Vec<String> = [
+            "tmux",
+            "-S",
+            &self.socket.to_string_lossy(),
+            "new-session",
+            "-t",
+            "=kitchen",
+            "-s",
+            &session,
+            ";",
+            // set-option takes no `=` exact-match target; the name is unique to this viewer.
+            "set-option",
+            "-t",
+            &session,
+            "destroy-unattached",
+            "on",
+            ";",
+            "select-window",
+            "-t",
+            &format!("={session}:{window}"),
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        if let Some(note) = note {
+            // `#` starts a tmux format; doubled, it is shown as itself.
+            let note = note.replace('#', "##");
+            command.extend([";", "display-message", "-d", "6000", &note].map(String::from));
+        }
+        Ok(command)
+    }
+    fn paste(&self, h: &str, text: &str) -> Result<()> {
+        // -p pastes as a bracketed paste when the agent asked for one, so it arrives as text.
+        self.run(&[
+            "set-buffer",
+            "-b",
+            "kitchen-paste",
+            "--",
+            text,
+            ";",
+            "paste-buffer",
+            "-p",
+            "-d",
+            "-b",
+            "kitchen-paste",
+            "-t",
+            &self.target(h)?,
+        ])?;
+        Ok(())
+    }
     fn screen(&self, h: &str, full: bool) -> Result<String> {
         self.run(&[
             "capture-pane",

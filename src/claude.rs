@@ -200,9 +200,27 @@ impl Adapter for Claude {
     fn context(&self, home: &Path, agent: &Agent) -> Option<crate::context::Usage> {
         crate::context::read(home, &agent.execution)
     }
+    fn input_is_empty(&self, screen: &str) -> bool {
+        input_is_empty(screen)
+    }
     fn poll(&mut self, _: &Path, _: &State) -> Result<Events<'static>> {
         Ok(vec![])
     }
+}
+
+/// Whether Claude Code's screen shows its prompt box empty: a `❯` line with nothing after it,
+/// between the two rules that frame the box. A menu or dialog marks its chosen option with `❯`,
+/// and typed or suggested text follows the `❯`, so either reads as not empty.
+fn input_is_empty(screen: &str) -> bool {
+    let lines: Vec<&str> = screen.lines().collect();
+    let Some(prompt) = lines.iter().rposition(|l| l.trim_start().starts_with('❯')) else {
+        return false;
+    };
+    let rule = |line: Option<&&str>| line.is_some_and(|l| l.trim_start().starts_with('─'));
+    lines[prompt].trim() == "❯"
+        && prompt > 0
+        && rule(lines.get(prompt - 1))
+        && rule(lines.get(prompt + 1))
 }
 
 pub fn install(home: &Path, binary: &Path) -> Result<()> {
@@ -895,6 +913,21 @@ mod tests {
             &|path| std::os::unix::fs::symlink("/nonexistent/kitchen-mcp", path).unwrap(),
             "can't be read (",
         );
+    }
+
+    #[test]
+    fn only_an_empty_prompt_box_reads_as_empty_input() {
+        let rule = "─".repeat(40);
+        let screen =
+            |input: &str| format!("⏺ Done.\n\n{rule} sous ─\n{input}\n{rule}\n  context: —\n");
+        assert!(input_is_empty(&screen("❯ ")));
+        assert!(input_is_empty(&screen("❯\u{a0}")));
+        assert!(!input_is_empty(&screen("❯ half a thought")));
+        let menu = format!("{rule}\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n");
+        assert!(!input_is_empty(&menu));
+        // A bare ❯ outside the prompt box, such as one in scrollback, is not the input.
+        assert!(!input_is_empty("❯\nsome output\n"));
+        assert!(!input_is_empty(""));
     }
 
     #[test]

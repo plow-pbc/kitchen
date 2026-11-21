@@ -129,6 +129,11 @@ pub enum Request {
         changes: AskChanges,
         by: Caller,
     },
+    /// Asks the sous, as a head-chef message, to refresh an ask's explainer.
+    AskRefreshExplainer {
+        ask: AskId,
+        by: Caller,
+    },
     AskList {
         #[serde(default)]
         state: AskFilter,
@@ -194,6 +199,14 @@ pub enum Request {
         name: String,
         key: String,
         expect: String,
+    },
+    /// The command that shows agent `name` through a viewer session of the caller's own,
+    /// `viewer`. With `prefix`, an idle agent at an empty input also gets it typed there first.
+    Jump {
+        name: String,
+        viewer: String,
+        #[serde(default)]
+        prefix: Option<String>,
     },
     /// Keeps the connection open and streams a board snapshot now and after every saved change.
     Subscribe,
