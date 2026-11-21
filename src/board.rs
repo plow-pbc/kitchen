@@ -67,6 +67,10 @@ pub struct Board {
     /// Whether this supervisor runs with the board on, decided once at start. Not saved.
     #[serde(skip)]
     pub on: bool,
+    /// Names this board's records for as long as they last, so a viewer can tell a kitchen
+    /// that was closed and opened again, whose `A1` is a different ask, from the one it knew.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub history: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asks: Vec<Ask>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1090,6 +1094,8 @@ impl<'a> Index<'a> {
 #[derive(Debug, Serialize)]
 pub struct Snapshot<'a> {
     pub revision: u64,
+    /// The board's history ID; a new one means every ID the viewer holds names something else.
+    pub history: &'a str,
     /// Every ask in tree order, dropped and done included.
     pub asks: Vec<AskView<'a>>,
     pub questions: Vec<&'a Question>,
@@ -1178,6 +1184,7 @@ impl State {
     ) -> Result<Snapshot<'_>> {
         Ok(Snapshot {
             revision,
+            history: &self.board.history,
             asks: self.ask_views(AskFilter::All)?,
             questions: self.question_views(None, QuestionFilter::All)?,
             entries: self.entry_views(None),

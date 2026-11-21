@@ -6336,3 +6336,22 @@ fn the_live_board_gives_the_terminal_back_when_it_is_signalled() {
         );
     }
 }
+
+#[test]
+fn a_boards_history_survives_a_restart_and_not_a_recreated_kitchen() {
+    let k = board_kitchen();
+    answer(&as_agent(&k, "sous", &["ask", "create", "Ship"])).unwrap();
+    let history = || raw_request(&k.instance(), json!({"op": "snapshot"}))["history"].clone();
+    let first = history();
+    assert!(first.as_str().is_some_and(|h| !h.is_empty()), "{first}");
+    k.call(&["suspend"]);
+    k.call(&["open", "--resume", "--detach"]);
+    assert_eq!(history(), first, "a restart keeps the board");
+    k.call(&["close"]);
+    k.open();
+    assert_ne!(
+        history(),
+        first,
+        "a closed and reopened kitchen is a new board"
+    );
+}

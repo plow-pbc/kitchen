@@ -55,6 +55,9 @@ impl Supervisor {
         };
         // Decided once, so every board check in this supervisor agrees.
         state.board.on = settings::for_kitchen(&home).is_ok_and(|s| s.board);
+        if state.board.on && state.board.history.is_empty() {
+            state.board.history = uuid::Uuid::new_v4().simple().to_string();
+        }
         Ok(Self {
             home,
             state,

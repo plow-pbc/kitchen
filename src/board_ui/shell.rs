@@ -213,6 +213,13 @@ impl Shell {
     fn handle(&mut self, msg: Msg) -> bool {
         match msg {
             Msg::Feed(Feed::Snapshot(model)) => {
+                // Another board's IDs name other records, so nothing held from this one stays.
+                if model.history != self.model.history {
+                    self.screens.clear();
+                    self.input = None;
+                    self.layouts = LayoutKind::ALL.map(LayoutKind::build);
+                    self.say("The kitchen was opened afresh; the board starts over");
+                }
                 self.model = *model;
                 self.stale = None;
             }
@@ -1056,6 +1063,30 @@ mod tests {
         assert!(text.contains("reconnecting: gone for now"), "{text}");
         shell.say("Not sent: \u{9d}8;;x\u{9c}refused");
         assert!(screen(&mut shell, 100).contains("Not sent: refused"));
+    }
+
+    #[test]
+    fn a_board_from_a_recreated_kitchen_drops_every_screen_and_selection() {
+        let mut shell = shell();
+        shell.apply(Action::OpenThread(AskId(2)));
+        shell.apply(Action::Compose {
+            ask: AskId(2),
+            text: "half".into(),
+        });
+        press(&mut shell, KeyCode::Esc);
+        shell.apply(Action::Compose {
+            ask: AskId(2),
+            text: "half".into(),
+        });
+        // The same kitchen sends a new revision: everything stays.
+        shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state())))));
+        assert!(shell.input.is_some() && !shell.screens.is_empty());
+        // A recreated kitchen has a new history: A2 is some other ask now.
+        let mut again = state();
+        again.board.history = "another".into();
+        shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&again)))));
+        assert!(shell.input.is_none() && shell.screens.is_empty());
+        assert!(screen(&mut shell, 60).contains("the board starts over"));
     }
 
     #[test]

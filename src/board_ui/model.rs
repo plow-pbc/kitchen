@@ -88,6 +88,8 @@ pub enum OwedKind {
 #[derive(Debug, Deserialize)]
 struct Wire {
     revision: u64,
+    #[serde(default)]
+    history: String,
     asks: Vec<AskRow>,
     questions: Vec<Question>,
     entries: Vec<EntryRow>,
@@ -100,6 +102,8 @@ struct Wire {
 #[derive(Debug, Default)]
 pub struct Model {
     pub revision: u64,
+    /// Which board the IDs belong to; it changes when the kitchen is closed and opened again.
+    pub history: String,
     /// Every ask in tree order, done and dropped included.
     pub asks: Vec<AskRow>,
     pub questions: Vec<Question>,
@@ -127,6 +131,7 @@ impl Model {
         let wire: Wire = serde_json::from_value(value).context("invalid board snapshot")?;
         let mut model = Model {
             revision: wire.revision,
+            history: wire.history,
             asks: wire.asks,
             questions: wire.questions,
             entries: wire.entries,
@@ -401,6 +406,7 @@ pub(super) mod tests {
     pub fn state() -> State {
         let mut state = State::default();
         state.board.on = true;
+        state.board.history = "first".into();
         let a1 = state
             .create_ask(
                 "Fix the login bug",
