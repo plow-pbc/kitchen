@@ -339,7 +339,7 @@ impl Shell {
                 self.layouts[index].key(key, &cx)
             }
         };
-        let action = action.or(match key.code {
+        let action = action.or_else(|| match key.code {
             KeyCode::Char('L') => Some(Action::NextLayout),
             KeyCode::Esc | KeyCode::Char('q') if self.screens.pop().is_some() => None,
             KeyCode::Esc | KeyCode::Char('q') => Some(Action::Quit),
@@ -445,7 +445,7 @@ impl Shell {
                 self.screens.clear();
                 self.say(format!("Layout: {}", self.kind.name()));
             }
-            Action::Quit => {}
+            Action::KeyHandled | Action::Quit => {}
         }
     }
 
@@ -1743,6 +1743,50 @@ mod tests {
             (id, true),
             "a retry reuses the request ID"
         );
+    }
+
+    #[test]
+    fn escape_and_q_leave_a_focused_threads_layout_without_quitting() {
+        for key in [KeyCode::Esc, KeyCode::Char('q')] {
+            let mut shell = shell();
+            shell.kind = LayoutKind::Threads;
+            assert!(press(&mut shell, KeyCode::Enter));
+            assert!(screen(&mut shell, 60).contains("Message the sous"));
+            assert!(
+                press(&mut shell, key),
+                "{key:?} should return to the channels"
+            );
+            assert!(!screen(&mut shell, 60).contains("Message the sous"));
+            assert!(
+                !press(&mut shell, key),
+                "{key:?} should quit from the channels"
+            );
+        }
+    }
+
+    #[test]
+    fn dropping_the_focused_ask_returns_to_channels_before_keys_can_act() {
+        let mut state = state();
+        let mut shell = shell();
+        shell.kind = LayoutKind::Threads;
+        assert!(press(&mut shell, KeyCode::Enter));
+        assert!(screen(&mut shell, 60).contains("Message the sous"));
+        state
+            .update_ask(
+                AskId(1),
+                &crate::board::AskChanges {
+                    state: Some(crate::board::StateChange::Drop("replaced".into())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
+        assert!(press(&mut shell, KeyCode::Char('m')));
+        assert!(shell.input.is_none());
+        let channels = screen(&mut shell, 60);
+        assert!(channels.contains("Add a test"));
+        assert!(!channels.contains("Message the sous"));
     }
 
     #[test]

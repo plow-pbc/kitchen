@@ -84,6 +84,8 @@ pub enum Action {
     RefreshExplainer(AskId),
     /// Switch to the next layout.
     NextLayout,
+    /// The layout handled the key locally, so the shell must skip its fallback.
+    KeyHandled,
     Quit,
 }
 
