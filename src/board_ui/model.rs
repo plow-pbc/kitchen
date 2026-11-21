@@ -263,19 +263,12 @@ impl Model {
         }
     }
 
-    /// Thread entries of `ask` with their positions, oldest first. A head-chef message's own
-    /// ticket being queued is left out: the message's entry already shows its delivery.
+    /// Thread entries of `ask` with their positions, oldest first.
     pub fn thread(&self, ask: AskId) -> impl Iterator<Item = (usize, &EntryRow)> {
         self.entries
             .iter()
             .enumerate()
             .filter(move |(_, row)| row.entry.ask == ask)
-            .filter(|(_, row)| match &row.entry.event {
-                Event::TicketQueued { ticket, .. } => {
-                    !self.ticket(ticket).is_some_and(|t| t.head_chef)
-                }
-                _ => true,
-            })
     }
 
     /// Asks the board lists: dropped ones are folded away.
@@ -457,7 +450,7 @@ pub(super) mod tests {
     }
 
     pub fn model(state: &State) -> Model {
-        let value = serde_json::to_value(state.snapshot(7).unwrap()).unwrap();
+        let value = serde_json::to_value(state.snapshot(7, &Default::default()).unwrap()).unwrap();
         Model::from_snapshot(crate::protocol::stamp(&value).unwrap()).unwrap()
     }
 

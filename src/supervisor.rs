@@ -19,6 +19,9 @@ pub struct Supervisor {
     host: Box<dyn Host>,
     closing: bool,
     last_liveness: Option<std::time::Instant>,
+    /// Each agent's process as the last liveness beat found it; an agent not yet checked since
+    /// it started is absent, and snapshots show it as unknown.
+    liveness: std::collections::BTreeMap<String, bool>,
     claude: claude::Claude,
     codex: codex::Runtime,
     hub: stream::Hub,
@@ -58,6 +61,7 @@ impl Supervisor {
             host,
             closing: false,
             last_liveness: None,
+            liveness: Default::default(),
             claude: claude::Claude,
             codex: codex::Runtime::default(),
             hub: stream::Hub::default(),
@@ -128,14 +132,24 @@ impl Supervisor {
         }
         Ok(response)
     }
-    /// Saves state, then tells subscribers: they never see a change that isn't on disk.
+    /// Saves state, then tells subscribers: they never see a change that isn't on disk. Once the
+    /// file is written the save has succeeded, so a snapshot that can't be built is only logged.
     fn save(&self) -> Result<()> {
         platform::atomic(
             &self.home.join("state.json"),
             &serde_json::to_vec_pretty(&protocol::stamp(&self.state)?)?,
         )?;
-        self.hub
-            .publish(|revision| Ok(serde_json::to_value(self.state.snapshot(revision)?)?))
+        self.publish();
+        Ok(())
+    }
+    /// Sends subscribers the board as it is now. A snapshot that can't be built is logged: the
+    /// change it would show has already been saved, or isn't saved state at all.
+    fn publish(&self) {
+        if let Err(error) = self.hub.publish(|revision| {
+            protocol::stamped_line(&self.state.snapshot(revision, &self.liveness)?)
+        }) {
+            eprintln!("could not send a board snapshot: {error:#}");
+        }
     }
     fn interrupt(&mut self, name: &str, reason: &str) {
         let ids: Vec<_> = self
@@ -247,6 +261,8 @@ impl Supervisor {
             agent.busy = true;
         }
         let view = agent.handle.view(&*self.host);
+        // A new process: what the last beat found is about the one it replaced.
+        self.liveness.remove(name);
         self.state.agents.insert(name.into(), agent);
         self.save()?;
         Ok(json!({"agent":name,"execution":execution,"view":view,"launch":foreground}))
@@ -301,6 +317,7 @@ impl Supervisor {
             None => Handle::Hosted(self.host.start(&launch)?),
         };
         let result = json!({"agent":name,"execution":a.execution,"session":a.session,"resumed":true,"view":a.handle.view(&*self.host),"launch":terminal.map(|_| launch)});
+        self.liveness.remove(name);
         self.state.agents.insert(name.into(), a);
         if name == "sous" {
             for report in &mut self.state.reports {
@@ -481,6 +498,7 @@ impl Supervisor {
                 ask,
                 new_ask,
                 request_id,
+                sender_ask: _,
             } => self.retry_safe(request, request_id.as_deref(), |s| {
                 s.ticket(name, text, origin, reply_to, *ask, new_ask.as_deref())
             }),
@@ -1097,6 +1115,7 @@ impl Supervisor {
             .is_none_or(|last| last.elapsed() >= Duration::from_secs(3))
         {
             self.last_liveness = Some(std::time::Instant::now());
+            let mut liveness_changed = false;
             for name in &names {
                 let a = &self.state.agents[name];
                 let outstanding = self.state.tickets.iter().any(|t| {
@@ -1106,9 +1125,17 @@ impl Supervisor {
                 if matches!(a.handle, Handle::Starting) {
                     continue;
                 }
-                if (a.ready || outstanding || a.startup_deadline.is_some())
-                    && !a.handle.alive(&mut *self.host)
+                let checked = a.ready || outstanding || a.startup_deadline.is_some();
+                // A live board shows every agent's liveness, so with the board on each agent is
+                // checked on every beat; otherwise only those whose work depends on it.
+                let alive =
+                    (checked || self.state.board.on).then(|| a.handle.alive(&mut *self.host));
+                if let Some(alive) = alive
+                    && self.liveness.insert(name.clone(), alive) != Some(alive)
                 {
+                    liveness_changed = true;
+                }
+                if checked && alive == Some(false) {
                     // The turn keeps running in the backend; only its UI is gone.
                     if adapter(&mut self.claude, &mut self.codex, a.backend).turns_outlive_ui() {
                         let a = self.state.agents.get_mut(name).unwrap();
@@ -1139,6 +1166,10 @@ impl Supervisor {
                     self.save()?;
                 }
             }
+            // Liveness isn't saved state, so a change in it alone is published here.
+            if liveness_changed {
+                self.publish();
+            }
         }
         for name in names {
             let a = self.state.agents[&name].clone();
@@ -1166,7 +1197,11 @@ impl Supervisor {
                 adapter(&mut self.claude, &mut self.codex, a.backend).deliver(&self.home, &a, &t);
             match delivered {
                 Ok(prompt) => {
-                    self.state.tickets[index].status = "delivered".into();
+                    // A head-chef message stays in flight until the sous's prompt names it, so
+                    // a restart that never saw that prompt reports it uncertain.
+                    if prompt.is_some() || !t.head_chef {
+                        self.state.tickets[index].status = "delivered".into();
+                    }
                     // A turn ID means the backend accepted the ticket; otherwise its prompt hook
                     // confirms it later.
                     if let Some(turn) = prompt {
@@ -1249,8 +1284,9 @@ impl Supervisor {
     fn answer(&mut self, call: stream::Call) {
         let reply = if call.request == Request::Subscribe {
             let subscribed = if self.state.board.on {
-                self.hub
-                    .subscribe(|revision| Ok(serde_json::to_value(self.state.snapshot(revision)?)?))
+                self.hub.subscribe(|revision| {
+                    protocol::stamped_line(&self.state.snapshot(revision, &self.liveness)?)
+                })
             } else {
                 Err(self.board_off())
             };
@@ -1268,24 +1304,9 @@ impl Supervisor {
             let _ = call.written.recv_timeout(stream::WRITE_DEADLINE);
         }
     }
-    pub fn run(mut self, lock: platform::KitchenLock) -> Result<()> {
-        platform::watch_termination()?;
-        let endpoint = platform::Endpoint::bind(&self.home, lock)?;
-        let kitchen = self
-            .home
-            .file_name()
-            .context("kitchen home has no id")?
-            .to_string_lossy()
-            .into_owned();
-        claude::install(&self.home, &fs::canonicalize(std::env::current_exe()?)?)?;
-        // Before the first drain reconnects Codex and resumes each saved thread. A broken settings
-        // file is reported by the open that follows, so here it leaves the saved modes.
-        if let Ok(settings) = settings::for_kitchen(&self.home) {
-            self.apply_permissions_to_stopped(settings.permissions);
-        }
-        // Hooks may confirm a send or finish a turn while the supervisor is down.
-        self.drain_events()?;
-        // Only a send without a confirmed prompt has an uncertain outcome.
+    /// After a restart has drained the saved hooks: a send whose prompt never confirmed it has
+    /// an uncertain outcome. It is reported interrupted, never resent, and frees its agent.
+    fn recover_unconfirmed(&mut self) {
         let active: Vec<_> = self
             .state
             .tickets
@@ -1308,15 +1329,35 @@ impl Supervisor {
                 }
             }
         }
+    }
+    pub fn run(mut self, lock: platform::KitchenLock) -> Result<()> {
+        platform::watch_termination()?;
+        let endpoint = platform::Endpoint::bind(&self.home, lock)?;
+        let kitchen = self
+            .home
+            .file_name()
+            .context("kitchen home has no id")?
+            .to_string_lossy()
+            .into_owned();
+        claude::install(&self.home, &fs::canonicalize(std::env::current_exe()?)?)?;
+        // Before the first drain reconnects Codex and resumes each saved thread. A broken settings
+        // file is reported by the open that follows, so here it leaves the saved modes.
+        if let Ok(settings) = settings::for_kitchen(&self.home) {
+            self.apply_permissions_to_stopped(settings.permissions);
+        }
+        // Hooks may confirm a send or finish a turn while the supervisor is down.
+        self.drain_events()?;
+        self.recover_unconfirmed();
         self.save()?;
-        let (calls, incoming) = std::sync::mpsc::channel();
+        let (calls, incoming) = stream::channel();
         let listener = endpoint.listener.try_clone()?;
         listener.set_nonblocking(false)?;
-        stream::accept(listener, calls, kitchen);
+        stream::accept(listener, calls, kitchen)?;
         while !self.closing && !platform::termination_requested() {
             match incoming.recv_timeout(Duration::from_millis(50)) {
                 Ok(call) => self.answer(call),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                // An idle moment: forget subscribers whose clients have gone.
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => self.hub.prune(),
                 Err(error) => return Err(error.into()),
             }
             if !self.closing && !self.state.suspended {

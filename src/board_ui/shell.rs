@@ -370,7 +370,8 @@ impl Shell {
                 Some(
                     Event::TicketQueued { ticket, .. }
                     | Event::TicketStarted { ticket, .. }
-                    | Event::TicketFinished { ticket, .. },
+                    | Event::TicketFinished { ticket, .. }
+                    | Event::ReportArrived { ticket, .. },
                 ),
             )
             | (Item::Ticket(ticket), _) => self.ticket_text(ticket),
@@ -429,19 +430,14 @@ impl Shell {
         };
         let title = format!("{} · {} · {}", t.cook, crate::state::short(&t.id), t.status);
         let report = model.entries.iter().find_map(|row| match &row.entry.event {
-            Event::TicketFinished {
-                ticket,
-                report,
-                outcome,
-                ..
-            } if ticket == &t.id => Some((report, outcome)),
+            Event::ReportArrived { ticket, report, .. } if ticket == &t.id => Some(report),
             _ => None,
         });
         let mut body = t.text.clone();
-        if let Some((report, outcome)) = report {
+        if let Some(report) = report {
             let text = client::report_text(&self.home, model, report)
                 .unwrap_or_else(|error| format!("{error:#}"));
-            body.push_str(&format!("\n\nReport ({outcome}):\n{text}"));
+            body.push_str(&format!("\n\nReport ({}):\n{text}", t.status));
         } else if let Some(report) = model.report_for(&t.id) {
             body.push_str(&format!(
                 "\n\nReport ({}):\n{}",

@@ -178,6 +178,11 @@ pub fn entry_text(model: &Model, row: &EntryRow) -> String {
         } => {
             format!("{cook} finished ({outcome}): {}", ticket(id))
         }
+        Event::ReportArrived {
+            ticket: id, cook, ..
+        } => {
+            format!("{cook} reported on: {}", ticket(id))
+        }
         Event::TicketRelinked {
             ticket: id,
             from,

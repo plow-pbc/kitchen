@@ -96,20 +96,15 @@ enum Action {
     /// Stop a cook and mark its outstanding work interrupted.
     ClockOut { name: String },
     /// Queue a task for a cook or another kitchen’s sous.
-    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Ticket {
-        #[command(subcommand)]
-        action: Option<TicketAction>,
-        #[arg(required = true)]
-        name: Option<String>,
+        name: String,
         /// Full task instructions, including the expected result.
-        #[arg(required = true)]
-        text: Option<String>,
+        text: String,
         /// Peer ticket ID to answer without asking for another reply.
         #[arg(long)]
         reply_to: Option<String>,
-        /// The board ask this ticket serves; required while the board is on. For another
-        /// kitchen's sous, an ask on your own board.
+        /// The board ask this ticket serves; required while the board is on, except for
+        /// --reply-to answers. For another kitchen's sous, an ask on your own board.
         #[arg(long, value_name = "ID", conflicts_with = "reply_to")]
         ask: Option<board::AskId>,
         /// For another kitchen's sous: the title of the ask that kitchen's board creates for this
@@ -198,16 +193,6 @@ Example, from the sous (each command prints the new ID; use the one you get):
   kitchen ask thread A1                      (the ask and its events, oldest first)";
 
 #[derive(Subcommand)]
-enum TicketAction {
-    /// Move a ticket to another ask; both asks' threads record it.
-    Relink {
-        ticket: String,
-        #[arg(long, value_name = "ID")]
-        ask: board::AskId,
-    },
-}
-
-#[derive(Subcommand)]
 enum AskAction {
     /// Record something the head chef asked for. Prints the new ask.
     Create {
@@ -254,6 +239,12 @@ enum AskAction {
     },
     /// Show an ask and its thread: messages and events, oldest first.
     Thread { ask: board::AskId },
+    /// Move a ticket to another ask, for example when an ask splits; both threads record it.
+    Relink {
+        ticket: String,
+        #[arg(long, value_name = "ID")]
+        ask: board::AskId,
+    },
     /// Post in an ask's thread. From the head chef's shell, the message also goes to the sous.
     Message {
         ask: board::AskId,
@@ -303,6 +294,16 @@ enum QuestionAction {
         #[arg(long, value_enum, default_value_t)]
         state: board::QuestionFilter,
     },
+}
+
+/// A peer ticket to record on the sender's own board once the receiver has queued it.
+struct Peer {
+    own: PathBuf,
+    ask: board::AskId,
+    kitchen: String,
+    instance: PathBuf,
+    /// The command that retries this send under the same request ID.
+    retry: String,
 }
 
 /// Who is calling, from the agent environment kitchen gives each agent it launches.
@@ -432,7 +433,6 @@ fn run(cli: Cli) -> Result<()> {
     let mut warnings = Vec::new();
     let mut extra = serde_json::Map::new();
     let mut stopped = None;
-    // A peer ticket to record on the sender's own board once the receiver has queued it.
     let mut peer = None;
     let request = match cli.command {
         Action::Open {
@@ -519,15 +519,6 @@ fn run(cli: Cli) -> Result<()> {
         }
         Action::ClockOut { name } => Request::ClockOut { name },
         Action::Ticket {
-            action: Some(TicketAction::Relink { ticket, ask }),
-            ..
-        } => Request::TicketRelink {
-            ticket,
-            ask,
-            by: caller(&root, &home)?,
-        },
-        Action::Ticket {
-            action: None,
             name,
             text,
             reply_to,
@@ -535,9 +526,6 @@ fn run(cli: Cli) -> Result<()> {
             new_ask,
             request_id,
         } => {
-            let (Some(name), Some(text)) = (name, text) else {
-                unreachable!("clap requires NAME and TEXT without a subcommand")
-            };
             if reply_to.is_some() && name != "sous" {
                 bail!("--reply-to is for sous-to-sous answers only");
             }
@@ -573,23 +561,66 @@ fn run(cli: Cli) -> Result<()> {
                 // receiving kitchen links the ticket to an ask of its own.
                 Some(own) => {
                     let kitchen = project::read(&home)?.name;
-                    if platform::answers(own) {
+                    let instance = fs::canonicalize(&home)?;
+                    // A linked send records its link in a second request, so a retry must reuse
+                    // the key or it would queue the ticket twice. The check uses it too, so a
+                    // retry passes it after the ask has closed.
+                    let given = request_id.is_some();
+                    let mut request_id = request_id;
+                    if ask.is_some() && !given {
+                        request_id = Some(uuid::Uuid::new_v4().simple().to_string());
+                    }
+                    // The sender's supervisor says whether its board is on. Without one running,
+                    // only settings that leave the board off let the ticket go unchecked.
+                    let board = if platform::answers(own) {
                         let check = platform::request(
                             own,
                             &Request::PeerTicket {
                                 kitchen: kitchen.clone(),
+                                instance: instance.clone(),
                                 ask,
                                 reply: reply_to.is_some(),
                                 ticket: None,
+                                request_id: request_id.clone().filter(|_| ask.is_some()),
                             },
                         )?;
-                        if let Some(ask) = ask.filter(|_| check["board"] == true) {
-                            peer = Some((own.clone(), ask, kitchen));
+                        check["board"] == true
+                    } else if settings::for_kitchen(own).is_ok_and(|s| !s.board) {
+                        if ask.is_some() {
+                            bail!(
+                                "Refused: --ask names an ask on your own kitchen's board, and that kitchen isn't running. Open it with kitchen open --resume, or send without --ask."
+                            );
                         }
-                    } else if ask.is_some() {
+                        false
+                    } else {
+                        let id = own.file_name().unwrap_or_default().to_string_lossy();
                         bail!(
-                            "Refused: --ask names an ask on your own kitchen's board, and that kitchen isn't running. Open it with kitchen open --resume, or send without --ask."
+                            "Refused: your kitchen may keep a board, and its supervisor isn't running to check this ticket's ask. Start it with kitchen --kitchen-id {} open --resume --detach, then send again.",
+                            platform::quote(&id)
                         );
+                    };
+                    let sender_ask = ask.filter(|_| board);
+                    if let Some(ask) = sender_ask {
+                        let key = request_id
+                            .clone()
+                            .expect("invariant: a linked send has a request ID");
+                        let mut retry: Vec<String> = env::args().collect();
+                        retry[0] = "kitchen".into();
+                        if !given {
+                            retry.extend(["--request-id".into(), key.clone()]);
+                        }
+                        let retry = retry
+                            .iter()
+                            .map(|a| platform::quote(a))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        peer = Some(Peer {
+                            own: own.clone(),
+                            ask,
+                            kitchen,
+                            instance,
+                            retry,
+                        });
                     }
                     Request::Ticket {
                         name,
@@ -599,6 +630,7 @@ fn run(cli: Cli) -> Result<()> {
                         ask: None,
                         new_ask,
                         request_id,
+                        sender_ask,
                     }
                 }
                 None => Request::Ticket {
@@ -609,6 +641,7 @@ fn run(cli: Cli) -> Result<()> {
                     ask,
                     new_ask,
                     request_id,
+                    sender_ask: None,
                 },
             }
         }
@@ -654,6 +687,7 @@ fn run(cli: Cli) -> Result<()> {
                 },
                 AskAction::List { state } => Request::AskList { state },
                 AskAction::Thread { ask } => Request::AskThread { ask },
+                AskAction::Relink { ticket, ask } => Request::TicketRelink { ticket, ask, by },
                 AskAction::Message {
                     ask,
                     text,
@@ -732,16 +766,19 @@ fn run(cli: Cli) -> Result<()> {
         Some(_locks) => supervisor::close_stopped(&home)?,
         None => platform::request(&home, &request)?,
     };
-    if let (Some((own, ask, kitchen)), Some(ticket)) = (peer, response["ticket"].as_str()) {
+    if let (Some(peer), Some(ticket)) = (peer, response["ticket"].as_str()) {
         let record = Request::PeerTicket {
-            kitchen,
-            ask: Some(ask),
+            kitchen: peer.kitchen.clone(),
+            instance: peer.instance,
+            ask: Some(peer.ask),
             reply: false,
             ticket: Some(ticket.into()),
+            request_id: None,
         };
-        if let Err(error) = platform::request(&own, &record) {
+        if let Err(error) = platform::request(&peer.own, &record) {
             warnings.push(format!(
-                "The ticket was queued, but your board could not record it under {ask}: {error:#}"
+                "Ticket {ticket} was queued in {}, but your board couldn't record it under {}: {error:#}. Send the same command again to record it; its request ID returns the same ticket instead of queueing another: {}",
+                peer.kitchen, peer.ask, peer.retry
             ));
         }
     }
@@ -802,6 +839,14 @@ fn output(value: &Value, pretty: bool) -> Result<()> {
     Ok(())
 }
 
+/// An error as one line of plain text. Errors quote titles, names and other text people typed,
+/// so newlines and terminal control sequences become spaces rather than reaching the terminal.
+fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
 fn main() {
     let mut args = env::args().skip(1);
     let command = loop {
@@ -842,12 +887,23 @@ fn main() {
                 print!("{e}");
                 return;
             }
-            eprintln!("ERR_USAGE {}", e.to_string().replace('\n', " "));
+            eprintln!("ERR_USAGE {}", one_line(&e.to_string()));
             std::process::exit(2);
         }
     };
     if let Err(e) = run(cli) {
-        eprintln!("ERR_KITCHEN {}", format!("{e:#}").replace('\n', " "));
+        eprintln!("ERR_KITCHEN {}", one_line(&format!("{e:#}")));
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn errors_print_as_one_line_without_control_characters() {
+        assert_eq!(
+            super::one_line("Open asks: A1 \u{1b}[31mred\u{7}\nnext\ttab\u{9b}2J"),
+            "Open asks: A1  [31mred  next tab 2J"
+        );
     }
 }

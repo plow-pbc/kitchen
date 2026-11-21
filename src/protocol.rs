@@ -82,17 +82,27 @@ pub enum Request {
         new_ask: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
+        /// A peer ticket's ask on the sender's own board. The receiver doesn't use it; it is part
+        /// of the request so a retry under the same request ID can't change the sender's link.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sender_ask: Option<AskId>,
     },
     /// Checks (no `ticket`) or records (with the queued `ticket`) a peer ticket the caller's own
     /// kitchen sends to `kitchen` for its ask `ask`.
     PeerTicket {
         kitchen: String,
+        /// The receiving kitchen's folder.
+        instance: PathBuf,
         #[serde(default)]
         ask: Option<AskId>,
         #[serde(default)]
         reply: bool,
         #[serde(default)]
         ticket: Option<String>,
+        /// The peer ticket's request ID. A check that passed under it passes again for the
+        /// same check, so retrying a send repairs its link even after the ask has closed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
     },
     TicketRelink {
         ticket: String,
@@ -201,6 +211,17 @@ pub fn stamp<T: Serialize>(body: &T) -> Result<Value> {
         version: VERSION,
         body,
     })?)
+}
+
+/// `stamp`, written straight to one JSON line ending in a newline, for bodies too large to go
+/// through a `Value` first.
+pub fn stamped_line<T: Serialize>(body: &T) -> Result<String> {
+    let mut line = serde_json::to_string(&Versioned {
+        version: VERSION,
+        body,
+    })?;
+    line.push('\n');
+    Ok(line)
 }
 
 /// Reads a stamped object as `T`, refusing a version newer than this build. `what` names the input

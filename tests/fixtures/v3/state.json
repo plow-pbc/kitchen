@@ -170,6 +170,13 @@
         "cook": "worker",
         "kind": "ticket_finished",
         "outcome": "completed",
+        "ticket": "6bff3140"
+      },
+      {
+        "ask": "A2",
+        "at": 1795000060,
+        "cook": "worker",
+        "kind": "report_arrived",
         "report": "01fb2d253abd4ae09161d519a57aad8e",
         "ticket": "6bff3140"
       },
@@ -250,6 +257,7 @@
     "outgoing": [
       {
         "ask": "A1",
+        "instance": "/fixture/kitchens/docs0123456789ab",
         "kitchen": "docs",
         "ticket": "77aa0b1c"
       }
