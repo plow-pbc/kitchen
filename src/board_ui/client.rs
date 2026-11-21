@@ -257,45 +257,78 @@ pub fn jump(home: &Path, name: &str, viewer: &str) -> Result<Option<Vec<String>>
     }
 }
 
-/// Asks for `[ask] ` in the sous's input. Returns whether it was typed, or none while `viewer`
-/// doesn't show the sous yet. `last` is the board's last try, which the viewer reports on.
+/// What became of a request for an ask's tag in the sous's input.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Tagged {
+    /// The viewer doesn't show the sous yet; nothing was tried.
+    NotYet,
+    Typed,
+    /// Nothing was sent: a check failed, or a paste was refused before sending.
+    NotTyped,
+    /// A paste was sent and then failed, so the tag may be in the input.
+    Unsure(String),
+}
+
+impl Tagged {
+    fn of(answer: &serde_json::Value) -> Tagged {
+        match (
+            &answer["viewing"],
+            &answer["typed"],
+            answer["unsure"].as_str(),
+        ) {
+            (v, _, _) if *v != true => Tagged::NotYet,
+            (_, _, Some(why)) => Tagged::Unsure(why.to_owned()),
+            (_, t, None) if *t == true => Tagged::Typed,
+            _ => Tagged::NotTyped,
+        }
+    }
+}
+
+/// Asks for `[ask] ` in the sous's input, waiting at most `timeout` for the answer. `last` is
+/// the board's last try, which the viewer reports on.
 pub fn tag_sous(
     home: &Path,
     by: &Caller,
     tag: &Tag,
     viewer: Option<&str>,
     last: bool,
-) -> Result<Option<bool>> {
-    let answer = crate::platform::request(
-        home,
-        &Request::TagSous {
-            ask: tag.ask,
-            viewer: viewer.map(String::from),
-            check: false,
-            last,
-            by: by.clone(),
-            history: Some(tag.history.clone()),
-        },
-    )?;
-    Ok((answer["viewing"] == true).then(|| answer["typed"] == true))
+    timeout: Duration,
+) -> Result<Tagged> {
+    let request = Request::TagSous {
+        ask: tag.ask,
+        viewer: viewer.map(String::from),
+        check: false,
+        last,
+        by: by.clone(),
+        history: Some(tag.history.clone()),
+    };
+    Ok(Tagged::of(&crate::platform::request_timeout(
+        home, &request, timeout,
+    )?))
 }
 
 /// How long a new viewer has to show the sous, its screen settled, before the board stops
 /// asking for its tag.
-const VIEWER_ARRIVES: Duration = Duration::from_secs(3);
+pub const VIEWER_ARRIVES: Duration = Duration::from_secs(3);
 
-/// `tag_sous` for viewer `viewer`, asked again until it is typed or the time is up: a viewer
-/// takes a moment to arrive, and the sous redraws when one does. Each try types only when
-/// every check passes, so the tag is typed at most once.
-pub fn tag_when_viewing(home: &Path, by: &Caller, tag: &Tag, viewer: &str) -> Result<Option<bool>> {
+/// `tag_sous` for viewer `viewer`, asked again while nothing was sent and time is left: a
+/// viewer takes a moment to arrive, and the sous redraws when one does. It stops at once when
+/// the tag is typed, or may have been, or a request fails, since a failed request may have
+/// typed it too; each request waits only for the time left.
+pub fn tag_when_viewing(home: &Path, by: &Caller, tag: &Tag, viewer: &str) -> Result<Tagged> {
     let deadline = std::time::Instant::now() + VIEWER_ARRIVES;
     loop {
-        let last = std::time::Instant::now() >= deadline;
-        let typed = tag_sous(home, by, tag, Some(viewer), last)?;
-        if typed == Some(true) || last {
-            return Ok(typed);
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let last = left.is_zero();
+        // A last try still gets a moment to be answered.
+        let wait = left.max(Duration::from_millis(500));
+        let tagged = tag_sous(home, by, tag, Some(viewer), last, wait)?;
+        match tagged {
+            Tagged::NotYet | Tagged::NotTyped if !last => {
+                thread::sleep(Duration::from_millis(150).min(left));
+            }
+            tagged => return Ok(tagged),
         }
-        thread::sleep(Duration::from_millis(150));
     }
 }
 
@@ -362,7 +395,10 @@ pub fn report_text(home: &Path, id: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::net::UnixListener;
+    use std::{
+        os::unix::net::UnixListener,
+        sync::{Arc, Mutex},
+    };
 
     fn model(revision: u64) -> Feed {
         Feed::Snapshot(Box::new(Model {
@@ -478,6 +514,95 @@ mod tests {
             "{:?}",
             lost(&feeds)
         );
+    }
+
+    /// A supervisor stand-in that answers its nth tag request with `answers[n]` (the last one
+    /// again after that, and nothing at all when `answers` is empty), and records whether each
+    /// request was the board's last try.
+    fn tagger(home: &Path, answers: Vec<serde_json::Value>) -> Arc<Mutex<Vec<bool>>> {
+        let socket = crate::runtime::socket_path(home, "control.sock").unwrap();
+        let _ = std::fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let record = seen.clone();
+        thread::spawn(move || {
+            let mut open = Vec::new();
+            for mut stream in listener.incoming().flatten() {
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let n = {
+                    let mut seen = record.lock().unwrap();
+                    seen.push(request["last"] == true);
+                    seen.len() - 1
+                };
+                if let Some(answer) = answers.get(n).or(answers.last()) {
+                    writeln!(stream, "{}", protocol::stamp(answer).unwrap()).unwrap();
+                }
+                open.push(stream);
+            }
+        });
+        seen
+    }
+
+    fn tag() -> Tag {
+        Tag {
+            ask: AskId(1),
+            history: "h".into(),
+        }
+    }
+
+    #[test]
+    fn a_tag_whose_paste_may_have_landed_is_never_tried_again() {
+        let home = tempfile::tempdir().unwrap();
+        let seen = tagger(
+            home.path(),
+            vec![
+                serde_json::json!({"viewing": false, "typed": false}),
+                serde_json::json!({"viewing": true, "typed": false}),
+                serde_json::json!({"viewing": true, "typed": false, "unsure": "tmux: lost server"}),
+                serde_json::json!({"viewing": true, "typed": true}),
+            ],
+        );
+        let tagged = tag_when_viewing(home.path(), &Caller::HeadChef, &tag(), "board-1").unwrap();
+        assert_eq!(tagged, Tagged::Unsure("tmux: lost server".into()));
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            3,
+            "tried again after an unsure paste"
+        );
+    }
+
+    #[test]
+    fn a_tag_that_never_lands_stops_on_time_with_one_last_try() {
+        let home = tempfile::tempdir().unwrap();
+        let seen = tagger(
+            home.path(),
+            vec![serde_json::json!({"viewing": true, "typed": false})],
+        );
+        let start = std::time::Instant::now();
+        let tagged = tag_when_viewing(home.path(), &Caller::HeadChef, &tag(), "board-1").unwrap();
+        assert_eq!(tagged, Tagged::NotTyped);
+        assert!(start.elapsed() < VIEWER_ARRIVES + Duration::from_secs(1));
+        let seen = seen.lock().unwrap();
+        assert!(seen.len() > 2 && *seen.last().unwrap(), "{seen:?}");
+        assert!(!seen[..seen.len() - 1].contains(&true), "{seen:?}");
+    }
+
+    #[test]
+    fn a_supervisor_that_never_answers_a_tag_stops_the_board_within_its_budget() {
+        let home = tempfile::tempdir().unwrap();
+        let _seen = tagger(home.path(), vec![]);
+        let start = std::time::Instant::now();
+        let failed = tag_when_viewing(home.path(), &Caller::HeadChef, &tag(), "board-1");
+        assert!(failed.is_err(), "{failed:?}");
+        assert!(
+            start.elapsed() < VIEWER_ARRIVES + Duration::from_secs(1),
+            "{:?}",
+            start.elapsed()
+        );
+        // It may have typed, so the board says to check.
+        assert!(super::super::jump::tagged(AskId(1), failed).contains("may have been typed"));
     }
 
     #[test]

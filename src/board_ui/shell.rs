@@ -246,7 +246,7 @@ impl Shell {
         let status = child.and_then(|mut child| child.wait());
         *terminal = ratatui::init();
         // The helper gives up on its own once the viewer has had time to arrive.
-        let tag = tag.map(|(ask, tag)| (ask, tag.recv().unwrap_or(Ok(None))));
+        let tag = tag.map(|(ask, tag)| (ask, tag.recv().unwrap_or(Ok(client::Tagged::NotTyped))));
         self.viewer_closed(viewer, status, tag, ask);
     }
 
@@ -257,17 +257,19 @@ impl Shell {
         &mut self,
         viewer: String,
         status: std::io::Result<std::process::ExitStatus>,
-        tag: Option<(AskId, Result<Option<bool>>)>,
+        tag: Option<(AskId, Result<client::Tagged>)>,
         ask: Option<super::jump::Tag>,
     ) {
         let ended = client::end_view(&self.home, &viewer);
-        let typed = matches!(tag, Some((_, Ok(Some(true)))));
         let said = match (status, tag) {
             (Err(error), _) => format!("Could not open the agent's screen: {error}"),
-            (Ok(status), _) if !status.success() => {
-                let left = match (typed, ask) {
-                    (true, Some(tag)) => {
+            (Ok(status), tag) if !status.success() => {
+                let left = match (tag, ask) {
+                    (Some((_, Ok(client::Tagged::Typed))), Some(tag)) => {
                         format!("; [{}] is still typed in the sous's input", tag.ask)
+                    }
+                    (Some((_, Ok(client::Tagged::Unsure(_)) | Err(_))), Some(tag)) => {
+                        format!("; [{}] may be typed in the sous's input", tag.ask)
                     }
                     _ => String::new(),
                 };

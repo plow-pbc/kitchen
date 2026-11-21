@@ -89,7 +89,14 @@ impl Jumper {
             let said = match ask {
                 Some(tag) => tagged(
                     tag.ask,
-                    client::tag_sous(&self.home, &self.by, &tag, None, true),
+                    client::tag_sous(
+                        &self.home,
+                        &self.by,
+                        &tag,
+                        None,
+                        true,
+                        client::VIEWER_ARRIVES,
+                    ),
                 ),
                 None => format!("{name}'s own Rex tab is in front"),
             };
@@ -116,12 +123,24 @@ impl Jumper {
     }
 }
 
-/// What the head chef needs to know about the tag he asked for.
-pub fn tagged(ask: AskId, result: Result<Option<bool>>) -> String {
+/// What the head chef needs to know about the tag he asked for. A failed request may have
+/// typed it, so it reads like a paste whose outcome is unknown.
+pub fn tagged(ask: AskId, result: Result<client::Tagged>) -> String {
     match result {
-        Ok(Some(true)) => format!("Typed [{ask}] in the sous's input; it is not sent"),
-        Ok(_) => format!("Start your message to the sous with [{ask}]; nothing was typed"),
-        Err(error) => format!("Start your message with [{ask}]; nothing was typed: {error:#}"),
+        Ok(client::Tagged::Typed) => format!("Typed [{ask}] in the sous's input; it is not sent"),
+        Ok(client::Tagged::NotYet | client::Tagged::NotTyped) => {
+            format!("Start your message to the sous with [{ask}]; nothing was typed")
+        }
+        Ok(client::Tagged::Unsure(why)) => {
+            format!(
+                "[{ask}] may have been typed in the sous's input; check it before you send ({why})"
+            )
+        }
+        Err(error) => {
+            format!(
+                "[{ask}] may have been typed in the sous's input; check it before you send ({error:#})"
+            )
+        }
     }
 }
 

@@ -6,6 +6,7 @@
 //! kitchen checks that the block's foreground process is still the sous, that the program in it
 //! asked for bracketed paste, and pastes text as one bracketed paste. It never presses Enter.
 
+use crate::session::NotPasted;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -68,19 +69,26 @@ impl Place {
     /// Pastes `text` as one bracketed paste into the program `pid`. Rex can't make a write
     /// conditional, so the block's foreground process and its paste mode are checked again
     /// just before the write; any change since refuses it.
-    pub fn paste(&self, pid: u32, text: &str) -> Result<()> {
+    pub fn paste(&self, pid: u32, text: &str) -> Result<(), NotPasted> {
         // A paste is text only: a newline in it would be Enter.
         if text.chars().any(char::is_control) {
-            bail!("refusing to paste control characters");
+            return Err(anyhow::anyhow!("refusing to paste control characters").into());
         }
+        self.ready(pid)?;
+        let data = format!("\u{1b}[200~{text}\u{1b}[201~");
+        self.call("write", Some(&json!({ "data": data })))
+            .map_err(NotPasted::Unknown)?;
+        Ok(())
+    }
+
+    /// Whether a paste may go to the program `pid` now: it still runs the block, and it
+    /// turned bracketed paste on.
+    pub fn ready(&self, pid: u32) -> Result<()> {
         may_write(
             &self.call("process", None)?,
             &self.call("modes", None)?,
             pid,
-        )?;
-        let data = format!("\u{1b}[200~{text}\u{1b}[201~");
-        self.call("write", Some(&json!({ "data": data })))?;
-        Ok(())
+        )
     }
 
     /// Brings the block to the front of its Rex window.

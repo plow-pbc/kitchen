@@ -8,7 +8,11 @@
 //! nothing, and the board tells the head chef to start his message with the tag himself.
 
 use super::{Supervisor, adapter};
-use crate::{board::AskId, protocol::Caller, session::Handle};
+use crate::{
+    board::AskId,
+    protocol::Caller,
+    session::{Handle, NotPasted},
+};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
@@ -64,8 +68,8 @@ impl Supervisor {
             return Ok(match (&a.handle, &a.rex) {
                 (Handle::Terminal(process), Some(place)) => json!({
                     "own_tab": true,
-                    "would_type": place.foreground().is_ok_and(|pid| pid == process.pid)
-                        && idle
+                    "would_type": idle
+                        && place.ready(process.pid).is_ok()
                         && place
                             .screen()
                             .is_ok_and(|screen| input.input_is_empty(&screen)),
@@ -73,40 +77,74 @@ impl Supervisor {
                 _ => json!({"own_tab": false}),
             });
         }
-        let typed = match (&a.handle, &a.rex, viewer) {
+        let (typed, unsure) = match (&a.handle, &a.rex, viewer) {
             (Handle::Hosted(h), _, Some(viewer)) => {
                 // Not in front yet: the board asks again shortly.
                 if !self.host.viewing(h, viewer)? {
                     return Ok(json!({"viewing": false, "typed": false}));
                 }
-                let typed = idle
+                let empty = idle
                     && self
                         .host
                         .screen(h, false)
-                        .is_ok_and(|screen| input.input_is_empty(&screen))
-                    && self.host.paste(h, &text).is_ok();
-                let note = if typed {
-                    Some(format!(
+                        .is_ok_and(|screen| input.input_is_empty(&screen));
+                let outcome = settle(empty.then(|| self.host.paste(h, &text)));
+                let note = match &outcome {
+                    (true, _) => Some(format!(
                         "[{ask}] is typed in the sous's input: finish your message, then press Enter"
-                    ))
-                } else {
-                    last.then(|| format!("Nothing was typed: start your message with [{ask}]"))
+                    )),
+                    (false, Some(_)) => Some(format!(
+                        "[{ask}] may have been typed in the sous's input: check it before you send"
+                    )),
+                    (false, None) => {
+                        last.then(|| format!("Nothing was typed: start your message with [{ask}]"))
+                    }
                 };
                 if let Some(note) = note {
                     let _ = self.host.tell(viewer, &note);
                 }
-                typed
+                outcome
             }
             (Handle::Terminal(process), Some(place), None) => {
-                place.foreground()? == process.pid
+                let empty = place.foreground()? == process.pid
                     && idle
                     && place
                         .screen()
-                        .is_ok_and(|screen| input.input_is_empty(&screen))
-                    && place.paste(process.pid, &text).is_ok()
+                        .is_ok_and(|screen| input.input_is_empty(&screen));
+                settle(empty.then(|| place.paste(process.pid, &text)))
             }
             _ => bail!("the sous isn't in front of a viewer the board opened"),
         };
-        Ok(json!({"viewing": true, "typed": typed}))
+        Ok(match unsure {
+            Some(why) => json!({"viewing": true, "typed": false, "unsure": why}),
+            None => json!({"viewing": true, "typed": typed}),
+        })
+    }
+}
+
+/// Whether a tag was typed, and why it may have been when that is unknown: a paste refused
+/// before anything was sent typed nothing, but one that failed after sending may have.
+fn settle(pasted: Option<Result<(), NotPasted>>) -> (bool, Option<String>) {
+    match pasted {
+        Some(Ok(())) => (true, None),
+        Some(Err(NotPasted::Unknown(error))) => (false, Some(format!("{error:#}"))),
+        Some(Err(NotPasted::Refused)) | None => (false, None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_paste_that_failed_after_sending_is_unsure() {
+        assert_eq!(settle(None), (false, None), "no paste tried");
+        assert_eq!(settle(Some(Ok(()))), (true, None));
+        assert_eq!(settle(Some(Err(NotPasted::Refused))), (false, None));
+        let lost = NotPasted::Unknown(anyhow::anyhow!("tmux: lost server"));
+        assert_eq!(
+            settle(Some(Err(lost))),
+            (false, Some("tmux: lost server".into()))
+        );
     }
 }
