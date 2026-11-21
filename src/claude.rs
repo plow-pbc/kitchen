@@ -661,12 +661,12 @@ fn roles() -> Result<Vec<Role<'static>>> {
         .iter()
         .map(|source| {
             let source = source
-                .strip_prefix("---\n")
+                .strip_prefix("+++\n")
                 .context("role is missing frontmatter")?;
             let (frontmatter, body) = source
-                .split_once("\n---\n")
+                .split_once("\n+++\n")
                 .context("role frontmatter is not closed")?;
-            let metadata: RoleMetadata = serde_yml::from_str(frontmatter)?;
+            let metadata: RoleMetadata = toml::from_str(frontmatter)?;
             Ok(Role {
                 name: metadata.name,
                 description: metadata.description,
@@ -701,7 +701,7 @@ pub fn catalog() -> Result<Value> {
         .into_iter()
         .map(|role| {
             json!({
-                "identifier": format!("urn:air:plow.co:kitchen:{}", role.name),
+                "identifier": format!("urn:air:plow.co:kitchen.{}:role", role.name),
                 "displayName": role.name,
                 "type": "text/markdown",
                 "data": role.body,
