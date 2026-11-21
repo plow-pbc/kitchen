@@ -247,7 +247,7 @@ pub fn check_login() -> Result<()> {
         .output()
         .with_context(|| {
             let path = env::var("PATH").unwrap_or_default();
-            format!("Claude is not installed on PATH {path}; install Claude Code and sign in first")
+            format!("Claude Code not found in PATH {path}; install it or add its directory to PATH")
         })?;
     let v: Value = serde_json::from_slice(&out.stdout)
         .context("cannot read Claude login status; check claude auth status")?;
