@@ -3920,6 +3920,32 @@ fn replace_supervisor(k: &Kitchen, reply: &str, on_term: Option<(&str, &str)>) -
 }
 
 #[test]
+fn close_by_an_older_supervisor_warns_that_the_kitchen_was_not_deleted() {
+    let k = Kitchen::new();
+    k.open();
+    let home = k.instance();
+    let id = home.file_name().unwrap().to_string_lossy().into_owned();
+    // An older build closes and stops its agents, but leaves deleting the kitchen to its CLI.
+    let stand_in = replace_supervisor(
+        &k,
+        r#"{"version":2,"closed":true,"stopped":true,"warnings":[]}"#,
+        None,
+    );
+    let closed = k.call(&["close"]);
+    assert_eq!(
+        closed["warnings"],
+        json!([format!(
+            "The kitchen wasn't deleted: its supervisor is from an older build. Run kitchen close --kitchen-id {id} again."
+        )])
+    );
+    assert!(home.join("project.json").exists());
+    drop(stand_in);
+    // The retry starts a current supervisor, which deletes the kitchen.
+    k.call(&["close", "--kitchen-id", &id]);
+    assert!(!home.exists());
+}
+
+#[test]
 fn update_kills_an_older_supervisor_that_refuses_requests_and_ignores_sigterm() {
     let (k, exe) = installed_kitchen(Kitchen::new());
     let out = k
@@ -4617,52 +4643,70 @@ fn close_keeps_a_kitchen_whose_inside_wiki_would_be_lost() {
 
 #[test]
 fn close_keeps_a_cook_it_could_not_retire_until_a_retry_succeeds() {
-    let k = Kitchen::new();
-    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
-    k.open();
-    k.call(&["hire", "worker", "--backend", "codex"]);
-    let before = k.wait(|s| agent(s, "worker")["ready"] == true);
-    mock.reject(&["thread/archive"]);
-    let home = k.instance();
-    let id = home.file_name().unwrap().to_string_lossy().into_owned();
-    let first = k.call(&["close"]);
-    // A Codex turn may still run, so the kitchen keeps its record for a later close.
-    assert_eq!(first["stopped"], false, "{first}");
-    assert_eq!(
-        first["warnings"].as_array().unwrap().last().unwrap(),
-        &format!(
-            "The kitchen wasn't deleted: an agent may still be running. Run kitchen close --kitchen-id {id} again once it has stopped."
-        )
-    );
-    // Only the cook whose Codex thread close couldn't retire is kept, for that retry.
-    let saved: Value = serde_json::from_slice(&fs::read(home.join("state.json")).unwrap()).unwrap();
-    assert_eq!(
-        saved["agents"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .collect::<Vec<_>>(),
-        ["worker"]
-    );
-    wait_for_exit(
-        agent(&before, "sous")["handle"]["Hosted"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap(),
-    );
-    mock.reject(&[]);
-    let retried = k.call(&["close"]);
-    assert_eq!(retried["stopped"], true, "{retried}");
-    assert_eq!(
-        mock.requests()
-            .iter()
-            .filter(|r| r["method"] == "thread/archive")
-            .count(),
-        2
-    );
-    assert!(!home.exists());
-    assert_eq!(k.call(&["ls"])["kitchens"], json!([]));
+    // Rows: Codex rejects archiving an idle cook's thread; Codex disconnects mid-ticket.
+    for disconnect in [false, true] {
+        let k = Kitchen::new();
+        let mut mock = Some(codex_mock::Server::start(&k.home.path().join("codex.sock")));
+        k.open();
+        k.call(&["hire", "worker", "--backend", "codex"]);
+        let mut before = k.wait(|s| agent(s, "worker")["ready"] == true);
+        if disconnect {
+            k.call(&["ticket", "worker", "HUMAN_APPROVAL"]);
+            before = k.wait(|s| agent(s, "worker")["ticket_prompt"].is_string());
+            mock = None;
+        } else {
+            mock.as_ref().unwrap().reject(&["thread/archive"]);
+        }
+        let home = k.instance();
+        let id = home.file_name().unwrap().to_string_lossy().into_owned();
+        let first = k.call(&["close"]);
+        // A Codex turn may still run, so the kitchen keeps its record for a later close.
+        assert_eq!(first["stopped"], false, "{first}");
+        assert_eq!(
+            first["warnings"].as_array().unwrap().last().unwrap(),
+            &format!(
+                "The kitchen wasn't deleted: an agent may still be running. Run kitchen close --kitchen-id {id} again once it has stopped."
+            )
+        );
+        // Only the cook whose Codex thread close couldn't retire is kept, for that retry.
+        let saved: Value =
+            serde_json::from_slice(&fs::read(home.join("state.json")).unwrap()).unwrap();
+        assert_eq!(
+            saved["agents"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            ["worker"]
+        );
+        assert!(
+            saved["reports"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["outcome"] != "warning")
+        );
+        wait_for_exit(
+            agent(&before, "sous")["handle"]["Hosted"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap(),
+        );
+        let Some(mock) = mock else { continue };
+        mock.reject(&[]);
+        let retried = k.call(&["close"]);
+        assert_eq!(retried["stopped"], true, "{retried}");
+        assert_eq!(
+            mock.requests()
+                .iter()
+                .filter(|r| r["method"] == "thread/archive")
+                .count(),
+            2
+        );
+        assert!(!home.exists());
+        assert_eq!(k.call(&["ls"])["kitchens"], json!([]));
+    }
 }
 
 #[test]

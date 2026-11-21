@@ -395,6 +395,16 @@ fn run(cli: Cli) -> Result<()> {
         }
     };
     let mut response = platform::request(&home, &request)?;
+    // A supervisor from an older build closes without deleting the kitchen or saying whether it did.
+    if response["closed"] == true
+        && response.get("deleted").is_none()
+        && home.join("project.json").exists()
+    {
+        let id = home.file_name().unwrap_or_default().to_string_lossy();
+        warnings.push(format!(
+            "The kitchen wasn't deleted: its supervisor is from an older build. Run kitchen close --kitchen-id {id} again."
+        ));
+    }
     if !warnings.is_empty() {
         extra.insert("warnings".into(), json!(warnings));
     }

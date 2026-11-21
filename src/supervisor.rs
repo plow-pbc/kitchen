@@ -705,6 +705,7 @@ impl Supervisor {
                         "The kitchen wasn't deleted: {reason}. Run kitchen close --kitchen-id {id} again{when}."
                     ));
                 }
+                response["deleted"] = json!(!self.home.exists());
                 response["warnings"] = json!(warnings);
                 Ok(response)
             }
