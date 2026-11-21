@@ -623,22 +623,15 @@ pub fn check_deletable(root: &Path, home: &Path) -> Result<PathBuf> {
 }
 
 /// Deletes a closed kitchen's folder so the kitchen leaves `kitchen ls`, and returns how many
-/// reports were still unread. It holds the kitchen's lifecycle lock throughout, which a running
-/// supervisor and an open writing the kitchen's files also hold, so neither can happen while the
-/// folder is deleted. The project wiki lives outside the folder and is kept; one still inside an
+/// reports were still unread. The closing supervisor calls it while holding the kitchen's
+/// lifecycle lock. The project wiki lives outside the folder and is kept; one still inside an
 /// older kitchen's folder is moved out first, and a kitchen whose inside wiki can't be moved is
 /// kept.
-pub fn forget(root: &Path, home: &Path) -> Result<usize> {
-    let wait = std::time::Duration::from_secs(10);
-    let _lock = crate::platform::lock_kitchen(home, wait)?;
-    // A supervisor from an older build holds only the lock inside the folder.
-    let deadline = std::time::Instant::now() + wait;
-    while crate::platform::supervisor_running(home) {
-        if std::time::Instant::now() > deadline {
-            bail!("its supervisor is still running");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+pub fn forget(home: &Path) -> Result<usize> {
+    let root = home
+        .parent()
+        .and_then(Path::parent)
+        .context("invalid kitchen home")?;
     let home = check_deletable(root, home)?;
     let inside = home.join("wiki");
     if fs::symlink_metadata(&inside).is_ok_and(|meta| meta.is_dir()) {

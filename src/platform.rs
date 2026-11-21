@@ -196,8 +196,7 @@ impl Endpoint {
             .read(true)
             .write(true)
             .open(home.join("supervisor.lock"))?;
-        // SAFETY: the descriptor belongs to `lock`, which stays open for the whole call.
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        if !try_lock(&lock) {
             bail!("supervisor already running");
         }
         let path = crate::runtime::socket_path(home, "control.sock")?;
@@ -275,29 +274,23 @@ pub fn supervisor_running(home: &Path) -> bool {
     let Ok(lock) = File::open(home.join("supervisor.lock")) else {
         return false;
     };
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return true;
-    }
-    unsafe {
-        libc::flock(lock.as_raw_fd(), libc::LOCK_UN);
-    }
-    false
+    let free = try_lock(&lock);
+    unlock(&lock);
+    !free
 }
-/// The processes that are provably `home`'s supervisor: a `kitchen supervisor` command whose
-/// KITCHEN_INSTANCE is `home`, as kitchen starts every supervisor. Nothing in the lock file or the
+/// The processes that are provably `home`'s supervisor, with whether each only closes: a
+/// `kitchen supervisor` command whose KITCHEN_INSTANCE is `home`, as kitchen starts every supervisor. Nothing in the lock file or the
 /// list of processes holding it open is trusted, since either can name an unrelated process.
-pub fn supervisor_pids(home: &Path) -> Vec<u32> {
+pub fn supervisor_pids(home: &Path) -> Vec<(u32, bool)> {
     let Ok(home) = fs::canonicalize(home) else {
         return Vec::new();
     };
     processes()
         .into_iter()
-        .filter(|(pid, argv, env)| {
-            *pid != std::process::id()
-                && is_supervisor_command(argv)
-                && instances(env).any(|instance| instance == home)
+        .filter(|(pid, _, env)| {
+            *pid != std::process::id() && instances(env).any(|instance| instance == home)
         })
-        .map(|(pid, _, _)| pid)
+        .filter_map(|(pid, argv, _)| Some((pid, supervisor_mode(&argv)?)))
         .collect()
 }
 /// The canonical KITCHEN_INSTANCE folders in `env`, whose variables are separated by
@@ -325,9 +318,20 @@ const PROGRAM_NAMES: &[&str] = &[
     "kitchen-linux-x86_64",
     "kitchen-linux-aarch64",
 ];
-fn is_supervisor_command(argv: &[String]) -> bool {
-    matches!(argv, [program, command] if command == "supervisor"
-        && Path::new(program).file_name().is_some_and(|name| PROGRAM_NAMES.iter().any(|n| name == *n)))
+/// Whether `argv` is a kitchen supervisor command, and if so whether it only closes.
+fn supervisor_mode(argv: &[String]) -> Option<bool> {
+    let (program, close_only) = match argv {
+        [program, command] if command == "supervisor" => (program, false),
+        [program, command, flag] if command == "supervisor" && flag == "--close-only" => {
+            (program, true)
+        }
+        _ => return None,
+    };
+    let name = Path::new(program).file_name()?;
+    PROGRAM_NAMES
+        .iter()
+        .any(|n| name == *n)
+        .then_some(close_only)
 }
 #[cfg(target_os = "linux")]
 const ENV_SEPARATOR: char = '\0';
@@ -359,7 +363,8 @@ fn processes() -> Vec<(u32, Vec<String>, String)> {
         .collect()
 }
 /// Every visible process as its pid, argv and environment text. ps joins argv with spaces, so
-/// only a command ending in ` supervisor` is split back out; its program path may hold spaces.
+/// only a command ending in ` supervisor` or ` supervisor --close-only` is split back out; its
+/// program path may hold spaces.
 #[cfg(not(target_os = "linux"))]
 fn processes() -> Vec<(u32, Vec<String>, String)> {
     let ps = |args: &[&str]| {
@@ -374,15 +379,17 @@ fn processes() -> Vec<(u32, Vec<String>, String)> {
         .filter_map(|line| {
             let (pid, args) = line.trim_start().split_once(' ')?;
             let pid: u32 = pid.parse().ok()?;
-            let program = args.trim_end().strip_suffix(" supervisor")?;
+            let command = args.trim_end();
+            let (command, flag) = match command.strip_suffix(" --close-only") {
+                Some(command) => (command, Some("--close-only")),
+                None => (command, None),
+            };
+            let program = command.strip_suffix(" supervisor")?;
             // With -E, ps appends the environment to the same args, separated by spaces.
             let full = ps(&["-E", "-ww", "-o", "args=", "-p", &pid.to_string()]);
             let env = full.trim_end().strip_prefix(args.trim_end())?.trim_start();
-            Some((
-                pid,
-                vec![program.to_owned(), "supervisor".to_owned()],
-                env.to_owned(),
-            ))
+            let argv = [program, "supervisor"].into_iter().chain(flag);
+            Some((pid, argv.map(String::from).collect(), env.to_owned()))
         })
         .collect()
 }
@@ -415,11 +422,10 @@ mod tests {
     #[test]
     fn only_a_kitchen_supervisor_command_counts() {
         let argv = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
-        assert!(is_supervisor_command(&argv(&[
-            "/opt/my tools/kitchen",
-            "supervisor"
-        ])));
-        assert!(is_supervisor_command(&argv(&["kitchen", "supervisor"])));
+        let mode = |words: &[&str]| supervisor_mode(&argv(words));
+        assert_eq!(mode(&["/opt/my tools/kitchen", "supervisor"]), Some(false));
+        assert_eq!(mode(&["kitchen", "supervisor"]), Some(false));
+        assert_eq!(mode(&["kitchen", "supervisor", "--close-only"]), Some(true));
         for asset in [
             "kitchen-darwin-arm64",
             "kitchen-darwin-x86_64",
@@ -427,10 +433,7 @@ mod tests {
             "kitchen-linux-aarch64",
         ] {
             let program = format!("/Users/me/Downloads/{asset}");
-            assert!(
-                is_supervisor_command(&argv(&[&program, "supervisor"])),
-                "{asset}"
-            );
+            assert_eq!(mode(&[&program, "supervisor"]), Some(false), "{asset}");
         }
         for other in [
             &["python3", "decoy.py", "supervisor"][..],
@@ -439,8 +442,9 @@ mod tests {
             &["kitchen-old", "supervisor"],
             &["kitchen-linux-arm64", "supervisor"],
             &["kitchen-darwin-arm64", "hook"],
+            &["kitchen", "supervisor", "--other"],
         ] {
-            assert!(!is_supervisor_command(&argv(other)), "{other:?}");
+            assert_eq!(mode(other), None, "{other:?}");
         }
     }
     #[test]

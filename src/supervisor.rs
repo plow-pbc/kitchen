@@ -667,11 +667,46 @@ impl Supervisor {
                 self.state.suspended = suspend;
                 self.closing = true;
                 self.save()?;
-                Ok(if suspend {
-                    json!({"suspended":true,"warnings":warnings})
+                if suspend {
+                    return Ok(json!({"suspended":true,"warnings":warnings}));
+                }
+                // This supervisor has held the lifecycle lock since it started, so no open can
+                // take the kitchen between its shutdown and its deletion.
+                let mut response = json!({"closed":true,"stopped":stopped});
+                if let Some(worktree) = crate::project::remove_worktree(&self.home, stopped)? {
+                    response["worktree"] = worktree;
+                }
+                // An agent that may still run keeps its record, so a later close can find it.
+                let kept = if stopped {
+                    match crate::project::forget(&self.home) {
+                        Ok(0) => None,
+                        Ok(1) => {
+                            warnings.push("1 unread report was deleted with the kitchen".into());
+                            None
+                        }
+                        Ok(unread) => {
+                            warnings.push(format!(
+                                "{unread} unread reports were deleted with the kitchen"
+                            ));
+                            None
+                        }
+                        Err(error) => Some((format!("{error:#}"), "")),
+                    }
                 } else {
-                    json!({"closed":true,"stopped":stopped,"warnings":warnings})
-                })
+                    Some((
+                        "an agent may still be running".into(),
+                        " once it has stopped",
+                    ))
+                };
+                // The retry names the kitchen, so it closes this one wherever it is run from.
+                if let Some((reason, when)) = kept {
+                    let id = self.home.file_name().unwrap_or_default().to_string_lossy();
+                    warnings.push(format!(
+                        "The kitchen wasn't deleted: {reason}. Run kitchen close --kitchen-id {id} again{when}."
+                    ));
+                }
+                response["warnings"] = json!(warnings);
+                Ok(response)
             }
         }
     }

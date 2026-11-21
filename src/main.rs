@@ -394,44 +394,7 @@ fn run(cli: Cli) -> Result<()> {
             unreachable!()
         }
     };
-    let closing = request == Request::Close;
     let mut response = platform::request(&home, &request)?;
-    if closing {
-        let stopped = response["stopped"] != Value::Bool(false);
-        if let Some(worktree) = project::remove_worktree(&home, stopped)? {
-            extra.insert("worktree".into(), worktree);
-        }
-        // An agent that may still run keeps its record, so a later close can find it.
-        let kept = if stopped {
-            match project::forget(&root, &home) {
-                Ok(0) => None,
-                Ok(unread) => {
-                    warnings.push(format!(
-                        "{unread} unread {} deleted with the kitchen",
-                        if unread == 1 {
-                            "report was"
-                        } else {
-                            "reports were"
-                        }
-                    ));
-                    None
-                }
-                Err(error) => Some((format!("{error:#}"), "")),
-            }
-        } else {
-            Some((
-                "an agent may still be running".into(),
-                " once it has stopped",
-            ))
-        };
-        // The retry names the kitchen, so it closes this one wherever it is run from.
-        if let Some((reason, when)) = kept {
-            let id = home.file_name().unwrap_or_default().to_string_lossy();
-            warnings.push(format!(
-                "The kitchen wasn't deleted: {reason}. Run kitchen close --kitchen-id {id} again{when}."
-            ));
-        }
-    }
     if !warnings.is_empty() {
         extra.insert("warnings".into(), json!(warnings));
     }

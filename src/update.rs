@@ -297,8 +297,8 @@ fn restart_supervisors(root: &Path, exe: &Path) -> (Vec<String>, Vec<String>) {
             continue;
         }
         // An older supervisor refuses requests in a newer format, so it is found, not asked.
-        let pid = match crate::platform::supervisor_pids(&home)[..] {
-            [pid] => pid,
+        let (pid, close_only) = match crate::platform::supervisor_pids(&home)[..] {
+            [found] => found,
             ref found => {
                 warnings.push(format!(
                     "{name}: found {} processes that could be its supervisor, so it still runs the old build; stop the `kitchen supervisor` process whose KITCHEN_INSTANCE is {}, then run kitchen open in that kitchen",
@@ -315,7 +315,7 @@ fn restart_supervisors(root: &Path, exe: &Path) -> (Vec<String>, Vec<String>) {
             (crate::platform::stop as fn(u32), 5),
             (crate::platform::kill, 2),
         ] {
-            if crate::platform::supervisor_pids(&home) != [pid] {
+            if crate::platform::supervisor_pids(&home) != [(pid, close_only)] {
                 proven = false;
                 break;
             }
@@ -339,7 +339,8 @@ fn restart_supervisors(root: &Path, exe: &Path) -> (Vec<String>, Vec<String>) {
             warnings.push(format!("{name}: supervisor did not stop"));
             continue;
         }
-        match crate::ensure_supervisor(&home, exe) {
+        // A closing kitchen's supervisor comes back closing, so it still dispatches nothing.
+        match crate::start_supervisor(&home, exe, close_only) {
             Ok(()) => restarted.push(name),
             Err(err) => warnings.push(format!("{name}: {err:#}")),
         }
