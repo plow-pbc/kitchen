@@ -5107,7 +5107,11 @@ fn head_chef_messages_and_board_answers_reach_the_sous_tagged_with_their_ask() {
     ])
     .unwrap();
     assert_eq!(filed["question"]["id"], "Q1");
-    assert_eq!(k.call(&["ask", "list"])["asks"][0]["waiting"], true);
+    let listed = k.call(&["ask", "list"])["asks"][0].clone();
+    assert_eq!(
+        (&listed["waiting"], &listed["open_questions"]),
+        (&json!(true), &json!(["Q1"]))
+    );
 
     let message = k.call(&["ask", "message", "A1", "Keep the old flag"]);
     let answered = k.call(&["question", "answer", "Q1", "--choice", "1"]);
@@ -5155,6 +5159,7 @@ fn head_chef_messages_and_board_answers_reach_the_sous_tagged_with_their_ask() {
         .collect();
     assert_eq!(delivered, ["delivered", "delivered"]);
     assert_eq!(thread["ask"]["owed"], true);
+    assert_eq!(thread["ask"]["open_questions"], json!([]));
     sous(&["ask", "message", "A1", "Will keep it"]).unwrap();
     assert_eq!(k.call(&["ask", "list"])["asks"][0]["owed"], false);
 }

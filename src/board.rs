@@ -843,7 +843,8 @@ pub struct AskView<'a> {
     pub waiting: bool,
     /// The head chef's latest message in its thread has no sous reply after it.
     pub owed: bool,
-    pub questions: Vec<QuestionId>,
+    /// Its questions still waiting for an answer; answered and withdrawn ones are in its thread.
+    pub open_questions: Vec<QuestionId>,
     pub tickets: Vec<&'a str>,
 }
 
@@ -864,7 +865,7 @@ impl State {
             depth += 1;
             parent = self.board.ask(p)?.parent;
         }
-        let questions: Vec<_> = self
+        let open_questions: Vec<_> = self
             .board
             .questions
             .iter()
@@ -879,9 +880,9 @@ impl State {
         Ok(AskView {
             ask,
             depth,
-            waiting: !questions.is_empty(),
+            waiting: !open_questions.is_empty(),
             owed: last_from(Author::HeadChef) > last_from(Author::Sous),
-            questions,
+            open_questions,
             tickets: self
                 .tickets
                 .iter()
