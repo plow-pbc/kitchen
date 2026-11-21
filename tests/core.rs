@@ -6233,3 +6233,106 @@ fn root_reaches_the_supervisor_as_a_change() {
     assert!(moved["ask"].get("parent").is_none(), "{moved}");
     assert_eq!(moved["ask"]["depth"], 0);
 }
+
+/// Runs the CLI on a new pseudo-terminal of `cols` by `rows`, with its output collected in the
+/// background. Returns the child, the terminal's controlling side and the output so far.
+fn on_pty(
+    k: &Kitchen,
+    args: &[&str],
+    cols: u16,
+    rows: u16,
+) -> (
+    std::process::Child,
+    std::os::fd::OwnedFd,
+    std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+) {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let (mut master, mut slave) = (0, 0);
+    let mut size = libc::winsize {
+        ws_row: rows,
+        ws_col: cols,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: openpty writes two descriptors into the integers it is given and reads `size`.
+    let opened = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
+    assert_eq!(opened, 0, "openpty failed");
+    // SAFETY: both descriptors were just opened and nothing else owns them.
+    let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+    let child = k
+        .command()
+        .args(args)
+        .env("TERM", "xterm-256color")
+        .stdin(Stdio::from(slave.try_clone().unwrap()))
+        .stdout(Stdio::from(slave.try_clone().unwrap()))
+        .stderr(Stdio::from(slave))
+        .spawn()
+        .unwrap();
+    let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut reader = fs::File::from(master.try_clone().unwrap());
+    let sink = output.clone();
+    thread::spawn(move || {
+        use std::io::Read;
+        let mut buffer = [0; 4096];
+        while let Ok(n) = reader.read(&mut buffer) {
+            if n == 0 {
+                break;
+            }
+            sink.lock().unwrap().extend_from_slice(&buffer[..n]);
+        }
+    });
+    (child, master, output)
+}
+
+fn wait_for_output(output: &std::sync::Mutex<Vec<u8>>, want: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !String::from_utf8_lossy(&output.lock().unwrap()).contains(want) {
+        assert!(Instant::now() < deadline, "no {want:?} on the terminal");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_live_board_gives_the_terminal_back_when_it_is_signalled() {
+    use std::os::fd::AsRawFd;
+    let k = board_kitchen();
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        let (mut child, master, output) = on_pty(&k, &["board"], 80, 24);
+        wait_for_output(&output, "Waiting on you");
+        // SAFETY: kill only sends a signal to the child this test started.
+        assert_eq!(unsafe { libc::kill(child.id() as i32, signal) }, 0);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while child.try_wait().unwrap().is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "signal {signal} did not end the board"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        wait_for_output(&output, "\u{1b}[?1049l");
+        // SAFETY: tcgetattr fills the zeroed struct for a descriptor this test owns.
+        let mut modes: libc::termios = unsafe { std::mem::zeroed() };
+        assert_eq!(
+            unsafe { libc::tcgetattr(master.as_raw_fd(), &mut modes) },
+            0
+        );
+        assert_ne!(
+            modes.c_lflag & libc::ICANON,
+            0,
+            "signal {signal} left raw mode on"
+        );
+        assert_ne!(
+            modes.c_lflag & libc::ECHO,
+            0,
+            "signal {signal} left echo off"
+        );
+    }
+}

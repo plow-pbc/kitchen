@@ -56,6 +56,8 @@ pub fn run(home: &Path, by: Caller, layout: LayoutKind, rex: Option<String>) -> 
     client::subscribe(home.to_path_buf(), tx);
     let mut shell = Shell::new(home, by, kitchen, model, layout);
     shell.jumper.rex = rex;
+    // SIGTERM, SIGINT and SIGHUP end the loop like q does, so the terminal is put back.
+    crate::platform::watch_termination()?;
     let mut terminal = ratatui::init();
     let result = shell.run(&mut terminal, &rx);
     ratatui::restore();
@@ -143,6 +145,9 @@ impl Shell {
         let mut drawn = Instant::now();
         terminal.draw(|frame| self.draw(frame))?;
         loop {
+            if crate::platform::termination_requested() {
+                return Ok(());
+            }
             let mut changed = false;
             if event::poll(POLL)? {
                 // Resizes and other events only need the redraw.
