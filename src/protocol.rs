@@ -209,6 +209,17 @@ pub fn stamp<T: Serialize>(body: &T) -> Result<Value> {
     })?)
 }
 
+/// `stamp`, written straight to one JSON line ending in a newline, for bodies too large to go
+/// through a `Value` first.
+pub fn stamped_line<T: Serialize>(body: &T) -> Result<String> {
+    let mut line = serde_json::to_string(&Versioned {
+        version: VERSION,
+        body,
+    })?;
+    line.push('\n');
+    Ok(line)
+}
+
 /// Reads a stamped object as `T`, refusing a version newer than this build. `what` names the input
 /// in the error.
 pub fn read<T: DeserializeOwned>(value: Value, what: &str) -> Result<T> {

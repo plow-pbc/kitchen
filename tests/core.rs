@@ -5507,3 +5507,270 @@ fn peer_retries_keep_their_link_and_replies_must_answer_a_ticket_this_kitchen_se
         "{unchecked}"
     );
 }
+
+/// Board history at the size a long-running kitchen reaches: 200 asks, 100 questions, 500
+/// tickets and 5000 thread entries.
+fn heavy_board(state: &mut Value) {
+    let at = 1_795_000_000u64;
+    let asks: Vec<Value> = (1..=200u32)
+        .map(|n| {
+            let top = n <= 20;
+            let mut ask = json!({
+                "id": format!("A{n}"), "title": format!("Ask {n} with a realistic title"),
+                "rank": if top { n } else { (n - 21) / 20 + 1 }, "source": "head_chef",
+                "state": if n % 7 == 0 { "done" } else { "open" },
+                "created_at": at, "updated_at": at,
+            });
+            if !top {
+                ask["parent"] = json!(format!("A{}", (n - 21) % 20 + 1));
+            }
+            ask
+        })
+        .collect();
+    let questions: Vec<Value> = (1..=100u32)
+        .map(|n| json!({
+            "id": format!("Q{n}"), "ask": format!("A{}", n * 2), "text": "Ship today or wait?",
+            "options": [{"label": "Ship", "reason": "users wait"}, {"label": "Wait", "reason": "review"}],
+            "recommend": 1, "state": "open", "created_at": at, "updated_at": at,
+        }))
+        .collect();
+    let tickets: Vec<Value> = (0..500u32)
+        .map(|n| {
+            json!({
+                "id": format!("{n:08x}"), "cook": "worker", "text": "Do the work and report DONE",
+                "status": "completed", "origin": null, "reply_to": null,
+                "ask": format!("A{}", n % 200 + 1), "head_chef": n % 2 == 0,
+            })
+        })
+        .collect();
+    let entries: Vec<Value> = (0..5000u32)
+        .map(|n| {
+            let ask = format!("A{}", n % 200 + 1);
+            match n % 3 {
+                0 => json!({"ask": ask, "at": at, "kind": "message", "from": "head_chef",
+                    "text": "Please also check the docs", "ticket": format!("{:08x}", (n % 250) * 2)}),
+                1 => json!({"ask": ask, "at": at, "kind": "message", "from": "sous",
+                    "text": "On it; the cook is working"}),
+                _ => json!({"ask": ask, "at": at, "kind": "ticket_finished",
+                    "ticket": format!("{:08x}", n % 500), "cook": "worker", "outcome": "completed"}),
+            }
+        })
+        .collect();
+    state["board"] = json!({
+        "asks": asks, "questions": questions, "entries": entries,
+        "last_ask": 200, "last_question": 100,
+    });
+    state["tickets"] = json!(tickets);
+}
+
+#[test]
+fn heavy_board_history_keeps_snapshots_and_status_fast() {
+    let k = board_kitchen();
+    k.call(&["suspend"]);
+    let path = k.instance().join("state.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    heavy_board(&mut state);
+    fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    k.call(&["open", "--resume", "--detach"]);
+    k.wait(|s| agent(s, "sous")["ready"] == true);
+
+    let mut reader = subscribe(&k.instance());
+    reader
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let first = next_snapshot(&mut reader);
+    assert_eq!(first["asks"].as_array().unwrap().len(), 200);
+    assert_eq!(first["entries"].as_array().unwrap().len(), 5000);
+    eprintln!("snapshot size: {} bytes", first.to_string().len());
+
+    let mut writes = Vec::new();
+    for n in 1..=10 {
+        let title = format!("Heavy ask {n}");
+        let start = Instant::now();
+        assert!(
+            as_agent(&k, "sous", &["ask", "create", &title])
+                .status
+                .success()
+        );
+        loop {
+            let snapshot = next_snapshot(&mut reader);
+            if snapshot["asks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["title"] == title.as_str())
+            {
+                break;
+            }
+        }
+        writes.push(start.elapsed());
+    }
+
+    // `kitchen status` while another client keeps writing and the subscriber keeps reading.
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer = {
+        let stop = stop.clone();
+        let mut command = as_agent_command(&k, "sous");
+        thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                command
+                    .args(["ask", "message", "A1", "still busy"])
+                    .output()
+                    .unwrap();
+                command = command_like(&command);
+            }
+        })
+    };
+    let reading = thread::spawn(move || {
+        use std::io::BufRead;
+        let mut line = String::new();
+        while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+            line.clear();
+        }
+    });
+    let mut statuses = Vec::new();
+    for _ in 0..10 {
+        let start = Instant::now();
+        k.call(&["status"]);
+        statuses.push(start.elapsed());
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    writer.join().unwrap();
+    drop(reading);
+
+    writes.sort();
+    statuses.sort();
+    eprintln!(
+        "write -> snapshot: median {:?}, max {:?}; status while writing: median {:?}, max {:?}",
+        writes[5], writes[9], statuses[5], statuses[9]
+    );
+    // Tests run a debug build, which serializes about eight times slower than a release: about
+    // 70 ms here against 9 ms. The bound leaves room for a slower machine.
+    assert!(writes[9] < Duration::from_millis(250), "{writes:?}");
+    assert!(statuses[9] < Duration::from_millis(250), "{statuses:?}");
+}
+
+/// The CLI command `as_agent` runs, before its arguments.
+fn as_agent_command(k: &Kitchen, name: &str) -> Command {
+    let mut command = k.command();
+    command
+        .env("KITCHEN_AGENT", name)
+        .env("KITCHEN_INSTANCE", k.instance());
+    command
+}
+
+/// A fresh copy of `command`'s program, environment and folder, without its arguments.
+fn command_like(command: &Command) -> Command {
+    let mut fresh = Command::new(command.get_program());
+    for (key, value) in command.get_envs() {
+        match value {
+            Some(value) => fresh.env(key, value),
+            None => fresh.env_remove(key),
+        };
+    }
+    if let Some(dir) = command.get_current_dir() {
+        fresh.current_dir(dir);
+    }
+    fresh
+}
+
+#[test]
+fn connections_past_the_cap_are_turned_away_and_a_gone_subscriber_frees_its_slot() {
+    use std::io::Read;
+    use std::os::unix::net::UnixStream;
+    let k = board_kitchen();
+    let socket = runtime::socket_path(&k.instance(), "control.sock").unwrap();
+    let gone = subscribe(&k.instance());
+    // Fill every other slot with connections that send nothing.
+    let idle: Vec<_> = (0..63)
+        .map(|_| UnixStream::connect(&socket).unwrap())
+        .collect();
+    thread::sleep(Duration::from_millis(100));
+    let mut turned_away = UnixStream::connect(&socket).unwrap();
+    turned_away
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut answer = String::new();
+    turned_away.read_to_string(&mut answer).unwrap();
+    assert!(answer.contains("too many connections"), "{answer}");
+
+    // A subscriber that disconnects is noticed while idle, with no change to publish; its slot
+    // is free before the silent connections' read deadline frees theirs.
+    drop(gone);
+    thread::sleep(Duration::from_millis(1300));
+    let start = Instant::now();
+    assert_eq!(k.call(&["status"])["agents"][0]["name"], "sous");
+    assert!(start.elapsed() < Duration::from_millis(500));
+    drop(idle);
+}
+
+#[test]
+fn a_request_must_arrive_whole_within_the_deadline_and_end_in_a_newline() {
+    use std::io::Read;
+    use std::os::unix::net::UnixStream;
+    let k = Kitchen::new();
+    k.open();
+    let socket = runtime::socket_path(&k.instance(), "control.sock").unwrap();
+
+    // Trickling bytes doesn't extend the deadline.
+    let mut slow = UnixStream::connect(&socket).unwrap();
+    slow.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let start = Instant::now();
+    let trickle = {
+        let mut slow = slow.try_clone().unwrap();
+        thread::spawn(move || {
+            for byte in br#"{"op":"status","full":false}"# {
+                if slow.write_all(&[*byte]).is_err() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(150));
+            }
+        })
+    };
+    let mut answer = String::new();
+    slow.read_to_string(&mut answer).unwrap();
+    let took = start.elapsed();
+    assert!(answer.contains("no complete request line"), "{answer}");
+    assert!(took < Duration::from_millis(3000), "{took:?}");
+    trickle.join().unwrap();
+
+    // A complete JSON object without its newline is not a request.
+    let mut unended = UnixStream::connect(&socket).unwrap();
+    unended.write_all(br#"{"op":"status"}"#).unwrap();
+    unended.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut answer = String::new();
+    unended.read_to_string(&mut answer).unwrap();
+    assert!(answer.contains("ended without a newline"), "{answer}");
+}
+
+#[test]
+fn snapshots_show_liveness_from_the_hosts_last_check() {
+    let k = board_kitchen();
+    k.call(&["hire", "worker"]);
+    let state = k.wait(|s| agent(s, "worker")["ready"] == true);
+    let mut reader = subscribe(&k.instance());
+    reader
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let worker = |snapshot: &Value| {
+        snapshot["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["name"] == "worker")
+            .unwrap()
+            .clone()
+    };
+    let mut seen = worker(&next_snapshot(&mut reader));
+    while seen["alive"] != true {
+        seen = worker(&next_snapshot(&mut reader));
+    }
+    assert_eq!(seen["state"], "idle");
+    kill_hosted_agents(&state, &["worker"]);
+    while seen["alive"] != false {
+        seen = worker(&next_snapshot(&mut reader));
+    }
+    assert_eq!(seen["state"], "exited");
+}

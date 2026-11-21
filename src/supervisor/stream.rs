@@ -5,33 +5,45 @@
 //! deadline. So a client that sends nothing, sends half a line or never reads can only hold up
 //! its own thread; the supervisor's loop never touches a client socket.
 //!
+//! At most `MAX_CONNECTIONS` are served at once, and the supervisor's channel holds at most that
+//! many waiting calls, so a flood of clients is turned away rather than piling up threads.
+//!
 //! A subscribing connection's thread becomes that subscriber's writer. It owns a latest-only
 //! mailbox: the supervisor replaces the waiting snapshot after each saved change, so a slow
 //! reader skips revisions instead of queueing them, and a reader that stops reading is dropped
-//! when a write misses its deadline.
+//! when a write misses its deadline. An idle writer checks every second whether its client has
+//! gone, so a subscriber that disconnects quietly doesn't keep its thread.
 
 use crate::protocol::{self, Request};
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
-    io::{BufRead, BufReader, Read, Write},
+    io::{ErrorKind, Read, Write},
     os::unix::net::{UnixListener, UnixStream},
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     thread,
     time::{Duration, Instant},
 };
 
-/// How long a client has to send its request line.
+/// How long a client has, from connecting, to send its whole request line.
 const READ_DEADLINE: Duration = Duration::from_secs(2);
 /// How long one answer or snapshot may take to write before the client is dropped.
 pub(super) const WRITE_DEADLINE: Duration = Duration::from_secs(1);
-/// The longest request line read; requests are small JSON objects.
-const MAX_REQUEST: u64 = 1 << 20;
+/// The longest request line read, newline included; requests are small JSON objects.
+const MAX_REQUEST: usize = 1 << 20;
+/// Connections served at once, subscribers included. Past this, a new connection gets a busy
+/// answer and is closed, so a flood of clients can't exhaust threads or memory.
+pub(super) const MAX_CONNECTIONS: usize = 64;
+/// How often an idle subscriber's writer checks whether its client has gone.
+const IDLE_CHECK: Duration = Duration::from_secs(1);
+/// How long the acceptor waits after a failed accept, so a lasting failure (out of file
+/// descriptors, say) doesn't spin.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
 /// A decoded request waiting for the supervisor's answer.
 pub(super) struct Call {
@@ -47,46 +59,132 @@ pub(super) enum Reply {
     Subscribed(Arc<Mailbox>),
 }
 
-/// Accepts connections on `listener` for as long as the process runs, one thread each.
-pub(super) fn accept(listener: UnixListener, calls: mpsc::Sender<Call>, kitchen: String) {
-    thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let calls = calls.clone();
-            let kitchen = kitchen.clone();
-            thread::spawn(move || serve(&stream, &calls, &kitchen));
-        }
-    });
+/// The supervisor's end of the channel: at most `MAX_CONNECTIONS` calls wait, one per
+/// connection.
+pub(super) fn channel() -> (mpsc::SyncSender<Call>, mpsc::Receiver<Call>) {
+    mpsc::sync_channel(MAX_CONNECTIONS)
 }
 
-fn serve(stream: &UnixStream, calls: &mpsc::Sender<Call>, kitchen: &str) {
-    let answer = (|| -> Result<Option<Reply>> {
-        stream.set_read_timeout(Some(READ_DEADLINE))?;
-        let mut line = String::new();
-        BufReader::new(stream.take(MAX_REQUEST)).read_line(&mut line)?;
-        let (reply, answer) = mpsc::channel();
-        let (written, done) = mpsc::channel();
-        let call = Call {
-            request: protocol::decode_request(&line, kitchen)?,
-            reply,
-            written: done,
-        };
-        // The supervisor is shutting down when its end of the channel is gone.
-        if calls.send(call).is_err() {
-            return Ok(None);
-        }
-        let reply = answer.recv().ok();
-        if let Some(Reply::Answer(value)) = &reply {
-            write_line(stream, value)?;
-            let _ = written.send(());
-            return Ok(None);
-        }
-        Ok(reply)
-    })();
-    match answer {
-        Ok(Some(Reply::Subscribed(mailbox))) => mailbox.deliver(stream),
-        Ok(_) => {}
+/// Accepts connections on `listener` for as long as the process runs, one thread each, up to
+/// `MAX_CONNECTIONS` at once.
+pub(super) fn accept(
+    listener: UnixListener,
+    calls: mpsc::SyncSender<Call>,
+    kitchen: String,
+) -> Result<()> {
+    let open = Arc::new(AtomicUsize::new(0));
+    thread::Builder::new()
+        .name("accept".into())
+        .spawn(move || {
+            loop {
+                let stream = match listener.accept() {
+                    Ok((stream, _)) => stream,
+                    Err(error) => {
+                        eprintln!("could not accept a control connection: {error}");
+                        thread::sleep(ACCEPT_BACKOFF);
+                        continue;
+                    }
+                };
+                if open.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+                    open.fetch_sub(1, Ordering::SeqCst);
+                    refuse(
+                        &stream,
+                        "the supervisor is serving too many connections; retry",
+                    );
+                    continue;
+                }
+                let (calls, kitchen, slot) = (calls.clone(), kitchen.clone(), open.clone());
+                let worker = thread::Builder::new()
+                    .name("connection".into())
+                    .spawn(move || {
+                        serve(&stream, &calls, &kitchen);
+                        slot.fetch_sub(1, Ordering::SeqCst);
+                    });
+                // The stream moved into the closure is dropped with it, closing the connection.
+                if let Err(error) = worker {
+                    open.fetch_sub(1, Ordering::SeqCst);
+                    eprintln!("could not start a connection thread: {error}");
+                }
+            }
+        })?;
+    Ok(())
+}
+
+/// Answers a connection that won't be served, without waiting on it.
+fn refuse(stream: &UnixStream, reason: &str) {
+    if let Ok(line) = protocol::stamp(&json!({"error": reason})) {
+        let _ = stream.set_nonblocking(true);
+        let _ = (&*stream).write_all(format!("{line}\n").as_bytes());
+    }
+}
+
+fn serve(stream: &UnixStream, calls: &mpsc::SyncSender<Call>, kitchen: &str) {
+    // An error before the answer is the client's answer; once writing starts, a failure just
+    // closes the connection, so a partial answer is never followed by an error frame.
+    let call = read_request(stream).and_then(|line| protocol::decode_request(&line, kitchen));
+    let request = match call {
+        Ok(request) => request,
         Err(error) => {
             let _ = write_line(stream, &json!({"error": format!("{error:#}")}));
+            return;
+        }
+    };
+    let (reply, answer) = mpsc::channel();
+    let (written, done) = mpsc::channel();
+    let call = Call {
+        request,
+        reply,
+        written: done,
+    };
+    match calls.try_send(call) {
+        Ok(()) => {}
+        Err(mpsc::TrySendError::Full(_)) => {
+            let _ = write_line(stream, &json!({"error": "the supervisor is busy; retry"}));
+            return;
+        }
+        // The supervisor is shutting down.
+        Err(mpsc::TrySendError::Disconnected(_)) => return,
+    }
+    match answer.recv() {
+        Ok(Reply::Answer(value)) => {
+            if write_line(stream, &value).is_ok() {
+                let _ = written.send(());
+            }
+        }
+        Ok(Reply::Subscribed(mailbox)) => mailbox.deliver(stream),
+        Err(_) => {}
+    }
+}
+
+/// Reads one request line, newline required, within `READ_DEADLINE` of connecting and
+/// `MAX_REQUEST` bytes.
+fn read_request(mut stream: &UnixStream) -> Result<String> {
+    let deadline = Instant::now() + READ_DEADLINE;
+    let mut line = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+            .context("no complete request line within the time allowed")?;
+        stream.set_read_timeout(Some(left))?;
+        let n = match stream.read(&mut chunk) {
+            Ok(n) => n,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                bail!("no complete request line within the time allowed")
+            }
+            Err(e) => return Err(e.into()),
+        };
+        if n == 0 {
+            bail!("the request ended without a newline");
+        }
+        line.extend_from_slice(&chunk[..n]);
+        if let Some(end) = line.iter().position(|b| *b == b'\n') {
+            line.truncate(end + 1);
+            return String::from_utf8(line).context("the request is not UTF-8");
+        }
+        if line.len() >= MAX_REQUEST {
+            bail!("the request line is longer than {MAX_REQUEST} bytes");
         }
     }
 }
@@ -147,10 +245,15 @@ impl Mailbox {
                     if let Some(line) = latest.take() {
                         break line;
                     }
-                    latest = self
+                    let (next, waited) = self
                         .changed
-                        .wait(latest)
+                        .wait_timeout(latest, IDLE_CHECK)
                         .expect("invariant: no panic holds the lock");
+                    latest = next;
+                    if waited.timed_out() && hung_up(stream) {
+                        self.closed.store(true, Ordering::Relaxed);
+                        return;
+                    }
                 }
             };
             if write_within(stream, line.as_bytes()).is_err() {
@@ -158,6 +261,32 @@ impl Mailbox {
                 return;
             }
         }
+    }
+}
+
+/// Whether a subscriber's client has closed its end. Subscribers only read, so anything it
+/// sends is ignored.
+fn hung_up(stream: &UnixStream) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut byte = 0u8;
+    // SAFETY: recv writes at most one byte into `byte`, which outlives the call, and the
+    // descriptor stays open while `stream` is borrowed. MSG_PEEK leaves the data queued and
+    // MSG_DONTWAIT keeps the call from blocking.
+    let n = unsafe {
+        libc::recv(
+            stream.as_raw_fd(),
+            (&raw mut byte).cast(),
+            1,
+            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+        )
+    };
+    match n {
+        0 => true,
+        n if n > 0 => false,
+        _ => !matches!(
+            std::io::Error::last_os_error().kind(),
+            ErrorKind::WouldBlock | ErrorKind::Interrupted
+        ),
     }
 }
 
@@ -169,16 +298,17 @@ pub(super) struct Hub {
     revision: Cell<u64>,
 }
 impl Hub {
-    /// Adds a subscriber whose first message is `snapshot` of the current revision.
-    pub fn subscribe(&self, snapshot: impl FnOnce(u64) -> Result<Value>) -> Result<Arc<Mailbox>> {
+    /// Adds a subscriber whose first message is `snapshot` of the current revision. `snapshot`
+    /// returns the whole line to send.
+    pub fn subscribe(&self, snapshot: impl FnOnce(u64) -> Result<String>) -> Result<Arc<Mailbox>> {
         let mailbox = Arc::new(Mailbox::default());
-        mailbox.put(line(snapshot(self.revision.get())?)?);
+        mailbox.put(snapshot(self.revision.get())?.into());
         self.subscribers.borrow_mut().push(mailbox.clone());
         Ok(mailbox)
     }
     /// Counts a saved change and gives every live subscriber the snapshot after it. Builds the
     /// snapshot only when someone is listening.
-    pub fn publish(&self, snapshot: impl FnOnce(u64) -> Result<Value>) -> Result<()> {
+    pub fn publish(&self, snapshot: impl FnOnce(u64) -> Result<String>) -> Result<()> {
         let mut subscribers = self.subscribers.borrow_mut();
         subscribers.retain(|s| !s.closed());
         let revision = self.revision.get() + 1;
@@ -186,7 +316,7 @@ impl Hub {
         if subscribers.is_empty() {
             return Ok(());
         }
-        let line = line(snapshot(revision)?)?;
+        let line: Arc<str> = snapshot(revision)?.into();
         for subscriber in subscribers.iter() {
             subscriber.put(line.clone());
         }
@@ -194,18 +324,12 @@ impl Hub {
     }
 }
 
-fn line(snapshot: Value) -> Result<Arc<str>> {
-    let mut line = protocol::stamp(&snapshot)?.to_string();
-    line.push('\n');
-    Ok(line.into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn snapshot(revision: u64) -> Result<Value> {
-        Ok(json!({"revision": revision}))
+    fn snapshot(revision: u64) -> Result<String> {
+        protocol::stamped_line(&json!({"revision": revision}))
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use super::*;
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 fn on() -> State {
     let mut state = State::default();
@@ -419,5 +419,41 @@ fn the_sous_accepting_a_peer_ticket_finishes_it_without_a_report() {
             cook: "sous".into(),
             outcome: "completed".into(),
         })
+    );
+}
+
+#[test]
+fn an_agent_not_yet_checked_shows_unknown_liveness() {
+    let mut s = on();
+    s.agents.insert(
+        "eng".into(),
+        serde_json::from_value(serde_json::json!({
+            "name": "eng", "role": "eng", "cwd": "/w", "execution": "e",
+            "handle": {"Hosted": "1"}, "socket": null, "ready": true, "busy": false,
+            "prompt": null, "active": null
+        }))
+        .unwrap(),
+    );
+    let state = |liveness: &BTreeMap<String, bool>| {
+        let view = serde_json::to_value(s.snapshot(1, liveness).unwrap()).unwrap();
+        (
+            view["agents"][0]["state"].clone(),
+            view["agents"][0]["alive"].clone(),
+        )
+    };
+    let mut liveness = BTreeMap::new();
+    assert_eq!(
+        state(&liveness),
+        (serde_json::json!("unknown"), serde_json::Value::Null)
+    );
+    liveness.insert("eng".into(), false);
+    assert_eq!(
+        state(&liveness),
+        (serde_json::json!("exited"), serde_json::json!(false))
+    );
+    liveness.insert("eng".into(), true);
+    assert_eq!(
+        state(&liveness),
+        (serde_json::json!("idle"), serde_json::json!(true))
     );
 }

@@ -10,12 +10,18 @@
 use crate::state::{State, Ticket};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::{fmt, str::FromStr};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt,
+    str::FromStr,
+};
 
 /// Defines a per-kitchen record ID shown as a letter and a number (`A3`, `Q2`).
 macro_rules! record_id {
     ($name:ident, $letter:literal, $what:literal, $list:literal) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+        #[derive(
+            Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+        )]
         #[serde(try_from = "String", into = "String")]
         pub struct $name(pub u32);
         impl fmt::Display for $name {
@@ -295,7 +301,7 @@ pub enum Reply {
     Text(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Author {
     HeadChef,
@@ -891,6 +897,86 @@ pub struct EntryView<'a> {
     pub delivery: Option<Delivery>,
 }
 
+/// What ask views derive from the rest of state, gathered in one pass over it, so listing
+/// every ask doesn't rescan questions, entries and tickets once per ask.
+struct Index<'a> {
+    asks: HashMap<AskId, &'a Ask>,
+    /// Each parent's children in rank order; `None` holds the top level.
+    children: HashMap<Option<AskId>, Vec<&'a Ask>>,
+    open_questions: HashMap<AskId, Vec<QuestionId>>,
+    /// Where each author's latest message in each thread sits among the entries.
+    last_message: HashMap<(AskId, Author), usize>,
+    /// Each ask's work tickets, head-chef messages left out.
+    work: HashMap<AskId, Vec<&'a str>>,
+}
+impl<'a> Index<'a> {
+    fn new(state: &'a State) -> Self {
+        let board = &state.board;
+        let mut children: HashMap<Option<AskId>, Vec<&Ask>> = HashMap::new();
+        for ask in &board.asks {
+            children.entry(ask.parent).or_default().push(ask);
+        }
+        for siblings in children.values_mut() {
+            siblings.sort_by_key(|a| a.rank);
+        }
+        let mut open_questions: HashMap<AskId, Vec<QuestionId>> = HashMap::new();
+        for q in board
+            .questions
+            .iter()
+            .filter(|q| q.state == QuestionState::Open)
+        {
+            open_questions.entry(q.ask).or_default().push(q.id);
+        }
+        let mut last_message = HashMap::new();
+        for (n, entry) in board.entries.iter().enumerate() {
+            if let Event::Message { from, .. } = &entry.event {
+                last_message.insert((entry.ask, *from), n);
+            }
+        }
+        let mut work: HashMap<AskId, Vec<&str>> = HashMap::new();
+        for t in state.tickets.iter().filter(|t| !t.head_chef) {
+            if let Some(ask) = t.ask {
+                work.entry(ask).or_default().push(&t.id);
+            }
+        }
+        Index {
+            asks: board.asks.iter().map(|a| (a.id, a)).collect(),
+            children,
+            open_questions,
+            last_message,
+            work,
+        }
+    }
+    fn children(&self, parent: Option<AskId>) -> &[&'a Ask] {
+        self.children.get(&parent).map_or(&[], Vec::as_slice)
+    }
+    fn ask(&self, id: AskId) -> Result<&'a Ask> {
+        self.asks
+            .get(&id)
+            .copied()
+            .with_context(|| format!("unknown ask {id}; run kitchen ask list for current IDs"))
+    }
+    fn view(&self, id: AskId) -> Result<AskView<'a>> {
+        let ask = self.ask(id)?;
+        let mut depth = 0;
+        let mut parent = ask.parent;
+        while let Some(p) = parent {
+            depth += 1;
+            parent = self.ask(p)?.parent;
+        }
+        let open_questions = self.open_questions.get(&id).cloned().unwrap_or_default();
+        let last_from = |author| self.last_message.get(&(id, author));
+        Ok(AskView {
+            ask,
+            depth,
+            waiting: !open_questions.is_empty(),
+            owed: last_from(Author::HeadChef) > last_from(Author::Sous),
+            open_questions,
+            tickets: self.work.get(&id).cloned().unwrap_or_default(),
+        })
+    }
+}
+
 /// Everything a live board shows, sent to each subscriber after every saved change. `revision`
 /// counts this supervisor's changes; a subscriber may skip revisions and restarts from a fresh
 /// snapshot when it reconnects.
@@ -912,7 +998,10 @@ pub struct Snapshot<'a> {
 pub struct AgentView<'a> {
     pub name: &'a str,
     pub role: &'a str,
+    /// `unknown` until the supervisor's first liveness check of this process.
     pub state: &'static str,
+    /// Whether the last liveness check found the process running; null before the first.
+    pub alive: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -921,72 +1010,27 @@ pub struct AgentView<'a> {
 
 impl State {
     pub fn ask_view(&self, id: AskId) -> Result<AskView<'_>> {
-        let ask = self.board.ask(id)?;
-        let mut depth = 0;
-        let mut parent = ask.parent;
-        while let Some(p) = parent {
-            depth += 1;
-            parent = self.board.ask(p)?.parent;
-        }
-        let open_questions: Vec<_> = self
-            .board
-            .questions
-            .iter()
-            .filter(|q| q.ask == id && q.state == QuestionState::Open)
-            .map(|q| q.id)
-            .collect();
-        let last_from = |author| {
-            self.board.entries.iter().rposition(|e| {
-                e.ask == id && matches!(&e.event, Event::Message { from, .. } if *from == author)
-            })
-        };
-        Ok(AskView {
-            ask,
-            depth,
-            waiting: !open_questions.is_empty(),
-            owed: last_from(Author::HeadChef) > last_from(Author::Sous),
-            open_questions,
-            tickets: self
-                .tickets
-                .iter()
-                .filter(|t| t.ask == Some(id) && !t.head_chef)
-                .map(|t| t.id.as_str())
-                .collect(),
-        })
+        Index::new(self).view(id)
     }
 
     /// Asks in tree order: each ask, then its children by rank.
     pub fn ask_views(&self, filter: AskFilter) -> Result<Vec<AskView<'_>>> {
-        let mut order = Vec::new();
-        let mut stack: Vec<AskId> = self.children(None).into_iter().rev().collect();
-        while let Some(id) = stack.pop() {
-            order.push(id);
-            stack.extend(self.children(Some(id)).into_iter().rev());
+        let index = Index::new(self);
+        let mut views = Vec::new();
+        let mut stack: Vec<&Ask> = index.children(None).iter().rev().copied().collect();
+        while let Some(ask) = stack.pop() {
+            let shown = match filter {
+                AskFilter::All => true,
+                AskFilter::Open => ask.state == AskState::Open,
+                AskFilter::Done => ask.state == AskState::Done,
+                AskFilter::Dropped => ask.state == AskState::Dropped,
+            };
+            if shown {
+                views.push(index.view(ask.id)?);
+            }
+            stack.extend(index.children(Some(ask.id)).iter().rev());
         }
-        order
-            .into_iter()
-            .filter(|id| {
-                let state = self
-                    .board
-                    .asks
-                    .iter()
-                    .find(|a| a.id == *id)
-                    .map(|a| a.state);
-                match filter {
-                    AskFilter::All => true,
-                    AskFilter::Open => state == Some(AskState::Open),
-                    AskFilter::Done => state == Some(AskState::Done),
-                    AskFilter::Dropped => state == Some(AskState::Dropped),
-                }
-            })
-            .map(|id| self.ask_view(id))
-            .collect()
-    }
-
-    fn children(&self, parent: Option<AskId>) -> Vec<AskId> {
-        let mut children: Vec<_> = self.board.siblings(parent).collect();
-        children.sort_by_key(|a| a.rank);
-        children.into_iter().map(|a| a.id).collect()
+        Ok(views)
     }
 
     /// Ask `id`'s thread, oldest first, with each message's delivery.
@@ -997,6 +1041,8 @@ impl State {
 
     /// Thread entries of ask `ask`, or of every ask, oldest first.
     fn entry_views(&self, ask: Option<AskId>) -> Vec<EntryView<'_>> {
+        let tickets: HashMap<&str, &Ticket> =
+            self.tickets.iter().map(|t| (t.id.as_str(), t)).collect();
         self.board
             .entries
             .iter()
@@ -1005,9 +1051,10 @@ impl State {
                 entry,
                 delivery: match &entry.event {
                     Event::Message { ticket, .. } | Event::QuestionAnswered { ticket, .. } => {
-                        ticket.as_ref().and_then(|id| {
-                            self.tickets.iter().find(|t| t.id == *id).map(Delivery::of)
-                        })
+                        ticket
+                            .as_deref()
+                            .and_then(|id| tickets.get(id))
+                            .map(|t| Delivery::of(t))
                     }
                     _ => None,
                 },
@@ -1017,7 +1064,11 @@ impl State {
 
     /// The whole board as one subscriber message: every ask, question and thread entry, and
     /// the work and reports beside them.
-    pub fn snapshot(&self, revision: u64) -> Result<Snapshot<'_>> {
+    pub fn snapshot(
+        &self,
+        revision: u64,
+        liveness: &BTreeMap<String, bool>,
+    ) -> Result<Snapshot<'_>> {
         Ok(Snapshot {
             revision,
             asks: self.ask_views(AskFilter::All)?,
@@ -1026,18 +1077,23 @@ impl State {
             agents: self
                 .agents
                 .values()
-                .map(|a| AgentView {
-                    name: &a.name,
-                    role: &a.role,
-                    // The supervisor's own view between liveness checks, as the statusline
-                    // shows it: a ready agent, or one still starting, counts as running.
-                    state: a.state(
-                        a.ready
-                            || a.startup_deadline.is_some()
-                            || matches!(a.handle, crate::session::Handle::Starting),
-                    ),
-                    active: a.active.as_deref(),
-                    blocked: a.blocked.as_ref().map(|b| b.reason.as_str()),
+                .map(|a| {
+                    // Liveness as the supervisor's last check found it; snapshots are built on
+                    // every change, too often to ask the session host each time.
+                    let alive = liveness.get(&a.name).copied();
+                    let starting = matches!(a.handle, crate::session::Handle::Starting);
+                    AgentView {
+                        name: &a.name,
+                        role: &a.role,
+                        state: match alive {
+                            _ if starting => a.state(true),
+                            Some(alive) => a.state(alive),
+                            None => "unknown",
+                        },
+                        alive,
+                        active: a.active.as_deref(),
+                        blocked: a.blocked.as_ref().map(|b| b.reason.as_str()),
+                    }
                 })
                 .collect(),
             tickets: self.tickets.iter().collect(),

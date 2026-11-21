@@ -19,6 +19,9 @@ pub struct Supervisor {
     host: Box<dyn Host>,
     closing: bool,
     last_liveness: Option<std::time::Instant>,
+    /// Each agent's process as the last liveness beat found it; an agent not yet checked since
+    /// it started is absent, and snapshots show it as unknown.
+    liveness: std::collections::BTreeMap<String, bool>,
     claude: claude::Claude,
     codex: codex::Runtime,
     hub: stream::Hub,
@@ -58,6 +61,7 @@ impl Supervisor {
             host,
             closing: false,
             last_liveness: None,
+            liveness: Default::default(),
             claude: claude::Claude,
             codex: codex::Runtime::default(),
             hub: stream::Hub::default(),
@@ -135,13 +139,17 @@ impl Supervisor {
             &self.home.join("state.json"),
             &serde_json::to_vec_pretty(&protocol::stamp(&self.state)?)?,
         )?;
-        if let Err(error) = self
-            .hub
-            .publish(|revision| Ok(serde_json::to_value(self.state.snapshot(revision)?)?))
-        {
+        self.publish();
+        Ok(())
+    }
+    /// Sends subscribers the board as it is now. A snapshot that can't be built is logged: the
+    /// change it would show has already been saved, or isn't saved state at all.
+    fn publish(&self) {
+        if let Err(error) = self.hub.publish(|revision| {
+            protocol::stamped_line(&self.state.snapshot(revision, &self.liveness)?)
+        }) {
             eprintln!("could not send a board snapshot: {error:#}");
         }
-        Ok(())
     }
     fn interrupt(&mut self, name: &str, reason: &str) {
         let ids: Vec<_> = self
@@ -253,6 +261,8 @@ impl Supervisor {
             agent.busy = true;
         }
         let view = agent.handle.view(&*self.host);
+        // A new process: what the last beat found is about the one it replaced.
+        self.liveness.remove(name);
         self.state.agents.insert(name.into(), agent);
         self.save()?;
         Ok(json!({"agent":name,"execution":execution,"view":view,"launch":foreground}))
@@ -307,6 +317,7 @@ impl Supervisor {
             None => Handle::Hosted(self.host.start(&launch)?),
         };
         let result = json!({"agent":name,"execution":a.execution,"session":a.session,"resumed":true,"view":a.handle.view(&*self.host),"launch":terminal.map(|_| launch)});
+        self.liveness.remove(name);
         self.state.agents.insert(name.into(), a);
         if name == "sous" {
             for report in &mut self.state.reports {
@@ -1104,6 +1115,7 @@ impl Supervisor {
             .is_none_or(|last| last.elapsed() >= Duration::from_secs(3))
         {
             self.last_liveness = Some(std::time::Instant::now());
+            let mut liveness_changed = false;
             for name in &names {
                 let a = &self.state.agents[name];
                 let outstanding = self.state.tickets.iter().any(|t| {
@@ -1113,9 +1125,17 @@ impl Supervisor {
                 if matches!(a.handle, Handle::Starting) {
                     continue;
                 }
-                if (a.ready || outstanding || a.startup_deadline.is_some())
-                    && !a.handle.alive(&mut *self.host)
+                let checked = a.ready || outstanding || a.startup_deadline.is_some();
+                // A live board shows every agent's liveness, so with the board on each agent is
+                // checked on every beat; otherwise only those whose work depends on it.
+                let alive =
+                    (checked || self.state.board.on).then(|| a.handle.alive(&mut *self.host));
+                if let Some(alive) = alive
+                    && self.liveness.insert(name.clone(), alive) != Some(alive)
                 {
+                    liveness_changed = true;
+                }
+                if checked && alive == Some(false) {
                     // The turn keeps running in the backend; only its UI is gone.
                     if adapter(&mut self.claude, &mut self.codex, a.backend).turns_outlive_ui() {
                         let a = self.state.agents.get_mut(name).unwrap();
@@ -1145,6 +1165,10 @@ impl Supervisor {
                     a.socket = None;
                     self.save()?;
                 }
+            }
+            // Liveness isn't saved state, so a change in it alone is published here.
+            if liveness_changed {
+                self.publish();
             }
         }
         for name in names {
@@ -1260,8 +1284,9 @@ impl Supervisor {
     fn answer(&mut self, call: stream::Call) {
         let reply = if call.request == Request::Subscribe {
             let subscribed = if self.state.board.on {
-                self.hub
-                    .subscribe(|revision| Ok(serde_json::to_value(self.state.snapshot(revision)?)?))
+                self.hub.subscribe(|revision| {
+                    protocol::stamped_line(&self.state.snapshot(revision, &self.liveness)?)
+                })
             } else {
                 Err(self.board_off())
             };
@@ -1324,10 +1349,10 @@ impl Supervisor {
         self.drain_events()?;
         self.recover_unconfirmed();
         self.save()?;
-        let (calls, incoming) = std::sync::mpsc::channel();
+        let (calls, incoming) = stream::channel();
         let listener = endpoint.listener.try_clone()?;
         listener.set_nonblocking(false)?;
-        stream::accept(listener, calls, kitchen);
+        stream::accept(listener, calls, kitchen)?;
         while !self.closing && !platform::termination_requested() {
             match incoming.recv_timeout(Duration::from_millis(50)) {
                 Ok(call) => self.answer(call),
