@@ -759,17 +759,38 @@ mod tests {
         let text = screen(&mut shell(), 60);
         for want in [
             "kitchen board · test",
-            "Waiting on you",
+            "\nYou ",
             "[A1] Ship today, or wait for review?",
-            "Owed by the sous",
+            "\nSous ",
             "[A2] eng's report (completed) is unread",
-            "qa [A1] Check the fix",
-            "A2 Add a test",
+            "[A1] qa · Check the fix",
             "L layout · q quit",
         ] {
             assert!(text.contains(want), "missing {want:?} in\n{text}");
         }
         assert!(!text.contains("Old idea"), "dropped asks are folded away");
+    }
+
+    #[test]
+    fn the_ranked_tree_shares_the_wide_screen_and_is_a_tab_away_at_sixty() {
+        let mut shell = shell();
+        let wide = screen(&mut shell, 120);
+        assert!(wide.contains("Asks by priority"));
+        assert!(wide.contains("[A2] Add a test"));
+        assert!(!wide.contains("Old idea"));
+        assert!(!screen(&mut shell, 60).contains("Asks by priority"));
+
+        press(&mut shell, KeyCode::Down);
+        press(&mut shell, KeyCode::Tab);
+        let narrow = screen(&mut shell, 60);
+        assert!(narrow.contains("› [A1] Fix the login bug"));
+        assert!(narrow.contains("    [A2] Add a test"));
+        assert!(!narrow.contains("\nSous "));
+        press(&mut shell, KeyCode::Tab);
+        assert!(screen(&mut shell, 60).contains("› [A2] eng's report"));
+
+        press(&mut shell, KeyCode::Enter);
+        assert!(screen(&mut shell, 60).contains("A2 Add a test"));
     }
 
     #[test]
@@ -786,7 +807,7 @@ mod tests {
     #[test]
     fn a_question_opens_the_picker_on_the_recommended_option() {
         let mut shell = shell();
-        press(&mut shell, KeyCode::Enter);
+        press(&mut shell, KeyCode::Char('a'));
         let text = screen(&mut shell, 60);
         assert!(text.contains("── Q1 [A1]"), "{text}");
         assert!(text.contains("› 1 Ship today (recommended)"), "{text}");
@@ -828,6 +849,6 @@ mod tests {
             press(&mut shell, KeyCode::Esc),
             "Esc leaves the thread, not the board"
         );
-        assert!(screen(&mut shell, 60).contains("Waiting on you"));
+        assert!(screen(&mut shell, 60).contains("\nYou "));
     }
 }
