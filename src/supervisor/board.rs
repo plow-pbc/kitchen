@@ -41,10 +41,7 @@ impl Supervisor {
         let shown = key;
         let key = key.map(|key| format!("{scope}{key}"));
         let key = key.as_deref();
-        let mut payload = serde_json::to_value(request)?;
-        if let Some(fields) = payload.as_object_mut() {
-            fields.remove("request_id");
-        }
+        let payload = receipt_payload(request)?;
         if let Some(receipt) = key.and_then(|key| self.state.receipts.get(key)) {
             if receipt.payload == payload {
                 return Ok(receipt.result.clone());
@@ -72,6 +69,47 @@ impl Supervisor {
             self.state = before;
         }
         staged
+    }
+
+    /// Answers a replay-only ticket from the receipt its request ID left, or refuses it: with
+    /// the sender's ask closed, only a ticket this kitchen already queued may be returned.
+    pub(super) fn replay(&self, request: &Request, origin: Option<&Path>) -> Result<Value> {
+        let Request::Ticket {
+            request_id,
+            sender_ask,
+            ..
+        } = request
+        else {
+            unreachable!("only tickets are replayed")
+        };
+        if let Some(receipt) = request_id
+            .as_deref()
+            .and_then(|key| self.state.receipts.get(key))
+            && receipt.payload == receipt_payload(request)?
+        {
+            return Ok(receipt.result.clone());
+        }
+        let ask = sender_ask.map_or("its ask".to_string(), |a| format!("ask {a}"));
+        let sender = origin
+            .and_then(Path::file_name)
+            .map(|id| {
+                let id = id.to_string_lossy();
+                if id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+                {
+                    format!(" --kitchen-id {id}")
+                } else {
+                    format!(" --kitchen-id {}", crate::platform::quote(&id))
+                }
+            })
+            .unwrap_or_default();
+        let reopen = sender_ask.map_or(String::new(), |a| {
+            format!(" Reopen it with kitchen{sender} ask update {a} --reopen, then send again.")
+        });
+        bail!(
+            "Refused: {ask} on the sending board is closed, and this kitchen queued nothing under this request ID with this text, so this isn't a retry of an earlier send.{reopen}"
+        )
     }
 
     pub(super) fn board_off(&self) -> anyhow::Error {
@@ -161,11 +199,15 @@ impl Supervisor {
                 }),
                 // The ID names the ticket queued in the other kitchen, so its check is kept apart
                 // from requests to this one.
+                // A fresh check needs an open ask; one that passes from its receipt while the ask
+                // is closed only lets the send be replayed, never queue new work.
                 (Some(ask), None) => {
                     self.retry_safe_in("peer-ticket:", request, request_id.as_deref(), |s| {
                         s.state.board.open_ask(*ask)?;
                         Ok(json!({"board": true}))
-                    })
+                    })?;
+                    let open = self.state.board.open_ask(*ask).is_ok();
+                    Ok(json!({"board": true, "replay_only": !open}))
                 }
                 (None, _) if *reply => Ok(json!({"board": true})),
                 (None, _) => bail!(
@@ -296,4 +338,15 @@ fn sous_only(by: &Caller) -> Result<()> {
             "Refused: the sous keeps the asks and questions. From your shell, answer with kitchen question answer ID --choice N, or tell the sous with kitchen ask message ID \"TEXT\"."
         ),
     }
+}
+
+/// What a request's receipt compares: the request without its ID, or whether it may only be
+/// replayed, so a replay matches the send that left the receipt.
+fn receipt_payload(request: &Request) -> Result<Value> {
+    let mut payload = serde_json::to_value(request)?;
+    if let Some(fields) = payload.as_object_mut() {
+        fields.remove("request_id");
+        fields.remove("replay_only");
+    }
+    Ok(payload)
 }

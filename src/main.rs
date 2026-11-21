@@ -570,6 +570,7 @@ fn run(cli: Cli) -> Result<()> {
                     if ask.is_some() && !given {
                         request_id = Some(uuid::Uuid::new_v4().simple().to_string());
                     }
+                    let mut replay_only = false;
                     // The sender's supervisor says whether its board is on. Without one running,
                     // only settings that leave the board off let the ticket go unchecked.
                     let board = if platform::answers(own) {
@@ -584,6 +585,7 @@ fn run(cli: Cli) -> Result<()> {
                                 request_id: request_id.clone().filter(|_| ask.is_some()),
                             },
                         )?;
+                        replay_only = check["replay_only"] == true;
                         check["board"] == true
                     } else if settings::for_kitchen(own).is_ok_and(|s| !s.board) {
                         if ask.is_some() {
@@ -631,6 +633,7 @@ fn run(cli: Cli) -> Result<()> {
                         new_ask,
                         request_id,
                         sender_ask,
+                        replay_only,
                     }
                 }
                 None => Request::Ticket {
@@ -642,6 +645,7 @@ fn run(cli: Cli) -> Result<()> {
                     new_ask,
                     request_id,
                     sender_ask: None,
+                    replay_only: false,
                 },
             }
         }

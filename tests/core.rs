@@ -5645,10 +5645,12 @@ fn heavy_board_history_keeps_snapshots_and_status_fast() {
         "write -> snapshot: median {:?}, max {:?}; status while writing: median {:?}, max {:?}",
         writes[5], writes[9], statuses[5], statuses[9]
     );
-    // Tests run a debug build, which serializes about eight times slower than a release: about
-    // 70 ms here against 9 ms. The bound leaves room for a slower machine.
-    assert!(writes[9] < Duration::from_millis(250), "{writes:?}");
-    assert!(statuses[9] < Duration::from_millis(250), "{statuses:?}");
+    // Tests run a debug build, which serializes about eight times slower than a release (about
+    // 80 ms here against 9 ms), and share the machine with the rest of the suite. The bound only
+    // catches a regression of a different order, such as a rescan per entry; the printed times
+    // are the measurement.
+    assert!(writes[9] < Duration::from_secs(1), "{writes:?}");
+    assert!(statuses[9] < Duration::from_secs(1), "{statuses:?}");
 }
 
 /// The CLI command `as_agent` runs, before its arguments.
@@ -6026,4 +6028,72 @@ fn printing_the_board_never_holds_a_live_board_slot() {
         );
     }
     assert!(next_snapshot(&mut subscribe(&k.instance()))["revision"].is_u64());
+}
+
+#[test]
+fn a_sender_receipt_for_a_closed_ask_can_only_replay_never_queue_new_work() {
+    let k = board_kitchen();
+    let main = k.instance();
+    let other = k.home.path().join("peer");
+    fs::create_dir(&other).unwrap();
+    k.command()
+        .current_dir(&other)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    let peer = fs::read_dir(k.home.path().join("kitchens"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| *p != main)
+        .unwrap();
+    let peer_id = peer.file_name().unwrap().to_str().unwrap().to_owned();
+    let sous = |args: &[&str]| answer(&as_agent_in(&k, &main, args));
+    sous(&["ask", "create", "Get it reviewed"]).unwrap();
+    let send = |text: &str| {
+        sous(&[
+            "ticket",
+            "sous",
+            text,
+            "--kitchen",
+            "peer",
+            "--ask",
+            "A1",
+            "--request-id",
+            "send-1",
+        ])
+    };
+
+    // The first send passes the sender's check, then finds the receiver suspended.
+    k.call(&["suspend", "--kitchen-id", &peer_id]);
+    assert!(send("Review the notes").is_err());
+    sous(&["ask", "update", "A1", "--done"]).unwrap();
+    k.call(&["open", "--resume", "--detach", "--kitchen-id", &peer_id]);
+    k.wait(|_| {
+        k.command()
+            .args(["status", "--kitchen-id", &peer_id])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    });
+
+    // Under the same request ID, neither other text nor the same text queues anything now.
+    for text in ["Something else entirely", "Review the notes"] {
+        let refused = send(text).unwrap_err();
+        assert!(
+            refused.contains("ask A1 on the sending board is closed")
+                && refused.contains(&format!(
+                    "Reopen it with kitchen --kitchen-id {} ask update A1 --reopen",
+                    main.file_name().unwrap().to_str().unwrap()
+                )),
+            "{refused}"
+        );
+    }
+    let queued = k.call(&["status", "--full", "--kitchen-id", &peer_id])["tickets"].clone();
+    assert_eq!(queued, json!([]), "{queued}");
+
+    // Reopened, the ask takes the send again.
+    sous(&["ask", "update", "A1", "--reopen"]).unwrap();
+    assert_eq!(send("Review the notes").unwrap()["status"], "queued");
 }
