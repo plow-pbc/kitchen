@@ -1,7 +1,7 @@
 //! The tmux backend owns all server, pane, and key details.
 use crate::{
     platform::quote,
-    session::{Host, Launch},
+    session::{Host, Launch, NotPasted},
 };
 use anyhow::{Result, bail};
 use std::{
@@ -319,10 +319,10 @@ impl Host for Multiplexer {
         }
         Ok(orphans.len())
     }
-    fn paste(&self, h: &str, text: &str) -> Result<()> {
+    fn paste(&self, h: &str, text: &str) -> Result<(), NotPasted> {
         // A paste is text only: tmux would turn a newline into Enter.
         if text.chars().any(char::is_control) {
-            bail!("refusing to paste control characters");
+            return Err(anyhow::anyhow!("refusing to paste control characters").into());
         }
         let pane = self.target(h)?;
         // Only an agent that turned bracketed paste on reads a paste as text, not keys.
@@ -334,7 +334,7 @@ impl Host for Multiplexer {
             "#{bracket_paste_flag}",
         ])? != "1"
         {
-            bail!("the agent has not turned on bracketed paste");
+            return Err(anyhow::anyhow!("the agent has not turned on bracketed paste").into());
         }
         self.run(&[
             "set-buffer",
@@ -350,7 +350,8 @@ impl Host for Multiplexer {
             "kitchen-paste",
             "-t",
             &pane,
-        ])?;
+        ])
+        .map_err(NotPasted::Unknown)?;
         Ok(())
     }
     fn screen(&self, h: &str, full: bool) -> Result<String> {

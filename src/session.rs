@@ -45,6 +45,21 @@ impl Launch {
     }
 }
 
+/// Why a paste did not certainly go through.
+#[derive(Debug)]
+pub enum NotPasted {
+    /// Refused before anything was sent: the input is as it was.
+    Refused,
+    /// Sent, and it failed after: the text may be in the input.
+    Unknown(anyhow::Error),
+}
+impl From<anyhow::Error> for NotPasted {
+    /// A failed check is a refusal; only a send that failed is unknown, and says so.
+    fn from(_: anyhow::Error) -> NotPasted {
+        NotPasted::Refused
+    }
+}
+
 pub trait Host {
     fn process(&self, _handle: &str) -> Option<crate::platform::Process> {
         None
@@ -87,8 +102,8 @@ pub trait Host {
     }
     /// Puts `text` in the agent's input as one bracketed paste, refusing when the agent did not
     /// ask for bracketed paste or the text holds control characters. Never presses Enter.
-    fn paste(&self, _handle: &str, _text: &str) -> Result<()> {
-        bail!("UNSUPPORTED: host cannot paste")
+    fn paste(&self, _handle: &str, _text: &str) -> Result<(), NotPasted> {
+        Err(NotPasted::Refused)
     }
     fn screen(&self, _handle: &str, _full: bool) -> Result<String> {
         bail!("UNSUPPORTED: host has no screen")
