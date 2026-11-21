@@ -163,7 +163,7 @@ impl Adapter for Claude {
                 "\nAnswer to your ticket {id}. This is not a new work ticket; do not answer it."
             ),
             (None, Some(p)) => format!(
-                "\nReply when ready: kitchen ticket sous --kitchen {} --reply-to {} \"your answer\"",
+                "\nReply when ready: kitchen ticket sous --kitchen-id {} --reply-to {} \"your answer\"",
                 platform::quote(p),
                 t.id
             ),

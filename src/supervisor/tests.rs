@@ -21,6 +21,11 @@ fn active() -> (TestHome, Supervisor) {
         root,
     };
     fs::create_dir_all(home.path()).unwrap();
+    fs::write(
+        home.path().join("project.json"),
+        json!({"name":"test","cwd":home.path()}).to_string(),
+    )
+    .unwrap();
     let mut s = Supervisor::new(
         home.path().into(),
         Box::new(crate::host::Multiplexer::new(home.path()).unwrap()),
@@ -191,14 +196,14 @@ fn close_waits_after_host_pane_disappears() {
     fs::create_dir_all(home.path().join("agents/native")).unwrap();
     let launch = crate::session::Launch {
         program: "/usr/bin/python3".into(),
-        args: vec!["-c".into(), "import pathlib, signal, sys, time\np=pathlib.Path(sys.argv[1])\ndef stop(*args):\n time.sleep(0.3)\n (p/'finished').touch()\n sys.exit(0)\nsignal.signal(signal.SIGHUP, stop)\nsignal.signal(signal.SIGTERM, stop)\nprint('READY: delayed-exit agent', flush=True)\n(p/'ready').touch()\ntime.sleep(15)".into(), home.path().display().to_string()],
+        args: vec!["-c".into(), "import pathlib, signal, sys, time\np=pathlib.Path(sys.argv[1])\ndef stop(*args):\n time.sleep(0.3)\n (p/'finished').touch()\n sys.exit(0)\nsignal.signal(signal.SIGHUP, stop)\nsignal.signal(signal.SIGTERM, stop)\nprint('READY: delayed-exit agent', flush=True)\n(p/'ready').touch()\ntime.sleep(15)".into(), home.root.path().display().to_string()],
         env: std::collections::BTreeMap::from([("KITCHEN_EXECUTION".into(), "native".into()), ("KITCHEN_INSTANCE".into(), home.path().display().to_string())]),
         cwd: home.path().into(),
     };
     let handle = s.host.start(&launch).unwrap();
     s.state.agents.get_mut("eng").unwrap().handle = Handle::Hosted(handle.clone());
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !home.path().join("ready").exists() && std::time::Instant::now() < deadline {
+    while !home.root.path().join("ready").exists() && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
     println!("{}", s.host.screen(&handle, false).unwrap());
@@ -208,7 +213,7 @@ fn close_waits_after_host_pane_disappears() {
         "close result: {response}; process alive: {}",
         process.alive()
     );
-    assert!(home.path().join("finished").exists());
+    assert!(home.root.path().join("finished").exists());
     assert!(!process.alive());
     assert_eq!(response["warnings"], json!([]));
 }
@@ -224,19 +229,19 @@ fn close_waits_for_agent_exit_and_reports_survivors() {
         let script = "import pathlib, signal, sys, time\np=pathlib.Path(sys.argv[1])\ndef stop(*args):\n time.sleep(float(sys.argv[2]))\n (p/'finished').touch()\n sys.exit(0)\nsignal.signal(signal.SIGTERM, stop)\n(p/'ready').touch()\ntime.sleep(15)";
         let mut child = std::process::Command::new("python3")
             .args(["-c", script])
-            .arg(home.path())
+            .arg(home.root.path())
             .arg(if slow { "10" } else { "0.3" })
             .spawn()
             .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !home.path().join("ready").exists() && std::time::Instant::now() < deadline {
+        while !home.root.path().join("ready").exists() && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
         s.state.agents.get_mut("eng").unwrap().handle =
             Handle::Terminal(platform::Process::capture(child.id()).unwrap());
         let start = std::time::Instant::now();
         let response = s.command(&request(json!({"op":operation}))).unwrap();
-        let finished = home.path().join("finished").exists();
+        let finished = home.root.path().join("finished").exists();
         let exited = child.try_wait().unwrap().is_some();
         let _ = child.kill();
         child.wait().unwrap();
@@ -257,7 +262,14 @@ fn close_waits_for_agent_exit_and_reports_survivors() {
                 finished && exited,
                 "close returned while the agent could still write"
             );
-            assert_eq!(response["warnings"], json!([]));
+            // Close interrupts the cook's ticket, and its report goes with the deleted kitchen.
+            let unread = ["1 unread report was deleted with the kitchen"];
+            let expected = if operation == "close" {
+                &unread[..]
+            } else {
+                &[]
+            };
+            assert_eq!(response["warnings"], json!(expected));
         }
     }
 }
@@ -531,7 +543,7 @@ fn stopped_agent_message_offers_hiring_only_for_cooks() {
         ),
         (
             "sous",
-            "The sous isn't running. Start it in the background with kitchen --kitchen 'demo app' open --resume --detach.",
+            "The sous isn't running. Start it in the background with kitchen --kitchen-id test open --resume --detach.",
         ),
     ] {
         let (_home, mut s) = active();

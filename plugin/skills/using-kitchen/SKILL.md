@@ -13,7 +13,7 @@ terminal unless detached; `attach` takes over the terminal without printing JSON
 - `kitchen open`: start the sous. If it is already running in the background, kitchen open from a terminal attaches to it. If it is running in another terminal, switch to that terminal.
 - `kitchen open --resume`: restore saved conversations and restart stopped agents. Check warnings for fresh replacements and interrupted tickets; retry this command if a resumed process exits.
 - `kitchen suspend`: stop agents and keep conversations, queued tickets, reports, and notes for `kitchen open --resume`. Check warnings for processes or remote turns still running.
-- `kitchen close`: stop the kitchen and forget its agents; clear notes and keep the wiki.
+- `kitchen close`: stop the kitchen and delete it (agents, conversations, notes, tickets, reports); the wiki is kept. Read and acknowledge reports first, since close deletes unread ones; use `kitchen suspend` to come back later.
 - `kitchen hire eng`: start a cook. Use `kitchen hire --help` for options.
 - `kitchen ticket eng "Implement the assigned change and report the result."`: queue a ticket, even before the cook is ready.
 - `kitchen roles`: list roles; the default is `_default`.
@@ -29,13 +29,14 @@ terminal unless detached; `attach` takes over the terminal without printing JSON
 is a new kitchen of its own. From a shell, other commands use the nearest kitchen at or
 above the current folder. To choose one, pass `--kitchen demo` with a kitchen name or ID
 from `kitchen ls`. Inside a repo, the NAME you would give
-`kitchen open NAME` also works. A foreground sous is already in the user’s terminal.
+`kitchen open NAME` also works. `--kitchen NAME` matches a display name first; `--kitchen-id ID`
+matches only the exact ID from `kitchen ls`. A foreground sous is already in the user’s terminal.
 
 Peer tickets reach another sous under the same KITCHEN_HOME. Send with
 `kitchen ticket sous --kitchen review "Review the changes in demo."`; acceptance
 completes delivery. Answer with
-`kitchen ticket sous --kitchen demo --reply-to a1b2c3d4 "Review complete."`, using
-the sender and ticket ID from the request. The reply ends the exchange; do not
+`kitchen ticket sous --kitchen-id 0123456789abcdef --reply-to a1b2c3d4 "Review complete."`,
+reusing the selector flag, kitchen and ticket ID from the request's reply line. The reply ends the exchange; do not
 answer it again.
 
 Direct messages from the head chef appear as untracked reports. `$KITCHEN_WIKI`

@@ -16,6 +16,16 @@ use std::{
 };
 use tungstenite::{Error, Message};
 
+/// An error Codex answered a request with: its message for people, and the error object.
+#[derive(Debug)]
+struct Refusal(String, Value);
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Refusal {}
+
 pub struct Client {
     socket: platform::CodexSocket,
     sequence: u64,
@@ -98,7 +108,9 @@ impl Client {
                 };
                 if value["id"] == id && value.get("method").is_none() {
                     if let Some(error) = value.get("error") {
-                        bail!("Codex {method}: {error}");
+                        return Err(
+                            Refusal(format!("Codex {method}: {error}"), error.clone()).into()
+                        );
                     }
                     return Ok(value["result"].clone());
                 }
@@ -379,6 +391,19 @@ impl Runtime {
                 .client()
                 .and_then(|c| c.request("thread/archive", json!({"threadId":agent.session})))
         {
+            // An earlier close archived the thread before it could record that, so no turn of it
+            // can still run.
+            if error
+                .downcast_ref::<Refusal>()
+                .is_some_and(|Refusal(_, error)| {
+                    error["code"].as_i64() == Some(-32600)
+                        && error["message"]
+                            .as_str()
+                            .is_some_and(|m| m.starts_with("no rollout found for thread id"))
+                })
+            {
+                return Vec::new();
+            }
             warnings.push(format!(
                 "{}: thread/archive failed for thread {}: {error:#}",
                 agent.name,

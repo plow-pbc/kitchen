@@ -111,33 +111,19 @@ pub fn answers(home: &Path) -> bool {
     exchange(home, &Request::Wake, Duration::from_secs(5)).is_ok_and(|line| !line.is_empty())
 }
 fn exchange(home: &Path, request: &Request, timeout: Duration) -> Result<String> {
-    let mut stream = UnixStream::connect(crate::runtime::socket_path(home, "control.sock")?)
-        .with_context(|| {
-            // --kitchen can target another kitchen, so name the one whose supervisor is down.
-            match &crate::project::read(home) {
-                // A removed worktree is reopened by its NAME from the tree it came from.
-                Ok(project)
-                    if !project.cwd.exists()
-                        && let Some(source) = &project.source
-                        && let Some(name) = crate::project::worktree_name(source, &project.cwd) =>
-                {
-                    format!(
-                        "supervisor unavailable: kitchen {} is not open; run kitchen open {name} in {}",
-                        project.name,
-                        source.display()
-                    )
-                }
-                Ok(project) => format!(
-                    "supervisor unavailable: kitchen {} is not open; run kitchen open in {}",
-                    project.name,
-                    project.cwd.display()
-                ),
-                Err(_) => format!(
-                    "supervisor unavailable: kitchen {} is not open; run kitchen open",
-                    home.display()
-                ),
-            }
-        })?;
+    let mut stream = match UnixStream::connect(crate::runtime::socket_path(home, "control.sock")?) {
+        Ok(stream) => stream,
+        // No socket, or one left by a supervisor that died: the kitchen is simply not open.
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            bail!(not_open(home))
+        }
+        Err(error) => return Err(anyhow::Error::new(error).context(not_open(home))),
+    };
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout.min(Duration::from_secs(5))))?;
     serde_json::to_writer(&mut stream, &crate::protocol::stamp(request)?)?;
@@ -145,6 +131,40 @@ fn exchange(home: &Path, request: &Request, timeout: Duration) -> Result<String>
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line)?;
     Ok(line)
+}
+/// Why a request found no supervisor; `--kitchen` can target another kitchen, so it names the
+/// one that is down.
+fn not_open(home: &Path) -> String {
+    // A kitchen that stopped without closing still has its agents saved.
+    let saved = fs::read(home.join("state.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .and_then(|value| crate::protocol::read::<crate::state::State>(value, "state file").ok())
+        .is_some_and(|state| !state.agents.is_empty());
+    let open = if saved { "open --resume" } else { "open" };
+    match &crate::project::read(home) {
+        // A removed worktree is reopened by its NAME from the tree it came from.
+        Ok(project)
+            if !project.cwd.exists()
+                && let Some(source) = &project.source
+                && let Some(name) = crate::project::worktree_name(source, &project.cwd) =>
+        {
+            format!(
+                "supervisor unavailable: kitchen {} is not open; run kitchen {open} {name} in {}",
+                project.name,
+                source.display()
+            )
+        }
+        Ok(project) => format!(
+            "supervisor unavailable: kitchen {} is not open; run kitchen {open} in {}",
+            project.name,
+            project.cwd.display()
+        ),
+        Err(_) => format!(
+            "supervisor unavailable: kitchen {} is not open; run kitchen open",
+            home.display()
+        ),
+    }
 }
 pub fn send(path: &Path, frame: &Value) -> Result<()> {
     crate::runtime::validate(path)?;
@@ -160,6 +180,7 @@ pub struct Endpoint {
     pub listener: UnixListener,
     path: PathBuf,
     _lock: File,
+    _kitchen_lock: KitchenLock,
 }
 impl Endpoint {
     /// The lock's descriptor, for a test stand-in that hands the lock to another program.
@@ -167,15 +188,15 @@ impl Endpoint {
     pub fn lock_fd(&self) -> std::os::fd::RawFd {
         self._lock.as_raw_fd()
     }
-    pub fn bind(home: &Path) -> Result<Self> {
+    /// Binds the control socket for kitchen `home`, whose lifecycle lock the caller holds.
+    pub fn bind(home: &Path, kitchen_lock: KitchenLock) -> Result<Self> {
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
             .open(home.join("supervisor.lock"))?;
-        // SAFETY: the descriptor belongs to `lock`, which stays open for the whole call.
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        if !try_lock(&lock) {
             bail!("supervisor already running");
         }
         let path = crate::runtime::socket_path(home, "control.sock")?;
@@ -188,21 +209,84 @@ impl Endpoint {
             listener,
             path,
             _lock: lock,
+            _kitchen_lock: kitchen_lock,
         })
     }
+}
+/// A kitchen's lifecycle lock, held while a supervisor runs, while open writes the kitchen's
+/// files, and while close deletes them, so none of these overlap. Its file lives outside the
+/// kitchen folder to outlast the folder's deletion, and its descriptor closes on exec.
+pub struct KitchenLock(File);
+impl Drop for KitchenLock {
+    fn drop(&mut self) {
+        unlock(&self.0);
+    }
+}
+/// Takes kitchen `home`'s lifecycle lock, waiting up to `wait` for its holder to finish.
+pub fn lock_kitchen(home: &Path, wait: Duration) -> Result<KitchenLock> {
+    let file = kitchen_lock(home)?;
+    let deadline = std::time::Instant::now() + wait;
+    while !try_lock(&file) {
+        if std::time::Instant::now() >= deadline {
+            bail!(
+                "kitchen {} is busy: its supervisor is running, or another kitchen open or close is using it",
+                home.display()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(KitchenLock(file))
+}
+/// The lock file for kitchen `home`, at `<root>/locks/<id>.lock`. Lock files are left in place:
+/// removing one would let two processes lock different files of the same name.
+fn kitchen_lock(home: &Path) -> Result<File> {
+    let id = home.file_name().context("invalid kitchen home")?;
+    let locks = home
+        .parent()
+        .and_then(Path::parent)
+        .context("invalid kitchen home")?
+        .join("locks");
+    fs::create_dir_all(&locks)?;
+    let mut name = id.to_owned();
+    name.push(".lock");
+    Ok(OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(locks.join(name))?)
+}
+/// Takes `file`'s exclusive lock without waiting.
+fn try_lock(file: &File) -> bool {
+    // SAFETY: the descriptor belongs to `file`, which outlives the call.
+    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+}
+/// Releases `file`'s lock now. Closing alone may not: a child forked meanwhile shares the lock
+/// until it execs.
+fn unlock(file: &File) {
+    // SAFETY: the descriptor belongs to `file`, which outlives the call.
+    unsafe {
+        libc::flock(file.as_raw_fd(), libc::LOCK_UN);
+    }
+}
+/// Takes `home`'s supervisor lock, the one supervisors of every build hold until they exit, or
+/// returns None while one holds it.
+pub fn lock_supervisor(home: &Path) -> Result<Option<KitchenLock>> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(home.join("supervisor.lock"))?;
+    Ok(try_lock(&file).then_some(KitchenLock(file)))
 }
 /// Whether a supervisor holds `home`'s lock; it holds it until it exits.
 pub fn supervisor_running(home: &Path) -> bool {
     let Ok(lock) = File::open(home.join("supervisor.lock")) else {
         return false;
     };
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return true;
-    }
-    unsafe {
-        libc::flock(lock.as_raw_fd(), libc::LOCK_UN);
-    }
-    false
+    let free = try_lock(&lock);
+    unlock(&lock);
+    !free
 }
 /// The processes that are provably `home`'s supervisor: a `kitchen supervisor` command whose
 /// KITCHEN_INSTANCE is `home`, as kitchen starts every supervisor. Nothing in the lock file or the
@@ -311,10 +395,7 @@ impl Drop for Endpoint {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
         // A concurrently spawning child can hold an inherited descriptor until exec.
-        // SAFETY: the descriptor belongs to `self._lock`, which is not closed until after drop.
-        unsafe {
-            libc::flock(self._lock.as_raw_fd(), libc::LOCK_UN);
-        }
+        unlock(&self._lock);
     }
 }
 
@@ -368,13 +449,42 @@ mod tests {
         }
     }
     #[test]
-    fn endpoint_lock_and_stale_cleanup() {
-        let home = tempfile::tempdir_in(
+    fn the_kitchen_lock_outlasts_the_kitchen_folder_and_excludes_a_second_holder() {
+        let root = tempfile::tempdir_in(
             std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| std::env::temp_dir().into()),
         )
         .unwrap();
-        let first = Endpoint::bind(home.path()).unwrap();
-        assert!(Endpoint::bind(home.path()).is_err());
+        let home = root.path().join("kitchens/k1");
+        fs::create_dir_all(&home).unwrap();
+        let held = lock_kitchen(&home, Duration::ZERO).unwrap();
+        let error = lock_kitchen(&home, Duration::from_millis(100))
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("is busy"), "{error}");
+        fs::remove_dir_all(&home).unwrap();
+        assert!(root.path().join("locks/k1.lock").exists());
+        assert!(lock_kitchen(&home, Duration::ZERO).is_err());
+        drop(held);
+        let again = lock_kitchen(&home, Duration::ZERO).unwrap();
+        drop(again);
+    }
+    #[test]
+    fn endpoint_lock_and_stale_cleanup() {
+        let root = tempfile::tempdir_in(
+            std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| std::env::temp_dir().into()),
+        )
+        .unwrap();
+        // The lifecycle lock lives in <root>/locks, so the kitchen sits at <root>/kitchens/<id>.
+        let home = tempfile::TempDir::new_in({
+            let kitchens = root.path().join("kitchens");
+            fs::create_dir_all(&kitchens).unwrap();
+            kitchens
+        })
+        .unwrap();
+        let lock = || lock_kitchen(home.path(), Duration::ZERO).unwrap();
+        let first = Endpoint::bind(home.path(), lock()).unwrap();
+        // A second supervisor is refused at the lifecycle lock, before it touches the folder.
+        assert!(lock_kitchen(home.path(), Duration::ZERO).is_err());
         assert!(
             UnixStream::connect(crate::runtime::socket_path(home.path(), "control.sock").unwrap())
                 .is_ok()
@@ -390,7 +500,7 @@ mod tests {
             UnixListener::bind(crate::runtime::socket_path(home.path(), "control.sock").unwrap())
                 .unwrap();
         drop(stale);
-        let restarted = Endpoint::bind(home.path()).unwrap();
+        let restarted = Endpoint::bind(home.path(), lock()).unwrap();
         drop(inherited);
         drop(restarted);
         assert!(

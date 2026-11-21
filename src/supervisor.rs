@@ -425,7 +425,12 @@ impl Supervisor {
 
                 if !matches!(a.handle, Handle::Starting) && !a.handle.alive(&mut *self.host) {
                     if name == "sous" {
-                        let kitchen = crate::project::read(&self.home)?.name;
+                        let kitchen = self
+                            .home
+                            .file_name()
+                            .context("kitchen home has no id")?
+                            .to_string_lossy()
+                            .into_owned();
                         let kitchen = if kitchen
                             .chars()
                             .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
@@ -435,7 +440,7 @@ impl Supervisor {
                             platform::quote(&kitchen)
                         };
                         bail!(
-                            "The sous isn't running. Start it in the background with kitchen --kitchen {kitchen} open --resume --detach."
+                            "The sous isn't running. Start it in the background with kitchen --kitchen-id {kitchen} open --resume --detach."
                         );
                     }
                     bail!("Cook {name} isn't running. Hire it again with kitchen hire {name}.");
@@ -597,11 +602,17 @@ impl Supervisor {
                 let mut warnings = Vec::new();
                 // An unconfirmed Codex retirement may leave a turn running, so close counts it as not stopped.
                 let mut stop_failures = Vec::new();
+                // Agents whose shutdown close couldn't confirm; close keeps them for a retry.
+                let mut unconfirmed = std::collections::BTreeSet::new();
                 for a in self.state.agents.values() {
                     if suspend {
                         warnings.extend(self.codex.interrupt(a));
                     } else {
-                        stop_failures.extend(self.codex.retire(a));
+                        let failures = self.codex.retire(a);
+                        if !failures.is_empty() {
+                            unconfirmed.insert(a.name.clone());
+                        }
+                        stop_failures.extend(failures);
                     }
                 }
                 self.drain_events()?;
@@ -613,10 +624,16 @@ impl Supervisor {
                     .collect();
                 for a in self.state.agents.values() {
                     if let Err(error) = a.handle.stop(&mut *self.host) {
+                        unconfirmed.insert(a.name.clone());
                         stop_failures.push(format!("could not stop agent {}: {error}", a.name));
                     }
                 }
                 stop_failures.extend(crate::session::wait_for_exit(&processes));
+                for (name, process) in &processes {
+                    if process.alive() {
+                        unconfirmed.insert(name.clone());
+                    }
+                }
                 let stopped = stop_failures.is_empty();
                 warnings.extend(stop_failures);
                 self.host.close()?;
@@ -629,11 +646,17 @@ impl Supervisor {
                         a.blocked = None;
                     }
                 } else {
-                    let names: Vec<_> = self.state.agents.keys().cloned().collect();
+                    let names: Vec<_> = self
+                        .state
+                        .agents
+                        .keys()
+                        .filter(|name| !unconfirmed.contains(*name))
+                        .cloned()
+                        .collect();
                     for name in names {
                         self.interrupt(&name, "kitchen closed");
+                        self.state.agents.remove(&name);
                     }
-                    self.state.agents.clear();
                     if self.home.join("notes").exists() {
                         fs::remove_dir_all(self.home.join("notes"))?;
                     }
@@ -641,11 +664,47 @@ impl Supervisor {
                 self.state.suspended = suspend;
                 self.closing = true;
                 self.save()?;
-                Ok(if suspend {
-                    json!({"suspended":true,"warnings":warnings})
+                if suspend {
+                    return Ok(json!({"suspended":true,"warnings":warnings}));
+                }
+                // This supervisor has held the lifecycle lock since it started, so no open can
+                // take the kitchen between its shutdown and its deletion.
+                let mut response = json!({"closed":true,"stopped":stopped});
+                if let Some(worktree) = crate::project::remove_worktree(&self.home, stopped)? {
+                    response["worktree"] = worktree;
+                }
+                // An agent that may still run keeps its record, so a later close can find it.
+                let kept = if stopped {
+                    match crate::project::forget(&self.home) {
+                        Ok(0) => None,
+                        Ok(1) => {
+                            warnings.push("1 unread report was deleted with the kitchen".into());
+                            None
+                        }
+                        Ok(unread) => {
+                            warnings.push(format!(
+                                "{unread} unread reports were deleted with the kitchen"
+                            ));
+                            None
+                        }
+                        Err(error) => Some((format!("{error:#}"), "")),
+                    }
                 } else {
-                    json!({"closed":true,"stopped":stopped,"warnings":warnings})
-                })
+                    Some((
+                        "an agent may still be running".into(),
+                        " once it has stopped",
+                    ))
+                };
+                // The retry names the kitchen, so it closes this one wherever it is run from.
+                if let Some((reason, when)) = kept {
+                    let id = self.home.file_name().unwrap_or_default().to_string_lossy();
+                    warnings.push(format!(
+                        "The kitchen wasn't deleted: {reason}. Run kitchen close --kitchen-id {id} again{when}."
+                    ));
+                }
+                response["deleted"] = json!(!self.home.exists());
+                response["warnings"] = json!(warnings);
+                Ok(response)
             }
         }
     }
@@ -1149,9 +1208,9 @@ impl Supervisor {
         }
         Ok(())
     }
-    pub fn run(mut self) -> Result<()> {
+    pub fn run(mut self, lock: platform::KitchenLock) -> Result<()> {
         platform::watch_termination()?;
-        let endpoint = platform::Endpoint::bind(&self.home)?;
+        let endpoint = platform::Endpoint::bind(&self.home, lock)?;
         let kitchen = self
             .home
             .file_name()
@@ -1241,7 +1300,32 @@ pub fn run(home: &Path) -> Result<()> {
     if let Ok(reply) = std::env::var("KITCHEN_TEST_SUPERVISOR_REPLY") {
         return stand_in(home, &reply);
     }
-    Supervisor::new(home.to_owned(), host(home)?)?.run()
+    let lock = lifecycle_lock(home)?;
+    Supervisor::new(home.to_owned(), host(home)?)?.run(lock)
+}
+
+/// Closes kitchen `home`, whose supervisor isn't running, in this process: the close a supervisor
+/// runs, with no ticket dispatched first. The caller holds the kitchen's supervisor locks from
+/// before shutdown through deletion. Returns the answer a supervisor would send.
+pub fn close_stopped(home: &Path) -> Result<Value> {
+    if !home.join("project.json").exists() {
+        bail!("kitchen {} was already closed", home.display());
+    }
+    let response = Supervisor::new(home.to_owned(), host(home)?)?.command(&Request::Close)?;
+    protocol::stamp(&response)
+}
+
+/// Takes the kitchen's lifecycle lock before the supervisor writes anything in its folder, and
+/// refuses a kitchen that close deleted meanwhile.
+fn lifecycle_lock(home: &Path) -> Result<platform::KitchenLock> {
+    let lock = platform::lock_kitchen(home, Duration::ZERO)?;
+    if !home.join("project.json").exists() {
+        bail!(
+            "kitchen {} was closed; run kitchen open again",
+            home.display()
+        );
+    }
+    Ok(lock)
 }
 
 /// A supervisor from another release, for tests: it holds the lock and answers every request
@@ -1259,7 +1343,7 @@ fn stand_in(home: &Path, reply: &str) -> Result<()> {
     if becomes.is_some() {
         platform::watch_termination()?;
     }
-    let endpoint = platform::Endpoint::bind(home)?;
+    let endpoint = platform::Endpoint::bind(home, lifecycle_lock(home)?)?;
     loop {
         if let Some(program) = &becomes
             && platform::termination_requested()

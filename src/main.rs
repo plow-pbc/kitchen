@@ -37,9 +37,13 @@ struct Cli {
     /// Indent JSON output; errors are unchanged.
     #[arg(long, global = true)]
     pretty: bool,
-    /// Select a kitchen by name or ID. Inside a repo, the NAME you'd give kitchen open also works.
+    /// Select a kitchen by name or ID; a matching name takes precedence over an ID. Inside a repo,
+    /// the NAME you'd give kitchen open also works. Use --kitchen-id to select by ID only.
     #[arg(long, global = true)]
     kitchen: Option<String>,
+    /// Select a kitchen by the exact ID shown by kitchen ls.
+    #[arg(long, global = true)]
+    kitchen_id: Option<String>,
     #[command(subcommand)]
     command: Action,
 }
@@ -62,7 +66,7 @@ enum Action {
         #[arg(long)]
         effort: Option<String>,
     },
-    /// Stop the kitchen, forget its agents, and clear its notes while keeping its wiki.
+    /// Stop the kitchen and delete its agents, their conversations, notes, tickets and reports. Your project files and the wiki are kept.
     ///
     /// If kitchen open NAME added this kitchen's worktree, close also removes it, unless an agent is still running, it has uncommitted, untracked or ignored files, or its detached HEAD is on no branch or tag. The branch is never deleted.
     Close,
@@ -187,6 +191,10 @@ fn ensure_supervisor(home: &std::path::Path, exe: &std::path::Path) -> Result<()
     )
 }
 fn run(cli: Cli) -> Result<()> {
+    // Global flags can sit on either side of the subcommand, where clap doesn't check conflicts.
+    if cli.kitchen.is_some() && cli.kitchen_id.is_some() {
+        bail!("Refused: pass --kitchen NAME or --kitchen-id ID, not both.");
+    }
     if matches!(cli.command, Action::Roles) {
         return output(
             &json!({"roles":claude::ROLES.iter().map(|(name,_)|name).collect::<Vec<_>>()}),
@@ -207,11 +215,17 @@ fn run(cli: Cli) -> Result<()> {
         Action::Open {
             name: Some(name), ..
         } => {
-            if cli.kitchen.is_some() {
-                bail!("kitchen open NAME selects its own kitchen; drop --kitchen");
+            let flag = if cli.kitchen_id.is_some() {
+                Some("--kitchen-id")
+            } else {
+                cli.kitchen.as_ref().map(|_| "--kitchen")
+            };
+            if let Some(flag) = flag {
+                bail!("kitchen open NAME selects its own kitchen; drop {flag}");
             }
             project::open_worktree(&root, &env::current_dir()?, name)?
         }
+        _ if let Some(id) = &cli.kitchen_id => (project::by_id(&root, id)?, false),
         command => project::resolve(
             &root,
             cli.kitchen.as_deref(),
@@ -231,6 +245,7 @@ fn run(cli: Cli) -> Result<()> {
     }
     let mut warnings = Vec::new();
     let mut extra = serde_json::Map::new();
+    let mut stopped = None;
     let request = match cli.command {
         Action::Open {
             name: _,
@@ -239,6 +254,12 @@ fn run(cli: Cli) -> Result<()> {
             model,
             effort,
         } => {
+            // Held while this open writes the kitchen's files, so a close deleting the kitchen
+            // finishes first; released before the supervisor starts, since it takes it too.
+            let lock = project::lock_for_open(&home)?;
+            if !home.join("project.json").exists() {
+                bail!("kitchen close just deleted this kitchen; run kitchen open again");
+            }
             if created {
                 let project = project::read(&home)?;
                 extra.insert(
@@ -251,6 +272,7 @@ fn run(cli: Cli) -> Result<()> {
             if new {
                 extra.insert("wiki_created".into(), json!(wiki));
             }
+            drop(lock);
             ensure_supervisor(&home, &fs::canonicalize(env::current_exe()?)?)?;
             // From a terminal, a kitchen that is already running shows its sous instead of an answer.
             let attach = !detach && std::io::stdin().is_terminal();
@@ -264,6 +286,13 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Action::Close => {
+            project::check_deletable(&root, &home)?;
+            // With no supervisor running, close holds the lifecycle lock and the lock older
+            // supervisors take, from before the on-close hook through deletion, so no open or
+            // supervisor of any build starts in between.
+            if let Some(lifecycle) = project::lock_for_open(&home)? {
+                stopped = platform::lock_supervisor(&home)?.map(|own| (lifecycle, own));
+            }
             warnings.extend(project::script(&home, "on-close"));
             Request::Close
         }
@@ -358,13 +387,22 @@ fn run(cli: Cli) -> Result<()> {
             unreachable!()
         }
     };
-    let closing = request == Request::Close;
-    let mut response = platform::request(&home, &request)?;
-    if closing
-        && let Some(worktree) =
-            project::remove_worktree(&home, response["stopped"] != Value::Bool(false))?
+    // A stopped kitchen still has saved agents, and possibly leftover agent processes or a Codex
+    // thread. Close stops and retires them here as its supervisor would, without delivering a
+    // queued ticket first.
+    let mut response = match stopped {
+        Some(_locks) => supervisor::close_stopped(&home)?,
+        None => platform::request(&home, &request)?,
+    };
+    // A supervisor from an older build closes without deleting the kitchen or saying whether it did.
+    if response["closed"] == true
+        && response.get("deleted").is_none()
+        && home.join("project.json").exists()
     {
-        extra.insert("worktree".into(), worktree);
+        let id = home.file_name().unwrap_or_default().to_string_lossy();
+        warnings.push(format!(
+            "The kitchen wasn't deleted: its supervisor is from an older build. Run kitchen close --kitchen-id {id} again."
+        ));
     }
     if !warnings.is_empty() {
         extra.insert("warnings".into(), json!(warnings));
@@ -417,8 +455,14 @@ fn main() {
     let mut args = env::args().skip(1);
     let command = loop {
         match args.next() {
-            Some(arg) if arg == "--pretty" || arg.starts_with("--kitchen=") => continue,
-            Some(arg) if arg == "--kitchen" => {
+            Some(arg)
+                if arg == "--pretty"
+                    || arg.starts_with("--kitchen=")
+                    || arg.starts_with("--kitchen-id=") =>
+            {
+                continue;
+            }
+            Some(arg) if arg == "--kitchen" || arg == "--kitchen-id" => {
                 args.next();
             }
             command => break command,

@@ -147,6 +147,7 @@ pub fn open_worktree(root: &Path, cwd: &Path, name: &str) -> Result<(PathBuf, bo
     fs::create_dir_all(&kitchens)?;
     if let Some(home) = saved_home(&kitchens, &target)? {
         if created {
+            let _lock = lock_for_open(&home)?;
             let mut project = read(&home)?;
             project.created_worktree = true;
             save(&home, &project)?;
@@ -180,7 +181,21 @@ pub fn worktree_name(source: &Path, folder: &Path) -> Option<String> {
     Some(name.to_owned())
 }
 
+/// Holds kitchen `home`'s lifecycle lock while an open writes its files, waiting for a close or
+/// another open to finish. A running supervisor holds the lock itself and keeps a close from
+/// deleting the kitchen, so then there is nothing to take.
+pub fn lock_for_open(home: &Path) -> Result<Option<crate::platform::KitchenLock>> {
+    if let Ok(lock) = crate::platform::lock_kitchen(home, std::time::Duration::ZERO) {
+        return Ok(Some(lock));
+    }
+    if crate::platform::answers(home) {
+        return Ok(None);
+    }
+    crate::platform::lock_kitchen(home, std::time::Duration::from_secs(10)).map(Some)
+}
+
 fn add(home: &Path, cwd: PathBuf, source: PathBuf, created_worktree: bool) -> Result<PathBuf> {
+    let _lock = lock_for_open(home)?;
     fs::create_dir_all(home)?;
     let repo = repo(&cwd);
     let prefix = repo.as_ref().map(|r| r.prefix.as_str());
@@ -235,6 +250,15 @@ fn save(home: &Path, project: &Project) -> Result<()> {
     crate::platform::atomic(&home.join("project.json"), &serde_json::to_vec(project)?)
 }
 
+/// The kitchen whose ID is exactly `id`; names never match, so it can't pick a namesake.
+pub fn by_id(root: &Path, id: &str) -> Result<PathBuf> {
+    let home = root.join("kitchens").join(id);
+    if matches!(id, "" | "." | "..") || id.contains('/') || !home.join("project.json").exists() {
+        bail!("unknown kitchen id: {id}; kitchen ls lists them");
+    }
+    Ok(home)
+}
+
 fn select(kitchens: &Path, name: &str, cwd: &Path) -> Result<PathBuf> {
     let mut all = Vec::new();
     for entry in fs::read_dir(kitchens)? {
@@ -256,7 +280,9 @@ fn select(kitchens: &Path, name: &str, cwd: &Path) -> Result<PathBuf> {
         match matches.len() {
             0 => continue,
             1 => return Ok(matches.remove(0).1.clone()),
-            _ => bail!("ambiguous kitchen name: {name}; use the kitchen id from kitchen ls"),
+            _ => bail!(
+                "ambiguous kitchen name: {name}; select it with --kitchen-id and its ID from kitchen ls"
+            ),
         }
     }
     bail!("unknown kitchen: {name}; run kitchen open from that project folder first")
@@ -422,20 +448,43 @@ fn wiki_id(project: &Project) -> String {
     })
 }
 
+/// Where the kitchen's wiki lives: `<root>/wiki/<id>`, for an id that is one plain folder name.
+/// An older kitchen's wiki inside its own folder moves there, so that destination must not lead
+/// out through a symlink.
+fn wiki_path(home: &Path, id: &str) -> Result<PathBuf> {
+    let one_name = !id.contains('/')
+        && matches!(
+            Path::new(id).components().collect::<Vec<_>>()[..],
+            [std::path::Component::Normal(_)]
+        );
+    if !one_name {
+        bail!("its wiki id {id:?} isn't a single folder name");
+    }
+    let wikis = home
+        .parent()
+        .and_then(Path::parent)
+        .context("invalid kitchen home")?
+        .join("wiki");
+    let path = wikis.join(id);
+    let is_link = |p: &Path| fs::symlink_metadata(p).is_ok_and(|meta| meta.is_symlink());
+    if home.join("wiki").is_dir() && (is_link(&wikis) || is_link(&path)) {
+        bail!(
+            "its old wiki would move through the symlink {}",
+            if is_link(&wikis) { &wikis } else { &path }.display()
+        );
+    }
+    Ok(path)
+}
+
 /// The kitchen's wiki folder, and whether this call created it.
 pub fn wiki(home: &Path) -> Result<(PathBuf, bool)> {
     let mut project = read(home)?;
     let id = wiki_id(&project);
+    let path = wiki_path(home, &id)?;
     if project.wiki.is_none() {
-        project.wiki = Some(id.clone());
+        project.wiki = Some(id);
         save(home, &project)?;
     }
-    let path = home
-        .parent()
-        .and_then(Path::parent)
-        .context("invalid kitchen home")?
-        .join("wiki")
-        .join(id);
     fs::create_dir_all(path.parent().unwrap())?;
     if !path.exists() && home.join("wiki").is_dir() {
         fs::rename(home.join("wiki"), &path)?;
@@ -565,6 +614,97 @@ pub fn remove_worktree(home: &Path, stopped: bool) -> Result<Option<serde_json::
     Ok(Some(serde_json::json!({"path":cwd,"removed":true})))
 }
 
+/// Refuses a kitchen record that close must not act on. The kitchens folder must be a real
+/// folder directly in the canonical kitchen root, and the record a real folder directly in it, so
+/// a symlink at either level can't point close at a folder elsewhere. Returns that folder's path
+/// under the canonical root, the only path close deletes.
+pub fn check_deletable(root: &Path, home: &Path) -> Result<PathBuf> {
+    let real_dir = |path: &Path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
+    let root = fs::canonicalize(root)?;
+    let kitchens = root.join("kitchens");
+    let entry = home
+        .file_name()
+        .filter(|id| !matches!(id.to_str(), Some("." | "..")))
+        .map(|id| kitchens.join(id));
+    let confined = real_dir(&kitchens)
+        && entry.as_deref().is_some_and(real_dir)
+        && home
+            .parent()
+            .map(fs::canonicalize)
+            .transpose()
+            .ok()
+            .flatten()
+            == Some(kitchens.clone());
+    let Some(entry) = entry.filter(|_| confined) else {
+        bail!(
+            "Refused: {} isn't a kitchen folder in {}, so close won't stop or delete it. Remove it by hand if it is stale.",
+            home.display(),
+            kitchens.display()
+        );
+    };
+    // Checked before close stops or deletes anything.
+    wiki_path(&entry, &wiki_id(&read(&entry)?)).context("Refused")?;
+    Ok(entry)
+}
+
+/// Deletes a closed kitchen's folder so the kitchen leaves `kitchen ls`, and returns how many
+/// reports were still unread. Close calls it while holding the kitchen's
+/// lifecycle lock. The project wiki lives outside the folder and is kept; one still inside an
+/// older kitchen's folder is moved out first, and a kitchen whose inside wiki can't be moved is
+/// kept.
+pub fn forget(home: &Path) -> Result<usize> {
+    let root = home
+        .parent()
+        .and_then(Path::parent)
+        .context("invalid kitchen home")?;
+    let home = check_deletable(root, home)?;
+    let inside = home.join("wiki");
+    if fs::symlink_metadata(&inside).is_ok_and(|meta| meta.is_dir()) {
+        let (shared, _) = wiki(&home)?;
+        if fs::symlink_metadata(&inside).is_ok_and(|meta| meta.is_dir()) {
+            let (inside, shared) = (inside.display(), shared.display());
+            bail!(
+                "it has an old wiki at {inside}, and the project wiki already exists at {shared}. Move anything you need from {inside} into {shared}, then delete {inside}"
+            );
+        }
+    }
+    let unread = match fs::read(home.join("state.json")) {
+        Ok(bytes) => crate::protocol::read::<crate::state::State>(
+            serde_json::from_slice(&bytes)?,
+            "state file",
+        )?
+        .reports
+        .iter()
+        .filter(|r| !r.acknowledged)
+        .count(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(error) => return Err(error.into()),
+    };
+    // Checked again here, the last moment before deleting. Renaming the folder away first takes
+    // the kitchen and its supervisor.lock off their paths at once, so a close interrupted while
+    // deleting leaves no half-deleted kitchen, and nothing can lock a new file at that path while
+    // the old one is still locked. Close deletes only the tombstone it renames here; one left by
+    // a close interrupted after the rename stays in the deleting folder.
+    let home = check_deletable(root, &home)?;
+    let deleting = fs::canonicalize(root)?.join("deleting");
+    fs::create_dir_all(&deleting)?;
+    if !fs::symlink_metadata(&deleting).is_ok_and(|meta| meta.is_dir()) {
+        bail!("{} isn't a real folder", deleting.display());
+    }
+    let id = home
+        .file_name()
+        .context("invalid kitchen home")?
+        .to_string_lossy();
+    let tombstone = deleting.join(format!("{id}-{}", std::process::id()));
+    // Renaming onto an existing empty folder would replace it.
+    if fs::symlink_metadata(&tombstone).is_ok() {
+        bail!("{} already exists", tombstone.display());
+    }
+    fs::rename(&home, &tombstone)?;
+    fs::remove_dir_all(tombstone)?;
+    Ok(unread)
+}
+
 pub fn list(root: &Path) -> Result<serde_json::Value> {
     let mut kitchens = Vec::new();
     if root.join("kitchens").exists() {
@@ -574,12 +714,8 @@ pub fn list(root: &Path) -> Result<serde_json::Value> {
                 continue;
             }
             let project = read(&home)?;
-            let running = crate::platform::request_timeout(
-                &home,
-                &crate::protocol::Request::Wake,
-                std::time::Duration::from_millis(200),
-            )
-            .is_ok();
+            // A supervisor holds its lock for as long as it runs, even while too busy to answer.
+            let running = crate::platform::supervisor_running(&home);
             kitchens.push(serde_json::json!({"id":home.file_name().map(|id|id.to_string_lossy()),"name":project.name,"cwd":project.cwd,"running":running}));
         }
     }
