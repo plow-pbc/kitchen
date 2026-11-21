@@ -689,12 +689,8 @@ pub fn list(root: &Path) -> Result<serde_json::Value> {
                 continue;
             }
             let project = read(&home)?;
-            let running = crate::platform::request_timeout(
-                &home,
-                &crate::protocol::Request::Wake,
-                std::time::Duration::from_millis(200),
-            )
-            .is_ok();
+            // A supervisor holds its lock for as long as it runs, even while too busy to answer.
+            let running = crate::platform::supervisor_running(&home);
             kitchens.push(serde_json::json!({"id":home.file_name().map(|id|id.to_string_lossy()),"name":project.name,"cwd":project.cwd,"running":running}));
         }
     }

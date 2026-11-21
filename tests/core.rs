@@ -3902,6 +3902,15 @@ fn close_by_an_older_supervisor_warns_that_the_kitchen_was_not_deleted() {
 }
 
 #[test]
+fn ls_counts_a_supervisor_running_even_when_its_answer_cannot_be_read() {
+    let k = Kitchen::new();
+    k.open();
+    // A newer build's answer is unreadable here, as a busy supervisor's is late, yet it runs.
+    let _newer = replace_supervisor(&k, r#"{"version":99}"#, None);
+    assert_eq!(k.call(&["ls"])["kitchens"][0]["running"], true);
+}
+
+#[test]
 fn update_kills_an_older_supervisor_that_refuses_requests_and_ignores_sigterm() {
     let (k, exe) = installed_kitchen(Kitchen::new());
     let out = k
