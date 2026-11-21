@@ -2,7 +2,8 @@
 //! that reconnects on its own, and the head chef's two writes.
 //!
 //! The live subscription runs on its own thread and only ever hands whole models to the shell,
-//! newest only, so a slow parse or a dead supervisor never blocks a key press. When the stream ends it says so
+//! newest only, so a slow parse or a dead supervisor never blocks a key press. When the stream
+//! ends, sends no first board, or goes quiet while its supervisor stops answering, it says so
 //! once, then retries until a supervisor answers again; the fresh snapshot ends the outage.
 
 use super::model::Model;
@@ -22,6 +23,22 @@ use std::{
 
 /// How long the live board waits between attempts to reach a supervisor that went away.
 const RETRY: Duration = Duration::from_millis(500);
+
+/// How long the stream may stay silent before the board checks on it.
+#[derive(Clone, Copy)]
+struct Deadlines {
+    /// For the first snapshot, which a healthy supervisor sends at once.
+    first: Duration,
+    /// Between snapshots, which come only with changes; then the supervisor is asked to answer.
+    quiet: Duration,
+    /// For that answer.
+    probe: Duration,
+}
+const DEADLINES: Deadlines = Deadlines {
+    first: Duration::from_secs(3),
+    quiet: Duration::from_secs(10),
+    probe: Duration::from_secs(2),
+};
 
 /// What the live subscription tells the shell.
 pub enum Feed {
@@ -64,12 +81,24 @@ pub fn fetch(home: &Path) -> Result<Model> {
 }
 
 /// Streams snapshots from `home`'s supervisor into `inbox` for as long as the shell holds it.
+/// A stream that sends nothing counts as lost once its supervisor stops answering too.
 pub fn subscribe(home: PathBuf, inbox: Mailbox) {
+    subscribe_within(home, inbox, DEADLINES);
+}
+
+fn subscribe_within(home: PathBuf, inbox: Mailbox, deadlines: Deadlines) {
+    let socket = crate::runtime::socket_path(&home, "control.sock");
     thread::spawn(move || {
+        let socket = match socket {
+            Ok(socket) => socket,
+            Err(error) => return post(&inbox, Feed::Lost(format!("{error:#}"))),
+        };
         // Whether the shell has been told the stream is down since its last snapshot.
         let mut down = false;
         while Arc::strong_count(&inbox) > 1 {
-            if let Err(error) = connect(&home).and_then(|socket| read(socket, &inbox, &mut down))
+            let stream = connect(&socket, &Request::Subscribe)
+                .and_then(|stream| read(stream, &socket, &inbox, &mut down, deadlines));
+            if let Err(error) = stream
                 && !down
             {
                 down = true;
@@ -87,31 +116,76 @@ fn post(inbox: &Mailbox, feed: Feed) {
         .put(feed);
 }
 
-fn connect(home: &Path) -> Result<UnixStream> {
-    let path = crate::runtime::socket_path(home, "control.sock")?;
-    let mut socket = UnixStream::connect(&path).with_context(|| {
+/// Opens a connection to the supervisor at `socket` and sends `request` on it.
+fn connect(socket: &Path, request: &Request) -> Result<UnixStream> {
+    let mut stream = UnixStream::connect(socket).with_context(|| {
         format!(
             "the kitchen's supervisor is not answering at {}",
-            path.display()
+            socket.display()
         )
     })?;
-    let mut line = protocol::stamp(&Request::Subscribe)?.to_string();
+    let mut line = protocol::stamp(request)?.to_string();
     line.push('\n');
-    socket.write_all(line.as_bytes())?;
-    Ok(socket)
+    stream.write_all(line.as_bytes())?;
+    Ok(stream)
 }
 
-/// Posts each snapshot on `socket`. Returns `Ok` only when the shell has gone away.
-fn read(socket: UnixStream, inbox: &Mailbox, down: &mut bool) -> Result<()> {
-    for line in BufReader::new(socket).lines() {
-        let model = Model::from_snapshot(protocol::decode_response(&line?)?)?;
+/// Whether the supervisor at `socket` answers within `timeout`.
+fn probe(socket: &Path, timeout: Duration) -> Result<()> {
+    let stream = connect(socket, &Request::Wake)?;
+    stream.set_read_timeout(Some(timeout))?;
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line)?;
+    protocol::decode_response(&line)?;
+    Ok(())
+}
+
+/// Posts each snapshot on `stream`. Returns `Ok` only when the shell has gone away.
+fn read(
+    stream: UnixStream,
+    socket: &Path,
+    inbox: &Mailbox,
+    down: &mut bool,
+    deadlines: Deadlines,
+) -> Result<()> {
+    stream.set_read_timeout(Some(deadlines.first))?;
+    let mut reader = BufReader::new(stream);
+    let mut line = Vec::new();
+    let mut first = true;
+    loop {
+        // A timed-out read keeps what it got in `line`, so a slow line still arrives whole.
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) => bail!("the kitchen's supervisor closed the board stream"),
+            Ok(_) => {
+                let text = String::from_utf8_lossy(&line);
+                let model = Model::from_snapshot(protocol::decode_response(&text)?)?;
+                line.clear();
+                if first {
+                    reader.get_ref().set_read_timeout(Some(deadlines.quiet))?;
+                    first = false;
+                }
+                post(inbox, Feed::Snapshot(Box::new(model)));
+                *down = false;
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                if first {
+                    bail!("the kitchen's supervisor sent no board after connecting");
+                }
+                // Quiet only means nothing changed, as long as the supervisor still answers.
+                probe(socket, deadlines.probe)
+                    .context("the kitchen's supervisor stopped answering")?;
+            }
+            Err(error) => return Err(error.into()),
+        }
         if Arc::strong_count(inbox) == 1 {
             return Ok(());
         }
-        post(inbox, Feed::Snapshot(Box::new(model)));
-        *down = false;
     }
-    bail!("the kitchen's supervisor closed the board stream")
 }
 
 /// Sends the head chef's answer to a question. The supervisor queues it to the sous.
@@ -188,12 +262,99 @@ pub fn report_text(home: &Path, id: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::net::UnixListener;
 
     fn model(revision: u64) -> Feed {
         Feed::Snapshot(Box::new(Model {
             revision,
             ..Model::default()
         }))
+    }
+
+    /// A supervisor stand-in on `home`'s socket: it sends `snapshots` snapshots to its first
+    /// subscriber, answers a wake only when `alive`, and otherwise keeps every connection open
+    /// and silent.
+    fn supervisor(home: &Path, snapshots: usize, alive: bool) -> UnixListener {
+        // The board's stream finds the socket from this thread's test runtime folder too.
+        let socket = crate::runtime::socket_path(home, "control.sock").unwrap();
+        let _ = std::fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = listener.try_clone().unwrap();
+        let state = super::super::model::tests::state();
+        let snapshot =
+            protocol::stamped_line(&state.snapshot(1, &Default::default()).unwrap()).unwrap();
+        thread::spawn(move || {
+            let mut open = Vec::new();
+            let mut subscribers = 0;
+            for mut stream in server.incoming().flatten() {
+                let mut request = String::new();
+                BufReader::new(&stream).read_line(&mut request).unwrap();
+                if request.contains("subscribe") {
+                    subscribers += 1;
+                    for _ in 0..snapshots * usize::from(subscribers == 1) {
+                        stream.write_all(snapshot.as_bytes()).unwrap();
+                    }
+                } else if alive {
+                    writeln!(
+                        stream,
+                        "{}",
+                        protocol::stamp(&serde_json::json!({})).unwrap()
+                    )
+                    .unwrap();
+                }
+                open.push(stream);
+            }
+        });
+        listener
+    }
+
+    const FAST: Deadlines = Deadlines {
+        first: Duration::from_millis(200),
+        quiet: Duration::from_millis(200),
+        probe: Duration::from_millis(200),
+    };
+
+    /// What the inbox holds after `wait`.
+    fn after(home: &Path, wait: Duration) -> Vec<Feed> {
+        let inbox = Mailbox::default();
+        subscribe_within(home.to_path_buf(), inbox.clone(), FAST);
+        thread::sleep(wait);
+        inbox.lock().unwrap().take()
+    }
+
+    fn lost(feeds: &[Feed]) -> Option<&str> {
+        feeds.iter().find_map(|f| match f {
+            Feed::Lost(why) => Some(why.as_str()),
+            Feed::Snapshot(_) => None,
+        })
+    }
+
+    #[test]
+    fn a_stream_that_never_sends_its_first_board_is_lost() {
+        let home = tempfile::tempdir().unwrap();
+        let _supervisor = supervisor(home.path(), 0, true);
+        let feeds = after(home.path(), Duration::from_millis(800));
+        assert!(
+            lost(&feeds).unwrap().contains("sent no board"),
+            "{:?}",
+            lost(&feeds)
+        );
+    }
+
+    #[test]
+    fn a_quiet_stream_is_lost_only_once_its_supervisor_stops_answering() {
+        let home = tempfile::tempdir().unwrap();
+        let _supervisor = supervisor(home.path(), 1, true);
+        let feeds = after(home.path(), Duration::from_millis(1000));
+        assert!(
+            matches!(&feeds[..], [Feed::Snapshot(_)]),
+            "quiet but answering is live"
+        );
+
+        let home = tempfile::tempdir().unwrap();
+        let _supervisor = supervisor(home.path(), 1, false);
+        let feeds = after(home.path(), Duration::from_millis(1000));
+        assert!(lost(&feeds).is_some_and(|why| why.contains("stopped answering")));
     }
 
     #[test]

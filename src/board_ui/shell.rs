@@ -678,23 +678,28 @@ impl Shell {
         } else {
             format!("kitchen board · {}", self.kitchen)
         };
+        // A stale marker always shows whole; the reason, then the title, give way to it.
         let (right, style) = match &self.stale {
-            Some(stale) => (
-                format!(
-                    "STALE since {} · reconnecting: {}",
-                    match age(now, stale.since).as_str() {
-                        "now" => "just now".to_owned(),
-                        ago => format!("{ago} ago"),
-                    },
-                    stale.why
-                ),
-                STALE,
-            ),
+            Some(stale) => {
+                let since = match age(now, stale.since).as_str() {
+                    "now" => "STALE just now".to_owned(),
+                    ago => format!("STALE {ago}"),
+                };
+                let long = format!("{since} · reconnecting: {}", stale.why);
+                let room = width.saturating_sub(title.width().min(20) + 1);
+                let right = if long.width() <= room {
+                    long
+                } else if since.width() + 18 <= room {
+                    widgets::truncate(&long, room)
+                } else {
+                    since
+                };
+                (right, STALE)
+            }
             None => (self.kind.name().to_owned(), DIM),
         };
-        let title_width = title.width();
-        let right = widgets::truncate(&right, width.saturating_sub(title_width + 2).max(12));
-        let gap = width.saturating_sub(title_width + right.width());
+        let title = widgets::truncate(&title, width.saturating_sub(right.width() + 1));
+        let gap = width.saturating_sub(title.width() + right.width());
         Line::from(vec![
             Span::styled(title, BOLD),
             Span::raw(" ".repeat(gap.max(1))),
@@ -937,8 +942,15 @@ mod tests {
         let mut shell = shell();
         shell.handle(Msg::Feed(Feed::Lost("supervisor gone".into())));
         let text = screen(&mut shell, 60);
-        assert!(text.contains("STALE since just now · reconnec"), "{text}");
+        assert!(text.contains("STALE just now · reconnecting:"), "{text}");
         assert!(text.contains("Ship today"), "the last snapshot stays up");
+        // A long kitchen name gives way: the marker always shows whole.
+        shell.kitchen = "a-kitchen-with-a-very-long-name-indeed-and-then-some".into();
+        let text = screen(&mut shell, 40);
+        assert!(
+            text.lines().next().unwrap().ends_with("STALE just now"),
+            "{text}"
+        );
         shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state())))));
         assert!(!screen(&mut shell, 60).contains("STALE"));
     }
