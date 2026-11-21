@@ -131,6 +131,8 @@ struct Shell {
     worker: Worker,
     /// Requests sent from input panels so far, so each result finds the panel that sent it.
     ops: u64,
+    /// Whether the last frame showed the picker's chosen option, which Enter would send.
+    choice_shown: bool,
     /// A viewer to run in the board's own terminal before the next draw.
     inline: Option<Jumped>,
     /// Where the inline viewer's helper reaches the supervisor.
@@ -158,6 +160,7 @@ impl Shell {
             toast: None,
             worker: Worker::start(home.to_path_buf(), by.clone(), rex),
             ops: 0,
+            choice_shown: false,
             inline: None,
             home: home.to_path_buf(),
             by: by.clone(),
@@ -510,6 +513,14 @@ impl Shell {
                     (false, KeyCode::Enter) => Some(Reply::Choice(*choice + 1)),
                     _ => None,
                 };
+                // Enter never sends an option the head chef couldn't see.
+                let reply = match reply {
+                    Some(_) if !self.choice_shown => {
+                        self.say("Make the terminal taller to see the option you'd send");
+                        return;
+                    }
+                    reply => reply,
+                };
                 if let Some(reply) = reply {
                     self.ops += 1;
                     let job = Job::Answer {
@@ -709,6 +720,8 @@ impl Shell {
         let now = crate::pause::now();
         let width = usize::from(area.width);
         let panel = self.panel(width, usize::from(area.height / 2));
+        // The rule, then the chosen option's label, lead the picker's lines.
+        self.choice_shown = panel.len() >= 2;
         let [header, body, panel_area, hint] = Split::vertical([
             Constraint::Length(1),
             Constraint::Fill(1),
@@ -879,13 +892,19 @@ impl Shell {
                 };
                 let mut lines = vec![rule(title)];
                 let wrapped = super::digest::wrap(&q.text, width, 2, 2);
-                // The question gets up to three lines, fewer when the panel is short.
-                let room = height.saturating_sub(1 + 4).clamp(1, 3);
+                // The chosen option comes first: the question gets up to three lines only
+                // where the panel has room for them and for the option's two.
+                let room = match height {
+                    0..=3 => 0,
+                    4..=5 => 1,
+                    _ => (height - 5).min(3),
+                };
                 for line in wrapped.iter().take(room) {
                     lines.push(Line::from(Span::styled(format!("  {line}"), BOLD)));
                 }
                 let rows = answer_rows(q, *choice, words, *editing, width);
-                lines.extend(window(rows, *choice, height.saturating_sub(lines.len())));
+                let options = height.saturating_sub(lines.len());
+                lines.extend(window(rows, *choice, options));
                 lines
             }
         }
@@ -950,19 +969,21 @@ fn answer_rows(
     rows
 }
 
-/// As many whole rows as fit in `height` lines, always including row `keep`, with a line
-/// saying how many more sit above or below when some don't fit.
-fn window(rows: Vec<Vec<Line<'static>>>, keep: usize, height: usize) -> Vec<Line<'static>> {
+/// At most `height` lines of `rows`: row `keep` always comes first, its leading lines kept when
+/// it alone is taller, then whole rows around it that fit, with a line saying how many more sit
+/// above or below where there is room for one.
+fn window(mut rows: Vec<Vec<Line<'static>>>, keep: usize, height: usize) -> Vec<Line<'static>> {
     let total: usize = rows.iter().map(Vec::len).sum();
     if total <= height {
         return rows.into_iter().flatten().collect();
     }
-    let room = height
-        .saturating_sub(2)
-        .max(rows.get(keep).map_or(1, Vec::len));
-    // Start at the kept row and add rows below, then above, while they fit.
-    let (mut start, mut end) = (keep, keep + 1);
+    if let Some(row) = rows.get_mut(keep) {
+        row.truncate(height);
+    }
     let mut used = rows.get(keep).map_or(0, Vec::len);
+    // Neighbours leave a line each for the counts above and below.
+    let room = height.saturating_sub(2).max(used);
+    let (mut start, mut end) = (keep, keep + 1);
     while end < rows.len() && used + rows[end].len() <= room {
         used += rows[end].len();
         end += 1;
@@ -972,13 +993,14 @@ fn window(rows: Vec<Vec<Line<'static>>>, keep: usize, height: usize) -> Vec<Line
         used += rows[start].len();
     }
     let more = |n: usize, way: &str| Line::from(Span::styled(format!("  {way} {n} more"), DIM));
-    let mut lines = Vec::new();
-    if start > 0 {
-        lines.push(more(start, "↑"));
-    }
     let below = rows.len() - end;
+    let mut lines = Vec::new();
+    if start > 0 && used < height {
+        lines.push(more(start, "↑"));
+        used += 1;
+    }
     lines.extend(rows.into_iter().skip(start).take(end - start).flatten());
-    if below > 0 {
+    if below > 0 && used < height {
         lines.push(more(below, "↓"));
     }
     lines
@@ -1392,6 +1414,58 @@ mod tests {
             text.contains("› 1 Option 1") && text.contains("↓ "),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_short_terminal_shows_the_chosen_option_or_sends_nothing() {
+        let mut state = state();
+        let options = (1..=7)
+            .map(|n| crate::board::Choice {
+                label: format!("Option {n}"),
+                reason: format!("reason {n}"),
+            })
+            .collect();
+        let q = state
+            .file_question(AskId(2), "Which one?", options, 7)
+            .unwrap();
+        let mut shell = shell();
+        shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
+        shell.apply(Action::Answer(q));
+        for height in [12, 9, 7, 6, 5, 4] {
+            let text = screen_of(&mut shell, 60, height);
+            assert!(
+                text.contains("› 7 Option 7 (recommended)"),
+                "{height} rows:\n{text}"
+            );
+            if height >= 6 {
+                assert!(text.contains("    reason 7"), "{height} rows:\n{text}");
+            }
+        }
+        // Too short to show any option: Enter sends nothing and says why.
+        let text = screen_of(&mut shell, 60, 3);
+        assert!(!text.contains("Option 7"), "{text}");
+        press(&mut shell, KeyCode::Enter);
+        assert!(matches!(
+            shell.input,
+            Some(Input::Answer { pending: None, .. })
+        ));
+        assert!(
+            shell
+                .toast
+                .as_deref()
+                .unwrap()
+                .starts_with("Make the terminal taller")
+        );
+        // Back at a size that shows it, Enter sends it.
+        screen_of(&mut shell, 60, 12);
+        press(&mut shell, KeyCode::Enter);
+        assert!(matches!(
+            shell.input,
+            Some(Input::Answer {
+                pending: Some(_),
+                ..
+            })
+        ));
     }
 
     /// The worker's results, once at least one has come back.
