@@ -341,7 +341,15 @@ pub fn plain(text: &str) -> String {
         match c {
             '\n' => out.push('\n'),
             '\t' => out.push_str("    "),
-            '\u{1b}' => skip_escape(&mut chars),
+            // ESC starts a sequence named by the next character.
+            '\u{1b}' => match chars.next() {
+                Some('[') => skip_csi(&mut chars),
+                Some(']' | 'P' | 'X' | '^' | '_') => skip_string(&mut chars),
+                _ => {}
+            },
+            // The same sequences from their one-character C1 introducers.
+            '\u{9b}' => skip_csi(&mut chars),
+            '\u{9d}' | '\u{90}' | '\u{98}' | '\u{9e}' | '\u{9f}' => skip_string(&mut chars),
             '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {}
             c if c.is_control() => {}
             c => out.push(c),
@@ -350,32 +358,33 @@ pub fn plain(text: &str) -> String {
     out
 }
 
-/// Skips the rest of an escape sequence whose ESC was just read.
-fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) {
-    match chars.next() {
-        // CSI: parameters, then one final byte.
-        Some('[') => {
-            for c in chars.by_ref() {
-                if ('\u{40}'..='\u{7e}').contains(&c) {
-                    break;
-                }
-            }
+/// One line of plain text, for a header, hint or status message.
+pub fn plain_line(text: &str) -> String {
+    plain(text).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Skips a control sequence's parameters and its one final character.
+fn skip_csi(chars: &mut std::iter::Peekable<std::str::Chars>) {
+    for c in chars.by_ref() {
+        if ('\u{40}'..='\u{7e}').contains(&c) {
+            break;
         }
-        // OSC, DCS and the other string sequences end at BEL or ESC \.
-        Some(']' | 'P' | 'X' | '^' | '_') => {
-            while let Some(c) = chars.next() {
-                if c == '\u{7}' {
-                    break;
+    }
+}
+
+/// Skips an OSC, DCS, SOS, PM or APC payload up to its terminator: BEL, ESC \ or ST.
+fn skip_string(chars: &mut std::iter::Peekable<std::str::Chars>) {
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{7}' | '\u{9c}' => break,
+            '\u{1b}' => {
+                if chars.peek() == Some(&'\\') {
+                    chars.next();
                 }
-                if c == '\u{1b}' {
-                    if chars.peek() == Some(&'\\') {
-                        chars.next();
-                    }
-                    break;
-                }
+                break;
             }
+            _ => {}
         }
-        _ => {}
     }
 }
 
@@ -534,6 +543,12 @@ pub(super) mod tests {
             ),
             "ared    b\ncdef"
         );
+        // The one-character C1 forms carry the same payloads, and ST ends a string.
+        assert_eq!(
+            plain("a\u{9b}31mb\u{9d}0;title\u{9c}c\u{90}q\u{1b}\\d\u{9f}x\u{7}e"),
+            "abcde"
+        );
+        assert_eq!(plain_line(" two\n lines\u{1b}[K "), "two lines");
         let mut state = state();
         state.tickets[0].text = "\u{1b}[2Jwipe\u{1b}[H".into();
         assert_eq!(model(&state).tickets[0].text, "wipe");

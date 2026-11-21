@@ -16,7 +16,7 @@ use super::{
     Action, Context, Layout, LayoutKind,
     client::{self, Feed},
     jump::{Jumped, Jumper, Target},
-    model::{Item, Model, age},
+    model::{Item, Model, age, plain_line},
     widgets::{self, BOLD, Cursor, DIM, STALE, YOU},
 };
 use crate::{
@@ -126,7 +126,7 @@ impl Shell {
         Shell {
             home: home.to_path_buf(),
             by,
-            kitchen,
+            kitchen: plain_line(&kitchen),
             model,
             stale: None,
             kind,
@@ -177,7 +177,7 @@ impl Shell {
             .status();
         *terminal = ratatui::init();
         if let Err(error) = status {
-            self.toast = Some(format!("Could not open the agent's screen: {error}"));
+            self.say(format!("Could not open the agent's screen: {error}"));
         }
         Ok(())
     }
@@ -192,7 +192,7 @@ impl Shell {
             Msg::Feed(Feed::Lost(why)) => {
                 self.stale = Some(Stale {
                     since: crate::pause::now(),
-                    why,
+                    why: plain_line(&why),
                 })
             }
             Msg::Key(key) => return self.key(key),
@@ -272,22 +272,22 @@ impl Shell {
                         words: String::new(),
                     })
                 }
-                _ => self.toast = Some(format!("{question} is no longer open")),
+                _ => self.say(format!("{question} is no longer open")),
             },
             Action::Compose { ask, text } => self.input = Some(Input::Compose { ask, text }),
             Action::Jump(item) => match super::jump::agent_for(&self.model, &item) {
                 Ok(agent) => self.jump(Target::Agent(agent)),
-                Err(error) => self.toast = Some(format!("{error:#}")),
+                Err(error) => self.say(format!("{error:#}")),
             },
             Action::JumpToSous(ask) => self.jump(Target::Sous(ask)),
             Action::OpenExplainer(_) | Action::RefreshExplainer(_) => {
-                self.toast = Some("Not in this build of the board yet".into())
+                self.say("Not in this build of the board yet")
             }
             Action::NextLayout => {
                 let index = self.kind as usize;
                 self.kind = LayoutKind::ALL[(index + 1) % LayoutKind::ALL.len()];
                 self.screens.clear();
-                self.toast = Some(format!("Layout: {}", self.kind.name()));
+                self.say(format!("Layout: {}", self.kind.name()));
             }
             Action::Quit => {}
         }
@@ -364,25 +364,33 @@ impl Shell {
     }
 
     fn jump(&mut self, target: Target) {
-        self.toast = Some(match self.jumper.jump(target) {
+        let said = match self.jumper.jump(target) {
             Ok((Jumped::Inline(command), said)) => {
                 self.inline = Some(command);
                 said.unwrap_or_else(|| "Back on the board".into())
             }
             Ok((Jumped::Elsewhere(opened), said)) => said.unwrap_or(opened),
             Err(error) => format!("Can't jump: {error:#}"),
-        });
+        };
+        self.say(said);
+    }
+
+    /// Shows `text` on the hint line until the next key. It may carry an error from elsewhere,
+    /// so it is made one plain line first.
+    fn say(&mut self, text: impl AsRef<str>) {
+        self.toast = Some(plain_line(text.as_ref()));
     }
 
     /// Closes the input panel when a write succeeded, and says how it went either way.
     fn send(&mut self, sent: Result<()>, done: impl FnOnce() -> String) {
-        self.toast = Some(match sent {
+        let said = match sent {
             Ok(()) => {
                 self.input = None;
                 done()
             }
             Err(error) => format!("Not sent: {error:#}"),
-        });
+        };
+        self.say(said);
     }
 
     /// A title and the full text for an item's text screen.
@@ -821,6 +829,23 @@ mod tests {
         assert!(text.contains("Ship today"), "the last snapshot stays up");
         shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state())))));
         assert!(!screen(&mut shell, 60).contains("STALE"));
+    }
+
+    #[test]
+    fn the_kitchen_name_reasons_and_messages_reach_the_screen_as_plain_text() {
+        let mut shell = Shell::new(
+            Path::new("/nonexistent"),
+            Caller::HeadChef,
+            "pr\u{1b}]0;owned\u{7}oj\u{9b}2J".into(),
+            model(&state()),
+            LayoutKind::Lanes,
+        );
+        shell.handle(Msg::Feed(Feed::Lost("gone\u{1b}[31m\nfor now".into())));
+        let text = screen(&mut shell, 100);
+        assert!(text.contains("kitchen board · proj "), "{text}");
+        assert!(text.contains("reconnecting: gone for now"), "{text}");
+        shell.say("Not sent: \u{9d}8;;x\u{9c}refused");
+        assert!(screen(&mut shell, 100).contains("Not sent: refused"));
     }
 
     #[test]
