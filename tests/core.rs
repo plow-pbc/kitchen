@@ -2946,7 +2946,7 @@ fn only_a_git_subfolder_finds_the_kitchen_above_it() {
     let error = String::from_utf8_lossy(&out.stderr);
     assert!(
         error.contains(
-            "No kitchen for this folder or any folder above it in this checkout. Run kitchen open in the folder whose kitchen you want, or pass --kitchen NAME."
+            "No kitchen for this folder. Run kitchen open in the folder whose kitchen you want, or pass --kitchen NAME."
         ),
         "{error}"
     );
@@ -4231,4 +4231,73 @@ fn release_state_from_version_2_resumes_its_agents() {
     let saved: Value =
         serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
     assert_eq!(saved["version"], 2);
+}
+
+#[test]
+fn a_second_plain_open_returns_to_the_same_kitchen() {
+    let k = Kitchen::new();
+    let opened = k
+        .command()
+        .env("KITCHEN_TEST_ATTACH", "1")
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(opened.status.success());
+    let state = k.wait(|s| agent(s, "sous")["ready"] == true);
+    let handle = agent(&state, "sous")["handle"]["Hosted"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let count = || {
+        fs::read_dir(k.home.path().join("kitchens"))
+            .unwrap()
+            .count()
+    };
+    let before = count();
+    let mut command = k.command();
+    command.arg("open");
+    let out = on_terminal(command);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!("attached {handle}\n")
+    );
+    let piped = k.command().arg("open").output().unwrap();
+    assert!(String::from_utf8_lossy(&piped.stderr).contains("kitchen already open"));
+    assert_eq!(count(), before);
+    assert_eq!(
+        agent(&k.call(&["status", "--full"]), "sous")["execution"],
+        agent(&state, "sous")["execution"]
+    );
+}
+
+#[test]
+fn outside_git_the_missing_kitchen_error_names_no_checkout() {
+    let k = Kitchen::new();
+    let out = k.command().arg("status").output().unwrap();
+    assert!(!out.status.success());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        error.contains(
+            "No kitchen for this folder. Run kitchen open in the folder whose kitchen you want, or pass --kitchen NAME."
+        ),
+        "{error}"
+    );
+    assert!(!error.contains("checkout"), "{error}");
+    let repo = k.home.path().join("repo-without-kitchen");
+    fs::create_dir_all(repo.join("sub")).unwrap();
+    git(&repo, &["init", "-q"]);
+    let out = k
+        .command()
+        .current_dir(repo.join("sub"))
+        .arg("status")
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains(
+        "No kitchen for this folder or any folder above it in this checkout. Run kitchen open in the folder whose kitchen you want, or pass --kitchen NAME."
+    ));
 }
