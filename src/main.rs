@@ -245,6 +245,7 @@ fn run(cli: Cli) -> Result<()> {
     }
     let mut warnings = Vec::new();
     let mut extra = serde_json::Map::new();
+    let mut stopped = None;
     let request = match cli.command {
         Action::Open {
             name: _,
@@ -286,6 +287,12 @@ fn run(cli: Cli) -> Result<()> {
         }
         Action::Close => {
             project::check_deletable(&root, &home)?;
+            // With no supervisor running, close holds the lifecycle lock and the lock older
+            // supervisors take, from before the on-close hook through deletion, so no open or
+            // supervisor of any build starts in between.
+            if let Some(lifecycle) = project::lock_for_open(&home)? {
+                stopped = platform::lock_supervisor(&home)?.map(|own| (lifecycle, own));
+            }
             warnings.extend(project::script(&home, "on-close"));
             Request::Close
         }
@@ -383,10 +390,9 @@ fn run(cli: Cli) -> Result<()> {
     // A stopped kitchen still has saved agents, and possibly leftover agent processes or a Codex
     // thread. Close stops and retires them here as its supervisor would, without delivering a
     // queued ticket first.
-    let mut response = if request == Request::Close && !platform::supervisor_running(&home) {
-        supervisor::close_stopped(&home)?
-    } else {
-        platform::request(&home, &request)?
+    let mut response = match stopped {
+        Some(_locks) => supervisor::close_stopped(&home)?,
+        None => platform::request(&home, &request)?,
     };
     // A supervisor from an older build closes without deleting the kitchen or saying whether it did.
     if response["closed"] == true

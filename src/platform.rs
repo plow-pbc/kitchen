@@ -269,6 +269,16 @@ fn unlock(file: &File) {
         libc::flock(file.as_raw_fd(), libc::LOCK_UN);
     }
 }
+/// Takes `home`'s supervisor lock, the one supervisors of every build hold until they exit, or
+/// returns None while one holds it.
+pub fn lock_supervisor(home: &Path) -> Result<Option<KitchenLock>> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(home.join("supervisor.lock"))?;
+    Ok(try_lock(&file).then_some(KitchenLock(file)))
+}
 /// Whether a supervisor holds `home`'s lock; it holds it until it exits.
 pub fn supervisor_running(home: &Path) -> bool {
     let Ok(lock) = File::open(home.join("supervisor.lock")) else {

@@ -1305,10 +1305,12 @@ pub fn run(home: &Path) -> Result<()> {
 }
 
 /// Closes kitchen `home`, whose supervisor isn't running, in this process: the close a supervisor
-/// runs, under the same lifecycle lock from shutdown through deletion, and with no ticket
-/// dispatched first. Returns the answer a supervisor would send.
+/// runs, with no ticket dispatched first. The caller holds the kitchen's supervisor locks from
+/// before shutdown through deletion. Returns the answer a supervisor would send.
 pub fn close_stopped(home: &Path) -> Result<Value> {
-    let _lock = lifecycle_lock(home)?;
+    if !home.join("project.json").exists() {
+        bail!("kitchen {} was already closed", home.display());
+    }
     let response = Supervisor::new(home.to_owned(), host(home)?)?.command(&Request::Close)?;
     protocol::stamp(&response)
 }

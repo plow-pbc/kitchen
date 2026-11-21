@@ -4666,6 +4666,32 @@ fn close_keeps_a_cook_it_could_not_retire_until_a_retry_succeeds() {
 }
 
 #[test]
+fn close_of_a_stopped_kitchen_holds_both_supervisor_locks_from_its_on_close_hook() {
+    let k = Kitchen::new();
+    k.open();
+    let home = k.instance();
+    let id = home.file_name().unwrap().to_string_lossy().into_owned();
+    kill_supervisor(&k);
+    // The hook reports whether an open or a supervisor of any build could start meanwhile.
+    let seen = k.home.path().join("seen");
+    fs::create_dir(k.cwd.join(".kitchen")).unwrap();
+    fs::write(
+        k.cwd.join(".kitchen/on-close.sh"),
+        format!(
+            "python3 -c 'import fcntl, sys\nseen = []\nfor path in sys.argv[2:]:\n    f = open(path, \"a\")\n    try:\n        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\n        seen.append(\"free\")\n    except OSError:\n        seen.append(\"held\")\nopen(sys.argv[1], \"w\").write(\" \".join(seen))' {} {} {}\n",
+            seen.display(),
+            k.home.path().join("locks").join(format!("{id}.lock")).display(),
+            home.join("supervisor.lock").display(),
+        ),
+    )
+    .unwrap();
+    let closed = k.call(&["close"]);
+    assert_eq!(closed["stopped"], true, "{closed}");
+    assert_eq!(fs::read_to_string(&seen).unwrap(), "held held");
+    assert!(!home.exists());
+}
+
+#[test]
 fn close_interrupted_at_any_point_leaves_a_kitchen_a_retry_closes() {
     for delay in [0, 10, 20, 30, 40, 50, 200] {
         let k = Kitchen::new();
