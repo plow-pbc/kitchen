@@ -59,9 +59,14 @@ pub enum Done {
     Answered(u64, QuestionId, Result<()>),
     Messaged(u64, AskId, Result<()>),
     Jumped(Result<Jumped>),
+    /// A line to show on the board while a request is still running.
+    Note(String),
     Opened(Result<()>),
     Refreshed(AskId, Result<()>),
-    Report { ticket: String, text: String },
+    Report {
+        ticket: String,
+        text: String,
+    },
 }
 
 pub struct Worker {
@@ -96,7 +101,12 @@ impl Worker {
                         let sent = client::message(&home, &by, &history, ask, text, request_id);
                         Done::Messaged(op, ask, sent)
                     }
-                    Job::Jump(target) => Done::Jumped(jumper.jump(target)),
+                    Job::Jump(target) => {
+                        let note = |said: String| {
+                            let _ = finished.send(Done::Note(said));
+                        };
+                        Done::Jumped(jumper.jump(target, &note))
+                    }
                     Job::OpenExplainer(link) => Done::Opened(crate::platform::open_page(&link)),
                     Job::RefreshExplainer { ask, history } => {
                         let sent = client::refresh_explainer(&home, &by, &history, ask);

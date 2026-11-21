@@ -225,6 +225,10 @@ pub enum Request {
         ask: AskId,
         #[serde(default)]
         viewer: Option<String>,
+        /// Only say whether the sous runs in its own Rex tab and whether the tag would be
+        /// typed there now; type nothing and bring nothing forward.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        check: bool,
         by: Caller,
         /// The board history the caller read its IDs from; a different one is refused.
         #[serde(default, skip_serializing_if = "Option::is_none")]

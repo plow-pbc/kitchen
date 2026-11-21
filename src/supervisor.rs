@@ -626,10 +626,14 @@ impl Supervisor {
             }
             Request::Jump { name, viewer } => self.jump(name, viewer),
             Request::TagSous {
-                ask, viewer, by, ..
+                ask,
+                viewer,
+                check,
+                by,
+                ..
             } => {
                 self.same_board(request)?;
-                self.tag_sous(*ask, viewer.as_deref(), by)
+                self.tag_sous(*ask, viewer.as_deref(), *check, by)
             }
             Request::SweepViews => Ok(json!({"swept": self.host.sweep_views()?})),
             Request::EndView { viewer } => {

@@ -6181,6 +6181,9 @@ fn a_jump_types_nothing_and_only_the_head_chefs_ask_tag_can_be_typed() {
         "board-1"
     );
     assert_eq!(ask(json!({"op": "sweep-views"}))["swept"], 0);
+    // A check types nothing; a hosted sous has no tab of its own.
+    let check = ask(json!({"op": "tag-sous", "ask": "A1", "check": true, "by": "head_chef"}));
+    assert_eq!(check["own_tab"], false, "{check}");
 }
 
 #[test]

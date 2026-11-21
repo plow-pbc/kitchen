@@ -265,11 +265,28 @@ pub fn tag_sous(home: &Path, by: &Caller, tag: &Tag, viewer: Option<&str>) -> Re
         &Request::TagSous {
             ask: tag.ask,
             viewer: viewer.map(String::from),
+            check: false,
             by: by.clone(),
             history: Some(tag.history.clone()),
         },
     )?;
     Ok((answer["viewing"] == true).then(|| answer["typed"] == true))
+}
+
+/// For a sous in its own Rex tab, whether its tag would be typed if the tab came forward now;
+/// none for a sous in the kitchen's sessions. Types nothing and moves nothing.
+pub fn check_tag(home: &Path, by: &Caller, tag: &Tag) -> Result<Option<bool>> {
+    let answer = crate::platform::request(
+        home,
+        &Request::TagSous {
+            ask: tag.ask,
+            viewer: None,
+            check: true,
+            by: by.clone(),
+            history: Some(tag.history.clone()),
+        },
+    )?;
+    Ok((answer["own_tab"] == true).then(|| answer["would_type"] == true))
 }
 
 /// How long a new viewer has to show the sous before the board stops asking for its tag.

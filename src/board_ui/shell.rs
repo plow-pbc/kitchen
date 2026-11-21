@@ -576,7 +576,7 @@ impl Shell {
                 self.sent(op, result, done);
             }
             Done::Jumped(Ok(inline @ Jumped::Inline { .. })) => self.inline = Some(inline),
-            Done::Jumped(Ok(Jumped::Elsewhere(said))) => self.say(said),
+            Done::Jumped(Ok(Jumped::Elsewhere(said))) | Done::Note(said) => self.say(said),
             // A refusal already leads with what to do instead.
             Done::Jumped(Err(error)) => self.say(format!("{error:#}")),
             Done::Opened(Ok(())) => self.say("The explainer is open in your browser"),

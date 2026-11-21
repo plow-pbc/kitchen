@@ -39,6 +39,7 @@ impl Supervisor {
         &mut self,
         ask: AskId,
         viewer: Option<&str>,
+        check: bool,
         by: &Caller,
     ) -> Result<Value> {
         if *by != Caller::HeadChef {
@@ -57,6 +58,20 @@ impl Supervisor {
         let alive = a.handle.alive(&mut *self.host);
         let idle = a.state(alive) == "idle";
         let input = adapter(&mut self.claude, &mut self.codex, a.backend);
+        if check {
+            // Whether a tag would land if the sous's own Rex tab came forward now.
+            return Ok(match (&a.handle, &a.rex) {
+                (Handle::Terminal(process), Some(place)) => json!({
+                    "own_tab": true,
+                    "would_type": place.foreground().is_ok_and(|pid| pid == process.pid)
+                        && idle
+                        && place
+                            .screen()
+                            .is_ok_and(|screen| input.input_is_empty(&screen)),
+                }),
+                _ => json!({"own_tab": false}),
+            });
+        }
         let typed = match (&a.handle, &a.rex, viewer) {
             (Handle::Hosted(h), _, Some(viewer)) => {
                 // Not in front yet: the board asks again shortly.
