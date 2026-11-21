@@ -710,7 +710,7 @@ pub fn catalog() -> Result<Value> {
             })
         })
         .collect::<Vec<_>>();
-    Ok(json!({"specVersion":"1.0","entries":entries}))
+    Ok(json!({"specVersion":"0.9","entries":entries}))
 }
 
 pub fn can_resume(agent: &crate::state::Agent) -> bool {

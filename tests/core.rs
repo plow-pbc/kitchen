@@ -949,7 +949,7 @@ fn clear_manual_reports_compact_status_and_project_memory() {
 fn role_catalog_is_installed_and_listed_for_the_sous() {
     let k = Kitchen::new();
     let catalog = k.call(&["roles", "--json"]);
-    assert_eq!(catalog["specVersion"], "1.0");
+    assert_eq!(catalog["specVersion"], "0.9");
     let entries = catalog["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 4);
     for entry in entries {
