@@ -147,6 +147,7 @@ pub fn open_worktree(root: &Path, cwd: &Path, name: &str) -> Result<(PathBuf, bo
     fs::create_dir_all(&kitchens)?;
     if let Some(home) = saved_home(&kitchens, &target)? {
         if created {
+            let _lock = lock_for_open(&home)?;
             let mut project = read(&home)?;
             project.created_worktree = true;
             save(&home, &project)?;
@@ -180,7 +181,21 @@ pub fn worktree_name(source: &Path, folder: &Path) -> Option<String> {
     Some(name.to_owned())
 }
 
+/// Holds kitchen `home`'s lifecycle lock while an open writes its files, waiting for a close or
+/// another open to finish. A running supervisor holds the lock itself and keeps a close from
+/// deleting the kitchen, so then there is nothing to take.
+pub fn lock_for_open(home: &Path) -> Result<Option<crate::platform::KitchenLock>> {
+    if let Ok(lock) = crate::platform::lock_kitchen(home, std::time::Duration::ZERO) {
+        return Ok(Some(lock));
+    }
+    if crate::platform::answers(home) {
+        return Ok(None);
+    }
+    crate::platform::lock_kitchen(home, std::time::Duration::from_secs(10)).map(Some)
+}
+
 fn add(home: &Path, cwd: PathBuf, source: PathBuf, created_worktree: bool) -> Result<PathBuf> {
+    let _lock = lock_for_open(home)?;
     fs::create_dir_all(home)?;
     let repo = repo(&cwd);
     let prefix = repo.as_ref().map(|r| r.prefix.as_str());
@@ -565,45 +580,62 @@ pub fn remove_worktree(home: &Path, stopped: bool) -> Result<Option<serde_json::
     Ok(Some(serde_json::json!({"path":cwd,"removed":true})))
 }
 
-/// Refuses a kitchen record that close must not act on: anything but a real folder directly
-/// under `<root>/kitchens`, such as a symlink to a folder elsewhere.
-pub fn check_deletable(root: &Path, home: &Path) -> Result<()> {
-    let real = fs::symlink_metadata(home).is_ok_and(|meta| meta.is_dir());
-    let kitchens = fs::canonicalize(root.join("kitchens"))?;
-    let parent = home.parent().map(fs::canonicalize).transpose()?;
-    if !real || parent.as_deref() != Some(kitchens.as_path()) {
+/// Refuses a kitchen record that close must not act on. The kitchens folder must be a real
+/// folder directly in the canonical kitchen root, and the record a real folder directly in it, so
+/// a symlink at either level can't point close at a folder elsewhere. Returns that folder's path
+/// under the canonical root, the only path close deletes.
+pub fn check_deletable(root: &Path, home: &Path) -> Result<PathBuf> {
+    let real_dir = |path: &Path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
+    let root = fs::canonicalize(root)?;
+    let kitchens = root.join("kitchens");
+    let entry = home
+        .file_name()
+        .filter(|id| !matches!(id.to_str(), Some("." | "..")))
+        .map(|id| kitchens.join(id));
+    let confined = real_dir(&kitchens)
+        && entry.as_deref().is_some_and(real_dir)
+        && home
+            .parent()
+            .map(fs::canonicalize)
+            .transpose()
+            .ok()
+            .flatten()
+            == Some(kitchens.clone());
+    let Some(entry) = entry.filter(|_| confined) else {
         bail!(
             "Refused: {} isn't a kitchen folder in {}, so close won't stop or delete it. Remove it by hand if it is stale.",
             home.display(),
             kitchens.display()
         );
-    }
-    Ok(())
+    };
+    Ok(entry)
 }
 
 /// Deletes a closed kitchen's folder so the kitchen leaves `kitchen ls`, and returns how many
-/// reports were still unread. It holds the kitchen's lock throughout, which a running supervisor
-/// also holds, so no supervisor can start in the folder while it is deleted. The project wiki
-/// lives outside the folder and is kept; one still inside an older kitchen's folder is moved out
-/// first, and a kitchen whose inside wiki can't be moved is kept.
+/// reports were still unread. It holds the kitchen's lifecycle lock throughout, which a running
+/// supervisor and an open writing the kitchen's files also hold, so neither can happen while the
+/// folder is deleted. The project wiki lives outside the folder and is kept; one still inside an
+/// older kitchen's folder is moved out first, and a kitchen whose inside wiki can't be moved is
+/// kept.
 pub fn forget(root: &Path, home: &Path) -> Result<usize> {
-    let lock = crate::platform::kitchen_lock(home)?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !crate::platform::try_lock(&lock) || crate::platform::supervisor_running(home) {
+    let wait = std::time::Duration::from_secs(10);
+    let _lock = crate::platform::lock_kitchen(home, wait)?;
+    // A supervisor from an older build holds only the lock inside the folder.
+    let deadline = std::time::Instant::now() + wait;
+    while crate::platform::supervisor_running(home) {
         if std::time::Instant::now() > deadline {
             bail!("its supervisor is still running");
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    check_deletable(root, home)?;
+    let home = check_deletable(root, home)?;
     let inside = home.join("wiki");
     if fs::symlink_metadata(&inside).is_ok_and(|meta| meta.is_dir()) {
-        let (shared, _) = wiki(home)?;
+        let (shared, _) = wiki(&home)?;
         if fs::symlink_metadata(&inside).is_ok_and(|meta| meta.is_dir()) {
+            let (inside, shared) = (inside.display(), shared.display());
             bail!(
-                "it still keeps a wiki at {}, and the project wiki at {} already exists. Move what you need from the first into the second and remove the first",
-                inside.display(),
-                shared.display()
+                "it has an old wiki at {inside}, and the project wiki already exists at {shared}. Move anything you need from {inside} into {shared}, then delete {inside}"
             );
         }
     }
@@ -619,8 +651,8 @@ pub fn forget(root: &Path, home: &Path) -> Result<usize> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
         Err(error) => return Err(error.into()),
     };
-    fs::remove_dir_all(home)?;
-    crate::platform::unlock(&lock);
+    // Checked again here, the last moment before deleting.
+    fs::remove_dir_all(check_deletable(root, &home)?)?;
     Ok(unread)
 }
 

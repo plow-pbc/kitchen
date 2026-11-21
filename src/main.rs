@@ -62,7 +62,7 @@ enum Action {
         #[arg(long)]
         effort: Option<String>,
     },
-    /// Stop the kitchen and delete it: its agents, their conversations, notes, tickets and reports. The project wiki is kept.
+    /// Stop the kitchen and delete its agents, their conversations, notes, tickets and reports. Your project files and the wiki are kept.
     ///
     /// If kitchen open NAME added this kitchen's worktree, close also removes it, unless an agent is still running, it has uncommitted, untracked or ignored files, or its detached HEAD is on no branch or tag. The branch is never deleted.
     Close,
@@ -247,6 +247,12 @@ fn run(cli: Cli) -> Result<()> {
             model,
             effort,
         } => {
+            // Held while this open writes the kitchen's files, so a close deleting the kitchen
+            // finishes first; released before the supervisor starts, since it takes it too.
+            let lock = project::lock_for_open(&home)?;
+            if !home.join("project.json").exists() {
+                bail!("kitchen close just deleted this kitchen; run kitchen open again");
+            }
             if created {
                 let project = project::read(&home)?;
                 extra.insert(
@@ -259,6 +265,7 @@ fn run(cli: Cli) -> Result<()> {
             if new {
                 extra.insert("wiki_created".into(), json!(wiki));
             }
+            drop(lock);
             ensure_supervisor(&home, &fs::canonicalize(env::current_exe()?)?)?;
             // From a terminal, a kitchen that is already running shows its sous instead of an answer.
             let attach = !detach && std::io::stdin().is_terminal();
@@ -395,14 +402,19 @@ fn run(cli: Cli) -> Result<()> {
                     ));
                     None
                 }
-                Err(error) => Some(format!("{error:#}")),
+                Err(error) => Some((format!("{error:#}"), "")),
             }
         } else {
-            Some("an agent may still be running".into())
+            Some((
+                "an agent may still be running".into(),
+                " once it has stopped",
+            ))
         };
-        if let Some(reason) = kept {
+        // The retry names the kitchen, so it closes this one wherever it is run from.
+        if let Some((reason, when)) = kept {
+            let id = home.file_name().unwrap_or_default().to_string_lossy();
             warnings.push(format!(
-                "The kitchen wasn't deleted: {reason}. Run kitchen close again."
+                "The kitchen wasn't deleted: {reason}. Run kitchen close --kitchen {id} again{when}."
             ));
         }
     }

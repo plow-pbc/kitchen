@@ -1880,9 +1880,17 @@ fn close_finishes_when_codex_retire_fails() {
     // A Codex turn may still run, so the kitchen keeps its record for a later close.
     assert_eq!(result["stopped"], false, "{result}");
     assert_eq!(k.call(&["ls"])["kitchens"].as_array().unwrap().len(), 1);
+    let id = k
+        .instance()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
     assert_eq!(
         result["warnings"].as_array().unwrap().last().unwrap(),
-        "The kitchen wasn't deleted: an agent may still be running. Run kitchen close again."
+        &format!(
+            "The kitchen wasn't deleted: an agent may still be running. Run kitchen close --kitchen {id} again once it has stopped."
+        )
     );
     // Only the cook whose Codex turn close couldn't confirm stopped is kept, for that retry.
     let saved: Value =
@@ -4500,7 +4508,34 @@ fn close_keeps_a_cook_it_could_not_retire_until_a_retry_succeeds() {
         ["worker"]
     );
     mock.reject(&[]);
-    let retried = k.call(&["close"]);
+    // Run the retry the warning prints, from a folder with no kitchen of its own.
+    let warning = first["warnings"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .as_str()
+        .unwrap();
+    let retry = warning
+        .split_once("Run kitchen ")
+        .unwrap()
+        .1
+        .strip_suffix(" again once it has stopped.")
+        .unwrap();
+    let elsewhere = k.home.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let out = k
+        .command()
+        .args(retry.split(' '))
+        .current_dir(&elsewhere)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let retried: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(retried["stopped"], true, "{retried}");
     assert_eq!(
         mock.requests()
@@ -4532,12 +4567,13 @@ fn close_keeps_a_kitchen_whose_inside_wiki_would_be_lost() {
         .unwrap()
         .as_str()
         .unwrap();
-    assert!(
-        warning.starts_with("The kitchen wasn't deleted: it still keeps a wiki at ")
-            && warning.contains(&inside.display().to_string())
-            && warning.contains(&wiki.display().to_string())
-            && warning.ends_with("Run kitchen close again."),
-        "{warning}"
+    let id = home.file_name().unwrap().to_string_lossy();
+    let (old, shared) = (inside.display(), wiki.display());
+    assert_eq!(
+        warning,
+        format!(
+            "The kitchen wasn't deleted: it has an old wiki at {old}, and the project wiki already exists at {shared}. Move anything you need from {old} into {shared}, then delete {old}. Run kitchen close --kitchen {id} again."
+        )
     );
     assert_eq!(fs::read_to_string(inside.join("old.md")).unwrap(), "old");
     assert_eq!(
@@ -4618,7 +4654,7 @@ fn close_on_a_stopped_kitchen_never_dispatches_a_queued_ticket() {
         assert!(start.elapsed() < Duration::from_secs(5), "{error}");
         thread::sleep(Duration::from_millis(30));
     };
-    assert!(refused.contains("this kitchen is closing"), "{refused}");
+    assert!(refused.contains("This kitchen is closing"), "{refused}");
     thread::sleep(Duration::from_millis(500));
     let received = k
         .instance()
@@ -4633,4 +4669,110 @@ fn close_on_a_stopped_kitchen_never_dispatches_a_queued_ticket() {
     let closed = k.call(&["close"]);
     assert_eq!(closed["stopped"], true, "{closed}");
     assert!(close_only.wait().unwrap().success());
+}
+
+#[test]
+fn close_refuses_kitchens_when_the_kitchens_folder_is_a_symlink() {
+    let k = Kitchen::new();
+    let outside = k.home.path().join("outside");
+    let entry = outside.join("linked");
+    fs::create_dir_all(entry.join("notes")).unwrap();
+    fs::write(entry.join("notes/keep.md"), "keep").unwrap();
+    fs::write(
+        entry.join("project.json"),
+        json!({"name":"linked","cwd":k.cwd}).to_string(),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&outside, k.home.path().join("kitchens")).unwrap();
+    let out = k
+        .command()
+        .args(["--kitchen", "linked", "close"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("isn't a kitchen folder in"), "{error}");
+    assert_eq!(
+        fs::read_to_string(entry.join("notes/keep.md")).unwrap(),
+        "keep"
+    );
+    assert!(!entry.join("supervisor.log").exists());
+}
+
+/// Holds kitchen `id`'s lifecycle lock, as a close deleting it does, until the result is dropped.
+fn hold_kitchen_lock(k: &Kitchen, id: &str) -> fs::File {
+    use std::os::unix::io::AsRawFd;
+    let locks = k.home.path().join("locks");
+    fs::create_dir_all(&locks).unwrap();
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(locks.join(format!("{id}.lock")))
+        .unwrap();
+    assert_eq!(
+        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    file
+}
+
+#[test]
+fn open_waits_for_a_close_holding_the_kitchen_lock_and_writes_nothing_meanwhile() {
+    let k = Kitchen::new();
+    k.open();
+    let home = k.instance();
+    let id = home.file_name().unwrap().to_string_lossy().into_owned();
+    k.call(&["close"]);
+    assert!(!home.exists());
+    let lock = hold_kitchen_lock(&k, &id);
+    let mut opening = k
+        .command()
+        .args(["open", "--detach"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_millis(1000));
+    assert!(opening.try_wait().unwrap().is_none());
+    assert!(
+        !home.exists(),
+        "open wrote into a kitchen close was deleting"
+    );
+    drop(lock);
+    let out = opening.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    k.wait(|s| agent(s, "sous")["ready"] == true);
+    // A running kitchen's supervisor holds the lock, and opening it again doesn't wait for it.
+    let start = Instant::now();
+    let again = k.command().args(["open", "--detach"]).output().unwrap();
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(String::from_utf8_lossy(&again.stderr).contains("attach sous"));
+}
+
+#[test]
+fn a_supervisor_refused_by_the_kitchen_lock_writes_nothing_in_the_kitchen() {
+    let k = Kitchen::new();
+    k.open();
+    let home = close_keeping_record(&k);
+    let id = home.file_name().unwrap().to_string_lossy().into_owned();
+    let lock = hold_kitchen_lock(&k, &id);
+    let out = k
+        .command()
+        .arg("supervisor")
+        .env("KITCHEN_INSTANCE", &home)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("is busy"));
+    let entries: Vec<_> = fs::read_dir(&home)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(entries, ["project.json"]);
+    drop(lock);
 }

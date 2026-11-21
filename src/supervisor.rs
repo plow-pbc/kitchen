@@ -1170,9 +1170,9 @@ impl Supervisor {
         }
         Ok(())
     }
-    pub fn run(mut self) -> Result<()> {
+    pub fn run(mut self, lock: platform::KitchenLock) -> Result<()> {
         platform::watch_termination()?;
-        let endpoint = platform::Endpoint::bind(&self.home)?;
+        let endpoint = platform::Endpoint::bind(&self.home, lock)?;
         let kitchen = self
             .home
             .file_name()
@@ -1222,7 +1222,7 @@ impl Supervisor {
                         let request = protocol::decode_request(&line, &kitchen)?;
                         if self.close_only && !matches!(request, Request::Wake | Request::Close) {
                             bail!(
-                                "this kitchen is closing; try again after kitchen close finishes"
+                                "This kitchen is closing; try again after kitchen close finishes."
                             );
                         }
                         self.command(&request)
@@ -1268,9 +1268,23 @@ pub fn run(home: &Path, close_only: bool) -> Result<()> {
     if let Ok(reply) = std::env::var("KITCHEN_TEST_SUPERVISOR_REPLY") {
         return stand_in(home, &reply);
     }
+    let lock = lifecycle_lock(home)?;
     let mut supervisor = Supervisor::new(home.to_owned(), host(home)?)?;
     supervisor.close_only = close_only;
-    supervisor.run()
+    supervisor.run(lock)
+}
+
+/// Takes the kitchen's lifecycle lock before the supervisor writes anything in its folder, and
+/// refuses a kitchen that close deleted meanwhile.
+fn lifecycle_lock(home: &Path) -> Result<platform::KitchenLock> {
+    let lock = platform::lock_kitchen(home, Duration::ZERO)?;
+    if !home.join("project.json").exists() {
+        bail!(
+            "kitchen {} was closed; run kitchen open again",
+            home.display()
+        );
+    }
+    Ok(lock)
 }
 
 /// A supervisor from another release, for tests: it holds the lock and answers every request
@@ -1288,7 +1302,7 @@ fn stand_in(home: &Path, reply: &str) -> Result<()> {
     if becomes.is_some() {
         platform::watch_termination()?;
     }
-    let endpoint = platform::Endpoint::bind(home)?;
+    let endpoint = platform::Endpoint::bind(home, lifecycle_lock(home)?)?;
     loop {
         if let Some(program) = &becomes
             && platform::termination_requested()
