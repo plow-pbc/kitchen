@@ -659,11 +659,11 @@ impl Layout for Tree {
                 }
             }
             KeyCode::Enter => {
-                // Linked work drills down through its ask's thread; work outside the tree has
-                // no thread to show, so it opens its own text.
+                // Linked work drills down through its ask's thread, a dropped ask's included;
+                // unlinked work has no thread to show, so it opens its own text.
                 return match node {
                     Node::Item(Item::Question(q)) => Some(Action::Answer(q)),
-                    Node::Item(item) => match shape.home(ask) {
+                    Node::Item(item) => match ask {
                         Some(ask) => Some(Action::OpenThread(ask)),
                         None => Some(Action::OpenText(item)),
                     },
@@ -969,6 +969,31 @@ mod tests {
         assert_eq!(
             tree.selected, moved,
             "once he has moved, the head chef drives"
+        );
+    }
+
+    #[test]
+    fn enter_on_work_under_a_dropped_ask_opens_that_asks_thread() {
+        let mut state = two_roots();
+        state.queue_ticket(crate::state::Ticket {
+            cook: "eng".into(),
+            text: "Work for a dropped ask".into(),
+            ask: Some(AskId(1)),
+            ..crate::state::Ticket::default()
+        });
+        set_state(
+            &mut state,
+            AskId(1),
+            crate::board::StateChange::Drop("not needed".into()),
+        );
+        let model = model(&state);
+        let mut tree = Tree::default();
+        let text = screen(&mut tree, &model, 60, 20);
+        assert_has(&text, &["[A1] eng Work for a dropped ask"]);
+        press(&mut tree, &model, KeyCode::Char('G'));
+        assert_eq!(
+            press(&mut tree, &model, KeyCode::Enter),
+            Some(Action::OpenThread(AskId(1)))
         );
     }
 
