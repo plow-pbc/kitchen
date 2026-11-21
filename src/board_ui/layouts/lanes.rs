@@ -4,7 +4,7 @@
 use crate::{
     board::AskState,
     board_ui::{
-        Action, Context, Layout,
+        Action, Context, Layout, Model,
         digest::owed_text,
         model::{Item, age, first_line},
         widgets::{self, BOLD, Cursor, DIM, DONE, SOUS, WORKING, YOU, ask_tag},
@@ -105,9 +105,12 @@ fn items(rows: &[Row]) -> Vec<Item> {
         .collect()
 }
 
-fn ticket_state(ticket: &Ticket, now: u64) -> Span<'static> {
+fn ticket_state(model: &Model, ticket: &Ticket, now: u64) -> Span<'static> {
     let (state, since, style) = match ticket.status.as_str() {
         "queued" => ("queued", None, DIM),
+        "delivering" | "delivered" if model.blocked_on(&ticket.id).is_some() => {
+            ("blocked", None, SOUS)
+        }
         "delivering" | "delivered" => ("working", ticket.started_at, WORKING),
         outcome => (outcome, ticket.finished_at, widgets::outcome_style(outcome)),
     };
@@ -154,7 +157,7 @@ fn item_line(
                 return Line::default();
             };
             let text = format!("{} · {}", ticket.cook, first_line(&ticket.text));
-            (Span::raw(text), Some(ticket_state(ticket, cx.now)))
+            (Span::raw(text), Some(ticket_state(m, ticket, cx.now)))
         }
         _ => {
             let text = m

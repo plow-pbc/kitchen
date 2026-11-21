@@ -134,6 +134,9 @@ fn work_line(cx: &Context, item: &Item, selected: bool, width: usize) -> Line<'s
     {
         let state = match ticket.status.as_str() {
             "queued" => Span::styled("queued", DIM),
+            "delivered" | "delivering" if model.blocked_on(id).is_some() => {
+                Span::styled("blocked", SOUS)
+            }
             "delivered" | "delivering" => Span::styled("working", WORKING),
             outcome => {
                 let elapsed = ticket

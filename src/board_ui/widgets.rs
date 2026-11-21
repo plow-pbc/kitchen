@@ -1,7 +1,7 @@
 //! Drawing pieces every layout may reuse: the state colours, one-line rows that fit any width,
 //! a selection that survives snapshots, one-line wording for thread entries, the thread itself
 //! and a short card for any item. Colour marks state only: yellow waits on you, magenta waits on
-//! the sous, cyan is working, green is done, red is a problem.
+//! the sous, cyan is working, green is done, red failed.
 
 use super::{
     Context,
@@ -23,7 +23,7 @@ pub const SOUS: Style = Style::new().fg(Color::Magenta);
 pub const WORKING: Style = Style::new().fg(Color::Cyan);
 pub const DONE: Style = Style::new().fg(Color::Green);
 pub const STALE: Style = Style::new().fg(Color::Red);
-/// A finished ticket that did not complete: blocked, failed, interrupted.
+/// A finished ticket that failed or was interrupted.
 pub const PROBLEM: Style = Style::new().fg(Color::Red);
 pub const DIM: Style = Style::new().fg(Color::DarkGray);
 pub const BOLD: Style = Style::new().add_modifier(Modifier::BOLD);
@@ -121,12 +121,14 @@ pub fn scrolled(frame: &mut Frame, area: Rect, lines: Vec<Line<'static>>, keep: 
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-/// The colour of a finished ticket's outcome: only a completed one reads as done.
+/// The colour of a finished ticket's outcome: done, a problem, the sous's to act on (a cook
+/// that stopped blocked), or quiet (paused, and anything else).
 pub fn outcome_style(outcome: &str) -> Style {
-    if outcome == "completed" {
-        DONE
-    } else {
-        PROBLEM
+    match outcome {
+        "completed" => DONE,
+        "failed" | "interrupted" => PROBLEM,
+        "blocked" => SOUS,
+        _ => DIM,
     }
 }
 

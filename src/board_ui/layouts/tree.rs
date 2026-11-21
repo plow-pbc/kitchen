@@ -240,15 +240,6 @@ fn shown_on_ticket(model: &Model, owed: &Owed) -> bool {
     }
 }
 
-/// Why the cook on a working ticket is blocked, when it is.
-fn blocked_on<'m>(model: &'m Model, ticket: &str) -> Option<&'m str> {
-    model
-        .agents
-        .iter()
-        .find(|a| a.active.as_deref() == Some(ticket))
-        .and_then(|a| a.blocked.as_deref())
-}
-
 impl Tree {
     fn open(&self, shape: &Shape, node: &Node) -> bool {
         if let Some((_, open)) = self.folds.iter().find(|(n, _)| n == node) {
@@ -455,7 +446,7 @@ fn line(
             let open = tree.open(shape, &row.node);
             let done = shape.work(*home).map_or(&[][..], |w| &w.done[..]);
             left.push(fold(open));
-            left.push(Span::styled(format!("{} done", done.len()), DIM));
+            left.push(Span::styled("finished work", DIM));
             let newest = done.first().and_then(|t| model.ticket(t)?.finished_at);
             newest.map(|at| Span::styled(age(now, at), DIM))
         }
@@ -476,7 +467,7 @@ fn ticket_state(model: &Model, t: &crate::state::Ticket, now: u64) -> Span<'stat
     };
     match t.status.as_str() {
         "queued" => Span::styled("queued", DIM),
-        "delivering" | "delivered" if blocked_on(model, &t.id).is_some() => {
+        "delivering" | "delivered" if model.blocked_on(&t.id).is_some() => {
             Span::styled("blocked", SOUS)
         }
         "delivering" | "delivered" => {
@@ -505,7 +496,7 @@ fn card(cx: &Context, shape: &Shape, node: &Node) -> Vec<Line<'static>> {
                     span.content = widgets::truncate(&span.content, SUMMARY).into();
                 }
             }
-            let owed = if let Some(reason) = blocked_on(model, id) {
+            let owed = if let Some(reason) = model.blocked_on(id) {
                 Some(format!(
                     "Blocked: {} · waiting on the sous, not you",
                     first_line(reason)
@@ -920,7 +911,8 @@ mod tests {
         let model = model(&state);
         let mut tree = Tree::default();
         let text = screen(&mut tree, &model, 60, 28);
-        assert_has(&text, &["▸ 1 done"]);
+        assert_has(&text, &["▸ finished work"]);
+        assert!(!text.contains("1 done"), "no counts: {text}");
         assert!(!text.contains("Write a failing test"), "{text}");
         tree.select(&tree.rows(&Shape::new(&model)), 0);
         while !matches!(tree.selected, Some(Node::Done(_))) {
@@ -928,7 +920,10 @@ mod tests {
         }
         press(&mut tree, &model, KeyCode::Char(' '));
         let text = screen(&mut tree, &model, 60, 28);
-        assert_has(&text, &["▾ 1 done", "eng Write a failing test", "done now"]);
+        assert_has(
+            &text,
+            &["▾ finished work", "eng Write a failing test", "done now"],
+        );
     }
 
     #[test]

@@ -247,6 +247,13 @@ impl Model {
         self.reports.iter().find(|r| r.id == id)
     }
     /// The unread report for a ticket, when there is one.
+    /// Why the cook on a working ticket is blocked, when it is.
+    pub fn blocked_on(&self, ticket: &str) -> Option<&str> {
+        self.agents
+            .iter()
+            .find(|a| a.active.as_deref() == Some(ticket))
+            .and_then(|a| a.blocked.as_deref())
+    }
     pub fn report_for(&self, ticket: &str) -> Option<&Report> {
         self.reports
             .iter()

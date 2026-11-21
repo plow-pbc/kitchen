@@ -1357,6 +1357,35 @@ mod tests {
     }
 
     #[test]
+    fn a_blocked_cook_reads_as_blocked_not_working() {
+        let mut shell = shell();
+        let id = shell.model.queued.remove(0);
+        let ticket = shell.model.tickets.iter_mut().find(|t| t.id == id).unwrap();
+        ticket.status = "delivered".into();
+        ticket.started_at = Some(1);
+        shell.model.working.push(id.clone());
+        shell.model.agents.push(super::super::model::AgentRow {
+            name: "qa".into(),
+            active: Some(id),
+            blocked: Some("needs approval".into()),
+        });
+        for kind in [LayoutKind::Lanes, LayoutKind::Tree] {
+            shell.kind = kind;
+            let text = screen(&mut shell, 120);
+            // The rows of the main lists; Tree's side card may name the ticket too.
+            let rows: Vec<_> = text
+                .lines()
+                .map(|line| line.split('│').next().unwrap())
+                .filter(|row| row.contains("Check the fix"))
+                .collect();
+            assert!(!rows.is_empty(), "{kind:?}\n{text}");
+            for row in rows {
+                assert!(row.trim_end().ends_with("blocked"), "{kind:?}: {row}");
+            }
+        }
+    }
+
+    #[test]
     fn a_ticket_that_did_not_complete_reads_as_a_problem() {
         let mut state = state();
         let failed = state.queue_ticket(crate::state::Ticket {
@@ -1368,6 +1397,15 @@ mod tests {
         let ticket = state.tickets.iter_mut().find(|t| t.id == failed).unwrap();
         ticket.status = "failed".into();
         ticket.finished_at = Some(1);
+        let paused = state.queue_ticket(crate::state::Ticket {
+            cook: "eng".into(),
+            text: "Tidy the docs".into(),
+            ask: Some(AskId(2)),
+            ..Default::default()
+        });
+        let ticket = state.tickets.iter_mut().find(|t| t.id == paused).unwrap();
+        ticket.status = "paused".into();
+        ticket.finished_at = Some(2);
         let mut shell = shell();
         shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
         let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
@@ -1385,6 +1423,11 @@ mod tests {
             })
         };
         assert_eq!(colour_of("failed"), widgets::PROBLEM.fg);
+        assert_eq!(
+            colour_of("paused"),
+            widgets::DIM.fg,
+            "a pause is no failure"
+        );
         assert_eq!(colour_of("completed"), widgets::DONE.fg);
     }
 
