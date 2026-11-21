@@ -1,4 +1,5 @@
 mod board;
+mod board_ui;
 mod claude;
 mod codex;
 mod context;
@@ -124,6 +125,19 @@ enum Action {
     /// File the decisions the sous needs from the head chef, and record his answers.
     #[command(subcommand, after_help = ASK_EXAMPLE)]
     Question(QuestionAction),
+    /// Show the board: what waits on you, what the sous owes, and the asks and their work.
+    /// Live in a terminal; on a pipe, or with --digest, plain text. Needs the board setting.
+    Board {
+        /// How the live board arranges its main screen; L switches inside the board.
+        #[arg(long, value_enum, default_value_t)]
+        layout: board_ui::LayoutKind,
+        /// Print the board once as plain text, wrapped to the terminal or COLUMNS.
+        #[arg(long, conflicts_with = "json")]
+        digest: bool,
+        /// Print the board once as JSON, in the digest's order.
+        #[arg(long)]
+        json: bool,
+    },
     /// List unread reports or acknowledge one.
     Reports {
         /// Unique report ID prefix to acknowledge after reading.
@@ -396,6 +410,19 @@ fn run(cli: Cli) -> Result<()> {
             },
         )?,
     };
+    if let Action::Board {
+        layout,
+        digest,
+        json,
+    } = cli.command
+    {
+        let form = match (digest, json) {
+            (_, true) => board_ui::Form::Json,
+            (true, _) => board_ui::Form::Digest,
+            _ => board_ui::Form::Live(layout),
+        };
+        return board_ui::run(&home, caller(&root, &home)?, form, cli.pretty);
+    }
     if matches!(cli.command, Action::Config) {
         return output(
             &serde_json::to_value(settings::for_kitchen(&home)?)?,
@@ -693,6 +720,7 @@ fn run(cli: Cli) -> Result<()> {
         | Action::Roles
         | Action::Ls
         | Action::Update
+        | Action::Board { .. }
         | Action::Config => {
             unreachable!()
         }

@@ -5390,3 +5390,97 @@ fn subscribing_with_the_board_off_says_how_to_turn_it_on() {
         "{answer}"
     );
 }
+
+#[test]
+fn the_board_digest_and_json_show_the_same_board_and_a_pipe_gets_the_digest() {
+    let k = board_kitchen();
+    let sous = |args: &[&str]| answer(&as_agent(&k, "sous", args));
+    sous(&["ask", "create", "Ship the fix"]).unwrap();
+    sous(&["ask", "create", "Write the test", "--parent", "A1"]).unwrap();
+    sous(&[
+        "question",
+        "file",
+        "A1",
+        "Ship today, or wait for review?",
+        "--option",
+        "Today",
+        "users are locked out",
+        "--option",
+        "Wait",
+        "it touches sessions",
+        "--recommend",
+        "1",
+    ])
+    .unwrap();
+    let sent = k.call(&[
+        "ask",
+        "message",
+        "A2",
+        "Make it \u{1b}[31mred\u{1b}[0m first",
+    ]);
+    let sent = sent["ticket"].as_str().unwrap().to_owned();
+    // Once the sous has taken the message, the board stops changing.
+    k.wait(|s| {
+        s["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == sent.as_str() && t["status"] == "completed")
+    });
+
+    let digest = |args: &[&str]| {
+        let out = k
+            .command()
+            .args(args)
+            .env("COLUMNS", "60")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let text = digest(&["board", "--digest"]);
+    assert_eq!(digest(&["board"]), text, "a pipe gets the digest");
+    assert!(text.lines().all(|l| l.chars().count() <= 60), "{text}");
+    for want in [
+        "Waiting on the head chef\n  Q1 [A1] Ship today, or wait for review?\n",
+        "     1. Today: users are locked out (recommended)\n",
+        "Owed by the sous\n  [A2] No reply yet to \"Make it red first\" (now)\n",
+        "Asks\n  A1 Ship the fix\n    A2 Write the test\n",
+    ] {
+        assert!(text.contains(want), "missing {want:?} in\n{text}");
+    }
+
+    let json = k.call(&["board", "--json"]);
+    assert_eq!(json["waiting"][0]["id"], "Q1");
+    assert_eq!(json["owed"][0]["ask"], "A2");
+    let asks: Vec<_> = json["asks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| &a["id"])
+        .collect();
+    assert_eq!(asks, [&json!("A1"), &json!("A2")]);
+    let thread = k.call(&["ask", "thread", "A2"]);
+    let kept = thread["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["kind"] == "message" && e["text"] == "Make it \u{1b}[31mred\u{1b}[0m first");
+    assert!(kept, "the record keeps the text: {thread}");
+    assert!(!text.contains('\u{1b}'), "the board shows it as plain text");
+}
+
+#[test]
+fn the_board_with_the_board_off_says_how_to_turn_it_on() {
+    let k = Kitchen::new();
+    k.open();
+    let off = answer(&k.command().args(["board", "--digest"]).output().unwrap()).unwrap_err();
+    assert!(
+        off.starts_with("ERR_KITCHEN The board is off in this kitchen. To turn it on"),
+        "{off}"
+    );
+}

@@ -810,7 +810,7 @@ pub enum QuestionFilter {
 }
 
 /// How far a head-chef message has got to the sous, from the ticket that carries it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Delivery {
     Queued,
