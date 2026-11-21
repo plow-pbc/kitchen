@@ -946,6 +946,43 @@ fn clear_manual_reports_compact_status_and_project_memory() {
 }
 
 #[test]
+fn role_catalog_is_installed_and_listed_for_the_sous() {
+    let k = Kitchen::new();
+    let catalog = k.call(&["roles", "--json"]);
+    assert_eq!(catalog["specVersion"], "1.0");
+    let entries = catalog["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 4);
+    for entry in entries {
+        assert!(
+            entry["identifier"]
+                .as_str()
+                .unwrap()
+                .starts_with("urn:air:")
+        );
+        assert_eq!(entry["type"], "text/markdown");
+        assert!(entry.get("data").is_some() && entry.get("url").is_none());
+        let description = entry["description"].as_str().unwrap();
+        assert!(description.starts_with("Use when ") && description.contains("not for "));
+    }
+
+    k.open();
+    let plugin = k.instance().join("plugin");
+    let installed: Value =
+        serde_json::from_slice(&fs::read(plugin.join("ai-catalog.json")).unwrap()).unwrap();
+    assert_eq!(installed, catalog);
+    let sous = fs::read_to_string(plugin.join("roles/sous.md")).unwrap();
+    for entry in entries {
+        assert!(sous.contains(&format!(
+            "- `{}`: {}",
+            entry["displayName"].as_str().unwrap(),
+            entry["description"].as_str().unwrap()
+        )));
+    }
+    let qa = fs::read_to_string(plugin.join("roles/qa.md")).unwrap();
+    assert!(qa.starts_with("You are a kitchen cook.") && !qa.contains("name: qa"));
+}
+
+#[test]
 fn agent_routes_by_instance_from_subfolder_and_custom_cwd() {
     let k = Kitchen::new();
     let opened = k
