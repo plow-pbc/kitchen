@@ -237,6 +237,48 @@ pub fn install(home: &Path, binary: &Path) -> Result<()> {
     platform::link(binary, &root.join("kitchen"))?;
     Ok(())
 }
+/// Links each skill in the operator's reviewed company wiki, then in their personal wiki (the
+/// folders `~/.config/kitchen/operator.env` names), into the kitchen's plugin, so every Claude it
+/// launches lists them. A name already taken stays as it is; a link whose skill is gone is dropped.
+fn link_wiki_skills(home: &Path, user: &Path) -> Result<()> {
+    let plugin = home.join("plugin/skills");
+    fs::create_dir_all(&plugin)?;
+    for entry in fs::read_dir(&plugin)? {
+        let path = entry?.path();
+        if path.is_symlink() && !path.exists() {
+            fs::remove_file(path)?;
+        }
+    }
+    let settings =
+        fs::read_to_string(user.join(".config/kitchen/operator.env")).unwrap_or_default();
+    for key in ["COMPANY_RUNBOOK_REVIEWED", "PERSONAL_RUNBOOK"] {
+        let Some(value) = settings
+            .lines()
+            .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+        else {
+            continue;
+        };
+        let value = value.trim().trim_matches(['"', '\'']);
+        let wiki = match value.strip_prefix("~/") {
+            Some(rest) => user.join(rest),
+            None => PathBuf::from(value),
+        };
+        let Ok(dir) = fs::canonicalize(wiki.join("skills")) else {
+            continue;
+        };
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            // A SKILL.md reached through a symlink out of its wiki is not that wiki's to offer.
+            let inside =
+                fs::canonicalize(entry.path().join("SKILL.md")).is_ok_and(|p| p.starts_with(&dir));
+            let link = plugin.join(entry.file_name());
+            if inside && fs::symlink_metadata(&link).is_err() {
+                std::os::unix::fs::symlink(entry.path(), link)?;
+            }
+        }
+    }
+    Ok(())
+}
 pub fn check_login() -> Result<()> {
     #[cfg(feature = "test-host")]
     if env::var_os("KITCHEN_TEST_AGENT").is_some() {
@@ -260,11 +302,14 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     let project = crate::project::read(home)?;
     let dir = home.join("agents").join(execution);
     fs::create_dir_all(&dir)?;
+    let env_home = env::var_os("HOME").map(PathBuf::from);
+    if let Some(user) = &env_home {
+        link_wiki_skills(home, user)?;
+    }
     // Notes and the wiki sit outside the project folder. Permission rules let the agent read and
     // write them without a prompt; --add-dir would instead stop the launch at Claude's question
     // about trusting a folder it has not worked in.
     let mut allow = allow_rules(&crate::session::shared_dirs(home)?)?;
-    let env_home = env::var_os("HOME").map(PathBuf::from);
     allow.extend(read_rules(
         home,
         &agent.cwd,
@@ -893,5 +938,49 @@ mod tests {
         assert!(!content.contains("from="));
         assert!(content.contains("from-name=\"sous\""));
         assert_eq!(content.lines().nth(1), Some("Kitchen ticket abc"));
+    }
+
+    #[test]
+    fn launches_list_the_company_then_the_personal_wiki_skills() {
+        let (_dir, base, home, user) = setup();
+        let skill = |wiki: &str, name: &str| {
+            let d = base.join(wiki).join("skills").join(name);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("SKILL.md"), wiki).unwrap();
+        };
+        skill("company", "how-to-merge");
+        skill("company", "how-to-gone");
+        skill("personal", "how-to-ask");
+        skill("personal", "how-to-merge");
+        skill("personal", "using-kitchen");
+        let escaping = base.join("personal/skills/how-to-escape");
+        fs::create_dir_all(&escaping).unwrap();
+        std::os::unix::fs::symlink(
+            base.join("company/skills/how-to-merge/SKILL.md"),
+            escaping.join("SKILL.md"),
+        )
+        .unwrap();
+        fs::create_dir_all(home.join("plugin/skills/using-kitchen")).unwrap();
+        fs::create_dir_all(user.join(".config/kitchen")).unwrap();
+        fs::write(
+            user.join(".config/kitchen/operator.env"),
+            format!("# wikis\nCOMPANY_RUNBOOK=~/live\nCOMPANY_RUNBOOK_REVIEWED=\"{}\"\nPERSONAL_RUNBOOK=~/../personal\n", base.join("company").display()),
+        )
+        .unwrap();
+        link_wiki_skills(&home, &user).unwrap();
+        fs::remove_dir_all(base.join("company/skills/how-to-gone")).unwrap();
+        link_wiki_skills(&home, &user).unwrap();
+
+        let plugin = home.join("plugin/skills");
+        let mut listed: Vec<_> = fs::read_dir(&plugin)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        listed.sort();
+        assert_eq!(listed, ["how-to-ask", "how-to-merge", "using-kitchen"]);
+        let body = |name: &str| fs::read_to_string(plugin.join(name).join("SKILL.md")).unwrap();
+        assert_eq!(body("how-to-merge"), "company");
+        assert_eq!(body("how-to-ask"), "personal");
+        assert!(!plugin.join("using-kitchen").is_symlink());
     }
 }
