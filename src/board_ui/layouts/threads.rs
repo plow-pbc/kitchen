@@ -18,6 +18,8 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph},
 };
 
+use std::collections::HashSet;
+
 const WIDE: u16 = 96;
 const DONE_SHOWN: usize = 5;
 
@@ -87,12 +89,25 @@ fn channels(model: &Model) -> Vec<Item> {
 }
 
 fn conversation(model: &Model, ask: AskId) -> Vec<Item> {
+    let recorded_work: HashSet<_> = model
+        .thread(ask)
+        .filter_map(|(_, row)| match &row.entry.event {
+            Event::TicketQueued { ticket, .. }
+            | Event::TicketStarted { ticket, .. }
+            | Event::TicketFinished { ticket, .. } => Some(ticket.as_str()),
+            _ => None,
+        })
+        .collect();
     model
         .owed
         .iter()
         .filter(|o| o.ask == Some(ask) && !matches!(o.item, Item::Entry(_)))
         .map(|o| o.item.clone())
-        .chain(work(model).filter(|item| model.ask_of(item) == Some(ask)))
+        // A relink can leave a ticket's earlier events in another thread.
+        .chain(work(model).filter(|item| {
+            matches!(item, Item::Ticket(id) if !recorded_work.contains(id.as_str()))
+                && model.ask_of(item) == Some(ask)
+        }))
         .chain(model.thread(ask).map(|(index, row)| {
             match row.entry.event {
                 Event::QuestionFiled { question }
@@ -110,7 +125,10 @@ fn conversation(model: &Model, ask: AskId) -> Vec<Item> {
 
 fn work_line(cx: &Context, item: &Item, selected: bool, width: usize) -> Line<'static> {
     let model = cx.model;
-    let tag = Span::styled(format!("{} ", ask_tag(model.ask_of(item))), DIM);
+    let mut left = Vec::new();
+    if model.ask_of(item).is_none() {
+        left.push(Span::styled(format!("{} ", ask_tag(None)), DIM));
+    }
     if let Item::Ticket(id) = item
         && let Some(ticket) = model.ticket(id)
     {
@@ -125,14 +143,16 @@ fn work_line(cx: &Context, item: &Item, selected: bool, width: usize) -> Line<'s
             }
         };
         let text = format!("{} · {}", ticket.cook, first_line(&ticket.text));
-        return widgets::row(selected, vec![tag, Span::raw(text)], Some(state), width);
+        left.push(Span::raw(text));
+        return widgets::row(selected, left, Some(state), width);
     }
     let text = model
         .owed
         .iter()
         .find(|o| o.item == *item)
         .map_or_else(String::new, |o| owed_text(model, o, cx.now));
-    widgets::row(selected, vec![tag, Span::styled(text, SOUS)], None, width)
+    left.push(Span::styled(text, SOUS));
+    widgets::row(selected, left, None, width)
 }
 
 fn draw_channels(
@@ -142,7 +162,7 @@ fn draw_channels(
     items: &[Item],
     selected: Option<usize>,
 ) {
-    let mut lines = vec![Line::styled("Asks", BOLD)];
+    let mut lines = Vec::new();
     let mut group = None;
     let mut keep = 0;
     let mut unlinked = false;
@@ -155,7 +175,9 @@ fn draw_channels(
             };
             let turn = Turn::of(cx.model, row);
             if group != Some(turn) {
-                lines.push(Line::default());
+                if !lines.is_empty() {
+                    lines.push(Line::default());
+                }
                 lines.push(Line::from(turn.heading()));
                 group = Some(turn);
             }
@@ -164,7 +186,9 @@ fn draw_channels(
             widgets::row(on, vec![Span::raw(title)], state, width)
         } else {
             if !unlinked {
-                lines.push(Line::default());
+                if !lines.is_empty() {
+                    lines.push(Line::default());
+                }
                 lines.push(Line::styled("Unlinked work", BOLD));
                 unlinked = true;
             }
@@ -186,21 +210,20 @@ fn thread_lines(cx: &Context, item: &Item, selected: bool, width: usize) -> Vec<
     match item {
         Item::Entry(index) => {
             let row = &model.entries[*index];
-            let tag = ask_tag(Some(row.entry.ask));
             let when = age(cx.now, row.entry.at);
             let reply_owed = model
                 .owed
                 .iter()
                 .any(|o| o.item == *item && o.kind == OwedKind::Unanswered);
             let status = if reply_owed {
-                Some(Span::styled("delivered · reply owed", SOUS))
+                Some(Span::styled("reply owed", SOUS))
             } else {
                 row.delivery.map(widgets::delivery)
             };
             vec![widgets::row(
                 selected,
                 vec![
-                    Span::styled(format!("{tag} {when}  "), DIM),
+                    Span::styled(format!("{when:>3}  "), DIM),
                     Span::raw(widgets::entry_text(model, row)),
                 ],
                 status,
@@ -217,7 +240,7 @@ fn thread_lines(cx: &Context, item: &Item, selected: bool, width: usize) -> Vec<
                 .enumerate()
                 .map(|(index, option)| {
                     let recommended = if index + 1 == q.recommend {
-                        " (rec.)"
+                        " (recommended)"
                     } else {
                         ""
                     };
@@ -228,11 +251,8 @@ fn thread_lines(cx: &Context, item: &Item, selected: bool, width: usize) -> Vec<
             vec![
                 widgets::row(
                     selected,
-                    vec![Span::styled(
-                        format!("[{}] {id} · Waiting on you", q.ask),
-                        YOU,
-                    )],
-                    Some(Span::raw("Enter answer")),
+                    vec![Span::styled(format!("{id} · Decision"), YOU)],
+                    selected.then(|| Span::raw("Enter answer")),
                     width,
                 ),
                 Line::raw(format!(
@@ -262,24 +282,32 @@ fn draw_conversation(
     focused: bool,
 ) {
     let Some(row) = cx.model.ask(ask) else { return };
+    let page = row.ask.explainer.as_ref();
     let [title, explainer, timeline, compose] = Split::vertical([
         Constraint::Length(1),
-        Constraint::Length(2),
+        Constraint::Length(if page.is_some() { 2 } else { 1 }),
         Constraint::Fill(1),
         Constraint::Length(2),
     ])
     .areas(area);
+    let width = usize::from(area.width);
     frame.render_widget(
-        Line::styled(format!("[{ask}] {}", first_line(&row.ask.title)), BOLD),
+        Line::styled(widgets::truncate(first_line(&row.ask.title), width), BOLD),
         title,
     );
-    frame.render_widget(
-        Line::from(vec![
-            Span::styled("Explainer", BOLD),
-            Span::styled(" · link unavailable in this build", DIM),
-        ]),
-        explainer,
-    );
+    if let Some(page) = page {
+        let label = "Explainer · ";
+        let age = format!(" · {}", age(cx.now, page.set_at));
+        let link_width = width.saturating_sub(label.chars().count() + age.chars().count());
+        frame.render_widget(
+            Line::from(vec![
+                Span::styled(label, BOLD),
+                Span::raw(widgets::truncate(first_line(&page.link), link_width)),
+                Span::styled(age, DIM),
+            ]),
+            explainer,
+        );
+    }
     let mut lines = Vec::new();
     let mut keep = 0;
     for (index, item) in items.iter().enumerate() {
@@ -298,9 +326,8 @@ fn draw_conversation(
         lines.push(Line::styled("No messages or events yet", DIM));
     }
     widgets::scrolled(frame, timeline, lines, keep);
-    let message = format!("[{ask}] Message the sous…  (m)");
     frame.render_widget(
-        Paragraph::new(Line::styled(message, DIM))
+        Paragraph::new(Line::styled("Message the sous…  (m)", DIM))
             .block(Block::new().borders(Borders::TOP).border_style(DIM)),
         compose,
     );
@@ -317,11 +344,9 @@ impl Threads {
     fn select_ask(&mut self, model: &Model, ask: Option<AskId>) -> Vec<Item> {
         let items = ask.map_or_else(Vec::new, |id| conversation(model, id));
         if self.ask != ask {
+            self.focused = false;
             self.ask = ask;
             self.conversation.select(&items, entry_point(&items));
-        }
-        if ask.is_none() {
-            self.focused = false;
         }
         items
     }
@@ -335,7 +360,7 @@ impl Layout for Threads {
         let ask = selected.and_then(|i| cx.model.ask_of(&channels[i]));
         let items = self.select_ask(cx.model, ask);
         let [left, right] = if wide {
-            Split::horizontal([Constraint::Length(34), Constraint::Fill(1)])
+            Split::horizontal([Constraint::Percentage(40), Constraint::Fill(1)])
                 .spacing(2)
                 .areas(area)
         } else {
@@ -356,7 +381,11 @@ impl Layout for Threads {
         let channels = channels(cx.model);
         let channel = self.channels.selected(&channels);
         let ask = channel.as_ref().and_then(|item| cx.model.ask_of(item));
+        let was_focused = self.focused;
         let items = self.select_ask(cx.model, ask);
+        if was_focused && !self.focused {
+            return Some(Action::KeyHandled);
+        }
         if !self.focused
             && ask.is_some()
             && matches!(key.code, KeyCode::Enter | KeyCode::Right | KeyCode::Tab)
@@ -376,6 +405,10 @@ impl Layout for Threads {
             KeyCode::Char('g') => cursor.select(rows, 0),
             KeyCode::Char('G') => cursor.select(rows, rows.len().saturating_sub(1)),
             KeyCode::Left | KeyCode::Tab => self.focused = false,
+            KeyCode::Esc | KeyCode::Char('q') if self.focused => {
+                self.focused = false;
+                return Some(Action::KeyHandled);
+            }
             KeyCode::Enter => {
                 return Some(match cursor.selected(rows)? {
                     Item::Question(q) => Action::Answer(q),
@@ -400,18 +433,15 @@ impl Layout for Threads {
                     text: String::new(),
                 });
             }
-            KeyCode::Char('J') => return cursor.selected(rows).map(Action::Jump),
+            KeyCode::Char('c') => return cursor.selected(rows).map(Action::Jump),
+            KeyCode::Char('s') => return Some(Action::JumpToSous(ask)),
             _ => {}
         }
         None
     }
 
     fn hint(&self) -> &'static str {
-        if self.focused {
-            "↑↓ move · ← asks · Enter open · m write"
-        } else {
-            "↑↓ move · Enter thread · m message"
-        }
+        "↑↓ · Enter open · a answer · m message"
     }
 }
 
@@ -455,9 +485,11 @@ mod tests {
 
         assert_eq!(press(&mut layout, &cx, KeyCode::Enter), None);
         let thread = screen(&mut layout, &cx, 60, 28);
-        assert!(thread.contains("Explainer"));
+        assert!(!thread.contains("Explainer"));
+        assert!(!thread.contains("[A1]"));
+        assert!(thread.contains("Enter answer"));
         assert!(thread.contains("Ship today, or wait for review?"));
-        assert!(thread.contains("Ship today (rec.)"));
+        assert!(thread.contains("Ship today (recommended)"));
         assert!(thread.contains("Message the sous"));
         assert_eq!(
             press(&mut layout, &cx, KeyCode::Enter),
@@ -471,7 +503,7 @@ mod tests {
             })
         );
         press(&mut layout, &cx, KeyCode::Left);
-        assert!(!screen(&mut layout, &cx, 60, 28).contains("Explainer"));
+        assert!(!screen(&mut layout, &cx, 60, 28).contains("Message the sous"));
     }
 
     #[test]
@@ -485,7 +517,9 @@ mod tests {
         press(&mut layout, &cx, KeyCode::Down);
         let split = screen(&mut layout, &cx, 120, 33);
         assert!(split.contains("Waiting on you"));
-        assert!(split.contains("Explainer"));
+        assert!(!split.contains("Explainer"));
+        assert!(!split.contains("Enter answer"));
+        assert!(!split.contains("eng · Write a failing test"));
         assert!(split.contains("eng finished"));
         assert!(split.contains("Sous: Yes"));
         assert!(split.contains("You: Then fix it"));
