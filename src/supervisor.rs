@@ -56,7 +56,7 @@ impl Supervisor {
             host,
             closing: false,
             last_liveness: None,
-            claude: claude::Claude,
+            claude: claude::Claude::default(),
             codex: codex::Runtime::default(),
         })
     }
@@ -838,6 +838,15 @@ impl Supervisor {
             }
             Lifecycle::Context(usage) => a.context = Some(usage),
             Lifecycle::Transcript(path) => a.transcript = Some(path.into()),
+            Lifecycle::Interrupted { prompt } => {
+                self.state.finish_turn(
+                    name,
+                    Some(&prompt),
+                    "The turn was interrupted before it finished, so there is no report. Ticket again if the work is still needed.".into(),
+                    "interrupted",
+                    false,
+                );
+            }
             Lifecycle::Notice { key, text, outcome } => {
                 if outcome == "blocked" {
                     a.paused = Some(text.clone());

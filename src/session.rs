@@ -291,6 +291,10 @@ pub enum Lifecycle<'a> {
     Context(crate::context::Usage),
     /// Where the backend keeps the conversation it can resume from.
     Transcript(&'a str),
+    /// The user stopped the turn. Claude Code sends no Stop hook for an interrupted turn.
+    Interrupted {
+        prompt: String,
+    },
 }
 
 pub type Events<'a> = Vec<(String, Lifecycle<'a>)>;

@@ -1044,3 +1044,74 @@ fn codex_resume_sends_the_saved_permissions() {
     assert_eq!(resume["params"]["approvalPolicy"], "never");
     assert_eq!(resume["params"]["sandbox"], "danger-full-access");
 }
+
+/// An eng cook whose ticket t1 runs as prompt p1, with ticket t2 queued behind it and a
+/// transcript at `transcript.jsonl` holding the interrupt marker for `marked`.
+fn interrupted_cook(marked: &str) -> (TestHome, Supervisor, std::os::unix::net::UnixListener) {
+    let (home, mut s) = active();
+    let marker = include_str!("../../tests/transcripts/claude-interrupted.jsonl")
+        .replace("47568338-8645-4a16-846e-29608d9c2b1a", marked);
+    let transcript = home.path().join("transcript.jsonl");
+    fs::write(&transcript, format!("{{\"type\":\"user\",\"promptId\":\"p1\",\"message\":{{\"content\":\"Kitchen ticket t1\"}}}}\n{marker}")).unwrap();
+    let socket = home.path().join("eng.sock");
+    let inbox = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    inbox.set_nonblocking(true).unwrap();
+    let a = s.state.agents.get_mut("eng").unwrap();
+    a.transcript = Some(transcript);
+    a.socket = Some(socket);
+    s.state.tickets.push(Ticket {
+        id: "t2".into(),
+        cook: "eng".into(),
+        text: "next".into(),
+        status: "queued".into(),
+        origin: None,
+        reply_to: None,
+    });
+    (home, s, inbox)
+}
+#[test]
+fn an_interrupted_claude_turn_reports_and_frees_the_queue() {
+    let (_home, mut s, _inbox) = interrupted_cook("p1");
+    s.tick().unwrap();
+    assert_eq!(s.state.tickets[0].status, "interrupted");
+    assert_eq!(s.state.reports.len(), 1);
+    assert_eq!(s.state.reports[0].ticket.as_deref(), Some("t1"));
+    assert_eq!(s.state.reports[0].outcome, "interrupted");
+    assert!(!s.state.reports[0].acknowledged);
+    assert_eq!(s.state.tickets[1].status, "delivered");
+    assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t2"));
+}
+#[test]
+fn an_interrupt_for_another_prompt_leaves_the_ticket_running() {
+    let (_home, mut s, _inbox) = interrupted_cook("earlier-prompt");
+    let socket = s.state.agents["eng"].socket.clone().unwrap();
+    s.tick().unwrap();
+    assert!(s.state.reports.is_empty());
+    assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t1"));
+    assert_eq!(s.state.tickets[1].status, "queued");
+    s.hook(&json!({"execution":"main-session","socket":socket,"payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":"done"}}), "test-event");
+    assert_eq!(s.state.reports[0].outcome, "completed");
+    assert_eq!(s.state.reports[0].text, "done");
+}
+#[test]
+fn a_prompt_typed_after_an_interrupt_still_releases_the_ticket() {
+    let (_home, mut s, _inbox) = interrupted_cook("p1");
+    let socket = s.state.agents["eng"].socket.clone().unwrap();
+    s.hook(&json!({"execution":"main-session","socket":socket,"payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"typed","prompt":"do something else"}}), "test-event");
+    s.hook(&json!({"execution":"main-session","socket":socket,"payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"typed","last_assistant_message":"typed answer"}}), "test-event");
+    s.tick().unwrap();
+    let ticket = s
+        .state
+        .reports
+        .iter()
+        .find(|r| r.ticket.as_deref() == Some("t1"))
+        .unwrap();
+    assert_eq!(ticket.outcome, "interrupted");
+    assert!(
+        s.state
+            .reports
+            .iter()
+            .any(|r| r.ticket.is_none() && r.text == "typed answer")
+    );
+    assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t2"));
+}

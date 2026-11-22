@@ -5,8 +5,10 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     env, fs,
-    io::Read,
+    io::{Read, Seek, SeekFrom},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -131,7 +133,90 @@ pub fn signals<'a>(state: &State, event: &'a Value, key: &'a str) -> Events<'a> 
     facts
 }
 
-pub struct Claude;
+/// How far back a newly watched transcript is read, so an interrupt written while the
+/// supervisor was down is still found.
+const LOOKBACK: u64 = 1 << 20;
+/// The most transcript bytes read for one agent in one poll; later polls read the rest.
+const CHUNK: u64 = 4 << 20;
+
+#[derive(Default)]
+pub struct Claude {
+    transcripts: HashMap<String, Tail>,
+}
+/// The read position in one agent's transcript.
+struct Tail {
+    path: PathBuf,
+    inode: u64,
+    offset: u64,
+}
+impl Tail {
+    fn open(path: &Path) -> Option<Self> {
+        let meta = fs::metadata(path).ok()?;
+        Some(Self {
+            path: path.into(),
+            inode: meta.ino(),
+            offset: meta.len().saturating_sub(LOOKBACK),
+        })
+    }
+    /// The complete lines appended since the last read. A replaced or truncated file is read
+    /// again from its start; a missing one yields nothing.
+    fn read(&mut self) -> Vec<String> {
+        let Ok(mut file) = fs::File::open(&self.path) else {
+            return vec![];
+        };
+        let Ok(meta) = file.metadata() else {
+            return vec![];
+        };
+        if meta.ino() != self.inode || meta.len() < self.offset {
+            self.inode = meta.ino();
+            self.offset = 0;
+        }
+        if meta.len() == self.offset || file.seek(SeekFrom::Start(self.offset)).is_err() {
+            return vec![];
+        }
+        let mut bytes = Vec::new();
+        if file.take(CHUNK).read_to_end(&mut bytes).is_err() {
+            return vec![];
+        }
+        match bytes.iter().rposition(|b| *b == b'\n') {
+            Some(end) => bytes.truncate(end + 1),
+            // A line longer than a whole chunk can't be a marker; step past it.
+            None if bytes.len() as u64 == CHUNK => {
+                self.offset += CHUNK;
+                return vec![];
+            }
+            // The line is still being written.
+            None => return vec![],
+        }
+        self.offset += bytes.len() as u64;
+        String::from_utf8_lossy(&bytes)
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+}
+/// The prompt a transcript line records as interrupted by the user, if it is such a line.
+fn interrupted(line: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    if v["type"] != "user" {
+        return None;
+    }
+    let content = &v["message"]["content"];
+    let marked = !v["interruptedMessageId"].is_null()
+        || content
+            .as_str()
+            .into_iter()
+            .chain(
+                content
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| c["text"].as_str()),
+            )
+            .any(|text| text.starts_with("[Request interrupted by user"));
+    marked.then(|| v["promptId"].as_str().map(String::from))?
+}
+
 impl Adapter for Claude {
     fn hire(&mut self, home: &Path, _: &State, agent: &mut Agent) -> Result<Option<Launch>> {
         self.launch(home, agent, false).map(Some)
@@ -197,8 +282,42 @@ impl Adapter for Claude {
     fn context(&self, home: &Path, agent: &Agent) -> Option<crate::context::Usage> {
         crate::context::read(home, &agent.execution)
     }
-    fn poll(&mut self, _: &Path, _: &State) -> Result<Events<'static>> {
-        Ok(vec![])
+    fn poll(&mut self, _: &Path, state: &State) -> Result<Events<'static>> {
+        self.transcripts.retain(|name, tail| {
+            state
+                .agents
+                .get(name)
+                .is_some_and(|a| a.transcript.as_deref() == Some(tail.path.as_path()))
+        });
+        let mut facts = vec![];
+        for a in state.agents.values() {
+            let (crate::session::Backend::Claude, Some(path)) = (a.backend, &a.transcript) else {
+                continue;
+            };
+            let open = [a.prompt.as_deref(), a.ticket_prompt.as_deref()];
+            if open.iter().all(Option::is_none) {
+                continue;
+            }
+            if !self.transcripts.contains_key(&a.name) {
+                let Some(tail) = Tail::open(path) else {
+                    continue;
+                };
+                self.transcripts.insert(a.name.clone(), tail);
+            }
+            for prompt in self
+                .transcripts
+                .get_mut(&a.name)
+                .unwrap()
+                .read()
+                .iter()
+                .filter_map(|l| interrupted(l))
+            {
+                if open.contains(&Some(prompt.as_str())) {
+                    facts.push((a.name.clone(), Lifecycle::Interrupted { prompt }));
+                }
+            }
+        }
+        Ok(facts)
     }
 }
 
@@ -723,6 +842,99 @@ pub fn can_resume(agent: &crate::state::Agent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const INTERRUPTED: &str = include_str!("../tests/transcripts/claude-interrupted.jsonl");
+    const INTERRUPTED_PROMPT: &str = "47568338-8645-4a16-846e-29608d9c2b1a";
+
+    #[test]
+    fn the_interrupt_marker_names_its_prompt() {
+        assert_eq!(
+            interrupted(INTERRUPTED.trim_end()).as_deref(),
+            Some(INTERRUPTED_PROMPT)
+        );
+        let tool_use = json!({"type":"user","promptId":"p2","message":{"content":"[Request interrupted by user for tool use]"}});
+        assert_eq!(interrupted(&tool_use.to_string()).as_deref(), Some("p2"));
+        for line in [
+            json!({"type":"user","promptId":"p3","message":{"content":[{"type":"text","text":"please stop"}]}}).to_string(),
+            json!({"type":"assistant","promptId":"p4","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}).to_string(),
+            "{\"type\":\"user\",\"promptId\":".into(),
+        ] {
+            assert_eq!(interrupted(&line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_transcript_tail_reads_only_complete_new_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        assert!(Tail::open(&path).is_none());
+        fs::write(&path, format!("{}\n", "x".repeat(LOOKBACK as usize + 10))).unwrap();
+        let mut tail = Tail::open(&path).unwrap();
+        // The lookback starts inside the long first line, which is not a whole line to parse.
+        assert_eq!(tail.offset, 11);
+        assert_eq!(tail.read().len(), 1);
+        assert!(tail.read().is_empty());
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut file, b"one\ntw").unwrap();
+        assert_eq!(tail.read(), ["one"]);
+        std::io::Write::write_all(&mut file, b"o\n").unwrap();
+        assert_eq!(tail.read(), ["two"]);
+        fs::write(&path, "short\n").unwrap();
+        assert_eq!(
+            tail.read(),
+            ["short"],
+            "a truncated file is read from its start"
+        );
+        let replaced = dir.path().join("new.jsonl");
+        fs::write(&replaced, "fresh line\n").unwrap();
+        fs::rename(&replaced, &path).unwrap();
+        assert_eq!(
+            tail.read(),
+            ["fresh line"],
+            "a replaced file is read from its start"
+        );
+        fs::remove_file(&path).unwrap();
+        assert!(tail.read().is_empty());
+    }
+
+    #[test]
+    fn poll_reports_an_interrupt_only_for_the_cooks_open_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        fs::write(&path, INTERRUPTED).unwrap();
+        let mut state = State::default();
+        let mut agent: Agent = serde_json::from_value(json!({"name":"eng","role":"eng","cwd":dir.path(),"execution":"e","handle":"Starting","socket":null,"ready":true,"busy":true,"prompt":"other","active":null})).unwrap();
+        agent.transcript = Some(path.clone());
+        state.agents.insert("eng".into(), agent);
+        let mut claude = Claude::default();
+        assert!(claude.poll(dir.path(), &state).unwrap().is_empty());
+        let mut claude = Claude::default();
+        state.agents.get_mut("eng").unwrap().ticket_prompt = Some(INTERRUPTED_PROMPT.into());
+        let facts = claude.poll(dir.path(), &state).unwrap();
+        assert!(
+            matches!(facts.as_slice(), [(name, Lifecycle::Interrupted { prompt })] if name == "eng" && prompt == INTERRUPTED_PROMPT)
+        );
+        assert!(
+            claude.poll(dir.path(), &state).unwrap().is_empty(),
+            "each line is read once"
+        );
+        state.agents.get_mut("eng").unwrap().backend = crate::session::Backend::Codex;
+        assert!(
+            Claude::default()
+                .poll(dir.path(), &state)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            claude
+                .poll(dir.path(), &State::default())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            claude.transcripts.is_empty(),
+            "a removed agent's position is dropped"
+        );
+    }
 
     #[test]
     fn shared_folder_rules_refuse_pattern_characters() {
