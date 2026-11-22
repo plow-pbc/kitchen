@@ -1056,6 +1056,7 @@ fn interrupted_cook(marked: &str) -> (TestHome, Supervisor, std::os::unix::net::
     let socket = home.path().join("eng.sock");
     let inbox = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     inbox.set_nonblocking(true).unwrap();
+    s.claude = claude::Claude::reading(home.path().into());
     let a = s.state.agents.get_mut("eng").unwrap();
     a.transcript = Some(transcript);
     a.socket = Some(socket);
@@ -1114,4 +1115,35 @@ fn a_prompt_typed_after_an_interrupt_still_releases_the_ticket() {
             .any(|r| r.ticket.is_none() && r.text == "typed answer")
     );
     assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t2"));
+}
+#[test]
+fn a_turn_that_both_stops_and_is_interrupted_finishes_once() {
+    for stop_first in [true, false] {
+        let (_home, mut s, _inbox) = interrupted_cook("p1");
+        let socket = s.state.agents["eng"].socket.clone().unwrap();
+        let stop = json!({"execution":"main-session","socket":socket,"payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":"done"}});
+        if stop_first {
+            s.hook(&stop, "test-event");
+        }
+        s.drain_events().unwrap();
+        s.hook(&stop, "test-event");
+        s.tick().unwrap();
+        let t1: Vec<_> = s
+            .state
+            .reports
+            .iter()
+            .filter(|r| r.ticket.as_deref() == Some("t1"))
+            .collect();
+        assert_eq!(t1.len(), 1, "stop first: {stop_first}");
+        assert_eq!(
+            t1[0].outcome,
+            if stop_first {
+                "completed"
+            } else {
+                "interrupted"
+            }
+        );
+        assert_eq!(s.state.reports.len(), 1, "stop first: {stop_first}");
+        assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t2"));
+    }
 }

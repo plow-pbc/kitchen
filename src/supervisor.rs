@@ -842,7 +842,7 @@ impl Supervisor {
                 self.state.finish_turn(
                     name,
                     Some(&prompt),
-                    "The turn was interrupted before it finished, so there is no report. Ticket again if the work is still needed.".into(),
+                    "The turn was interrupted before the cook reported. It may have left partial work, such as edits or commits: check its folder or kitchen peek it. If you didn't interrupt it, ask the head chef before ticketing the work again.".into(),
                     "interrupted",
                     false,
                 );

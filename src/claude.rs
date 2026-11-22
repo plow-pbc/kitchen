@@ -8,7 +8,7 @@ use std::{
     collections::HashMap,
     env, fs,
     io::{Read, Seek, SeekFrom},
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -134,39 +134,97 @@ pub fn signals<'a>(state: &State, event: &'a Value, key: &'a str) -> Events<'a> 
 }
 
 /// How far back a newly watched transcript is read, so an interrupt written while the
-/// supervisor was down is still found.
+/// supervisor was down is still found. A supervisor restart or a new transcript path starts a
+/// fresh lookback, so an older marker is missed. A file truncated and regrown past the saved
+/// offset between two polls keeps its inode and length growth, so that rewrite goes unseen.
 const LOOKBACK: u64 = 1 << 20;
-/// The most transcript bytes read for one agent in one poll; later polls read the rest.
-const CHUNK: u64 = 4 << 20;
+/// The most bytes read from one transcript in one poll; later polls read the rest.
+const CHUNK: u64 = 1 << 20;
+/// The most transcript bytes read across every cook in one poll.
+const BUDGET: u64 = 4 << 20;
 
-#[derive(Default)]
 pub struct Claude {
+    /// Only transcripts under this folder are read: the path comes from hook input.
+    projects: PathBuf,
     transcripts: HashMap<String, Tail>,
+}
+impl Default for Claude {
+    fn default() -> Self {
+        let config = env::var_os("CLAUDE_CONFIG_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(".claude")
+            });
+        Self::reading(config.join("projects"))
+    }
+}
+impl Claude {
+    pub fn reading(projects: PathBuf) -> Self {
+        Self {
+            projects,
+            transcripts: HashMap::new(),
+        }
+    }
 }
 /// The read position in one agent's transcript.
 struct Tail {
+    /// The path as the agent's hook gave it.
+    source: PathBuf,
+    /// That path with its folders resolved, checked to be inside the projects folder.
     path: PathBuf,
     inode: u64,
     offset: u64,
+    /// The file size at the last read, so an unchanged file costs one stat.
+    seen: u64,
+    /// The last interrupt reported, so a re-read line is not reported twice.
+    reported: Option<String>,
 }
 impl Tail {
-    fn open(path: &Path) -> Option<Self> {
-        let meta = fs::metadata(path).ok()?;
-        Some(Self {
-            path: path.into(),
+    fn open(projects: &Path, source: &Path) -> Option<Self> {
+        let root = fs::canonicalize(projects).ok()?;
+        let path = fs::canonicalize(source.parent()?)
+            .ok()?
+            .join(source.file_name()?);
+        if !path.starts_with(&root) {
+            return None;
+        }
+        let meta = fs::symlink_metadata(&path).ok()?;
+        meta.file_type().is_file().then(|| Self {
+            source: source.into(),
+            path,
             inode: meta.ino(),
             offset: meta.len().saturating_sub(LOOKBACK),
+            seen: u64::MAX,
+            reported: None,
         })
     }
-    /// The complete lines appended since the last read. A replaced or truncated file is read
-    /// again from its start; a missing one yields nothing.
-    fn read(&mut self) -> Vec<String> {
-        let Ok(mut file) = fs::File::open(&self.path) else {
+    /// Prompts newly marked as interrupted, reading at most `budget` bytes of complete lines
+    /// appended since the last read. A replaced or truncated file is read again from its
+    /// start; a missing, special or symlinked one yields nothing.
+    fn interrupts(&mut self, budget: &mut u64) -> Vec<String> {
+        if *budget == 0 {
+            return vec![];
+        }
+        let Ok(meta) = fs::symlink_metadata(&self.path) else {
+            return vec![];
+        };
+        if meta.ino() == self.inode && meta.len() == self.seen {
+            return vec![];
+        }
+        // O_NONBLOCK keeps a FIFO from stalling the event loop if one replaced the file.
+        let Ok(mut file) = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&self.path)
+        else {
             return vec![];
         };
         let Ok(meta) = file.metadata() else {
             return vec![];
         };
+        if !meta.file_type().is_file() {
+            return vec![];
+        }
         if meta.ino() != self.inode || meta.len() < self.offset {
             self.inode = meta.ino();
             self.offset = 0;
@@ -175,45 +233,74 @@ impl Tail {
             return vec![];
         }
         let mut bytes = Vec::new();
-        if file.take(CHUNK).read_to_end(&mut bytes).is_err() {
+        if file
+            .take(CHUNK.min(*budget))
+            .read_to_end(&mut bytes)
+            .is_err()
+        {
             return vec![];
         }
-        match bytes.iter().rposition(|b| *b == b'\n') {
-            Some(end) => bytes.truncate(end + 1),
+        *budget -= bytes.len() as u64;
+        // A read that stopped short of the end looks again next poll even if the file is unchanged.
+        self.seen = if self.offset + bytes.len() as u64 >= meta.len() {
+            meta.len()
+        } else {
+            u64::MAX
+        };
+        let complete = match bytes.iter().rposition(|b| *b == b'\n') {
+            Some(end) => end + 1,
             // A line longer than a whole chunk can't be a marker; step past it.
             None if bytes.len() as u64 == CHUNK => {
                 self.offset += CHUNK;
                 return vec![];
             }
-            // The line is still being written.
+            // The line is still being written, or the budget ran out mid-line.
             None => return vec![],
+        };
+        self.offset += complete as u64;
+        let mut prompts = Vec::new();
+        for line in bytes[..complete].split(|b| *b == b'\n') {
+            if let Some(prompt) = interrupted(line)
+                && self.reported.as_deref() != Some(prompt.as_str())
+                && !prompts.contains(&prompt)
+            {
+                prompts.push(prompt);
+            }
         }
-        self.offset += bytes.len() as u64;
-        String::from_utf8_lossy(&bytes)
-            .lines()
-            .map(String::from)
-            .collect()
+        if let Some(last) = prompts.last() {
+            self.reported = Some(last.clone());
+        }
+        prompts
     }
 }
 /// The prompt a transcript line records as interrupted by the user, if it is such a line.
-fn interrupted(line: &str) -> Option<String> {
-    let v: Value = serde_json::from_str(line).ok()?;
+/// Claude Code names the interrupted message in `interruptedMessageId`. Some markers, such as
+/// an interrupt during a tool call, carry no id; only a line whose whole text is the marker
+/// counts then, so a prompt that quotes it does not.
+fn interrupted(line: &[u8]) -> Option<String> {
+    let v: Value = serde_json::from_slice(line).ok()?;
     if v["type"] != "user" {
         return None;
     }
-    let content = &v["message"]["content"];
-    let marked = !v["interruptedMessageId"].is_null()
-        || content
-            .as_str()
-            .into_iter()
-            .chain(
-                content
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|c| c["text"].as_str()),
+    let marked = match v.get("interruptedMessageId") {
+        Some(Value::String(id)) => !id.is_empty(),
+        Some(_) => false,
+        None => {
+            let content = &v["message"]["content"];
+            let text = content
+                .as_str()
+                .or_else(|| match content.as_array()?.as_slice() {
+                    [block] if block["type"] == "text" => block["text"].as_str(),
+                    _ => None,
+                });
+            matches!(
+                text,
+                Some(
+                    "[Request interrupted by user]" | "[Request interrupted by user for tool use]"
+                )
             )
-            .any(|text| text.starts_with("[Request interrupted by user"));
+        }
+    };
     marked.then(|| v["promptId"].as_str().map(String::from))?
 }
 
@@ -287,8 +374,9 @@ impl Adapter for Claude {
             state
                 .agents
                 .get(name)
-                .is_some_and(|a| a.transcript.as_deref() == Some(tail.path.as_path()))
+                .is_some_and(|a| a.transcript.as_deref() == Some(tail.source.as_path()))
         });
+        let mut budget = BUDGET;
         let mut facts = vec![];
         for a in state.agents.values() {
             let (crate::session::Backend::Claude, Some(path)) = (a.backend, &a.transcript) else {
@@ -299,19 +387,13 @@ impl Adapter for Claude {
                 continue;
             }
             if !self.transcripts.contains_key(&a.name) {
-                let Some(tail) = Tail::open(path) else {
+                let Some(tail) = Tail::open(&self.projects, path) else {
                     continue;
                 };
                 self.transcripts.insert(a.name.clone(), tail);
             }
-            for prompt in self
-                .transcripts
-                .get_mut(&a.name)
-                .unwrap()
-                .read()
-                .iter()
-                .filter_map(|l| interrupted(l))
-            {
+            let tail = self.transcripts.get_mut(&a.name).unwrap();
+            for prompt in tail.interrupts(&mut budget) {
                 if open.contains(&Some(prompt.as_str())) {
                     facts.push((a.name.clone(), Lifecycle::Interrupted { prompt }));
                 }
@@ -846,68 +928,137 @@ mod tests {
     const INTERRUPTED_PROMPT: &str = "47568338-8645-4a16-846e-29608d9c2b1a";
 
     #[test]
-    fn the_interrupt_marker_names_its_prompt() {
+    fn only_a_real_interrupt_marker_names_its_prompt() {
+        let line = |v: Value| v.to_string().into_bytes();
         assert_eq!(
-            interrupted(INTERRUPTED.trim_end()).as_deref(),
+            interrupted(INTERRUPTED.trim_end().as_bytes()).as_deref(),
             Some(INTERRUPTED_PROMPT)
         );
-        let tool_use = json!({"type":"user","promptId":"p2","message":{"content":"[Request interrupted by user for tool use]"}});
-        assert_eq!(interrupted(&tool_use.to_string()).as_deref(), Some("p2"));
-        for line in [
-            json!({"type":"user","promptId":"p3","message":{"content":[{"type":"text","text":"please stop"}]}}).to_string(),
-            json!({"type":"assistant","promptId":"p4","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}).to_string(),
-            "{\"type\":\"user\",\"promptId\":".into(),
+        // Interrupting a tool call writes the marker without an id.
+        let tool_use = json!({"type":"user","promptId":"p2","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}});
+        assert_eq!(interrupted(&line(tool_use)).as_deref(), Some("p2"));
+        for v in [
+            json!({"type":"user","promptId":"p3","message":{"content":"[Request interrupted by user] is what the pane said; carry on"}}),
+            json!({"type":"user","promptId":"p3","message":{"content":[{"type":"text","text":"Kitchen ticket t1"},{"type":"text","text":"[Request interrupted by user]"}]}}),
+            json!({"type":"user","promptId":"p3","interruptedMessageId":false,"message":{"content":"[Request interrupted by user]"}}),
+            json!({"type":"user","promptId":"p3","interruptedMessageId":"","message":{"content":"hello"}}),
+            json!({"type":"assistant","promptId":"p4","interruptedMessageId":"msg_1","message":{"content":"[Request interrupted by user]"}}),
         ] {
-            assert_eq!(interrupted(&line), None, "{line}");
+            assert_eq!(interrupted(&line(v.clone())), None, "{v}");
         }
+        assert_eq!(interrupted(b"{\"type\":\"user\",\"promptId\":"), None);
+    }
+
+    fn projects() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        (dir, path)
     }
 
     #[test]
     fn a_transcript_tail_reads_only_complete_new_lines() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("t.jsonl");
-        assert!(Tail::open(&path).is_none());
-        fs::write(&path, format!("{}\n", "x".repeat(LOOKBACK as usize + 10))).unwrap();
-        let mut tail = Tail::open(&path).unwrap();
-        // The lookback starts inside the long first line, which is not a whole line to parse.
-        assert_eq!(tail.offset, 11);
-        assert_eq!(tail.read().len(), 1);
-        assert!(tail.read().is_empty());
+        let (dir, path) = projects();
+        let marker = |prompt: &str| {
+            format!(
+                "{}\n",
+                INTERRUPTED.trim_end().replace(INTERRUPTED_PROMPT, prompt)
+            )
+        };
+        assert!(Tail::open(dir.path(), &path).is_none());
+        fs::write(
+            &path,
+            format!("{}\n{}", "x".repeat(LOOKBACK as usize + 10), marker("old")),
+        )
+        .unwrap();
+        let mut tail = Tail::open(dir.path(), &path).unwrap();
+        let mut budget = BUDGET;
+        // The lookback starts inside the long first line, which is skipped as unparsable.
+        assert_eq!(tail.interrupts(&mut budget), ["old"]);
+        assert!(tail.interrupts(&mut budget).is_empty());
         let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
-        std::io::Write::write_all(&mut file, b"one\ntw").unwrap();
-        assert_eq!(tail.read(), ["one"]);
-        std::io::Write::write_all(&mut file, b"o\n").unwrap();
-        assert_eq!(tail.read(), ["two"]);
-        fs::write(&path, "short\n").unwrap();
+        let next = marker("p1");
+        std::io::Write::write_all(&mut file, &next.as_bytes()[..20]).unwrap();
+        assert!(tail.interrupts(&mut budget).is_empty());
+        let unchanged = budget;
+        assert!(tail.interrupts(&mut budget).is_empty());
         assert_eq!(
-            tail.read(),
+            budget, unchanged,
+            "an unchanged partial line is not read again"
+        );
+        std::io::Write::write_all(&mut file, &next.as_bytes()[20..]).unwrap();
+        std::io::Write::write_all(&mut file, next.as_bytes()).unwrap();
+        assert_eq!(
+            tail.interrupts(&mut budget),
+            ["p1"],
+            "a repeated marker is reported once"
+        );
+        fs::write(&path, marker("short")).unwrap();
+        assert_eq!(
+            tail.interrupts(&mut budget),
             ["short"],
             "a truncated file is read from its start"
         );
         let replaced = dir.path().join("new.jsonl");
-        fs::write(&replaced, "fresh line\n").unwrap();
+        fs::write(&replaced, marker("fresh")).unwrap();
         fs::rename(&replaced, &path).unwrap();
         assert_eq!(
-            tail.read(),
-            ["fresh line"],
+            tail.interrupts(&mut budget),
+            ["fresh"],
             "a replaced file is read from its start"
         );
+        let mut none = 0;
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut file, marker("budget").as_bytes()).unwrap();
+        assert!(
+            tail.interrupts(&mut none).is_empty(),
+            "nothing is read without budget"
+        );
+        assert_eq!(tail.interrupts(&mut budget), ["budget"]);
         fs::remove_file(&path).unwrap();
-        assert!(tail.read().is_empty());
+        assert!(tail.interrupts(&mut budget).is_empty());
+    }
+
+    #[test]
+    fn a_transcript_outside_the_projects_folder_or_not_a_file_is_not_read() {
+        let (dir, path) = projects();
+        let projects = dir.path().join("projects");
+        fs::create_dir(&projects).unwrap();
+        fs::write(&path, INTERRUPTED).unwrap();
+        assert!(
+            Tail::open(&projects, &path).is_none(),
+            "outside the projects folder"
+        );
+        let link = projects.join("link.jsonl");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(
+            Tail::open(&projects, &link).is_none(),
+            "a symlink to a file outside"
+        );
+        let fifo = projects.join("fifo.jsonl");
+        let name = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert!(Tail::open(&projects, &fifo).is_none(), "a FIFO");
+        // A FIFO that replaces a watched file is refused without blocking.
+        let watched = projects.join("t.jsonl");
+        fs::write(&watched, INTERRUPTED).unwrap();
+        let mut tail = Tail::open(&projects, &watched).unwrap();
+        fs::remove_file(&watched).unwrap();
+        fs::rename(&fifo, &watched).unwrap();
+        assert!(tail.interrupts(&mut BUDGET.clone()).is_empty());
     }
 
     #[test]
     fn poll_reports_an_interrupt_only_for_the_cooks_open_prompt() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("t.jsonl");
+        let (dir, path) = projects();
         fs::write(&path, INTERRUPTED).unwrap();
         let mut state = State::default();
         let mut agent: Agent = serde_json::from_value(json!({"name":"eng","role":"eng","cwd":dir.path(),"execution":"e","handle":"Starting","socket":null,"ready":true,"busy":true,"prompt":"other","active":null})).unwrap();
         agent.transcript = Some(path.clone());
         state.agents.insert("eng".into(), agent);
-        let mut claude = Claude::default();
+        let fresh = || Claude::reading(dir.path().into());
+        let mut claude = fresh();
         assert!(claude.poll(dir.path(), &state).unwrap().is_empty());
-        let mut claude = Claude::default();
+        let mut claude = fresh();
         state.agents.get_mut("eng").unwrap().ticket_prompt = Some(INTERRUPTED_PROMPT.into());
         let facts = claude.poll(dir.path(), &state).unwrap();
         assert!(
@@ -917,13 +1068,15 @@ mod tests {
             claude.poll(dir.path(), &state).unwrap().is_empty(),
             "each line is read once"
         );
-        state.agents.get_mut("eng").unwrap().backend = crate::session::Backend::Codex;
         assert!(
             Claude::default()
                 .poll(dir.path(), &state)
                 .unwrap()
-                .is_empty()
+                .is_empty(),
+            "a transcript outside Claude's projects folder is not read"
         );
+        state.agents.get_mut("eng").unwrap().backend = crate::session::Backend::Codex;
+        assert!(fresh().poll(dir.path(), &state).unwrap().is_empty());
         assert!(
             claude
                 .poll(dir.path(), &State::default())
