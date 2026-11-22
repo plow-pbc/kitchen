@@ -147,6 +147,8 @@ pub struct Claude {
     /// Only transcripts under this folder are read: the path comes from hook input.
     projects: PathBuf,
     transcripts: HashMap<String, Tail>,
+    /// Where the next poll starts among the cooks, so the byte budget is shared fairly.
+    next: usize,
 }
 impl Default for Claude {
     fn default() -> Self {
@@ -163,6 +165,7 @@ impl Claude {
         Self {
             projects,
             transcripts: HashMap::new(),
+            next: 0,
         }
     }
 }
@@ -176,8 +179,6 @@ struct Tail {
     offset: u64,
     /// The file size at the last read, so an unchanged file costs one stat.
     seen: u64,
-    /// The last interrupt reported, so a re-read line is not reported twice.
-    reported: Option<String>,
 }
 impl Tail {
     fn open(projects: &Path, source: &Path) -> Option<Self> {
@@ -195,7 +196,6 @@ impl Tail {
             inode: meta.ino(),
             offset: meta.len().saturating_sub(LOOKBACK),
             seen: u64::MAX,
-            reported: None,
         })
     }
     /// Prompts newly marked as interrupted, reading at most `budget` bytes of complete lines
@@ -258,49 +258,22 @@ impl Tail {
             None => return vec![],
         };
         self.offset += complete as u64;
-        let mut prompts = Vec::new();
-        for line in bytes[..complete].split(|b| *b == b'\n') {
-            if let Some(prompt) = interrupted(line)
-                && self.reported.as_deref() != Some(prompt.as_str())
-                && !prompts.contains(&prompt)
-            {
-                prompts.push(prompt);
-            }
-        }
-        if let Some(last) = prompts.last() {
-            self.reported = Some(last.clone());
-        }
-        prompts
+        bytes[..complete]
+            .split(|b| *b == b'\n')
+            .filter_map(interrupted)
+            .collect()
     }
 }
 /// The prompt a transcript line records as interrupted by the user, if it is such a line.
-/// Claude Code names the interrupted message in `interruptedMessageId`. Some markers, such as
-/// an interrupt during a tool call, carry no id; only a line whose whole text is the marker
-/// counts then, so a prompt that quotes it does not.
+/// Only a line naming the interrupted message counts. Claude Code writes some markers, such as
+/// one for an interrupted tool call, without that id; they can't be told apart from a prompt
+/// that types the same words, so those turns still need a clock-out.
 fn interrupted(line: &[u8]) -> Option<String> {
     let v: Value = serde_json::from_slice(line).ok()?;
-    if v["type"] != "user" {
-        return None;
-    }
-    let marked = match v.get("interruptedMessageId") {
-        Some(Value::String(id)) => !id.is_empty(),
-        Some(_) => false,
-        None => {
-            let content = &v["message"]["content"];
-            let text = content
-                .as_str()
-                .or_else(|| match content.as_array()?.as_slice() {
-                    [block] if block["type"] == "text" => block["text"].as_str(),
-                    _ => None,
-                });
-            matches!(
-                text,
-                Some(
-                    "[Request interrupted by user]" | "[Request interrupted by user for tool use]"
-                )
-            )
-        }
-    };
+    let marked = v["type"] == "user"
+        && v["interruptedMessageId"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty());
     marked.then(|| v["promptId"].as_str().map(String::from))?
 }
 
@@ -378,7 +351,10 @@ impl Adapter for Claude {
         });
         let mut budget = BUDGET;
         let mut facts = vec![];
-        for a in state.agents.values() {
+        let count = state.agents.len().max(1);
+        let start = self.next % count;
+        self.next = start + 1;
+        for a in state.agents.values().cycle().skip(start).take(count) {
             let (crate::session::Backend::Claude, Some(path)) = (a.backend, &a.transcript) else {
                 continue;
             };
@@ -934,10 +910,10 @@ mod tests {
             interrupted(INTERRUPTED.trim_end().as_bytes()).as_deref(),
             Some(INTERRUPTED_PROMPT)
         );
-        // Interrupting a tool call writes the marker without an id.
-        let tool_use = json!({"type":"user","promptId":"p2","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}});
-        assert_eq!(interrupted(&line(tool_use)).as_deref(), Some("p2"));
         for v in [
+            // Claude Code writes this one without an id, like a prompt typing the same words.
+            json!({"type":"user","promptId":"p2","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}),
+            json!({"type":"user","promptId":"p3","message":{"content":"[Request interrupted by user]"}}),
             json!({"type":"user","promptId":"p3","message":{"content":"[Request interrupted by user] is what the pane said; carry on"}}),
             json!({"type":"user","promptId":"p3","message":{"content":[{"type":"text","text":"Kitchen ticket t1"},{"type":"text","text":"[Request interrupted by user]"}]}}),
             json!({"type":"user","promptId":"p3","interruptedMessageId":false,"message":{"content":"[Request interrupted by user]"}}),
@@ -987,11 +963,7 @@ mod tests {
         );
         std::io::Write::write_all(&mut file, &next.as_bytes()[20..]).unwrap();
         std::io::Write::write_all(&mut file, next.as_bytes()).unwrap();
-        assert_eq!(
-            tail.interrupts(&mut budget),
-            ["p1"],
-            "a repeated marker is reported once"
-        );
+        assert_eq!(tail.interrupts(&mut budget), ["p1", "p1"]);
         fs::write(&path, marker("short")).unwrap();
         assert_eq!(
             tail.interrupts(&mut budget),
@@ -1045,6 +1017,39 @@ mod tests {
         fs::remove_file(&watched).unwrap();
         fs::rename(&fifo, &watched).unwrap();
         assert!(tail.interrupts(&mut BUDGET.clone()).is_empty());
+    }
+
+    #[test]
+    fn every_cook_gets_a_turn_at_the_byte_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let filler = format!("{}\n", "x".repeat(1023));
+        let mut state = State::default();
+        let mut paths = vec![];
+        for n in 0..5 {
+            let path = dir.path().join(format!("{n}.jsonl"));
+            let prompt = format!("p{n}");
+            let lines = filler.repeat((CHUNK as usize - 4096) / filler.len());
+            let marker = INTERRUPTED.replace(INTERRUPTED_PROMPT, &prompt);
+            fs::write(&path, format!("{lines}{marker}")).unwrap();
+            let mut agent: Agent = serde_json::from_value(json!({"name":format!("eng{n}"),"role":"eng","cwd":dir.path(),"execution":format!("e{n}"),"handle":"Starting","socket":null,"ready":true,"busy":true,"prompt":prompt,"active":null})).unwrap();
+            agent.transcript = Some(path.clone());
+            state.agents.insert(agent.name.clone(), agent);
+            paths.push(path);
+        }
+        let mut claude = Claude::reading(dir.path().into());
+        let names = |facts: Events<'static>| -> Vec<String> {
+            facts.into_iter().map(|(name, _)| name).collect()
+        };
+        assert_eq!(
+            names(claude.poll(dir.path(), &state).unwrap()),
+            ["eng0", "eng1", "eng2", "eng3"]
+        );
+        // The first cooks keep writing a chunk a poll; the last one still gets read.
+        for path in &paths[..4] {
+            let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+            std::io::Write::write_all(&mut file, filler.repeat(1100).as_bytes()).unwrap();
+        }
+        assert_eq!(names(claude.poll(dir.path(), &state).unwrap()), ["eng4"]);
     }
 
     #[test]
