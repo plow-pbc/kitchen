@@ -87,7 +87,7 @@ fn items(rows: &[Row]) -> Vec<Item> {
 fn item_line(cx: &Context, item: &Item, selected: bool, width: usize) -> Line<'static> {
     let m = cx.model;
     // The row's own ID, after its ask's, so a chat reference finds it.
-    let mut id = None;
+    let id;
     let (text, status) = match item {
         Item::Question(q) => {
             id = Some(q.to_string());
@@ -106,6 +106,7 @@ fn item_line(cx: &Context, item: &Item, selected: bool, width: usize) -> Line<'s
             )
         }
         _ => {
+            id = m.owed_id(item);
             let text = m
                 .owed
                 .iter()

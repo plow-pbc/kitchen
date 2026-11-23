@@ -475,6 +475,9 @@ fn line(
             if shape.home(owed.ask).is_none() {
                 left.push(Span::styled(format!("{} ", ask_tag(owed.ask)), DIM));
             }
+            if let Some(id) = model.owed_id(item) {
+                left.push(Span::styled(format!("{id} "), DIM));
+            }
             left.push(Span::styled(owed_text(model, owed, now), SOUS));
             None
         }

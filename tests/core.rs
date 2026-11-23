@@ -6038,16 +6038,20 @@ fn the_board_digest_and_json_show_the_same_board_and_a_pipe_gets_the_digest() {
         "a pipe gets the digest"
     );
     assert!(text.lines().all(|l| l.chars().count() <= 60), "{text}");
+    let json = k.call(&["board", "--json"]);
+    // The unanswered message's row names the ticket that carried it.
+    let carried = &json["owed"][0]["ticket"].as_str().unwrap()[..8];
+    let owed =
+        format!("Owed by the sous\n  [A2] {carried} No reply yet to \"Make it red first\" (now)\n");
     for want in [
         "Waiting on the head chef\n  Q1 [A1] Ship today, or wait for review?\n",
         "     1. Today: users are locked out (recommended)\n",
-        "Owed by the sous\n  [A2] No reply yet to \"Make it red first\" (now)\n",
+        &owed,
         "Asks\n  A1 Ship the fix\n    A2 Write the test\n",
     ] {
         assert!(text.contains(want), "missing {want:?} in\n{text}");
     }
 
-    let json = k.call(&["board", "--json"]);
     assert_eq!(json["waiting"][0]["id"], "Q1");
     assert_eq!(json["owed"][0]["ask"], "A2");
     let asks: Vec<_> = json["asks"]
@@ -6707,14 +6711,17 @@ fn a_question_keeps_its_title_line_and_the_detail_after_it() {
         "{digest}"
     );
     assert!(!digest.contains("Lanes reads at a glance"), "{digest}");
-    // Off a terminal, a board opened on an item prints the digest like any live board.
-    let selected = k
-        .command()
-        .args(["board", "--select", "Q1"])
-        .output()
-        .unwrap();
-    assert!(selected.status.success());
-    assert!(String::from_utf8_lossy(&selected.stdout).contains("Q1 [A1] Which layout to keep?"));
+    // Off a terminal there is no live board to select in, whatever the ID.
+    for id in ["Q1", "Q99"] {
+        let selected = k
+            .command()
+            .args(["board", "--select", id])
+            .output()
+            .unwrap();
+        assert!(!selected.status.success());
+        let err = String::from_utf8_lossy(&selected.stderr);
+        assert!(err.contains("use --digest or --json"), "{err}");
+    }
     let both = k
         .command()
         .args(["board", "--select", "Q1", "--digest"])

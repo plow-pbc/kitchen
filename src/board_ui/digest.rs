@@ -197,7 +197,12 @@ impl<'a> Digest<'a> {
 
         out.section("Owed by the sous");
         for owed in &self.owed {
-            out.line(2, &format!("{} {}", tag(owed.ask), owed.text));
+            let id = owed.report.as_deref().or(owed.ticket.as_deref());
+            let id = id.map(|id| format!("{} ", crate::state::short(id)));
+            out.line(
+                2,
+                &format!("{} {}{}", tag(owed.ask), id.unwrap_or_default(), owed.text),
+            );
         }
         out.none(self.owed.is_empty());
 
@@ -375,9 +380,9 @@ mod tests {
             "Waiting on the head chef",
             "Q1 [A1] Ship today, or wait for review?",
             "1. Ship today: users are locked out (recommended)",
-            "[A2] eng's report (completed) is unread",
-            "[A2] No reply yet to \"Then fix it\"",
-            "[A1] A head-chef message is queued for the sous",
+            "[A2] #id eng's report (completed) is unread",
+            "[A2] #id No reply yet to \"Then fix it\"",
+            "[A1] #id A head-chef message is queued for the sous",
             "qa queued now [A1] #id Check the fix",
             "eng completed now [A2] #id Write a failing test",
             "A1 Fix the login bug",

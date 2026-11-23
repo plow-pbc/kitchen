@@ -163,6 +163,9 @@ fn work_line(cx: &Context, item: &Item, selected: bool, width: usize) -> Line<'s
         .iter()
         .find(|o| o.item == *item)
         .map_or_else(String::new, |o| owed_text(model, o, cx.now));
+    if let Some(id) = model.owed_id(item) {
+        left.push(Span::styled(format!("{id} "), DIM));
+    }
     left.push(Span::styled(text, SOUS));
     widgets::row(selected, left, None, width)
 }

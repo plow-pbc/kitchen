@@ -177,6 +177,9 @@ pub enum Form {
 pub fn run(home: &Path, by: Caller, form: Form, pretty: bool) -> Result<()> {
     let out = std::io::stdout();
     let form = match form {
+        Form::Live(_, _, Some(_)) if !out.is_terminal() => anyhow::bail!(
+            "--select opens the live board, which needs a terminal; use --digest or --json to print the board"
+        ),
         Form::Live(..) if !out.is_terminal() => Form::Digest,
         form => form,
     };

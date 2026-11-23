@@ -286,6 +286,27 @@ impl Model {
             .iter()
             .find(|r| !r.id.is_empty() && id.starts_with(r.id.as_str()))
     }
+    /// The ID that tells an owed item apart from others on its ask, as its row shows it and
+    /// `/` finds it: an unread report's, a head-chef message's delivery ticket's, a blocked
+    /// cook's ticket's.
+    pub fn owed_id(&self, item: &Item) -> Option<String> {
+        let id = match item {
+            Item::Report(id) => id.as_str(),
+            Item::Entry(index) => self.delivery_ticket(*index)?,
+            Item::Cook(name) => self.agent(name)?.active.as_deref()?,
+            _ => return None,
+        };
+        Some(crate::state::short(id).to_owned())
+    }
+    /// The ticket carrying a head-chef message or board answer to the sous.
+    pub fn delivery_ticket(&self, entry: usize) -> Option<&str> {
+        match &self.entries.get(entry)?.entry.event {
+            Event::Message { ticket, .. } | Event::QuestionAnswered { ticket, .. } => {
+                ticket.as_deref()
+            }
+            _ => None,
+        }
+    }
     pub fn agent(&self, name: &str) -> Option<&AgentRow> {
         self.agents.iter().find(|a| a.name == name)
     }

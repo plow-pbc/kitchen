@@ -738,36 +738,54 @@ impl Shell {
         self.say(widgets::label(&self.model, &item));
     }
 
-    /// The item an ID names: `Q6`, `A3` (brackets allowed), or a ticket ID or its first four
-    /// characters or more.
+    /// The item an ID names: `Q6`, `A3` (brackets allowed), or the first four characters or
+    /// more of a ticket or report ID. A head-chef message's ticket names the message's row.
     fn find(&self, id: &str) -> Result<Item, String> {
         let id = id.trim().trim_start_matches('[').trim_end_matches(']');
         let model = &self.model;
         if id.is_empty() {
             return Err("Type an ID such as Q6, A3 or a ticket ID".into());
         }
-        if let Ok(q) = id.parse::<QuestionId>() {
-            return model
-                .question(q)
-                .map(|_| Item::Question(q))
-                .ok_or_else(|| format!("No question {q} on this board"));
-        }
-        if let Ok(a) = id.parse::<AskId>() {
-            return model
-                .ask(a)
-                .map(|_| Item::Ask(a))
-                .ok_or_else(|| format!("No ask {a} on this board"));
-        }
+        let question = id.parse::<QuestionId>().ok();
+        let ask = id.parse::<AskId>().ok();
+        let mut found: Vec<Item> = Vec::new();
+        found.extend(
+            question
+                .filter(|q| model.question(*q).is_some())
+                .map(Item::Question),
+        );
+        found.extend(ask.filter(|a| model.ask(*a).is_some()).map(Item::Ask));
+        // A hex ID such as a1234567 also reads as an ask, so tickets are always looked up too.
         let lower = id.to_lowercase();
-        let tickets: Vec<_> = model
-            .tickets
-            .iter()
-            .filter(|t| lower.len() >= 4 && t.id.starts_with(&lower))
-            .collect();
-        match tickets[..] {
-            [t] => Ok(Item::Ticket(t.id.clone())),
-            [] => Err(format!("No {id} on this board; try Q6, A3 or a ticket ID")),
-            _ => Err(format!("{id} matches several tickets; type more of it")),
+        if lower.len() >= 4 {
+            for t in model.tickets.iter().filter(|t| t.id.starts_with(&lower)) {
+                let message = model.owed.iter().find(
+                    |o| matches!(o.item, Item::Entry(i) if model.delivery_ticket(i) == Some(&t.id)),
+                );
+                found.push(message.map_or_else(|| Item::Ticket(t.id.clone()), |o| o.item.clone()));
+            }
+            found.extend(
+                model
+                    .reports
+                    .iter()
+                    .filter(|r| r.id.starts_with(&lower))
+                    .map(|r| Item::Report(r.id.clone())),
+            );
+        }
+        match &found[..] {
+            [item] => Ok(item.clone()),
+            [] => Err(match (question, ask) {
+                (Some(q), _) => format!("No question {q} on this board"),
+                (_, Some(a)) if lower.len() >= 4 => {
+                    format!("No ask {a} or ticket {id} on this board")
+                }
+                (_, Some(a)) => format!("No ask {a} on this board"),
+                _ => format!("No {id} on this board; try Q6, A3 or a ticket ID"),
+            }),
+            [Item::Ask(a), ..] => Err(format!(
+                "{id} is both ask {a} and a ticket ID; type {a} for the ask or more of the ticket ID"
+            )),
+            _ => Err(format!("{id} matches several items; type more of it")),
         }
     }
 
@@ -1342,7 +1360,7 @@ mod tests {
             "\nYou ",
             "[A1] Q1 Ship today, or wait for review?",
             "\nSous owes ",
-            "[A2] eng's report (completed) is unread",
+            "[A2] #id eng's report (completed) is unread",
             "[A1] #id qa · Check the fix",
             "↵ open · o read · a answer · m message · L layout · q quit",
         ] {
@@ -1581,6 +1599,60 @@ mod tests {
         press(&mut shell, KeyCode::Esc);
         let text = screen(&mut shell, 120);
         assert!(text.contains("› Q1 · Decision"), "{text}");
+    }
+
+    #[test]
+    fn owed_rows_show_their_own_id_and_slash_reaches_them() {
+        let mut shell = shell();
+        let report = shell.model.reports[0].id.clone();
+        let (index, ticket) = shell
+            .model
+            .owed
+            .iter()
+            .find_map(|o| match o.item {
+                Item::Entry(i) => Some((i, shell.model.delivery_ticket(i)?.to_owned())),
+                _ => None,
+            })
+            .unwrap();
+        let text = screen(&mut shell, 60);
+        assert!(
+            text.contains("[A2] #id eng's report (completed) is unread"),
+            "{text}"
+        );
+        assert!(text.contains("[A2] #id No reply yet"), "{text}");
+        assert!(
+            text.contains("[A1] #id A head-chef message is queued"),
+            "{text}"
+        );
+        screen(&mut shell, 120);
+        jump(&mut shell, &report);
+        assert!(shell.screens.is_empty(), "the report row shows it all");
+        assert!(selected_row(&mut shell, 120).contains("eng's report"));
+        jump(&mut shell, crate::state::short(&ticket));
+        screen(&mut shell, 120);
+        assert_eq!(shell.layouts[0].detail(), Some(Item::Entry(index)));
+    }
+
+    #[test]
+    fn a_hex_ticket_id_that_reads_as_an_ask_finds_the_ticket_or_says_both() {
+        let mut state = state();
+        state.tickets[1].id = format!("a1234567{}", &state.tickets[1].id[8..]);
+        let mut shell = shell();
+        shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
+        screen(&mut shell, 120);
+        jump(&mut shell, "a1234567");
+        screen(&mut shell, 120);
+        assert_eq!(
+            shell.layouts[0].detail(),
+            Some(Item::Ticket(state.tickets[1].id.clone()))
+        );
+        shell.model.asks[0].ask.id = AskId(1234567);
+        jump(&mut shell, "a1234567");
+        let text = screen(&mut shell, 120);
+        assert!(
+            text.contains("#id is both ask A1234567 and a ticket ID"),
+            "{text}"
+        );
     }
 
     #[test]
