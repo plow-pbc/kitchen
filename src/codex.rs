@@ -604,7 +604,6 @@ impl Runtime {
                 "thread/readState/changed" if p["readState"]["firstUnread"].is_null() => {
                     Lifecycle::UiRead
                 }
-                "serverRequest/resolved" => Lifecycle::RequestResolved(p["requestId"].to_string()),
                 "turn/started" => {
                     let Some(id) = p["turn"]["id"].as_str() else {
                         continue;

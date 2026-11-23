@@ -3,11 +3,12 @@ use crate::{
     platform::quote,
     session::{Host, Launch},
 };
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 /// Kitchen's own tmux look and feel, set on its private server before the first window opens
@@ -240,6 +241,32 @@ impl Host for Multiplexer {
         self.run(&["send-keys", "-t", &self.target(h)?, key])?;
         Ok(())
     }
+    fn type_text(&self, h: &str, text: &str) -> Result<()> {
+        // A line break would submit before the separate Enter in agents that don't take pastes.
+        if text.contains(['\n', '\r']) {
+            bail!(
+                "type takes one line of text; send Enter with kitchen press NAME Enter --expect TEXT"
+            );
+        }
+        let target = self.target(h)?;
+        // On stdin, so the text never shows in a process list.
+        let mut load = Command::new("tmux")
+            .arg("-S")
+            .arg(&self.socket)
+            .args(["load-buffer", "-b", "kitchen-type", "-"])
+            .stdin(Stdio::piped())
+            .spawn()?;
+        load.stdin
+            .take()
+            .context("tmux stdin")?
+            .write_all(text.as_bytes())?;
+        if !load.wait()?.success() {
+            bail!("tmux could not load the text");
+        }
+        // A bracketed paste where the agent asks for one.
+        self.run(&["paste-buffer", "-dp", "-b", "kitchen-type", "-t", &target])?;
+        Ok(())
+    }
     fn close(&mut self) -> Result<()> {
         if self.run(&["has-session", "-t", "=kitchen"]).is_ok() {
             self.run(&["kill-server"])?;
@@ -411,6 +438,38 @@ mod tests {
         );
     }
 
+    #[test]
+    fn typed_text_must_be_one_line() {
+        let home = disposable_home("type-line-test-");
+        let host = Multiplexer::new(home.path()).unwrap();
+        for text in ["code\n", "a\rb"] {
+            let error = host.type_text("%1:@1", text).unwrap_err().to_string();
+            assert!(
+                error.contains("one line") && error.contains("press"),
+                "{error}"
+            );
+        }
+    }
+    #[test]
+    #[ignore = "live host check: requires tmux"]
+    fn typed_text_waits_for_enter() {
+        let home = disposable_home("type-test-");
+        let launch = Launch {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "read line; echo got:$line; read line".into()],
+            env: BTreeMap::new(),
+            cwd: home.path().into(),
+        };
+        let mut host = Multiplexer::new(home.path()).unwrap();
+        let h = host.start(&launch).unwrap();
+        let shows = |text| host.screen(&h, false).unwrap().contains(text);
+        host.type_text(&h, "code 'a b'").unwrap();
+        wait_for("typed text", || shows("code 'a b'"));
+        assert!(!shows("got:"));
+        host.press(&h, "Enter").unwrap();
+        wait_for("submit", || shows("got:code 'a b'"));
+        host.close().unwrap();
+    }
     fn disposable_home(prefix: &str) -> tempfile::TempDir {
         // Under /tmp, whatever KITCHEN_HOME says, so the socket path stays short.
         let home = tempfile::Builder::new()

@@ -1,3 +1,4 @@
+mod agy;
 mod claude;
 mod codex;
 mod context;
@@ -145,6 +146,15 @@ enum Action {
         /// One letter or digit, Enter, Escape, Up, Down, Left, Right, or Tab.
         key: String,
         /// Text that must be present in the visible pane before pressing the key.
+        #[arg(long)]
+        expect: String,
+    },
+    /// Type text into an agent, without pressing Enter, when the expected text is present.
+    Type {
+        name: String,
+        /// The text to type, such as a sign-in code or a slash command.
+        text: String,
+        /// Text that must be present in the visible pane before typing.
         #[arg(long)]
         expect: String,
     },
@@ -315,14 +325,14 @@ fn run(cli: Cli) -> Result<()> {
             model,
             effort,
         } => {
-            if backend == session::Backend::Codex {
+            if backend != session::Backend::Claude {
                 let capabilities = platform::request(&home, &Request::Wake)?;
                 if !capabilities["backends"]
                     .as_array()
-                    .is_some_and(|backends| backends.contains(&json!("codex")))
+                    .is_some_and(|backends| backends.contains(&json!(backend)))
                 {
                     bail!(
-                        "The running supervisor doesn't support Codex cooks. Restart it with this binary: kitchen close, then kitchen open. Closing forgets agents."
+                        "The running supervisor doesn't support {backend:?} cooks. Restart it with this binary: kitchen close, then kitchen open. Closing forgets agents."
                     );
                 }
             }
@@ -389,6 +399,7 @@ fn run(cli: Cli) -> Result<()> {
         Action::Release { name } => Request::Release { name },
         Action::Peek { name, full } => Request::Peek { name, full },
         Action::Press { name, key, expect } => Request::Press { name, key, expect },
+        Action::Type { name, text, expect } => Request::Type { name, text, expect },
         Action::Hook
         | Action::Supervisor
         | Action::Roles { .. }

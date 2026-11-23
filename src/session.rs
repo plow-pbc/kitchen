@@ -69,6 +69,9 @@ pub trait Host {
     fn press(&self, _handle: &str, _key: &str) -> Result<()> {
         bail!("UNSUPPORTED: host has no keyboard")
     }
+    fn type_text(&self, _handle: &str, _text: &str) -> Result<()> {
+        bail!("UNSUPPORTED: host has no keyboard")
+    }
     fn close(&mut self) -> Result<()>;
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -160,6 +163,7 @@ pub enum Backend {
     #[default]
     Claude,
     Codex,
+    Agy,
 }
 
 impl Backend {
@@ -260,11 +264,7 @@ pub enum Lifecycle<'a> {
         prompt: &'a str,
         text: String,
     },
-    Progress {
-        prompt: &'a str,
-    },
     UiRead,
-    RequestResolved(String),
     Approval {
         id: String,
         text: String,
@@ -290,6 +290,8 @@ pub enum Lifecycle<'a> {
     Context(crate::context::Usage),
     /// Where the backend keeps the conversation it can resume from.
     Transcript(&'a str),
+    /// How many of the conversation's finished turns have been reported, saved with those reports.
+    Checkpoint(u64),
 }
 
 pub type Events<'a> = Vec<(String, Lifecycle<'a>)>;
