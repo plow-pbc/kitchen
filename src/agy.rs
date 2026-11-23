@@ -183,7 +183,10 @@ fn handoff(home: &Path, execution: &str) -> Result<PathBuf> {
         .parent()
         .and_then(Path::file_name)
         .is_some_and(|n| n == "kitchens");
-    let regular = fs::symlink_metadata(&file).is_ok_and(|m| m.file_type().is_file());
+    // No link on the way may lead to another execution's folder.
+    let regular = fs::symlink_metadata(&file).is_ok_and(|m| m.file_type().is_file())
+        && fs::canonicalize(home.join("agents").join(execution)).ok()
+            == Some(home.join("agents").join(execution));
     if single && kitchens && home.join("project.json").is_file() && regular {
         Ok(file)
     } else {
@@ -350,30 +353,46 @@ fn empty_composer(screen: &str) -> Option<usize> {
     .then_some(lines.len() - 3)
 }
 
-/// The mode agy's footer names; its default mode shows none.
-fn mode_label(screen: &str) -> Option<&'static str> {
-    let right = screen
+/// Whether agy shows its default mode: a footer naming only the model and effort from its
+/// banner, as in `? for shortcuts   Gemini 3.8 Flash · low` under `Gemini 3.8 Flash (Low)`.
+/// Its other modes put their name first.
+fn default_mode(screen: &str) -> bool {
+    let footer = screen
         .lines()
-        .last()?
-        .strip_prefix("? for shortcuts")?
-        .trim_start();
-    ["auto", "plan", "accept-edits"]
-        .into_iter()
-        .find(|m| right.starts_with(&format!("{m} ·")))
+        .last()
+        .and_then(|f| f.strip_prefix("? for shortcuts  "));
+    let Some((model, effort)) = footer.and_then(|f| f.trim().split_once(" · ")) else {
+        return false;
+    };
+    let banner = format!("{model} ({effort})").to_lowercase();
+    !format!("{model}{effort}").contains('·')
+        && screen
+            .lines()
+            .any(|l| l.trim_end().to_lowercase().ends_with(&banner))
 }
 
-/// Refuses `kitchen press` input that would answer agy's permission menu with anything but
-/// its one-shot "Yes": option 3 persists the approval to agy's own settings.
+/// Refuses `kitchen press` input that would answer agy's open approval menu with anything but
+/// its one-shot "Yes": option 3 of a command menu persists the approval to agy's own settings.
+/// The open menu is the last question on screen and the numbered options right below it.
 pub fn check_press(screen: &str, key: &str) -> Result<()> {
-    if !screen.contains("Run this command?") {
+    let lines: Vec<_> = screen.lines().map(str::trim).collect();
+    let Some(question) = lines
+        .iter()
+        .rposition(|l| *l == "Run this command?" || l.starts_with("Allow ") && l.ends_with('?'))
+    else {
         return Ok(());
-    }
-    let one = screen
-        .lines()
-        .any(|l| l.trim_start().starts_with("> 1. Yes"));
+    };
+    let one = lines[question + 1..]
+        .iter()
+        .take_while(|l| {
+            l.trim_start_matches("> ")
+                .starts_with(|c: char| c.is_ascii_digit())
+        })
+        .find(|l| l.starts_with("> "))
+        .is_some_and(|l| l.starts_with("> 1. "));
     if key.chars().all(|c| c.is_ascii_digit()) && key != "1" || key == "Enter" && !one {
         bail!(
-            "Refused: in agy's permission menu kitchen approves only option 1, which allows this one command. Select option 1, then press Enter."
+            "Refused: in agy's approval menu kitchen approves only option 1, which allows this one action. Select option 1, then press Enter."
         );
     }
     Ok(())
@@ -405,17 +424,6 @@ impl Agy {
             Err(_) => Seen::Gone,
             Ok(screen) => {
                 let row = empty_composer(&screen);
-                // An Auto cook runs in agy's default mode, which asks before risky commands.
-                if let Some(mode) = row
-                    .and(mode_label(&screen))
-                    .filter(|_| a.permissions == Permissions::Auto)
-                {
-                    let text = format!(
-                        "agy started {} in its {mode} mode, not its default mode, so it wouldn't ask before risky commands. Clock it out and hire it again.",
-                        a.name
-                    );
-                    return Some(notice(a, "mode", text));
-                }
                 let cursor =
                     row.is_some_and(|row| host.cursor(handle).ok() == Some((2, row as u16)));
                 let status = match host.status(handle, 0) {
@@ -442,10 +450,28 @@ impl Agy {
         };
         let fact = match step(s, Instant::now(), seen) {
             Step::Wait => return None,
+            // An Auto cook runs in agy's default mode, which asks before risky commands. The
+            // footer is read once the screen has settled, and its model and mode arrive after
+            // the rest of it.
+            Step::Ready
+                if a.permissions == Permissions::Auto
+                    && !s.screen.as_deref().is_some_and(default_mode) =>
+            {
+                let screen = s.screen.as_deref().unwrap_or_default();
+                let footer = screen.lines().last().unwrap_or_default().trim();
+                if footer == "? for shortcuts" {
+                    return None;
+                }
+                let text = format!(
+                    "agy started {} without showing its default mode (its footer reads \"{footer}\"), so kitchen can't confirm it would ask before risky commands. Clock it out and hire it again.",
+                    a.name
+                );
+                return Some(notice(a, "mode", text));
+            }
             Step::Ready => Lifecycle::UiRead,
             Step::SignedOut => Lifecycle::Approval {
                 id: "sign-in".into(),
-                text: "agy is not signed in; run agy once and sign in, then hire again.".into(),
+                text: signals::signed_out(&a.name),
             },
             Step::Exited(text) => return Some(notice(a, "exited", text)),
         };
@@ -454,9 +480,9 @@ impl Agy {
     }
 }
 
-/// The composer's first line: a `>` line below a full-width rule. Narrower rules head the
-/// prompts echoed in the conversation above it.
-fn composer_line(screen: &str) -> Option<String> {
+/// The composer's first line, a `>` line below a full-width rule, and the rows down to the
+/// rule below it. Narrower rules head the prompts echoed in the conversation above it.
+fn composer(screen: &str) -> Option<(String, std::ops::Range<u16>)> {
     let lines: Vec<_> = screen.lines().collect();
     let rule = |line: &str| !line.is_empty() && line.chars().all(|c| c == '─');
     let width = lines
@@ -464,12 +490,11 @@ fn composer_line(screen: &str) -> Option<String> {
         .filter(|l| rule(l))
         .map(|l| l.chars().count())
         .max()?;
-    (1..lines.len())
-        .rev()
-        .find(|&i| {
-            rule(lines[i - 1]) && lines[i - 1].chars().count() == width && lines[i].starts_with('>')
-        })
-        .map(|i| lines[i].trim_end().to_owned())
+    let top = (1..lines.len()).rev().find(|&i| {
+        rule(lines[i - 1]) && lines[i - 1].chars().count() == width && lines[i].starts_with('>')
+    })?;
+    let end = (top..lines.len()).find(|&i| rule(lines[i]))?;
+    Some((lines[top].trim_end().to_owned(), top as u16..end as u16))
 }
 
 /// The spooled agy hooks, by execution and in spool order, and the files of hooks no agy cook
@@ -586,9 +611,12 @@ impl Agy {
             .join("agy/.agents/hooks.json");
         let mut signals = signals::Signals::new(a, track, cli, hooks_file);
         let mut events = Vec::new();
+        let mut quiet = false;
         let records = match host.status(handle, signals.track.offset) {
             Ok(status) => {
                 signals.track.offset = status.offset;
+                // agy's idle often follows its done a moment later, and says it's still idle.
+                quiet = status.records.iter().all(|r| r.state == tap::State::Idle);
                 status.records
             }
             Err(e) => {
@@ -622,7 +650,7 @@ impl Agy {
         if let Some(text) = self.pauses.remove(&a.execution) {
             events.push(notice(a, "submit", text));
         }
-        events.extend(self.typed(a, host, handle, screen.as_deref(), &track));
+        events.extend(self.typed(a, host, handle, screen.as_deref(), quiet, &track));
         let settle = self.settling.entry(a.execution.clone()).or_default();
         let ready = screen.is_some_and(|screen| {
             step(
@@ -654,27 +682,44 @@ impl Agy {
         host: &dyn Host,
         handle: &str,
         screen: Option<&str>,
+        quiet: bool,
         track: &Track,
     ) -> Events<'static> {
         let Some(typing) = self.typing.get_mut(&a.execution) else {
             return Vec::new();
         };
-        let shown = screen.and_then(composer_line).as_deref() == Some(typing.marker.as_str());
+        let composer = screen
+            .and_then(composer)
+            .filter(|(line, _)| *line == typing.marker);
         let accepted =
             track.turn.as_ref().and_then(|t| t.line.as_deref()) == Some(&typing.marker[2..]);
         let late = typing.since.elapsed() >= CONFIRM;
-        let failure = match (typing.entered, shown) {
+        let unshown = "agy didn't show the pasted ticket, so it wasn't sent; an unsent draft may be left in the pane";
+        let failure = match (typing.entered, composer) {
             _ if a.active.is_none() || accepted => None,
-            (false, true) => match host.press(handle, "Enter") {
-                Ok(()) => {
-                    (typing.entered, typing.since) = (true, Instant::now());
-                    return Vec::new();
-                }
-                Err(e) => Some((format!("kitchen couldn't press Enter in agy ({e:#}), so the ticket wasn't sent; an unsent draft may be left in the pane"), true)),
+            // Enter needs the same evidence as the paste: a quiet tap and the cursor in the
+            // composer that shows the ticket.
+            (false, _) if !quiet => Some((unshown.into(), true)),
+            (false, Some((_, rows))) => match host.cursor(handle) {
+                Err(_) => Some((unshown.into(), true)),
+                Ok((_, row)) if !rows.contains(&row) && !late => return Vec::new(),
+                Ok((_, row)) if !rows.contains(&row) => Some((unshown.into(), true)),
+                Ok(_) => match host.press(handle, "Enter") {
+                    Ok(()) => {
+                        (typing.entered, typing.since) = (true, Instant::now());
+                        return Vec::new();
+                    }
+                    Err(e) => Some((
+                        format!(
+                            "kitchen couldn't press Enter in agy ({e:#}), so the ticket wasn't sent; an unsent draft may be left in the pane"
+                        ),
+                        true,
+                    )),
+                },
             },
-            (false, false) if late => Some(("agy didn't show the pasted ticket, so it wasn't sent; an unsent draft may be left in the pane".into(), true)),
-            (true, true) if late => Some((signals::unacknowledged(&a.name), false)),
-            (true, false) => None,
+            (false, None) if late => Some((unshown.into(), true)),
+            (true, Some(_)) if late => Some((signals::unacknowledged(&a.name), false)),
+            (true, None) => None,
             _ => return Vec::new(),
         };
         self.typing.remove(&a.execution);
@@ -685,7 +730,7 @@ impl Agy {
             a.name.clone(),
             Lifecycle::Reported {
                 ticket: a.active.clone().unwrap(),
-                text: format!("delivery interrupted: {text}"),
+                text,
                 outcome: "interrupted",
             },
         )];
@@ -1132,10 +1177,99 @@ mod tests {
             .replace("  3. Yes", "> 3. Yes");
         assert!(check_press(&third, "Enter").is_err());
         check_press("no menu here", "3").unwrap();
-        assert_eq!(mode_label(&menu), None);
+        // Only the open menu counts, not a "> 1. Yes" echoed above it.
+        let stray = third.replace(
+            "> Use your shell",
+            "> 1. Yes, run command\n> Use your shell",
+        );
+        assert!(check_press(&stray, "Enter").is_err());
+        let create = fs::read_to_string("tests/agy-1.5.14/screen-allow.txt").unwrap();
+        check_press(&create, "Enter").unwrap();
+        assert!(check_press(&create, "2").is_err());
+        let second = create
+            .replace("> 1. Yes", "  1. Yes")
+            .replace("  2. No", "> 2. No");
+        assert!(check_press(&second, "Enter").is_err());
+    }
+
+    /// A pane that shows `screen` and has printed `records`.
+    struct Pane(String, Vec<&'static str>);
+    impl Host for Pane {
+        fn start(&mut self, _: &Launch) -> Result<String> {
+            unimplemented!()
+        }
+        fn alive(&mut self, _: &str) -> bool {
+            true
+        }
+        fn stop(&mut self, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn view(&self, _: &str) -> String {
+            String::new()
+        }
+        fn close(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn screen(&self, _: &str, _: bool) -> Result<String> {
+            Ok(self.0.clone())
+        }
+        fn cursor(&self, _: &str) -> Result<(u16, u16)> {
+            Ok((2, empty_composer(&self.0).unwrap_or(0) as u16))
+        }
+        fn status(&self, _: &str, _: u64) -> Result<tap::Tap> {
+            let records = self.1.iter().map(|r| tap::parse(r).unwrap()).collect();
+            Ok(tap::Tap { records, offset: 0 })
+        }
+    }
+
+    #[test]
+    fn an_auto_cook_is_ready_only_in_agys_default_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = agent(dir.path(), json!({}));
+        let default = fs::read_to_string("tests/agy-1.5.14/screen-default.txt").unwrap();
+        let footer = default.lines().last().unwrap().to_owned();
+        let idle = vec!["state=idle:app=antigravity"];
+        // What a settled screen gives: ready, refused, or a wait for the footer to fill in.
+        let settled = |screen: String| {
+            let mut agy = Agy::default();
+            let s = agy.starting.entry("x1".into()).or_default();
+            (s.screen, s.settled) = (Some(screen.clone()), Some(Instant::now() - SETTLE));
+            match agy.starting(&a, &Pane(screen, idle.clone()), "%1") {
+                Some((_, Lifecycle::UiRead)) => "ready",
+                Some((_, Lifecycle::Notice { key, .. })) if key == "x1:mode" => "refused",
+                None => "wait",
+                _ => "other",
+            }
+        };
+        assert_eq!(settled(default.clone()), "ready");
+        assert_eq!(settled(START.into()), "refused");
+        for (right, want) in [
+            ("turbo · Gemini 3.8 Flash · low", "refused"),
+            ("Gemini 3.8 Flash", "refused"),
+            ("Gemini 3.9 Pro · low", "refused"),
+            ("", "wait"),
+        ] {
+            let screen = default.replace(&footer, &format!("? for shortcuts{right:>100}"));
+            assert_eq!(settled(screen), want, "{right}");
+        }
+    }
+
+    #[test]
+    fn a_sign_in_that_outlasts_startup_says_who_signs_in_and_how_to_continue() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = agent(dir.path(), json!({}));
+        let mut agy = Agy::default();
+        let since = Instant::now() - SIGN_IN_GRACE;
+        agy.starting.entry("x1".into()).or_default().signing_in = Some(since);
+        let screen = fs::read_to_string("tests/agy-1.5.14/screen-default.txt").unwrap();
+        let auth = "state=blocked:kind=auth:app=antigravity:msg=U2lnbiBpbiByZXF1aXJlZA==";
+        let fact = agy.starting(&a, &Pane(screen, vec![auth]), "%1");
+        let Some((_, Lifecycle::Approval { text, .. })) = fact else {
+            panic!()
+        };
         assert_eq!(
-            mode_label(include_str!("../tests/agy-1.5.14/screen-start.txt").trim_end()),
-            Some("auto")
+            text,
+            "agy is signed out. Ask the head chef to sign in from kitchen attach gem, then kitchen unpause gem."
         );
     }
 
@@ -1156,7 +1290,10 @@ mod tests {
         let link = kitchen.join("agents/x2/agy-env.json");
         fs::create_dir_all(link.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&file, &link).unwrap();
+        // An execution folder that links to another's.
+        std::os::unix::fs::symlink(kitchen.join("agents/x1"), kitchen.join("agents/x4")).unwrap();
         for (home, execution) in [
+            (kitchen.clone(), "x4"),
             (base.join("kh"), "x1"),
             (kitchen.clone(), "x2"),
             (kitchen.clone(), "../k1/agents/x1"),
@@ -1408,7 +1545,7 @@ mod tests {
                 empty.is_some(),
                 "{name}"
             );
-            assert_eq!(composer_line(&screen).as_deref(), line, "{name}");
+            assert_eq!(composer(&screen).map(|c| c.0).as_deref(), line, "{name}");
         }
         assert_eq!(
             empty_composer(&START.replace("? for shortcuts", "esc to cancel")),

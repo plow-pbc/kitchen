@@ -125,7 +125,8 @@ transcripts, the negative discovery lists and the screen captures. It builds on
   Any other state, such as a draft, a modal or a changed screen, leaves the ticket `queued`.
 
   After the paste and before Enter, the composer's first line must read
-  `> Kitchen ticket <short id>`. If it doesn't, kitchen doesn't press Enter. It reports the ticket
+  `> Kitchen ticket <short id>`, the cursor must be in that composer, and the tap must read
+  without error and show nothing newer than `idle`. If not, kitchen doesn't press Enter. It reports the ticket
   `interrupted` ("delivery not confirmed; an unsent draft may remain in the pane") and pauses the
   agent.
 
@@ -172,8 +173,11 @@ transcripts, the negative discovery lists and the screen captures. It builds on
       hooks.json. Then run kitchen unpause NAME to report the ticket from the transcript and
       continue, or kitchen clock-out NAME."
     - If a matching `Stop` arrives during that pause, the turn closes and the pause lifts.
+    - A `Stop` with no `done` or `error` yet waits the same 10 s, keeping any error it carries,
+      and then pauses the same way.
   - **Interrupt:** an `idle` with no `done` or `Stop` closes the turn `interrupted`, but only after
-    the turn's own `working`. A stale `idle` therefore can't close the next turn.
+    the turn's own `working`. A stale `idle` therefore can't close the next turn. Before the turn's
+    `PreInvocation` has arrived, the close waits up to 2 s for it, so the report names the ticket.
   - **Checkpoint:**
     - `observe` returns its facts together with `Lifecycle::AgyCheckpoint(AgyTrack)`;
     - the supervisor saves both;
@@ -310,8 +314,8 @@ in CI.
   sign-in, and never delete conversations. Everything per cook lives under the kitchen home.
 - **Isolation over convenience:** never start an agy pane if an unmanaged MCP server, plugin,
   plugin manifest, sidecar or hook could load, or if discovery can't be checked (§3.3).
-- **No guessing:** unknown or missing agy signals pause or refuse. The only timer is the 10 s Stop
-  wait, and it ends in a pause (§3.8). There are no screen-marker fallbacks and no automatic
+- **No guessing:** unknown or missing agy signals pause or refuse. The only timers are the 10 s Stop
+  wait, which ends in a pause, and the 2 s wait for an interrupted turn's `PreInvocation` (§3.8). There are no screen-marker fallbacks and no automatic
   resends.
 - **Not in scope anywhere:** ACP, Hydra or any proxy, a kitchen-drawn pane, an agy sous, a kitchen
   MCP server (§3.12).

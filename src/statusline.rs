@@ -56,7 +56,9 @@ fn segment(state: &Value, name: &str) -> Result<String> {
 }
 
 /// Whether a status-line call may speak for `execution`. An agy cook's counts only from its own
-/// pane's process and in its own folder; other backends keep trusting their environment.
+/// pane's process and in its own folder; other backends keep trusting their environment. The
+/// cook is found by the folder the write would land in, and with no readable state nothing
+/// counts, since it could be an agy cook's.
 fn owned(home: &std::path::Path, execution: &str, payload: &Value) -> bool {
     let state = fs::read(home.join("state.json"))
         .ok()
@@ -64,9 +66,15 @@ fn owned(home: &std::path::Path, execution: &str, payload: &Value) -> bool {
     let Some(state) =
         state.and_then(|v| crate::protocol::read::<crate::state::State>(v, "state file").ok())
     else {
-        return true;
+        return false;
     };
-    let Some(a) = state.agents.values().find(|a| a.execution == execution) else {
+    let folder = |execution: &str| fs::canonicalize(home.join("agents").join(execution)).ok();
+    let target = folder(execution);
+    let Some(a) = state
+        .agents
+        .values()
+        .find(|a| a.execution == execution || target.is_some() && folder(&a.execution) == target)
+    else {
         return true;
     };
     a.backend != crate::session::Backend::Agy
@@ -145,6 +153,13 @@ mod tests {
         assert!(!owned(home, "e1", &json!({"cwd":"/w"})));
         assert!(!owned(home, "e1", &json!({"cwd":"/elsewhere"})));
         assert!(owned(home, "other", &json!({})));
+        // An execution that names the agy cook's folder another way is still the agy cook's.
+        fs::create_dir_all(home.join("agents/e1")).unwrap();
+        std::os::unix::fs::symlink(home.join("agents/e1"), home.join("agents/e2")).unwrap();
+        for execution in ["other/../e1", "e2"] {
+            fs::create_dir_all(home.join("agents/other")).unwrap();
+            assert!(!owned(home, execution, &json!({"cwd":"/w"})), "{execution}");
+        }
     }
     #[test]
     fn sous_and_cook_segments() {

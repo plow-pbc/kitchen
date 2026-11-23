@@ -13,8 +13,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// How long kitchen waits for `Stop` after agy reports `done`.
+/// How long kitchen waits for `Stop` after agy reports `done`, or for `done` after `Stop`.
 pub const STOP_WAIT: u64 = 10;
+/// How long an interrupted turn waits for its own `PreInvocation`, which says whose turn it was.
+const INPUT_WAIT: u64 = 2;
 const TRANSCRIPT_LIMIT: u64 = 4 * 1024 * 1024;
 
 /// What kitchen has read of one agy cook, saved with the agent.
@@ -47,8 +49,10 @@ pub struct Turn {
     pub error: Option<String>,
     /// The error agy's `Stop` hook gave, empty for none, once it arrived.
     pub stop: Option<String>,
-    /// When `done` arrived, in seconds, while `Stop` is still awaited.
+    /// When `done` or `Stop` arrived, in seconds, while the other is still awaited.
     pub finishing: Option<u64>,
+    /// When an idle interrupted the turn before its `PreInvocation` arrived.
+    pub ended: Option<u64>,
     /// The cook is paused waiting for `Stop`.
     pub held: bool,
     /// The approval agy is waiting for: its id and text.
@@ -105,15 +109,20 @@ impl<'a> Signals<'a> {
     /// `done` or `error`.
     pub fn batch(&mut self, records: &[ProgramStatus], hooks: &[Value], now: u64) {
         for r in records {
-            self.join(hooks);
+            self.join(hooks, now);
             self.record(r, now);
         }
-        self.join(hooks);
+        self.join(hooks, now);
     }
     fn record(&mut self, r: &ProgramStatus, now: u64) {
         self.track.records += 1;
         self.track.idle = matches!(r.state, State::Idle | State::Done);
         let records = self.track.records;
+        // The next turn's start ends a turn still waiting for its PreInvocation.
+        if r.state == State::Working && self.track.turn.as_ref().is_some_and(|t| t.ended.is_some())
+        {
+            self.interrupt();
+        }
         let Some(turn) = &mut self.track.turn else {
             if r.state == State::Working {
                 let turn = self.open();
@@ -137,7 +146,7 @@ impl<'a> Signals<'a> {
             State::Blocked => {
                 let id = format!("{}:{records}", turn.id);
                 let text: String = match (r.kind, &r.msg) {
-                    (Some(Kind::Auth), _) => format!("agy is signed out. Ask the head chef to sign in from kitchen attach {0}, then kitchen unpause {0}.", self.agent.name),
+                    (Some(Kind::Auth), _) => signed_out(&self.agent.name),
                     (Some(Kind::Question), Some(msg)) => format!("agy is asking a question: {msg}"),
                     (_, Some(msg)) => format!("agy is waiting for approval: {msg}"),
                     _ => "agy is waiting for input".into(),
@@ -157,13 +166,12 @@ impl<'a> Signals<'a> {
                     self.finish();
                 }
             }
-            State::Idle if turn.done.is_some() => {}
-            State::Idle if turn.stop.is_some() => self.finish(),
-            // An idle with no done and no Stop: the turn was interrupted.
-            State::Idle => self.close(
-                "interrupted",
-                "agy's turn was interrupted before the cook reported. It may have left partial work, such as edits or commits: check its folder or kitchen peek it. If you didn't interrupt it, ask the head chef before ticketing the work again.".into(),
-            ),
+            // After Stop, the turn still waits for agy's done or error.
+            State::Idle if turn.done.is_some() || turn.stop.is_some() => {}
+            // An idle with no done and no Stop: the turn was interrupted, once its own
+            // PreInvocation says whose turn it was.
+            State::Idle if turn.line.is_none() => turn.ended = Some(now),
+            State::Idle => self.interrupt(),
             State::Working => unreachable!(),
         }
     }
@@ -171,7 +179,7 @@ impl<'a> Signals<'a> {
     /// counts only from the cook's conversation, and before that is known only the active
     /// ticket's own `PreInvocation` counts, which binds it. A `Stop` counts only for the open
     /// turn's input.
-    fn join(&mut self, hooks: &[Value]) {
+    fn join(&mut self, hooks: &[Value], now: u64) {
         while let Some(payload) = hooks.get(self.used) {
             let line = payload["lastUserInput"]
                 .as_str()
@@ -185,8 +193,9 @@ impl<'a> Signals<'a> {
                 None => {
                     opens
                         && conversation.is_some()
-                        && self.active.as_deref().map(short)
-                            == line.as_deref().and_then(marker).as_deref()
+                        && self.active.as_deref().is_some_and(|active| {
+                            line.as_deref().and_then(marker).as_deref() == Some(short(active))
+                        })
                 }
             };
             let open = self.track.turn.as_ref().map(|t| t.line.clone());
@@ -209,11 +218,15 @@ impl<'a> Signals<'a> {
                     if let Some((id, text)) = blocked {
                         self.emit(Lifecycle::Approval { id, text });
                     }
+                    if self.track.turn.as_ref().is_some_and(|t| t.ended.is_some()) {
+                        self.interrupt();
+                    }
                 }
                 Some("Stop") if line.is_some() && open.as_ref() == Some(&line) => {
                     let turn = self.track.turn.as_mut().unwrap();
                     turn.transcript = transcript.or(turn.transcript.take());
                     turn.stop = Some(payload["error"].as_str().unwrap_or_default().into());
+                    turn.finishing.get_or_insert(now);
                     if turn.done.is_some() {
                         self.finish();
                     }
@@ -229,6 +242,9 @@ impl<'a> Signals<'a> {
         let Some(turn) = &mut self.track.turn else {
             return;
         };
+        if turn.ended.is_some_and(|since| now >= since + INPUT_WAIT) {
+            return self.interrupt();
+        }
         if turn.held && agent.paused.is_none() {
             return self.finish();
         }
@@ -242,16 +258,31 @@ impl<'a> Signals<'a> {
             .and_then(marker)
             .unwrap_or_else(|| "the current turn".into());
         let (name, execution) = (&agent.name, &agent.execution);
-        let text = format!(
-            "agy reported done for ticket {ticket}, but its Stop hook didn't arrive within {STOP_WAIT} s, so kitchen is holding {name}'s queue. Check kitchen peek {name} and {}. Then run kitchen unpause {name} to report the ticket from the transcript and continue, or kitchen clock-out {name}.",
-            self.hooks.display()
+        let then = format!(
+            "Then run kitchen unpause {name} to report the ticket from the transcript and continue, or kitchen clock-out {name}."
         );
+        let text = if turn.done.is_some() {
+            format!(
+                "agy reported done for ticket {ticket}, but its Stop hook didn't arrive within {STOP_WAIT} s, so kitchen is holding {name}'s queue. Check kitchen peek {name} and {}. {then}",
+                self.hooks.display()
+            )
+        } else {
+            format!(
+                "agy's Stop hook arrived for ticket {ticket}, but agy didn't report the turn done or failed within {STOP_WAIT} s, so kitchen is holding {name}'s queue. Check kitchen peek {name}. {then}"
+            )
+        };
         let key = format!("{execution}:stop:{}", turn.id);
         self.emit(Lifecycle::Notice {
             key,
             text,
             outcome: "blocked",
         });
+    }
+    fn interrupt(&mut self) {
+        self.close(
+            "interrupted",
+            "agy's turn was interrupted before the cook reported. It may have left partial work, such as edits or commits: check its folder or kitchen peek it. If you didn't interrupt it, ask the head chef before ticketing the work again.".into(),
+        );
     }
     /// Closes a turn agy finished: failed with agy's own message if either signal says so.
     fn finish(&mut self) {
@@ -302,6 +333,12 @@ impl<'a> Signals<'a> {
     }
 }
 
+pub fn signed_out(name: &str) -> String {
+    format!(
+        "agy is signed out. Ask the head chef to sign in from kitchen attach {name}, then kitchen unpause {name}."
+    )
+}
+
 pub fn unacknowledged(name: &str) -> String {
     format!(
         "agy didn't confirm it took this ticket, so kitchen marked it interrupted and won't resend it. agy may still run it: check kitchen peek {name} before ticketing the work again."
@@ -323,24 +360,46 @@ fn owned_transcript(cli: &Path, conversation: &str, payload: &Value) -> Option<P
     ) {
         return None;
     }
-    let expected = cli
-        .join("brain")
+    // Resolved, the path must still be exactly this one: no link on the way leads elsewhere.
+    let expected = fs::canonicalize(cli.join("brain"))
+        .ok()?
         .join(conversation)
         .join(".system_generated/logs/transcript_full.jsonl");
     let given = fs::canonicalize(payload["transcriptPath"].as_str()?).ok()?;
-    (fs::canonicalize(&expected).ok()? == given).then_some(given)
+    (expected == given).then_some(given)
+}
+
+/// The path an open file actually has, whatever links led to it.
+fn opened_path(file: &fs::File) -> Option<PathBuf> {
+    use std::os::fd::AsRawFd;
+    #[cfg(target_os = "macos")]
+    {
+        let mut buf = vec![0u8; libc::PATH_MAX as usize];
+        // SAFETY: F_GETPATH writes at most PATH_MAX bytes, NUL-terminated, into `buf`.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) } == -1 {
+            return None;
+        }
+        let path = std::ffi::CStr::from_bytes_until_nul(&buf).ok()?;
+        use std::os::unix::ffi::OsStrExt;
+        Some(PathBuf::from(std::ffi::OsStr::from_bytes(path.to_bytes())))
+    }
+    #[cfg(not(target_os = "macos"))]
+    fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()
 }
 
 /// The final reply to the turn whose input starts with `line`: the last done planner response
 /// after the last matching user input, and before the next user input. Reads at most the
-/// transcript's last 4 MiB.
+/// transcript's last 4 MiB, and only from the resolved `path` itself, not through a link.
 pub fn reply(path: &Path, line: &str) -> Option<String> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut file = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
         .open(path)
         .ok()?;
+    if opened_path(&file)? != path {
+        return None;
+    }
     let meta = file.metadata().ok().filter(|m| m.is_file())?;
     let start = meta.len().saturating_sub(TRANSCRIPT_LIMIT);
     file.seek(SeekFrom::Start(start)).ok()?;
@@ -379,7 +438,9 @@ mod tests {
     #[test]
     fn the_reply_is_bound_to_the_tickets_own_turn() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("transcript_full.jsonl");
+        let path = fs::canonicalize(dir.path())
+            .unwrap()
+            .join("transcript_full.jsonl");
         fs::write(&path, TRANSCRIPT).unwrap();
         let reply = |line: &str| reply(&path, line);
         assert!(
@@ -418,6 +479,18 @@ mod tests {
             owned_transcript(&cli, "c1", &hook(&cli.join("other.jsonl"))),
             None
         );
+        // A link at the transcript's path, or at the conversation's folder, leads outside.
+        let link = cli.join("brain/c2/.system_generated/logs/transcript_full.jsonl");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(cli.join("other.jsonl"), &link).unwrap();
+        std::os::unix::fs::symlink(cli.join("brain/c1"), cli.join("brain/c3")).unwrap();
+        let c3 = cli.join("brain/c3/.system_generated/logs/transcript_full.jsonl");
+        assert_eq!(owned_transcript(&cli, "c2", &hook(&link)), None);
+        assert_eq!(owned_transcript(&cli, "c3", &hook(&c3)), None);
+        // A transcript swapped for a link after it was checked isn't read.
+        fs::rename(&own, cli.join("own.jsonl")).unwrap();
+        std::os::unix::fs::symlink(cli.join("own.jsonl"), &own).unwrap();
+        assert_eq!(reply(&own, "Kitchen ticket a3a3a3a3"), None);
     }
 }
 
@@ -517,6 +590,8 @@ mod order {
             "0 working done:msg=VGhl idle | pre:A; 10; 11 | stop:A => accepted a1a1a1a1, held, completed: The, unpaused",
             // A PreInvocation spooled after its turn's working and idle: delivered, then Esc.
             "0 working idle | pre:A => accepted a1a1a1a1, interrupted: agy's",
+            // ...or in a later observation, within the grace for it.
+            "0 working idle; 1 | pre:A => accepted -, accepted a1a1a1a1, interrupted: agy's",
             // agy's error is kept whether Stop comes after it, before it, or not at all.
             "0 working error:msg=Ym9vbQ== | pre:A; 1 | stop:A!executor => accepted a1a1a1a1, failed: boom, unpaused",
             "0 working | pre:A; 0 | stop:A!executor; 1 error:msg=Ym9vbQ== idle => accepted a1a1a1a1, failed: boom, unpaused",
@@ -533,11 +608,25 @@ mod order {
             // A reply of exactly SILENT is saved without notifying anyone.
             "0 working done:msg=U0lMRU5U idle | pre:A stop:A => accepted a1a1a1a1, completed silent: SILENT",
             // A turn with no ticket marker leaves the ticket unacknowledged.
-            "0 working idle => accepted -, interrupted: agy's, unacknowledged",
+            "0 working idle; 1; 2 => accepted -, interrupted: agy's, unacknowledged",
+            // A Stop with no done or error waits for one, keeps an error that follows, and holds
+            // the cook if none comes.
+            "0 working | pre:A stop:A; 0 idle; 1 error:msg=Ym9vbQ== => accepted a1a1a1a1, failed: boom, unpaused",
+            "0 working | pre:A stop:A!executor; 10; 11 unpause => accepted a1a1a1a1, held, failed: executor, unpaused",
+            "0 working | pre:A stop:A; 10; 11 unpause => accepted a1a1a1a1, held, completed: agy, unpaused",
         ] {
             let (steps, want) = row.split_once(" => ").unwrap();
             assert_eq!(run(steps), want, "{steps}");
         }
+    }
+
+    #[test]
+    fn with_no_active_ticket_nothing_binds_the_conversation() {
+        let agent: Agent = serde_json::from_value(serde_json::json!({"name":"gem","role":"eng","cwd":"/","execution":"e1","backend":"agy","handle":"Starting","socket":null,"ready":true,"busy":false})).unwrap();
+        let mut signals = Signals::new(&agent, Track::default(), "/x".into(), "/x".into());
+        let hook = serde_json::json!({"hookEventName":"PreInvocation","conversationId":"c9","invocationNum":0,"lastUserInput":"hello"});
+        signals.batch(&[], &[hook], 0);
+        assert_eq!(signals.track.conversation, None);
     }
 
     #[test]

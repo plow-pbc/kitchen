@@ -1397,6 +1397,14 @@ fn agy_hook(s: &Supervisor, event: &str, extra: Value) {
 
 /// Ticks until the composer has settled and the ticket `id` is pasted and entered.
 fn agy_submit(s: &mut Supervisor, id: &str) {
+    agy_queue(s, id);
+    for _ in 0..5 {
+        s.tick().unwrap();
+        std::thread::sleep(Duration::from_millis(160));
+    }
+}
+
+fn agy_queue(s: &mut Supervisor, id: &str) {
     s.state.tickets.push(Ticket {
         id: id.into(),
         cook: "gem".into(),
@@ -1405,10 +1413,6 @@ fn agy_submit(s: &mut Supervisor, id: &str) {
         origin: None,
         reply_to: None,
     });
-    for _ in 0..5 {
-        s.tick().unwrap();
-        std::thread::sleep(Duration::from_millis(160));
-    }
 }
 
 /// Ticks for up to two seconds until `done`.
@@ -1539,11 +1543,45 @@ fn agy_tickets_wait_for_fresh_evidence_and_are_never_delivered_or_resent_unconfi
     let a = &s.state.agents["gem"];
     assert_eq!(s.state.tickets[0].status, "queued");
     assert!(pane.0.lock().unwrap().typed.is_empty() && a.active.is_none());
+    // Enter waits for the same evidence: a tap lost, or agy working, after the paste leaves
+    // Enter unpressed; agy's idle doesn't.
+    for change in ["lost", "working", "idle"] {
+        let (_root, mut s, pane, _) = agy_cook();
+        agy_queue(&mut s, A1);
+        agy_until(&mut s, |s| s.state.tickets[0].status == "delivering");
+        match change {
+            "lost" => pane.0.lock().unwrap().lost = true,
+            record => pane.records(&[record]),
+        }
+        agy_until(&mut s, |s| {
+            ticket_report(s, A1).is_some() || pane.0.lock().unwrap().typed.contains(&"Enter".into())
+        });
+        let report = ticket_report(&s, A1).map(|r| r.1);
+        if change == "idle" {
+            assert_eq!(report, None);
+            continue;
+        }
+        assert_eq!(
+            report.as_deref(),
+            Some(
+                "agy didn't show the pasted ticket, so it wasn't sent; an unsent draft may be left in the pane"
+            ),
+            "{change}"
+        );
+        assert!(!pane.0.lock().unwrap().typed.contains(&"Enter".to_owned()));
+        let paused = s.state.agents["gem"].paused.clone().unwrap();
+        assert!(paused.contains("clear the draft"), "{paused}");
+    }
     // A paste that fails or doesn't show reports the ticket and pauses the cook for the draft;
     // one that Enter doesn't take reports it; none is resent.
     for (deaf, broken, stuck, want) in [
         (true, false, false, "agy didn't show the pasted ticket"),
-        (false, true, false, "kitchen couldn't paste the ticket"),
+        (
+            false,
+            true,
+            false,
+            "delivery interrupted: kitchen couldn't paste the ticket",
+        ),
         (false, false, true, "agy didn't confirm it took this ticket"),
     ] {
         let (_root, mut s, pane, _) = agy_cook();
@@ -1554,7 +1592,7 @@ fn agy_tickets_wait_for_fresh_evidence_and_are_never_delivered_or_resent_unconfi
         agy_until(&mut s, |s| ticket_report(s, A1).is_some());
         let (outcome, text) = ticket_report(&s, A1).unwrap();
         assert_eq!(outcome, "interrupted");
-        assert!(text.contains(want), "{text}");
+        assert!(text.starts_with(want), "{text}");
         let paused = s.state.agents["gem"].paused.clone();
         assert_eq!(paused.is_some(), !stuck, "{paused:?}");
         assert!(paused.is_none_or(|p| p.contains("clear the draft")));
