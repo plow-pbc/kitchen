@@ -6499,6 +6499,16 @@ fn a_ticket_queued_elsewhere_whose_link_failed_says_dont_send_again() {
     k.open();
     let main = k.instance();
     fs::write(main.join("config.toml"), "board = true\n").unwrap();
+    // The sender's board passes the check, then fails to record the link. Replaced while it is
+    // the only kitchen, so the stand-in is the sender's.
+    let _stand_in = replace_supervisor(
+        &k,
+        r#"{"version":3,"board":true}"#,
+        Some((
+            "KITCHEN_TEST_SUPERVISOR_RECORD_REPLY",
+            r#"{"version":3,"error":"could not save the board"}"#,
+        )),
+    );
     let other = k.home.path().join("peer");
     fs::create_dir_all(other.join(".kitchen")).unwrap();
     fs::write(other.join(".kitchen/config.toml"), "board = true\n").unwrap();
@@ -6513,15 +6523,6 @@ fn a_ticket_queued_elsewhere_whose_link_failed_says_dont_send_again() {
         .map(|e| e.path())
         .find(|p| *p != main)
         .unwrap();
-    // The sender's board passes the check, then fails to record the link.
-    let _stand_in = replace_supervisor(
-        &k,
-        r#"{"version":3,"board":true}"#,
-        Some((
-            "KITCHEN_TEST_SUPERVISOR_RECORD_REPLY",
-            r#"{"version":3,"error":"could not save the board"}"#,
-        )),
-    );
     let sent = sous_in(
         &k,
         &main,
@@ -7957,6 +7958,27 @@ fn a_sender_with_its_board_off_sends_peer_tickets_without_asking_its_supervisor(
         sent.as_object().unwrap().keys().collect::<Vec<_>>(),
         ["status", "ticket", "version"]
     );
+}
+
+#[test]
+fn a_board_off_peer_send_goes_through_while_its_own_supervisor_is_full() {
+    let k = Kitchen::new();
+    k.open();
+    // A full supervisor answers every request with this; one only just full may drop it.
+    let _busy = replace_supervisor(
+        &k,
+        r#"{"version":2,"error":"the supervisor is serving too many connections; retry"}"#,
+        None,
+    );
+    let other = k.home.path().join("peer");
+    fs::create_dir(&other).unwrap();
+    k.command()
+        .current_dir(&other)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    let sent = k.call(&["ticket", "sous", "Review it", "--kitchen", "peer"]);
+    assert_eq!(sent["status"], "queued", "{sent}");
 }
 
 #[test]

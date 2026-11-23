@@ -211,6 +211,16 @@ enum Action {
     #[command(hide = true)]
     Supervisor,
 }
+/// Whether a request failed without its supervisor deciding it: it couldn't be reached or was
+/// too busy, or it is too old to know the request. A board-off send then goes ahead as it would
+/// with no supervisor to ask.
+fn unanswered(error: &anyhow::Error) -> bool {
+    match error.downcast_ref::<protocol::Refusal>() {
+        Some(refusal) => refusal.0.starts_with("UNSUPPORTED") || refusal.0.ends_with("; retry"),
+        None => true,
+    }
+}
+
 /// The refusal of `--ask` on a ticket from a kitchen whose board is off.
 pub const BOARD_OFF_ASK: &str = "Refused: --ask names an ask on your own kitchen's board, and your kitchen's board is off. Send without --ask.";
 
@@ -696,11 +706,7 @@ fn run(cli: Cli) -> Result<()> {
                             replay_only = check["replay_only"] == true;
                             check["board"] == true
                         }
-                        Some(Err(error))
-                            if !(off && format!("{error:#}").starts_with("UNSUPPORTED")) =>
-                        {
-                            return Err(error);
-                        }
+                        Some(Err(error)) if !(off && unanswered(&error)) => return Err(error),
                         _ if off => {
                             if ask.is_some() {
                                 bail!("{BOARD_OFF_ASK}");
