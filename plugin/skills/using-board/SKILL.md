@@ -18,10 +18,12 @@ and `kitchen question --help` show every command with a worked example.
 
 ## Tickets
 
-- Every ticket names the ask it serves: `kitchen ticket NAME "…" --ask ID`. Reviews, QA and
-  research name the ask of the work they check. If an ask splits, move a ticket with
-  `kitchen ask relink TICKET --ask ID`.
-- A ticket's first line is what the board lists: make it a short title, then the detail.
+- Every ticket names the ask it serves and has a title: `kitchen ticket NAME "…" --title "FEW
+  WORDS" --ask ID`. Reviews, QA and research name the ask of the work they check. If an ask
+  splits, move a ticket with `kitchen ask relink TICKET --ask ID`.
+- The title is one line of at most 60 characters, such as "Add ticket --title". It becomes the
+  ticket's first line, ahead of the text, so the board lists it and the cook reads it first. It
+  works with `--new-ask`, `--reply-to` and `--request-id` too.
 
 ## Questions
 

@@ -102,6 +102,10 @@ enum Action {
         /// Full task instructions, including the expected result.
         #[arg(allow_hyphen_values = true)]
         text: String,
+        /// A few words naming the work, such as "Add ticket --title": the ticket's first line,
+        /// which the board lists, ahead of TEXT. One line, at most 60 characters.
+        #[arg(long, value_name = "TITLE", allow_hyphen_values = true)]
+        title: Option<String>,
         /// Peer ticket ID to answer without asking for another reply.
         #[arg(long)]
         reply_to: Option<String>,
@@ -110,7 +114,7 @@ enum Action {
         #[arg(long, value_name = "ID", conflicts_with = "reply_to")]
         ask: Option<board::AskId>,
         /// For another kitchen's sous: the title of the ask that kitchen's board creates for this
-        /// ticket. Defaults to the ticket's first line. A title that is exactly a flag is
+        /// ticket. Defaults to the ticket's first line, its --title when given. A title that is exactly a flag is
         /// written --new-ask=--TITLE.
         #[arg(
             long,
@@ -200,7 +204,8 @@ const ASK_EXAMPLE: &str = "\
 Example, from the sous (each command prints the new ID; use the one you get):
   kitchen ask create \"Fix the login bug\"                          -> A1
   kitchen ask create \"Add a regression test\" --parent A1          -> A2
-  kitchen ticket eng \"Write a failing test for the login bug; report DONE.\" --ask A2
+  kitchen ticket eng \"Write a failing test for the login bug; report DONE.\" \\
+      --title \"Login bug regression test\" --ask A2
   kitchen question file A1 \"Ship today?
 The login fix is ready; review would take a day.\" \\
       --option \"Ship today\" \"users are locked out now\" \\
@@ -582,6 +587,7 @@ fn run(cli: Cli) -> Result<()> {
         Action::Ticket {
             name,
             text,
+            title,
             reply_to,
             ask,
             new_ask,
@@ -590,6 +596,10 @@ fn run(cli: Cli) -> Result<()> {
             if reply_to.is_some() && name != "sous" {
                 bail!("--reply-to is for sous-to-sous answers only");
             }
+            let text = match title {
+                Some(title) => titled(&title, &text)?,
+                None => text,
+            };
             let origin = if name == "sous" {
                 // Kitchens are compared canonically, so an alias of the target is the target.
                 let target = fs::canonicalize(&home)?;
@@ -1084,6 +1094,27 @@ fn main() {
         eprintln!("ERR_KITCHEN {}", one_line(&format!("{e:#}")));
         std::process::exit(1);
     }
+}
+
+/// The longest a ticket's --title may be, in characters.
+const TITLE_MAX: usize = 60;
+
+/// A ticket's text with `title` as its first line, then a blank line, then `text`.
+fn titled(title: &str, text: &str) -> Result<String> {
+    let title = title.trim();
+    if title.is_empty() {
+        bail!("Refused: --title is empty; give the ticket a few words, or leave --title out.");
+    }
+    if title.contains(['\n', '\r']) {
+        bail!("Refused: --title is one line; put the detail in the ticket text.");
+    }
+    let length = title.chars().count();
+    if length > TITLE_MAX {
+        bail!(
+            "Refused: --title is {length} characters; keep it to {TITLE_MAX} or fewer, a few words naming the work."
+        );
+    }
+    Ok(format!("{title}\n\n{text}"))
 }
 
 #[cfg(test)]

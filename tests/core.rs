@@ -5025,6 +5025,65 @@ fn thread_kinds(k: &Kitchen, ask: &str) -> Vec<String> {
 }
 
 #[test]
+fn a_ticket_title_leads_its_text_and_names_its_board_row() {
+    let k = board_kitchen();
+    let sous = |args: &[&str]| answer(&as_agent(&k, "sous", args));
+    sous(&["ask", "create", "Short ticket titles"]).unwrap();
+    sous(&["hire", "worker"]).unwrap();
+    let args = [
+        "ticket",
+        "worker",
+        "Write the test\nthen report DONE.",
+        "--title",
+        "Add ticket --title",
+        "--ask",
+        "A1",
+        "--request-id",
+        "t1",
+    ];
+    let ticket = sous(&args).unwrap();
+    let id = ticket["ticket"].as_str().unwrap().to_owned();
+    assert_eq!(
+        sous(&args).unwrap()["ticket"],
+        id.as_str(),
+        "a retry is the same ticket"
+    );
+    let status = k.call(&["status", "--full"]);
+    let text = status["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == id.as_str())
+        .unwrap()["text"]
+        .clone();
+    assert_eq!(
+        text,
+        "Add ticket --title\n\nWrite the test\nthen report DONE."
+    );
+    let digest = k.command().args(["board", "--digest"]).output().unwrap();
+    let digest = String::from_utf8_lossy(&digest.stdout);
+    assert!(
+        digest.contains(&format!("[A1] {} Add ticket --title\n", &id[..8])),
+        "{digest}"
+    );
+    assert!(!digest.contains("Write the test"), "{digest}");
+
+    let long = "x".repeat(61);
+    for (title, said) in [
+        ("two\nlines", "--title is one line"),
+        (
+            long.as_str(),
+            "--title is 61 characters; keep it to 60 or fewer",
+        ),
+        ("  ", "--title is empty"),
+    ] {
+        let refused =
+            sous(&["ticket", "worker", "body", "--title", title, "--ask", "A1"]).unwrap_err();
+        assert!(refused.contains(said), "{refused}");
+    }
+}
+
+#[test]
 fn board_links_tickets_and_keeps_writes_to_the_sous() {
     let k = board_kitchen();
     let sous = |args: &[&str]| answer(&as_agent(&k, "sous", args));
