@@ -615,9 +615,17 @@ impl Supervisor {
                         "Refused: --request-id needs the board, and this kitchen's board is off. Send the ticket without --request-id."
                     );
                 }
-                self.retry_safe(request, request_id.as_deref(), |s| {
+                // Only a board keeps receipts: a board-off kitchen's file is one a release from
+                // before the board may load and save without them. The answer names the key
+                // when it was kept, so a sender knows whether a resend is safe.
+                let key = request_id.as_deref().filter(|_| self.state.board.on);
+                let mut answer = self.retry_safe(request, key, |s| {
                     s.ticket(name, text, origin, reply_to, *ask, new_ask.as_deref())
-                })
+                })?;
+                if let Some(key) = key {
+                    answer["request_id"] = json!(key);
+                }
+                Ok(answer)
             }
             Request::PeerTicket { .. }
             | Request::TicketRelink { .. }

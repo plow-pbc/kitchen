@@ -5627,6 +5627,81 @@ fn with_the_board_off_board_commands_say_how_to_turn_it_on() {
     );
 }
 
+/// A kitchen with the board on beside a peer kitchen `peer` with it off, and a way to run a
+/// command as either kitchen's sous.
+fn board_beside_board_off_peer() -> (Kitchen, PathBuf, PathBuf) {
+    let k = Kitchen::new();
+    k.open();
+    let main = k.instance();
+    fs::write(main.join("config.toml"), "board = true\n").unwrap();
+    k.call(&["suspend"]);
+    k.wait_for_supervisor_exit();
+    k.call(&["open", "--detach", "--resume"]);
+    k.wait(|s| agent(s, "sous")["ready"] == true);
+    let other = k.home.path().join("peer");
+    fs::create_dir(&other).unwrap();
+    k.command()
+        .current_dir(&other)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    let peer = fs::read_dir(k.home.path().join("kitchens"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| *p != main)
+        .unwrap();
+    (k, main, peer)
+}
+
+fn sous_in(k: &Kitchen, home: &Path, args: &[&str]) -> Result<Value, String> {
+    answer(
+        &k.command()
+            .env("KITCHEN_AGENT", "sous")
+            .env("KITCHEN_INSTANCE", home)
+            .args(args)
+            .output()
+            .unwrap(),
+    )
+}
+
+#[test]
+fn a_keyed_send_to_a_board_off_kitchen_is_never_queued_twice() {
+    let (k, main, peer) = board_beside_board_off_peer();
+    sous_in(&k, &main, &["ask", "create", "Get the notes reviewed"]).unwrap();
+    let send = || {
+        sous_in(
+            &k,
+            &main,
+            &[
+                "ticket",
+                "sous",
+                "Review",
+                "--kitchen",
+                "peer",
+                "--ask",
+                "A1",
+                "--request-id",
+                "k1",
+            ],
+        )
+    };
+    let sent = send().unwrap();
+    let id = sent["ticket"].as_str().unwrap().to_owned();
+    // The receiver keeps no request IDs with its board off, so a resend would queue again; the
+    // sender's board, which recorded the key, refuses it instead.
+    let again = send().unwrap_err();
+    assert!(
+        again.contains(&format!("already sent ticket {id}")),
+        "{again}"
+    );
+    let theirs = k.call(&["status", "--full", "--kitchen", "peer"])["tickets"].clone();
+    assert_eq!(theirs.as_array().unwrap().len(), 1, "{theirs}");
+    let saved: Value = serde_json::from_slice(&fs::read(peer.join("state.json")).unwrap()).unwrap();
+    assert_eq!(saved["version"], 2);
+    assert!(saved.get("receipts").is_none(), "{saved}");
+}
+
 #[test]
 fn peer_tickets_link_an_ask_on_each_board_and_the_reply_finds_the_senders() {
     let k = board_kitchen();

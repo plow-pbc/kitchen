@@ -14,6 +14,8 @@ use std::path::Path;
 
 /// The longest title kitchen takes from a peer ticket's first line.
 const TITLE_LIMIT: usize = 80;
+/// Where a sender's board keeps a request ID it sent to a kitchen that keeps none.
+const PEER_SENT: &str = "peer-sent:";
 
 impl Supervisor {
     /// Runs `run` once per request ID: a retry with the same ID and payload gets the saved answer.
@@ -82,12 +84,13 @@ impl Supervisor {
         else {
             unreachable!("only tickets are replayed")
         };
-        if let Some(receipt) = request_id
-            .as_deref()
-            .and_then(|key| self.state.receipts.get(key))
+        if let Some(key) = request_id
+            && let Some(receipt) = self.state.receipts.get(key)
             && receipt.payload == receipt_payload(request)?
         {
-            return Ok(receipt.result.clone());
+            let mut answer = receipt.result.clone();
+            answer["request_id"] = json!(key);
+            return Ok(answer);
         }
         let ask = sender_ask.map_or("its ask".to_string(), |a| format!("ask {a}"));
         let sender = origin
@@ -219,8 +222,19 @@ impl Supervisor {
                 request_id,
                 answer_to,
             } => match (ask, ticket) {
+                // A request ID here is one the receiving kitchen didn't keep, so this board
+                // remembers it was used and refuses a resend that would queue the work again.
                 (Some(ask), Some(ticket)) => self.retry_safe(request, None, |s| {
                     s.state.sent_peer_ticket(*ask, ticket, kitchen, instance)?;
+                    if let Some(key) = request_id {
+                        s.state.receipts.insert(
+                            format!("{PEER_SENT}{key}"),
+                            Receipt {
+                                payload: Value::Null,
+                                result: json!({"ticket": ticket, "kitchen": kitchen}),
+                            },
+                        );
+                    }
                     Ok(json!({"board": true, "ask": ask}))
                 }),
                 // The ID names the ticket queued in the other kitchen, so its check is kept apart
@@ -228,6 +242,17 @@ impl Supervisor {
                 // A fresh check needs an open ask; one that passes from its receipt while the ask
                 // is closed only lets the send be replayed, never queue new work.
                 (Some(ask), None) => {
+                    if let Some(sent) = request_id
+                        .as_deref()
+                        .and_then(|key| self.state.receipts.get(&format!("{PEER_SENT}{key}")))
+                    {
+                        bail!(
+                            "Refused: request ID {} already sent ticket {} to {}, which keeps no request IDs, so sending it again would queue a second ticket. Nothing was sent.",
+                            request_id.as_deref().unwrap_or_default(),
+                            sent.result["ticket"].as_str().unwrap_or_default(),
+                            sent.result["kitchen"].as_str().unwrap_or_default(),
+                        );
+                    }
                     self.retry_safe_in("peer-ticket:", request, request_id.as_deref(), |s| {
                         s.state.board.open_ask(*ask)?;
                         Ok(json!({"board": true}))

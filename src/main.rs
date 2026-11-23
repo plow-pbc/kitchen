@@ -360,7 +360,8 @@ struct Peer {
     ask: board::AskId,
     kitchen: String,
     instance: PathBuf,
-    /// The command that retries this send under the same request ID.
+    /// The send's request ID, and the command that retries it under that ID.
+    key: String,
     retry: String,
 }
 
@@ -710,6 +711,7 @@ fn run(cli: Cli) -> Result<()> {
                             ask,
                             kitchen,
                             instance,
+                            key,
                             retry,
                         });
                     }
@@ -878,20 +880,30 @@ fn run(cli: Cli) -> Result<()> {
         None => platform::request(&home, &request)?,
     };
     if let (Some(peer), Some(ticket)) = (peer, response["ticket"].as_str()) {
+        // A receiver that kept the request ID names it; one that didn't would queue a resend
+        // again, so the sender's board keeps the ID to refuse one.
+        let kept = response["request_id"] == json!(peer.key);
         let record = Request::PeerTicket {
             kitchen: peer.kitchen.clone(),
             instance: peer.instance,
             ask: Some(peer.ask),
             reply: false,
             ticket: Some(ticket.into()),
-            request_id: None,
+            request_id: (!kept).then_some(peer.key),
             answer_to: None,
         };
         if let Err(error) = platform::request(&peer.own, &record) {
-            warnings.push(format!(
-                "Ticket {ticket} was queued in {}, but your board couldn't record it under {}: {error:#}. Send the same command again to record it; its request ID returns the same ticket instead of queueing another: {}",
-                peer.kitchen, peer.ask, peer.retry
-            ));
+            warnings.push(if kept {
+                format!(
+                    "Ticket {ticket} was queued in {}, but your board couldn't record it under {}: {error:#}. Send the same command again to record it; its request ID returns the same ticket instead of queueing another: {}",
+                    peer.kitchen, peer.ask, peer.retry
+                )
+            } else {
+                format!(
+                    "Ticket {ticket} was queued in {}, but your board couldn't record it under {}: {error:#}. Don't send it again: {} keeps no request IDs, so a second send would queue a second ticket.",
+                    peer.kitchen, peer.ask, peer.kitchen
+                )
+            });
         }
     }
     if let (Some(answer), Some(ticket)) = (answer, response["ticket"].as_str()) {
