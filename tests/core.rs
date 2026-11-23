@@ -151,6 +151,47 @@ fn agent<'a>(s: &'a Value, name: &str) -> &'a Value {
 }
 
 #[test]
+fn metadata_is_refused_by_an_older_supervisor_not_answered_with_a_full_status() {
+    // A supervisor that predates `--metadata` doesn't know its op and refuses it, as `main`'s
+    // decode_request does, so the CLI fails rather than printing a full status.
+    let k = Kitchen::new();
+    let home = k.home.path().join("kitchens/legacy");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join("project.json"),
+        json!({"name":"legacy","cwd":k.cwd}).to_string(),
+    )
+    .unwrap();
+    let socket = runtime::socket_path(&home, "control.sock").unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let old = thread::spawn(move || {
+        use std::io::{BufRead, BufReader};
+        let (stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        let refused = json!({"version":2,"error":"UNSUPPORTED: this kitchen doesn't know the request op \"status-metadata\"."});
+        writeln!(&stream, "{refused}").unwrap();
+        line
+    });
+    let out = k
+        .command()
+        .args(["--kitchen", "legacy", "status", "--metadata"])
+        .output()
+        .unwrap();
+    let asked: Value = serde_json::from_str(&old.join().unwrap()).unwrap();
+    assert_eq!(asked["op"], "status-metadata");
+    assert!(!out.status.success());
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(
+        stdout.is_empty() && stderr.contains("UNSUPPORTED"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn plain_process_roundtrip_queue_replay_and_nested_hooks() {
     let k = Kitchen::new();
     k.open();
@@ -195,6 +236,24 @@ fn plain_process_roundtrip_queue_replay_and_nested_hooks() {
             .unwrap()["status"],
         "queued"
     );
+    // The metadata view names who ticketed whom and when, and never the ticket's words.
+    let meta = k.call(&["status", "--metadata"]);
+    let queued = meta["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == second)
+        .unwrap();
+    assert_eq!(
+        (
+            queued["from"].clone(),
+            queued["to"].clone(),
+            queued["state"].clone()
+        ),
+        (json!("sous"), json!("worker"), json!("queued"))
+    );
+    assert!(queued["first_seen"].as_u64().is_some());
+    assert!(!meta.to_string().contains("sleep=0.6"));
     let worker = agent(&state, "worker");
     let exec = worker["execution"].as_str().unwrap();
     // A nested Claude inherits the launch marker, but its session is not this cook.

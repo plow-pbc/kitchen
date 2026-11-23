@@ -16,7 +16,6 @@ use std::path::PathBuf;
 /// The format this build writes and the newest it reads.
 /// Version 2 adds each agent's saved `permissions`; a version 1 binary would drop it on save.
 pub const VERSION: u64 = 2;
-
 /// One control-socket request. Variant and field names are the wire format; old clients send them
 /// without `version`, so fields they never sent need a default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -72,6 +71,9 @@ pub enum Request {
         #[serde(default)]
         full: bool,
     },
+    /// Names, states, ids and times only (`status --metadata`). A supervisor that predates it
+    /// refuses it as an unknown op, so the CLI never gets a full status in its place.
+    StatusMetadata,
     Attach {
         #[serde(default)]
         name: Option<String>,
@@ -124,7 +126,7 @@ fn version_of(value: &Value, what: &str) -> Result<u64> {
         None => Ok(0),
         Some(version) => version
             .as_u64()
-            .with_context(|| format!("{what} has an invalid version: {version}")),
+            .with_context(|| format!("{what} has an invalid version")),
     }
 }
 
@@ -163,6 +165,19 @@ pub fn decode_response(line: &str) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_malformed_version_stamp_is_refused_without_quoting_it() {
+        for line in [
+            r#"{"version":"SECRET","metadata":1,"kitchen_id":"k","sous":null,"agents":[],"tickets":[],"reports":[]}"#,
+            r#"{"version":{"SECRET":1},"metadata":1,"kitchen_id":"k","sous":null,"agents":[],"tickets":[],"reports":[]}"#,
+            r#"{"version":-1,"metadata":1,"kitchen_id":"k","sous":null,"agents":[],"tickets":[],"reports":[]}"#,
+        ] {
+            let err = format!("{:#}", decode_response(line).unwrap_err());
+            assert!(err.contains("invalid version"), "{err}");
+            assert!(!err.contains("SECRET") && !err.contains("-1"), "{err}");
+        }
+    }
+
     use super::*;
     use serde_json::json;
 
@@ -218,6 +233,7 @@ mod tests {
                 terminal_pid: Some(42),
             },
             Request::Status { full: true },
+            Request::StatusMetadata,
             Request::Attach { name: None },
             Request::Press {
                 name: "eng".into(),
