@@ -184,8 +184,9 @@ transcripts, the negative discovery lists and the screen captures. It builds on
     path.
   - **Read:** at most the last 4 MiB.
   - **Selection:** find the last `USER_INPUT` whose content, after its `<USER_REQUEST>` line, starts
-    with the turn's exact marker line. Return the last `PLANNER_RESPONSE` after it with
-    `status == "DONE"` and non-empty string `content`.
+    with the turn's exact marker line. Return the last `PLANNER_RESPONSE` after it, and before the
+    next `USER_INPUT` if there is one, with `status == "DONE"` and non-empty string `content`. The
+    upper bound keeps a later manual turn's reply from being reported as the ticket's.
   - **Fallbacks:** the OSC `done` message (which carries only the first line), then "turn finished
     without a report".
 - **§3.10 Verified resume.**
@@ -256,7 +257,7 @@ Chunks cite these rows by ID.
 | T4 | unit | Status line: an unrelated execution, cwd or process can't write `status-line.json` or change `Agent.session` |
 | T5 | unit | Transcript reader: wrong path refused, marker binding, `ERROR` steps skipped, 4 MiB bound |
 | T6 | unit | Launch arguments, settings file, model and effort, the `sous` refusal, the start errors (§4.3) |
-| T7 | supervisor | deliver → ack → done → Stop → report; Stop before done; a delayed Stop within 10 s; a missing Stop → pause → `unpause` reports from the transcript; a late Stop during the pause |
+| T7 | supervisor | deliver → ack → done → Stop → report; Stop before done; a delayed Stop within 10 s; a missing Stop → pause → `unpause` reports from the transcript; a late Stop during the pause; `unpause` after a later manual turn reports the ticket's own reply, not the manual one |
 | T8 | supervisor | A stale `idle` after the next prompt; stale records after a relaunch; a restart between acceptance and completion gives exactly one report |
 | T9 | supervisor | A stale-idle screen and a partial send leave the ticket queued or `interrupted`, never delivered or resent; a missing ack; blocked → approved; `error`; `SILENT`; a lost tap |
 | T10 | supervisor | Resume match; mismatch saves the new id, interrupts the active ticket, and doesn't pause |
