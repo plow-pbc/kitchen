@@ -185,11 +185,17 @@ fn failed(error: &anyhow::Error, retry: bool) -> String {
     match error.downcast_ref::<crate::protocol::Refusal>() {
         Some(refusal) => {
             let why = refusal.0.strip_prefix("Refused: ").unwrap_or(&refusal.0);
-            let then = if retry { "; Enter tries again" } else { "" };
-            format!("Not sent: {why}{then}")
+            if retry {
+                format!("Not sent. Enter tries again. {why}")
+            } else {
+                format!("Not sent: {why}")
+            }
         }
-        None if retry => format!("Could not confirm the send: {error:#}. Press Enter to retry."),
-        None => format!("Could not confirm the send: {error:#}. Check the ask's thread."),
+        // What to do comes before the cause, so a narrow board's toast still shows it.
+        None if retry => {
+            format!("Could not confirm the send. Press Enter to retry. Cause: {error:#}")
+        }
+        None => format!("Could not confirm the send. Check the ask's thread. Cause: {error:#}"),
     }
 }
 
@@ -2113,8 +2119,13 @@ mod tests {
         shell.finish(Done::Refreshed(AskId(1), Err(anyhow::anyhow!("timed out"))));
         assert_eq!(
             shell.toast.as_deref(),
-            Some("Could not confirm the send: timed out. Check the ask's thread.")
+            Some("Could not confirm the send. Check the ask's thread. Cause: timed out")
         );
+        // What to do stays in view at 60 columns, however long the cause.
+        let long = "the supervisor's answer did not arrive within the time allowed for it";
+        shell.finish(Done::Refreshed(AskId(1), Err(anyhow::anyhow!(long))));
+        let text = screen(&mut shell, 60);
+        assert!(text.contains("Check the ask's thread."), "{text}");
     }
 
     #[test]
@@ -2397,7 +2408,10 @@ mod tests {
         }
         assert_eq!(compose_id(&shell), (id.clone(), false));
         let toast = shell.toast.as_deref().unwrap();
-        assert!(toast.ends_with("Press Enter to retry."), "{toast}");
+        assert!(
+            toast.starts_with("Could not confirm the send. Press Enter to retry. Cause: "),
+            "{toast}"
+        );
         press(&mut shell, KeyCode::Enter);
         assert_eq!(
             compose_id(&shell),
