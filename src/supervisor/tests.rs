@@ -12,10 +12,7 @@ impl TestHome {
     }
 }
 fn active() -> (TestHome, Supervisor) {
-    let root = tempfile::tempdir_in(
-        std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| std::env::temp_dir().into()),
-    )
-    .unwrap();
+    let root = tempfile::tempdir().unwrap();
     let home = TestHome {
         home: root.path().join("kitchens/test"),
         root,
