@@ -48,14 +48,21 @@ pub struct Effective {
     pub board_source: String,
 }
 
+impl Effective {
+    /// The settings of a kitchen with no settings files.
+    pub fn defaults() -> Effective {
+        Effective {
+            permissions: Permissions::default(),
+            source: "default".into(),
+            board: false,
+            board_source: "default".into(),
+        }
+    }
+}
+
 /// Settings from `files`, each overriding the ones before it key by key.
 fn resolve_files(files: &[PathBuf]) -> Result<Effective> {
-    let mut effective = Effective {
-        permissions: Permissions::default(),
-        source: "default".into(),
-        board: false,
-        board_source: "default".into(),
-    };
+    let mut effective = Effective::defaults();
     for path in files {
         let Some(file) = read(path)? else {
             continue;

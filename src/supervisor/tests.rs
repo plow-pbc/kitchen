@@ -12,6 +12,17 @@ impl TestHome {
         &self.home
     }
 }
+/// A supervisor for `home` with the settings its files give, or the defaults.
+fn start(home: &Path) -> Supervisor {
+    let settings = settings::for_kitchen(home).unwrap_or_else(|_| settings::Effective::defaults());
+    Supervisor::new(
+        home.into(),
+        Box::new(crate::host::Multiplexer::new(home).unwrap()),
+        &settings,
+    )
+    .unwrap()
+}
+
 fn active() -> (TestHome, Supervisor) {
     let root = tempfile::tempdir_in(
         std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| std::env::temp_dir().into()),
@@ -27,11 +38,7 @@ fn active() -> (TestHome, Supervisor) {
         json!({"name":"test","cwd":home.path()}).to_string(),
     )
     .unwrap();
-    let mut s = Supervisor::new(
-        home.path().into(),
-        Box::new(crate::host::Multiplexer::new(home.path()).unwrap()),
-    )
-    .unwrap();
+    let mut s = start(home.path());
     s.state.agents.insert("eng".into(),serde_json::from_value(json!({"name":"eng","role":"eng","cwd":home.path(),"execution":"main-session","handle":{"Terminal":platform::Process::capture(std::process::id()).unwrap()},"socket":null,"ready":true,"busy":true,"prompt":"p1","ticket_prompt":"p1","active":"t1"})).unwrap());
     s.state.tickets.push(Ticket {
         id: "t1".into(),
@@ -1174,11 +1181,7 @@ fn an_unconfirmed_head_chef_message_is_uncertain_after_a_restart_and_frees_the_s
     // The prompt hook never arrives. A restarted supervisor drains what was saved, then gives
     // up on the send without resending it.
     drop(s);
-    let mut s = Supervisor::new(
-        home.path().into(),
-        Box::new(crate::host::Multiplexer::new(home.path()).unwrap()),
-    )
-    .unwrap();
+    let mut s = start(home.path());
     s.state.board.on = true;
     s.drain_events().unwrap();
     s.recover_unconfirmed();
@@ -1225,11 +1228,7 @@ fn a_failed_save_keeps_no_change_or_receipt_and_the_retry_does_the_work_once() {
     assert_eq!(first["ask"]["id"], "A1");
     assert_eq!(s.command(&create).unwrap(), first);
     // After a restart the saved receipt still answers the retry, and there is one ask.
-    let mut s = Supervisor::new(
-        home.path().into(),
-        Box::new(crate::host::Multiplexer::new(home.path()).unwrap()),
-    )
-    .unwrap();
+    let mut s = start(home.path());
     s.state.board.on = true;
     assert_eq!(s.command(&create).unwrap(), first);
     assert_eq!(s.state.board.asks.len(), 1);
@@ -1344,11 +1343,7 @@ fn turning_the_board_off_shows_a_saved_interim_report_untracked_again() {
     drop(s);
 
     // Restarted with the board off (no setting), and the sous replaying its unread reports.
-    let mut s = Supervisor::new(
-        home.path().into(),
-        Box::new(crate::host::Multiplexer::new(home.path()).unwrap()),
-    )
-    .unwrap();
+    let mut s = start(home.path());
     assert!(!s.state.board.on);
     for report in &mut s.state.reports {
         report.sent_to = None;
@@ -1362,4 +1357,45 @@ fn turning_the_board_off_shows_a_saved_interim_report_untracked_again() {
     let listed = s.command(&request(json!({"op":"reports"}))).unwrap();
     assert_eq!(listed["reports"][0]["ticket"], Value::Null);
     assert!(listed["reports"][0].get("interim").is_none(), "{listed}");
+}
+
+#[test]
+fn settings_that_break_after_they_were_read_change_neither_the_board_nor_saved_state() {
+    let (home, s) = active();
+    s.save().unwrap();
+    drop(s);
+    fs::write(home.path().join("config.toml"), "board = true\n").unwrap();
+    let mut s = start(home.path());
+    assert!(s.state.board.on);
+    s.state.tickets[0].ask = Some(crate::board::AskId(1));
+    let ticket = s.state.tickets[0].id.clone();
+    s.state.agents.get_mut("eng").unwrap().active = Some(ticket.clone());
+    s.state
+        .untracked("eng", "mid".into(), "BLOCKED".into(), "blocked");
+    assert!(s.state.reports.iter().any(|r| r.interim));
+    s.save().unwrap();
+    drop(s);
+
+    // Read at start; the file breaks before the state loads.
+    let settings = settings::for_kitchen(home.path()).unwrap();
+    fs::write(home.path().join("config.toml"), "board = \"yes\"\n").unwrap();
+    let path = home.path().join("state.json");
+    let saved = fs::read_to_string(&path).unwrap();
+    let s = Supervisor::new(
+        home.path().into(),
+        Box::new(crate::host::Multiplexer::new(home.path()).unwrap()),
+        &settings,
+    )
+    .unwrap();
+    assert!(s.state.board.on, "the board stays as it was read");
+    assert_eq!(s.wire_version(), protocol::VERSION);
+    assert!(
+        s.state
+            .reports
+            .iter()
+            .any(|r| r.interim && r.ticket.as_deref() == Some(ticket.as_str())),
+        "the mid-ticket report keeps its ticket"
+    );
+    s.save().unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), saved);
 }

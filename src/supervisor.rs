@@ -18,6 +18,8 @@ pub struct Supervisor {
     pub state: State,
     /// The version its state file is saved with.
     format: u64,
+    /// The permissions setting it started with.
+    permissions: Permissions,
     host: Box<dyn Host>,
     closing: bool,
     last_liveness: Option<std::time::Instant>,
@@ -40,7 +42,9 @@ fn adapter<'a>(
     }
 }
 impl Supervisor {
-    pub fn new(home: PathBuf, host: Box<dyn Host>) -> Result<Self> {
+    /// Loads the kitchen at `home` with `settings`, read once by the caller: a second read could
+    /// find them changed or broken and start the kitchen as something its state is not.
+    pub fn new(home: PathBuf, host: Box<dyn Host>, settings: &settings::Effective) -> Result<Self> {
         fs::create_dir_all(home.join("events"))?;
 
         fs::create_dir_all(home.join("notes"))?;
@@ -57,7 +61,7 @@ impl Supervisor {
         };
         state.fold_board_times();
         // Decided once, so every board check in this supervisor agrees.
-        state.board.on = settings::for_kitchen(&home).is_ok_and(|s| s.board);
+        state.board.on = settings.board;
         // With the board off a kitchen keeps the format of the release before the board, so that
         // release can still take it over. One that has saved the board's format keeps it.
         let format = if state.board.on {
@@ -75,6 +79,7 @@ impl Supervisor {
             home,
             state,
             format,
+            permissions: settings.permissions,
             host,
             closing: false,
             last_liveness: None,
@@ -1494,11 +1499,8 @@ impl Supervisor {
             &fs::canonicalize(std::env::current_exe()?)?,
             self.state.board.on,
         )?;
-        // Before the first drain reconnects Codex and resumes each saved thread. A broken settings
-        // file is reported by the open that follows, so here it leaves the saved modes.
-        if let Ok(settings) = settings::for_kitchen(&self.home) {
-            self.apply_permissions_to_stopped(settings.permissions);
-        }
+        // Before the first drain reconnects Codex and resumes each saved thread.
+        self.apply_permissions_to_stopped(self.permissions);
         // Hooks may confirm a send or finish a turn while the supervisor is down.
         self.drain_events()?;
         self.recover_unconfirmed();
@@ -1544,10 +1546,10 @@ pub fn run(home: &Path) -> Result<()> {
         return stand_in(home, &reply);
     }
     let lock = lifecycle_lock(home)?;
-    // Settings that can't be read would start the kitchen with its board off, which reshapes a
-    // board kitchen's saved state on the first save, so they stop it before anything is read.
-    settings::for_kitchen(home)?;
-    Supervisor::new(home.to_owned(), host(home)?)?.run(lock)
+    // Read once, before anything else: settings that can't be read stop the kitchen rather than
+    // start it with its board off, which would reshape a board kitchen's saved state.
+    let settings = settings::for_kitchen(home)?;
+    Supervisor::new(home.to_owned(), host(home)?, &settings)?.run(lock)
 }
 
 /// Closes kitchen `home`, whose supervisor isn't running, in this process: the close a supervisor
@@ -1557,7 +1559,8 @@ pub fn close_stopped(home: &Path) -> Result<Value> {
     if !home.join("project.json").exists() {
         bail!("kitchen {} was already closed", home.display());
     }
-    let mut supervisor = Supervisor::new(home.to_owned(), host(home)?)?;
+    let settings = settings::for_kitchen(home)?;
+    let mut supervisor = Supervisor::new(home.to_owned(), host(home)?, &settings)?;
     let response = supervisor.command(&Request::Close)?;
     protocol::stamp_as(&response, supervisor.wire_version())
 }
