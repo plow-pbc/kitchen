@@ -94,6 +94,15 @@ The checkout you run `kitchen open gui` from can hold two scripts in its `.kitch
 worktree, with `KITCHEN_NAME` and `KITCHEN_SOURCE` (that checkout) set. `on-open.sh` runs the first time the kitchen
 opens. `on-close.sh` runs before `kitchen close`; use it to delete build output so the worktree can be removed.
 
+## The board
+
+The board is off by default. Turned on, it keeps what you asked the sous for as **asks**, the decisions the sous needs
+from you as **questions**, and links each ticket to the ask it serves. To turn it on, put `board = true` in
+`~/.kitchen/config.toml`, in a project's `.kitchen/config.toml`, or in one kitchen's own
+`~/.kitchen/kitchens/<id>/config.toml`, then run `kitchen suspend` and `kitchen open --resume`; a kitchen reads the
+setting when it starts. `kitchen board` then shows what waits on you, what the sous owes you and every ask with its
+work. With the board off, `kitchen ask`, `kitchen question` and `kitchen board` refuse and say how to turn it on.
+
 ## Updating
 
 ```sh
