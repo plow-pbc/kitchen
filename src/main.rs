@@ -425,6 +425,8 @@ fn ensure_supervisor(home: &std::path::Path, exe: &std::path::Path) -> Result<()
     if platform::answers(home) {
         return Ok(());
     }
+    // The supervisor refuses settings it can't read; checked here, the error is shown, not logged.
+    settings::for_kitchen(home)?;
     let log = fs::OpenOptions::new()
         .create(true)
         .append(true)

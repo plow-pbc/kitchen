@@ -3884,6 +3884,64 @@ fn a_kitchen_that_saved_the_boards_format_keeps_it_with_the_board_turned_off() {
 }
 
 #[test]
+fn a_broken_board_setting_stops_startup_without_touching_saved_state() {
+    let k = board_kitchen();
+    k.call(&["hire", "worker"]);
+    k.call(&["suspend"]);
+    k.wait_for_supervisor_exit();
+    // A mid-ticket report, which a board-off start would untrack.
+    let path = k.instance().join("state.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    state["tickets"] = json!([{"id": "t1", "cook": "worker", "text": "x", "status": "delivered",
+        "origin": null, "reply_to": null, "queued_at": null, "ask": "A1"}]);
+    state["reports"] = json!([{"id": "r1", "cook": "worker", "execution": null, "ticket": "t1",
+        "prompt": null, "context": null, "text": "BLOCKED", "outcome": "blocked",
+        "acknowledged": false, "sent_to": null, "screen": null, "interim": true,
+        "received_at": null}]);
+    let saved = serde_json::to_vec_pretty(&state).unwrap();
+    fs::write(&path, &saved).unwrap();
+    fs::write(k.home.path().join("config.toml"), "board = \"yes\"\n").unwrap();
+    let out = k
+        .command()
+        .args(["open", "--detach", "--resume"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        error.contains("config.toml") && error.contains("board"),
+        "{error}"
+    );
+    // A supervisor started some other way refuses too.
+    let mut supervisor = k
+        .command()
+        .arg("supervisor")
+        .env("KITCHEN_INSTANCE", k.instance())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = supervisor.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > deadline {
+            supervisor.kill().unwrap();
+            panic!("the supervisor started with broken settings");
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(!status.success());
+    assert_eq!(
+        String::from_utf8(fs::read(&path).unwrap()).unwrap(),
+        String::from_utf8(saved).unwrap(),
+        "the saved state is untouched"
+    );
+}
+
+#[test]
 fn the_kitchens_own_settings_file_wins_over_the_project_file() {
     let k = Kitchen::new();
     k.open();

@@ -1544,6 +1544,9 @@ pub fn run(home: &Path) -> Result<()> {
         return stand_in(home, &reply);
     }
     let lock = lifecycle_lock(home)?;
+    // Settings that can't be read would start the kitchen with its board off, which reshapes a
+    // board kitchen's saved state on the first save, so they stop it before anything is read.
+    settings::for_kitchen(home)?;
     Supervisor::new(home.to_owned(), host(home)?)?.run(lock)
 }
 
