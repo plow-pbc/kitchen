@@ -34,6 +34,9 @@ pub struct Track {
     /// The conversation the cook's first ticket ran in; hooks from any other don't count.
     pub conversation: Option<String>,
     pub turn: Option<Turn>,
+    /// A turn ended before its PreInvocation arrived, so the next one is that turn's.
+    #[serde(default)]
+    pub late: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -118,10 +121,20 @@ impl<'a> Signals<'a> {
         self.track.records += 1;
         self.track.idle = matches!(r.state, State::Idle | State::Done);
         let records = self.track.records;
-        // The next turn's start ends a turn still waiting for its PreInvocation.
-        if r.state == State::Working && self.track.turn.as_ref().is_some_and(|t| t.ended.is_some())
+        // The next turn's start ends a turn still waiting for its PreInvocation, or for the
+        // Stop or terminal record it is missing. A Stop alone may be joined before its own
+        // turn's later records, so it counts only once the turn is held.
+        if let Some(turn) = self
+            .track
+            .turn
+            .as_ref()
+            .filter(|_| r.state == State::Working)
         {
-            self.interrupt();
+            if turn.ended.is_some() {
+                self.expire();
+            } else if turn.working && (turn.done.is_some() || turn.held) {
+                self.finish();
+            }
         }
         let Some(turn) = &mut self.track.turn else {
             if r.state == State::Working {
@@ -170,7 +183,7 @@ impl<'a> Signals<'a> {
             State::Idle if turn.done.is_some() || turn.stop.is_some() => {}
             // An idle with no done and no Stop: the turn was interrupted, once its own
             // PreInvocation says whose turn it was.
-            State::Idle if turn.line.is_none() => turn.ended = Some(now),
+            State::Idle if turn.line.is_none() => _ = turn.ended.get_or_insert(now),
             State::Idle => self.interrupt(),
             State::Working => unreachable!(),
         }
@@ -204,8 +217,15 @@ impl<'a> Signals<'a> {
             }
             self.used += 1;
             let transcript = conversation.and_then(|c| owned_transcript(&self.cli, c, payload));
+            let ticket = line.as_deref().and_then(marker);
             match event {
                 _ if !owned => {}
+                _ if opens
+                    && std::mem::take(&mut self.track.late)
+                    && self
+                        .active
+                        .as_deref()
+                        .is_none_or(|active| ticket.as_deref() != Some(short(active))) => {}
                 _ if opens => {
                     self.track.conversation = conversation.map(String::from);
                     let turn = self.open();
@@ -243,7 +263,7 @@ impl<'a> Signals<'a> {
             return;
         };
         if turn.ended.is_some_and(|since| now >= since + INPUT_WAIT) {
-            return self.interrupt();
+            return self.expire();
         }
         if turn.held && agent.paused.is_none() {
             return self.finish();
@@ -277,6 +297,11 @@ impl<'a> Signals<'a> {
             text,
             outcome: "blocked",
         });
+    }
+    /// Interrupts a turn whose PreInvocation never came; it may still arrive.
+    fn expire(&mut self) {
+        self.track.late = true;
+        self.interrupt();
     }
     fn interrupt(&mut self) {
         self.close(
@@ -592,6 +617,9 @@ mod order {
             "0 working idle | pre:A => accepted a1a1a1a1, interrupted: agy's",
             // ...or in a later observation, within the grace for it.
             "0 working idle; 1 | pre:A => accepted -, accepted a1a1a1a1, interrupted: agy's",
+            // The grace runs from the first idle; a PreInvocation after it doesn't reopen.
+            "0 working idle; 1 idle; 2; 3 | pre:A => accepted -, interrupted: agy's, unacknowledged",
+            "0 working done:msg=VGhl idle | pre:A stop:A; 1 working idle; 3; 4 | pre:hi; 5 working done:msg=VGhl idle | pre:hi2 stop:hi2 => accepted a1a1a1a1, completed: The, accepted -, interrupted: agy's, accepted -, completed: The",
             // agy's error is kept whether Stop comes after it, before it, or not at all.
             "0 working error:msg=Ym9vbQ== | pre:A; 1 | stop:A!executor => accepted a1a1a1a1, failed: boom, unpaused",
             "0 working | pre:A; 0 | stop:A!executor; 1 error:msg=Ym9vbQ== idle => accepted a1a1a1a1, failed: boom, unpaused",
@@ -614,6 +642,9 @@ mod order {
             "0 working | pre:A stop:A; 0 idle; 1 error:msg=Ym9vbQ== => accepted a1a1a1a1, failed: boom, unpaused",
             "0 working | pre:A stop:A!executor; 10; 11 unpause => accepted a1a1a1a1, held, failed: executor, unpaused",
             "0 working | pre:A stop:A; 10; 11 unpause => accepted a1a1a1a1, held, completed: agy, unpaused",
+            // A later turn ends the held one, and its reply stays its own.
+            "0 working | pre:A stop:A; 10; 11 working done:msg=bWFudWFs idle => accepted a1a1a1a1, held, completed: agy, unpaused, accepted -",
+            "0 working done:msg=VGhl idle | pre:A; 1 working done:msg=bWFudWFs idle => accepted a1a1a1a1, completed: The, accepted -",
         ] {
             let (steps, want) = row.split_once(" => ").unwrap();
             assert_eq!(run(steps), want, "{steps}");

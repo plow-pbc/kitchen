@@ -73,14 +73,14 @@ fn owned(home: &std::path::Path, execution: &str, payload: &Value) -> bool {
     let Some(a) = state
         .agents
         .values()
-        .find(|a| a.execution == execution || target.is_some() && folder(&a.execution) == target)
+        .filter(|a| a.execution == execution || target.is_some() && folder(&a.execution) == target)
+        .find(|a| a.backend == crate::session::Backend::Agy)
     else {
         return true;
     };
-    a.backend != crate::session::Backend::Agy
-        || payload["cwd"].as_str().map(std::path::Path::new) == Some(a.cwd.as_path())
-            && crate::supervisor::host(home)
-                .is_ok_and(|host| a.handle.owns_hook(&*host, crate::platform::parent_pid()))
+    payload["cwd"].as_str().map(std::path::Path::new) == Some(a.cwd.as_path())
+        && crate::supervisor::host(home)
+            .is_ok_and(|host| a.handle.owns_hook(&*host, crate::platform::parent_pid()))
 }
 
 pub fn run() -> Result<()> {
@@ -160,6 +160,12 @@ mod tests {
             fs::create_dir_all(home.join("agents/other")).unwrap();
             assert!(!owned(home, execution, &json!({"cwd":"/w"})), "{execution}");
         }
+        // A Claude cook whose folder is the agy cook's doesn't speak for it.
+        let mut state = state;
+        state["agents"]["cl"] = json!({"name":"cl","role":"eng","cwd":"/w","execution":"c1","handle":{"Hosted":"%2:2"},"socket":null,"ready":true,"busy":false,"prompt":null,"active":null});
+        fs::write(home.join("state.json"), state.to_string()).unwrap();
+        std::os::unix::fs::symlink(home.join("agents/e1"), home.join("agents/c1")).unwrap();
+        assert!(!owned(home, "c1", &json!({"cwd":"/w"})));
     }
     #[test]
     fn sous_and_cook_segments() {

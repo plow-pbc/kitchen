@@ -177,7 +177,10 @@ transcripts, the negative discovery lists and the screen captures. It builds on
       and then pauses the same way.
   - **Interrupt:** an `idle` with no `done` or `Stop` closes the turn `interrupted`, but only after
     the turn's own `working`. A stale `idle` therefore can't close the next turn. Before the turn's
-    `PreInvocation` has arrived, the close waits up to 2 s for it, so the report names the ticket.
+    `PreInvocation` has arrived, the close waits up to 2 s from the first `idle` for it, so the
+    report names the ticket. A `PreInvocation` that comes after that wait doesn't reopen the turn.
+  - **Next turn:** a later turn's `working` closes a turn still waiting for its `done`, `error` or
+    `Stop`, so the later turn's records stay its own.
   - **Checkpoint:**
     - `observe` returns its facts together with `Lifecycle::AgyCheckpoint(AgyTrack)`;
     - the supervisor saves both;

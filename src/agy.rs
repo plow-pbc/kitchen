@@ -366,33 +366,56 @@ fn default_mode(screen: &str) -> bool {
     let Some((model, effort)) = footer.and_then(|f| f.trim().split_once(" · ")) else {
         return false;
     };
-    let banner = format!("{model} ({effort})").to_lowercase();
+    // The banner's model line is two below its `Antigravity CLI <version>` line.
+    let text = |l: &str| {
+        l.trim_start_matches([' ', '▀', '▄'])
+            .trim_end()
+            .to_lowercase()
+    };
+    let lines: Vec<_> = screen.lines().map(text).collect();
+    let banner = lines
+        .iter()
+        .position(|l| l.starts_with("antigravity cli "))
+        .and_then(|i| lines.get(i + 2));
     !format!("{model}{effort}").contains('·')
-        && screen
-            .lines()
-            .any(|l| l.trim_end().to_lowercase().ends_with(&banner))
+        && banner == Some(&format!("{model} ({effort})").to_lowercase())
 }
 
 /// Refuses `kitchen press` input that would answer agy's open approval menu with anything but
 /// its one-shot "Yes": option 3 of a command menu persists the approval to agy's own settings.
-/// The open menu is the last question on screen and the numbered options right below it.
+/// The open menu is a known question, the numbered options right below it and agy's
+/// navigation hint; a menu kitchen can't read that way takes neither Enter nor a digit.
 pub fn check_press(screen: &str, key: &str) -> Result<()> {
     let lines: Vec<_> = screen.lines().map(str::trim).collect();
-    let Some(question) = lines
+    let hint = |l: &&str| l.starts_with("↑/↓ Navigate");
+    if !lines.iter().any(hint) {
+        return Ok(());
+    }
+    let one = lines
         .iter()
         .rposition(|l| *l == "Run this command?" || l.starts_with("Allow ") && l.ends_with('?'))
-    else {
-        return Ok(());
-    };
-    let one = lines[question + 1..]
-        .iter()
-        .take_while(|l| {
-            l.trim_start_matches("> ")
-                .starts_with(|c: char| c.is_ascii_digit())
-        })
-        .find(|l| l.starts_with("> "))
-        .is_some_and(|l| l.starts_with("> 1. "));
-    if key.chars().all(|c| c.is_ascii_digit()) && key != "1" || key == "Enter" && !one {
+        .is_some_and(|question| {
+            let rest = &lines[question + 1..];
+            let options = rest
+                .iter()
+                .take_while(|l| {
+                    l.trim_start_matches("> ")
+                        .starts_with(|c: char| c.is_ascii_digit())
+                })
+                .count();
+            let chosen: Vec<_> = rest[..options]
+                .iter()
+                .filter(|l| l.starts_with("> "))
+                .collect();
+            chosen.len() == 1
+                && chosen[0].starts_with("> 1. ")
+                && rest[options..]
+                    .iter()
+                    .find(|l| !l.is_empty())
+                    .is_some_and(hint)
+        });
+    let digit = key.chars().all(|c| c.is_ascii_digit());
+    if digit && key != "1" || (key == "Enter" || digit) && !one {
         bail!(
             "Refused: in agy's approval menu kitchen approves only option 1, which allows this one action. Select option 1, then press Enter."
         );
@@ -1192,6 +1215,14 @@ mod tests {
             .replace("> 1. Yes", "  1. Yes")
             .replace("  2. No", "> 2. No");
         assert!(check_press(&second, "Enter").is_err());
+        // A menu whose question kitchen can't see, or doesn't know, is refused.
+        let lines: Vec<_> = create.lines().collect();
+        let clipped = lines[lines.len() - 5..].join("\n");
+        let unknown = create.replace("Allow creation of this file?", "Proceed?");
+        for menu in [clipped, unknown] {
+            assert!(check_press(&menu, "Enter").is_err(), "{menu}");
+            assert!(check_press(&menu, "1").is_err(), "{menu}");
+        }
     }
 
     /// A pane that shows `screen` and has printed `records`.
@@ -1252,6 +1283,9 @@ mod tests {
             ("", "wait"),
         ] {
             let screen = default.replace(&footer, &format!("? for shortcuts{right:>100}"));
+            // Only agy's banner names the model, not a folder that happens to.
+            let folder = screen.replace("/tmp/cook", "/tmp/Gemini 3.9 Pro (low)");
+            assert_eq!(settled(folder), want, "{right} in a folder");
             assert_eq!(settled(screen), want, "{right}");
         }
     }
