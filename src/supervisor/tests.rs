@@ -922,6 +922,25 @@ fn a_block_stays_through_tool_and_idle_hooks_until_the_turn_ends() {
     assert!(s.state.agents["eng"].blocked.is_none());
 }
 #[test]
+fn successive_codex_approvals_in_one_turn_file_one_report() {
+    let (_home, mut s) = active();
+    s.state.agents.get_mut("eng").unwrap().backend = Backend::Codex;
+    for id in ["0", "1"] {
+        s.event(
+            "eng",
+            Lifecycle::Approval {
+                id: id.into(),
+                text: "Codex blocked, needs approval".into(),
+            },
+        );
+    }
+    assert_eq!(s.state.reports.len(), 1);
+    assert_eq!(s.state.reports[0].outcome, "blocked");
+    let turn = json!({"id":"p1","status":"completed","items":[{"type":"agentMessage","phase":"final_answer","text":"done"}]});
+    s.event("eng", codex::finished(&turn).unwrap());
+    assert!(s.state.agents["eng"].blocked.is_none());
+}
+#[test]
 fn silent_turn_only_acknowledges_successful_completion() {
     for status in ["failed", "interrupted", "completed"] {
         for error in [json!({"message":"turn failed"}), Value::Null] {

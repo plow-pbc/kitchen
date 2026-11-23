@@ -131,7 +131,7 @@ impl State {
             return;
         }
         let a = self.agents.get_mut(name).unwrap();
-        if a.blocked.as_ref().is_some_and(|b| b.id == id) {
+        if a.blocked.is_some() {
             return;
         }
         a.blocked = Some(Blocked {
