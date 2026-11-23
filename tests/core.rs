@@ -5573,6 +5573,43 @@ fn a_board_kitchen_refuses_a_client_too_old_to_read_its_answer_before_queueing()
     assert_eq!(k.call(&["ask", "list"])["asks"], json!([]));
 }
 
+/// The release before the board, resending a peer ticket it couldn't read the answer to, queues
+/// nothing in a board kitchen. Needs that release built with the test host.
+#[test]
+#[ignore = "needs KITCHEN_OLD_RELEASE: a v0.1.0-6 kitchen built with --features test-host"]
+fn the_release_before_the_board_never_double_sends_to_a_board_kitchen() {
+    let old = PathBuf::from(std::env::var_os("KITCHEN_OLD_RELEASE").unwrap());
+    let k = Kitchen::new();
+    k.open();
+    let other = k.home.path().join("peer");
+    fs::create_dir_all(other.join(".kitchen")).unwrap();
+    fs::write(other.join(".kitchen/config.toml"), "board = true\n").unwrap();
+    k.command()
+        .current_dir(&other)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    for _ in 0..2 {
+        let out = k
+            .command_with(&old)
+            .args(["ticket", "sous", "Review it", "--kitchen", "peer"])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{error}");
+        assert!(
+            error.contains("UNSUPPORTED: this kitchen keeps a board"),
+            "{error}"
+        );
+    }
+    let theirs = k.call(&["status", "--full", "--kitchen", "peer"]);
+    assert_eq!(theirs["tickets"], json!([]), "{theirs}");
+    assert_eq!(
+        k.call(&["ask", "list", "--kitchen", "peer"])["asks"],
+        json!([])
+    );
+}
+
 #[test]
 fn with_the_board_off_board_commands_say_how_to_turn_it_on() {
     let k = Kitchen::new();
