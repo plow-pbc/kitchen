@@ -744,7 +744,7 @@ pub fn frame(name: &str, body: &str) -> Value {
 }
 
 pub fn hook() -> Result<()> {
-    if !env::args().any(|a| a == "--marker") {
+    if !env::args_os().any(|a| a == "--marker") {
         return Ok(());
     }
     let execution = env::var("KITCHEN_EXECUTION")?;

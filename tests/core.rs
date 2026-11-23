@@ -7506,6 +7506,19 @@ fn a_ticket_for_a_done_ask_is_told_the_reopen_command_first() {
 }
 
 #[test]
+fn an_argument_that_is_not_utf8_is_a_usage_error_not_a_crash() {
+    use std::os::unix::ffi::OsStrExt;
+    let k = Kitchen::new();
+    let bad = std::ffi::OsStr::from_bytes(b"caf\xe9");
+    let word = std::ffi::OsStr::new;
+    for args in [vec![word("ticket"), word("eng"), bad], vec![bad]] {
+        let out = k.command().args(&args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).starts_with("ERR_USAGE "));
+    }
+}
+
+#[test]
 fn ticket_text_that_looks_like_a_flag_needs_a_double_dash() {
     let k = Kitchen::new();
     k.open();

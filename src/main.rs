@@ -1119,7 +1119,10 @@ fn swallowed_flag(args: &[String]) -> Option<String> {
 }
 
 fn main() {
-    let mut args = env::args().skip(1);
+    // The scans before parsing only look for flags, so a word that isn't UTF-8 is read lossily
+    // there and left for clap to refuse.
+    let words = || env::args_os().map(|a| a.to_string_lossy().into_owned());
+    let mut args = words().skip(1);
     let command = loop {
         match args.next() {
             Some(arg)
@@ -1148,7 +1151,7 @@ fn main() {
         let _ = claude::hook();
         return;
     }
-    let args: Vec<String> = env::args().collect();
+    let args: Vec<String> = words().collect();
     if let Some(problem) = swallowed_flag(&args) {
         eprintln!("ERR_USAGE {}", one_line(&problem));
         std::process::exit(2);
