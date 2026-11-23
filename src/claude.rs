@@ -2,6 +2,7 @@ use crate::session::{Adapter, Events, Lifecycle};
 use crate::state::{Agent, State, Ticket};
 use crate::{platform, session::Launch, settings::Permissions};
 use anyhow::{Context, Result, bail};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -365,7 +366,6 @@ pub fn install(home: &Path, binary: &Path) -> Result<()> {
             include_str!("../plugin/hooks/hooks.json"),
         ),
         ("roles/cook.md", include_str!("../plugin/roles/cook.md")),
-        ("roles/sous.md", include_str!("../plugin/roles/sous.md")),
         (
             "roles/sous-board.md",
             concat!(
@@ -387,18 +387,71 @@ pub fn install(home: &Path, binary: &Path) -> Result<()> {
         fs::create_dir_all(p.parent().unwrap())?;
         fs::write(p, content)?;
     }
-    for (role, extra) in ROLES {
+    fs::write(
+        root.join("roles/sous.md"),
+        format!(
+            "{}\n\n{}",
+            include_str!("../plugin/roles/sous.md"),
+            role_lines()?
+        ),
+    )?;
+    for role in roles()? {
         fs::write(
-            root.join(format!("roles/{role}.md")),
-            format!("{}\n{}", include_str!("../plugin/roles/cook.md"), extra),
+            root.join(format!("roles/{}.md", role.name)),
+            format!("{}\n{}", include_str!("../plugin/roles/cook.md"), role.body),
         )?;
     }
+    fs::write(
+        root.join("ai-catalog.json"),
+        serde_json::to_vec_pretty(&catalog()?)?,
+    )?;
     if root.join("roles/review.md").exists() {
         fs::remove_file(root.join("roles/review.md"))?;
     }
     fs::create_dir_all(home.join("bin"))?;
     platform::link(binary, &home.join("bin/kitchen"))?;
     platform::link(binary, &root.join("kitchen"))?;
+    Ok(())
+}
+/// Links each skill in the operator's reviewed company wiki (`COMPANY_RUNBOOK_REVIEWED` in
+/// `~/.config/kitchen/operator.env`) into the kitchen's plugin, so every Claude it launches lists
+/// them. Only a reviewed copy is linked: a live wiki agents write would load unreviewed text into
+/// every agent. A name already taken stays as it is; a link whose skill is gone is dropped.
+fn link_company_skills(home: &Path, user: &Path) -> Result<()> {
+    let plugin = home.join("plugin/skills");
+    fs::create_dir_all(&plugin)?;
+    for entry in fs::read_dir(&plugin)? {
+        let path = entry?.path();
+        if path.is_symlink() && !path.exists() {
+            fs::remove_file(path)?;
+        }
+    }
+    let settings =
+        fs::read_to_string(user.join(".config/kitchen/operator.env")).unwrap_or_default();
+    let Some(value) = settings
+        .lines()
+        .find_map(|l| l.strip_prefix("COMPANY_RUNBOOK_REVIEWED="))
+    else {
+        return Ok(());
+    };
+    let value = value.trim().trim_matches(['"', '\'']);
+    let wiki = match value.strip_prefix("~/") {
+        Some(rest) => user.join(rest),
+        None => PathBuf::from(value),
+    };
+    let Ok(dir) = fs::canonicalize(wiki.join("skills")) else {
+        return Ok(());
+    };
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        // A SKILL.md reached through a symlink out of the wiki is not that wiki's to offer.
+        let inside =
+            fs::canonicalize(entry.path().join("SKILL.md")).is_ok_and(|p| p.starts_with(&dir));
+        let link = plugin.join(entry.file_name());
+        if inside && fs::symlink_metadata(&link).is_err() {
+            std::os::unix::fs::symlink(entry.path(), link)?;
+        }
+    }
     Ok(())
 }
 pub fn check_login() -> Result<()> {
@@ -409,7 +462,10 @@ pub fn check_login() -> Result<()> {
     let out = Command::new("claude")
         .args(["auth", "status"])
         .output()
-        .context("Claude is not installed; install Claude Code and sign in first")?;
+        .with_context(|| {
+            let path = env::var("PATH").unwrap_or_default();
+            format!("Claude Code not found in PATH {path}; install it or add its directory to PATH")
+        })?;
     let v: Value = serde_json::from_slice(&out.stdout)
         .context("cannot read Claude login status; check claude auth status")?;
     if !out.status.success() || v["loggedIn"] != true {
@@ -424,11 +480,14 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     let project = crate::project::read(home)?;
     let dir = home.join("agents").join(execution);
     fs::create_dir_all(&dir)?;
+    let env_home = env::var_os("HOME").map(PathBuf::from);
+    if let Some(user) = &env_home {
+        link_company_skills(home, user)?;
+    }
     // Notes and the wiki sit outside the project folder. Permission rules let the agent read and
     // write them without a prompt; --add-dir would instead stop the launch at Claude's question
     // about trusting a folder it has not worked in.
     let mut allow = allow_rules(&crate::session::shared_dirs(home)?)?;
-    let env_home = env::var_os("HOME").map(PathBuf::from);
     allow.extend(read_rules(
         home,
         &agent.cwd,
@@ -745,12 +804,84 @@ pub fn hook() -> Result<()> {
     Ok(())
 }
 
-pub const ROLES: &[(&str, &str)] = &[
-    ("eng", include_str!("../plugin/roles/eng.md")),
-    ("reviewer", include_str!("../plugin/roles/reviewer.md")),
-    ("qa", include_str!("../plugin/roles/qa.md")),
-    ("_default", include_str!("../plugin/roles/_default.md")),
+const ROLE_SOURCES: &[&str] = &[
+    include_str!("../plugin/roles/eng.md"),
+    include_str!("../plugin/roles/reviewer.md"),
+    include_str!("../plugin/roles/qa.md"),
+    include_str!("../plugin/roles/_default.md"),
 ];
+
+#[derive(Deserialize)]
+struct RoleMetadata {
+    name: String,
+    description: String,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+struct Role<'a> {
+    name: String,
+    description: String,
+    tags: Vec<String>,
+    body: &'a str,
+}
+
+fn roles() -> Result<Vec<Role<'static>>> {
+    ROLE_SOURCES
+        .iter()
+        .map(|source| {
+            let source = source
+                .strip_prefix("+++\n")
+                .context("role is missing frontmatter")?;
+            let (frontmatter, body) = source
+                .split_once("\n+++\n")
+                .context("role frontmatter is not closed")?;
+            let metadata: RoleMetadata = toml::from_str(frontmatter)?;
+            Ok(Role {
+                name: metadata.name,
+                description: metadata.description,
+                tags: metadata.tags,
+                body,
+            })
+        })
+        .collect()
+}
+
+pub fn role_names() -> Result<Vec<String>> {
+    Ok(roles()?.into_iter().map(|role| role.name).collect())
+}
+
+pub fn has_role(name: &str) -> Result<bool> {
+    Ok(roles()?.iter().any(|role| role.name == name))
+}
+
+fn role_lines() -> Result<String> {
+    Ok(format!(
+        "## Available cook roles\n\n{}",
+        roles()?
+            .into_iter()
+            .map(|role| format!("- `{}`: {}", role.name, role.description))
+            .collect::<Vec<_>>()
+            .join("\n")
+    ))
+}
+
+pub fn catalog() -> Result<Value> {
+    let entries = roles()?
+        .into_iter()
+        .map(|role| {
+            json!({
+                "identifier": format!("urn:air:plow.co:kitchen.{}:role", role.name),
+                "displayName": role.name,
+                "type": "text/markdown",
+                "data": role.body,
+                "description": role.description,
+                "tags": role.tags,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({"specVersion":"0.9","entries":entries}))
+}
 
 pub fn can_resume(agent: &crate::state::Agent) -> bool {
     agent.session.is_some() && agent.transcript.as_ref().is_some_and(|path| path.is_file())
@@ -1187,5 +1318,49 @@ mod tests {
         assert!(!content.contains("from="));
         assert!(content.contains("from-name=\"sous\""));
         assert_eq!(content.lines().nth(1), Some("Kitchen ticket abc"));
+    }
+
+    #[test]
+    fn launches_list_only_the_reviewed_company_skills() {
+        let (_dir, base, home, user) = setup();
+        let skill = |wiki: &str, name: &str| {
+            let d = base.join(wiki).join("skills").join(name);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("SKILL.md"), wiki).unwrap();
+        };
+        skill("reviewed", "how-to-merge");
+        skill("reviewed", "how-to-gone");
+        skill("reviewed", "using-kitchen");
+        skill("live", "how-to-unreviewed");
+        skill("personal", "how-to-ask");
+        let escaping = base.join("reviewed/skills/how-to-escape");
+        fs::create_dir_all(&escaping).unwrap();
+        std::os::unix::fs::symlink(
+            base.join("personal/skills/how-to-ask/SKILL.md"),
+            escaping.join("SKILL.md"),
+        )
+        .unwrap();
+        fs::create_dir_all(home.join("plugin/skills/using-kitchen")).unwrap();
+        fs::create_dir_all(user.join(".config/kitchen")).unwrap();
+        fs::write(
+            user.join(".config/kitchen/operator.env"),
+            format!(
+                "# wikis\nCOMPANY_RUNBOOK=~/../live\nCOMPANY_RUNBOOK_REVIEWED=\"{}\"\nPERSONAL_RUNBOOK=~/../personal\n",
+                base.join("reviewed").display()
+            ),
+        )
+        .unwrap();
+        link_company_skills(&home, &user).unwrap();
+        fs::remove_dir_all(base.join("reviewed/skills/how-to-gone")).unwrap();
+        link_company_skills(&home, &user).unwrap();
+
+        let plugin = home.join("plugin/skills");
+        let mut listed: Vec<_> = fs::read_dir(&plugin)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        listed.sort();
+        assert_eq!(listed, ["how-to-merge", "using-kitchen"]);
+        assert!(!plugin.join("using-kitchen").is_symlink());
     }
 }

@@ -202,6 +202,9 @@ pub enum Request {
         #[serde(default)]
         full: bool,
     },
+    /// Names, states, ids and times only (`status --metadata`). A supervisor that predates it
+    /// refuses it as an unknown op, so the CLI never gets a full status in its place.
+    StatusMetadata,
     Attach {
         #[serde(default)]
         name: Option<String>,
@@ -319,7 +322,7 @@ fn version_of(value: &Value, what: &str) -> Result<u64> {
         None => Ok(0),
         Some(version) => version
             .as_u64()
-            .with_context(|| format!("{what} has an invalid version: {version}")),
+            .with_context(|| format!("{what} has an invalid version")),
     }
 }
 
@@ -358,6 +361,19 @@ pub fn decode_response(line: &str) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_malformed_version_stamp_is_refused_without_quoting_it() {
+        for line in [
+            r#"{"version":"SECRET","metadata":1,"kitchen_id":"k","sous":null,"agents":[],"tickets":[],"reports":[]}"#,
+            r#"{"version":{"SECRET":1},"metadata":1,"kitchen_id":"k","sous":null,"agents":[],"tickets":[],"reports":[]}"#,
+            r#"{"version":-1,"metadata":1,"kitchen_id":"k","sous":null,"agents":[],"tickets":[],"reports":[]}"#,
+        ] {
+            let err = format!("{:#}", decode_response(line).unwrap_err());
+            assert!(err.contains("invalid version"), "{err}");
+            assert!(!err.contains("SECRET") && !err.contains("-1"), "{err}");
+        }
+    }
+
     use super::*;
     use serde_json::json;
 
@@ -418,6 +434,7 @@ mod tests {
                 }),
             },
             Request::Status { full: true },
+            Request::StatusMetadata,
             Request::Attach { name: None },
             Request::Press {
                 name: "eng".into(),
@@ -554,7 +571,15 @@ mod tests {
         assert_eq!(state.board.asks.len(), 3);
         assert_eq!(state.tickets[0].ask, Some(crate::board::AskId(2)));
         assert!(state.agents["sous"].board);
-        assert_eq!(stamp(&state).unwrap(), saved);
+        // The file predates queue and arrival times, which a save writes out as unknown.
+        let mut expected = saved.clone();
+        for ticket in expected["tickets"].as_array_mut().unwrap() {
+            ticket["queued_at"] = Value::Null;
+        }
+        for report in expected["reports"].as_array_mut().unwrap() {
+            report["received_at"] = Value::Null;
+        }
+        assert_eq!(stamp(&state).unwrap(), expected);
         let error = read_up_to::<Value>(saved, "state file", 2).unwrap_err();
         assert!(
             format!("{error:#}").contains("uses kitchen format version 3"),

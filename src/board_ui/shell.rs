@@ -2329,6 +2329,7 @@ mod tests {
             screen: None,
             created_at: None,
             interim: true,
+            received_at: None,
         });
         state.board.note(
             Some(AskId(2)),

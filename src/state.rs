@@ -105,6 +105,9 @@ pub struct Ticket {
     pub started_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<u64>,
+    /// When the ticket was queued, unix seconds; absent on tickets saved before it was recorded.
+    #[serde(default)]
+    pub queued_at: Option<u64>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Report {
@@ -130,6 +133,9 @@ pub struct Report {
     /// own), not the one that finished it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interim: bool,
+    /// When the report arrived, unix seconds; absent on reports saved before it was recorded.
+    #[serde(default)]
+    pub received_at: Option<u64>,
 }
 impl Report {
     /// Whether this is the report that finished `ticket`.
@@ -175,6 +181,7 @@ impl State {
             id: id.clone(),
             status: "queued".into(),
             created_at: self.board.now(),
+            queued_at: Some(crate::pause::now()),
             ..ticket
         });
         id
@@ -346,6 +353,7 @@ impl State {
             sent_to: None,
             screen: None,
             created_at: self.board.now(),
+            received_at: Some(crate::pause::now()),
         });
     }
     /// With the board off, reports are shown as they were before it: one about a running ticket
@@ -394,6 +402,7 @@ impl State {
                 screen: None,
                 created_at: now,
                 interim: false,
+                received_at: Some(crate::pause::now()),
             });
             for event in events {
                 self.board.note(ask, event);

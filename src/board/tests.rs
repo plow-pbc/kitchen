@@ -355,7 +355,15 @@ fn with_the_board_off_tickets_and_reports_carry_nothing_new() {
             .unwrap()
             .keys()
             .collect::<Vec<_>>(),
-        ["cook", "id", "origin", "reply_to", "status", "text"]
+        [
+            "cook",
+            "id",
+            "origin",
+            "queued_at",
+            "reply_to",
+            "status",
+            "text"
+        ]
     );
     assert!(saved["reports"][0].get("created_at").is_none());
     assert!(saved.get("board").is_none() && saved.get("receipts").is_none());

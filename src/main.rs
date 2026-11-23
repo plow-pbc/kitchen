@@ -161,9 +161,16 @@ enum Action {
         /// Include ticket and report history.
         #[arg(long)]
         full: bool,
+        /// Only names, states and ids: who is busy, and who ticketed or reported to whom and when. No text.
+        #[arg(long, conflicts_with = "full")]
+        metadata: bool,
     },
     /// List cook roles.
-    Roles,
+    Roles {
+        /// Print the roles as an AI Catalog.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show this kitchen's settings (permissions, board) and the file each came from.
     Config,
     /// List known kitchens and running supervisors.
@@ -426,11 +433,13 @@ fn run(cli: Cli) -> Result<()> {
     if cli.kitchen.is_some() && cli.kitchen_id.is_some() {
         bail!("Refused: pass --kitchen NAME or --kitchen-id ID, not both.");
     }
-    if matches!(cli.command, Action::Roles) {
-        return output(
-            &json!({"roles":claude::ROLES.iter().map(|(name,_)|name).collect::<Vec<_>>()}),
-            cli.pretty,
-        );
+    if let Action::Roles { json: catalog } = &cli.command {
+        let roles = if *catalog {
+            claude::catalog()?
+        } else {
+            json!({"roles":claude::role_names()?})
+        };
+        return output(&roles, cli.pretty);
     }
     let root = home()?;
     if matches!(cli.command, Action::Ls) {
@@ -843,13 +852,14 @@ fn run(cli: Cli) -> Result<()> {
         }
         Action::Reports { ack } => Request::Reports { ack },
         Action::Attach { name } => Request::Attach { name },
-        Action::Status { full } => Request::Status { full },
+        Action::Status { metadata: true, .. } => Request::StatusMetadata,
+        Action::Status { full, .. } => Request::Status { full },
         Action::Unpause { name } => Request::Unpause { name },
         Action::Peek { name, full } => Request::Peek { name, full },
         Action::Press { name, key, expect } => Request::Press { name, key, expect },
         Action::Hook
         | Action::Supervisor
-        | Action::Roles
+        | Action::Roles { .. }
         | Action::Ls
         | Action::Update
         | Action::Board { .. }

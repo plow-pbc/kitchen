@@ -49,6 +49,84 @@ mod codex_mock {
     include!("../../tests/support/codex.rs");
 }
 #[test]
+fn status_metadata_has_names_states_ids_and_times_but_no_text() {
+    let (_home, mut s) = active();
+    s.state.agents.insert("sous".into(), serde_json::from_value(json!({"name":"sous","role":"sous","cwd":"/w","execution":"sous-session","handle":{"Terminal":platform::Process::capture(std::process::id()).unwrap()},"socket":null,"ready":true,"busy":false})).unwrap());
+    s.state.tickets[0].text = "SECRET TICKET TEXT".into();
+    s.state.tickets[0].queued_at = Some(1_795_000_000);
+    s.state.tickets.push(Ticket {
+        id: "t2abcdefg".into(),
+        cook: "sous".into(),
+        text: "SECRET FROM AFAR".into(),
+        status: "queued".into(),
+        origin: Some("/k/kitchens/other-kitchen".into()),
+        reply_to: None,
+        queued_at: Some(1_795_000_100),
+        ..Ticket::default()
+    });
+    s.state
+        .report("t1", "SECRET REPORT TEXT".into(), "completed");
+    let v = s
+        .command(&request(json!({"op":"status-metadata"})))
+        .unwrap();
+    let text = v.to_string();
+    for secret in ["SECRET", "work", "prompt", "screen", "text"] {
+        assert!(!text.contains(secret), "{secret} leaked: {text}");
+    }
+    let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(
+        keys(&v),
+        ["agents", "kitchen_id", "reports", "sous", "tickets"]
+    );
+    assert_eq!(
+        keys(&v["agents"][0]),
+        ["busy", "name", "role", "sous", "state"]
+    );
+    assert_eq!(
+        keys(&v["tickets"][0]),
+        ["first_seen", "from", "id", "state", "to"]
+    );
+    assert_eq!(
+        keys(&v["reports"][0]),
+        ["first_seen", "from", "id", "outcome", "ticket", "to"]
+    );
+    let eng = v["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == "eng")
+        .unwrap();
+    assert_eq!(
+        (eng["busy"].clone(), eng["sous"].clone()),
+        (json!(true), json!("sous"))
+    );
+    let sous = v["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == "sous")
+        .unwrap();
+    assert_eq!(sous["sous"], Value::Null);
+    assert_eq!(
+        v["tickets"][0],
+        json!({"id":"t1","from":"sous","to":"eng","state":"completed","first_seen":1_795_000_000u64})
+    );
+    assert_eq!(
+        v["tickets"][1],
+        json!({"id":"t2abcdef","from":"kitchen:other-kitchen","to":"sous","state":"queued","first_seen":1_795_000_100u64})
+    );
+    assert_eq!(
+        (
+            v["reports"][0]["from"].clone(),
+            v["reports"][0]["to"].clone(),
+            v["reports"][0]["ticket"].clone()
+        ),
+        (json!("eng"), json!("sous"), json!("t1"))
+    );
+    assert!(v["reports"][0]["first_seen"].as_u64().is_some());
+}
+
+#[test]
 fn close_is_not_stopped_when_codex_retirement_fails() {
     for archived in [true, false] {
         let (home, mut s) = active();

@@ -152,6 +152,47 @@ fn agent<'a>(s: &'a Value, name: &str) -> &'a Value {
 }
 
 #[test]
+fn metadata_is_refused_by_an_older_supervisor_not_answered_with_a_full_status() {
+    // A supervisor that predates `--metadata` doesn't know its op and refuses it, as `main`'s
+    // decode_request does, so the CLI fails rather than printing a full status.
+    let k = Kitchen::new();
+    let home = k.home.path().join("kitchens/legacy");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join("project.json"),
+        json!({"name":"legacy","cwd":k.cwd}).to_string(),
+    )
+    .unwrap();
+    let socket = runtime::socket_path(&home, "control.sock").unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let old = thread::spawn(move || {
+        use std::io::{BufRead, BufReader};
+        let (stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        let refused = json!({"version":2,"error":"UNSUPPORTED: this kitchen doesn't know the request op \"status-metadata\"."});
+        writeln!(&stream, "{refused}").unwrap();
+        line
+    });
+    let out = k
+        .command()
+        .args(["--kitchen", "legacy", "status", "--metadata"])
+        .output()
+        .unwrap();
+    let asked: Value = serde_json::from_str(&old.join().unwrap()).unwrap();
+    assert_eq!(asked["op"], "status-metadata");
+    assert!(!out.status.success());
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(
+        stdout.is_empty() && stderr.contains("UNSUPPORTED"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn plain_process_roundtrip_queue_replay_and_nested_hooks() {
     let k = Kitchen::new();
     k.open();
@@ -196,6 +237,24 @@ fn plain_process_roundtrip_queue_replay_and_nested_hooks() {
             .unwrap()["status"],
         "queued"
     );
+    // The metadata view names who ticketed whom and when, and never the ticket's words.
+    let meta = k.call(&["status", "--metadata"]);
+    let queued = meta["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == second)
+        .unwrap();
+    assert_eq!(
+        (
+            queued["from"].clone(),
+            queued["to"].clone(),
+            queued["state"].clone()
+        ),
+        (json!("sous"), json!("worker"), json!("queued"))
+    );
+    assert!(queued["first_seen"].as_u64().is_some());
+    assert!(!meta.to_string().contains("sleep=0.6"));
     let worker = agent(&state, "worker");
     let exec = worker["execution"].as_str().unwrap();
     // A nested Claude inherits the launch marker, but its session is not this cook.
@@ -947,6 +1006,56 @@ fn clear_manual_reports_compact_status_and_project_memory() {
         .unwrap();
     let error = String::from_utf8(error.stderr).unwrap();
     assert!(error.contains("available:") && error.contains("kitchen hire"));
+}
+
+#[test]
+fn role_catalog_is_installed_and_listed_for_the_sous() {
+    let k = Kitchen::new();
+    let catalog = k.call(&["roles", "--json"]);
+    assert_eq!(catalog["specVersion"], "0.9");
+    let entries = catalog["entries"].as_array().unwrap();
+    let expected = [
+        (
+            "urn:air:plow.co:kitchen.eng:role",
+            "eng",
+            "Use when a ticket requires implementation or technical research; not for read-only review or behavior verification.",
+        ),
+        (
+            "urn:air:plow.co:kitchen.reviewer:role",
+            "reviewer",
+            "Use when code or specs need read-only compliance and quality review; not for editing or implementing fixes.",
+        ),
+        (
+            "urn:air:plow.co:kitchen.qa:role",
+            "qa",
+            "Use when requirements need independent testing or reproduction; not for implementation or code review.",
+        ),
+        (
+            "urn:air:plow.co:kitchen._default:role",
+            "_default",
+            "Use when work needs no engineering, review, or QA specialization; not for tasks covered by those roles.",
+        ),
+    ];
+    assert_eq!(entries.len(), expected.len());
+    for (entry, (identifier, name, description)) in entries.iter().zip(expected) {
+        assert_eq!(entry["identifier"], identifier);
+        assert_eq!(entry["displayName"], name);
+        assert_eq!(entry["description"], description);
+        assert_eq!(entry["type"], "text/markdown");
+        assert!(entry.get("data").is_some() && entry.get("url").is_none());
+    }
+
+    k.open();
+    let plugin = k.instance().join("plugin");
+    let installed: Value =
+        serde_json::from_slice(&fs::read(plugin.join("ai-catalog.json")).unwrap()).unwrap();
+    assert_eq!(installed, catalog);
+    let sous = fs::read_to_string(plugin.join("roles/sous.md")).unwrap();
+    for (_, name, description) in expected {
+        assert!(sous.contains(&format!("- `{name}`: {description}")));
+    }
+    let qa = fs::read_to_string(plugin.join("roles/qa.md")).unwrap();
+    assert!(qa.starts_with("You are a kitchen cook.") && !qa.contains("name: qa"));
 }
 
 #[test]

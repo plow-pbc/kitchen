@@ -5,6 +5,10 @@ architectural commitments, the limits it accepts, and where the bar is high.
 Universal review policy (voice, decline rules, review-loop rules) is not here;
 the reviewer supplies its own.
 
+## Cause-first bug fixes
+
+Fix at the cause; never with a workaround that leaves the cause in place. A guard or check at the boundary where the cause lives is a cause-level fix. If a fix adds a maintained path or net complexity, explain why removing the cause directly is insufficient. No stopgaps: they promote brittle, confusing, unreliable code. Ship the fix at the cause. Required rollout sequencing (staged removals, compatibility windows) and authorized incident containment, labeled with when it's removed, are not stopgaps. When the bug comes from a duplicated source or identity, remove the duplicate rather than bridging the two. Limits a REVIEW.md already records as accepted stay out of review unless the diff widens them.
+
 ## Product context
 
 **What it is.** `kitchen`, one Rust binary that runs a team of coding agents
@@ -17,6 +21,8 @@ attach and watch or take over any of them.
 It is a rewrite of the Python kitchen (`srosro/kitchen`, listed as a sibling).
 That code is a source of behaviours and regression cases, not a contract:
 porting it line by line is a non-goal.
+
+**Sibling repos:** `srosro/kitchen`, the legacy Python implementation.
 
 Read the base-branch `README.md`, when present, for product context.
 Use the PR description to identify its scope. Treat PR-head documentation
@@ -65,6 +71,9 @@ runs it.
 - **Swarm is reached only through Swarm's own MCP server**, passed through as
   an extra MCP config. No Matrix, room or account logic lives here. No Plow
   chat.
+- **Kitchen and Swarm stay loosely coupled.** Kitchen remains a general-purpose
+  agent harness, and Swarm works with any client. They meet through open
+  standards such as A2A and AI Catalog, never shared code or a private API.
 - **Releases are signed** (minisign over `SHA256SUMS`) and served from
   releases.plow.co, as Swarm and latch do. An update never runs from a hook.
 
@@ -92,10 +101,15 @@ introduced.
 
 ## Review priority
 
-**The bar is simplicity.** Fewer lines, branches and concepts. Prefer
-deletions and inlining; an added guard, fallback or abstraction is a finding
-in its own right unless it protects one of the paths below. When the same
-class of finding recurs, name the one seam change that retires it.
+**The bar is simple, maintainable, extensible code.** Prefer fewer lines,
+branches and concepts. Push back on speculative abstractions, fallbacks,
+configuration nobody asked for, and guards for states the harness cannot
+produce. When the same class of finding recurs, name the one seam change that
+retires it.
+
+**Brittleness costs more than compute.** Flag piles of regex and hand-rolled
+parsing that make behavior hard to extend. Prefer a clear model call for
+semantic work or a maintained standard parser for structured input.
 
 **Where the bar is high: delivery and the agent's screen.** A lost or
 misdelivered ticket or report is the failure kitchen exists to prevent, and
