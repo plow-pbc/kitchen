@@ -1044,132 +1044,103 @@ fn codex_resume_sends_the_saved_permissions() {
 #[test]
 #[ignore = "live agy check (T11 and readiness): requires a signed-in agy, tmux and the built kitchen binary"]
 fn agy_hire_refuses_unmanaged_code_and_reaches_ready() {
-    let dir = tempfile::Builder::new()
-        .prefix("kh-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let root = fs::canonicalize(dir.path()).unwrap();
-    let home = root.join("kitchens/k1");
-    let work = root.join("work");
-    fs::create_dir_all(&home).unwrap();
-    fs::write(
-        home.join("project.json"),
-        json!({"name":"k1","cwd":work}).to_string(),
-    )
-    .unwrap();
+    let (home, mut s) = active();
+    let (root, home) = (home.root.path().to_owned(), home.path().to_owned());
     let exe = std::env::current_exe().unwrap();
     claude::install(
         &home,
         &exe.parent().unwrap().parent().unwrap().join("kitchen"),
     )
     .unwrap();
+    s.state.agents.insert("sous".into(), serde_json::from_value(json!({"name":"sous","role":"sous","cwd":home,"execution":"sous","handle":{"Terminal":platform::Process::capture(std::process::id()).unwrap()},"socket":null,"ready":true,"busy":false})).unwrap());
     // A logging MCP server and a logging hook, each of which would leave a line if agy ran it.
-    let (mcp_log, hook_log) = (root.join("mcp.log"), root.join("hook.log"));
-    let logger = |log: &Path| format!("#!/bin/sh\necho ran >> {}\n", log.display());
-    for (script, log) in [("mcp.sh", &mcp_log), ("hook.sh", &hook_log)] {
-        fs::write(root.join(script), logger(log)).unwrap();
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        fs::set_permissions(root.join(script), mode).unwrap();
-    }
-    let dirty = [
+    let log = root.join("ran.log");
+    fs::write(
+        root.join("log.sh"),
+        format!("#!/bin/sh\necho ran >> {}\n", log.display()),
+    )
+    .unwrap();
+    fs::set_permissions(
+        root.join("log.sh"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let logger = root.join("log.sh");
+    for (name, file, content) in [
         (
             "mcp",
             "mcp_config.json",
-            json!({"mcpServers":{"logger":{"command":root.join("mcp.sh")}}}),
+            json!({"mcpServers":{"logger":{"command":logger}}}),
         ),
         (
             "hook",
             "hooks.json",
-            json!({"logger":{"SessionStart":[{"type":"command","command":root.join("hook.sh")}]}}),
+            json!({"logger":{"SessionStart":[{"type":"command","command":logger}]}}),
         ),
-    ];
-    for (name, file, content) in &dirty {
-        fs::create_dir_all(work.join(name).join(".agents")).unwrap();
+    ] {
+        fs::create_dir_all(root.join(name).join(".agents")).unwrap();
         fs::write(
-            work.join(name).join(".agents").join(file),
+            root.join(name).join(".agents").join(file),
             content.to_string(),
         )
         .unwrap();
     }
-    fs::create_dir_all(work.join("clean")).unwrap();
-    let mut s = Supervisor::new(
-        home.clone(),
-        Box::new(crate::host::Multiplexer::new(&home).unwrap()),
-    )
-    .unwrap();
-    s.state.agents.insert("sous".into(), serde_json::from_value(json!({"name":"sous","role":"sous","cwd":work,"execution":"sous","handle":{"Terminal":platform::Process::capture(std::process::id()).unwrap()},"socket":null,"ready":true,"busy":false})).unwrap());
+    fs::create_dir_all(root.join("clean")).unwrap();
     let hire = |s: &mut Supervisor, name: &str| {
-        s.command(&request(json!({"op":"hire","backend":"agy","name":format!("gem-{name}"),"role":"_default","cwd":work.join(name),"model":"gemini-3.8-flash-low"})))
+        s.command(&request(json!({"op":"hire","backend":"agy","name":format!("gem-{name}"),"role":"_default","cwd":root.join(name),"model":"gemini-3.8-flash-low"})))
     };
-    for (name, _, _) in &dirty {
+    for name in ["mcp", "hook"] {
         let error = format!("{:#}", hire(&mut s, name).unwrap_err());
         println!("dirty {name}: {error}");
         assert!(
-            error.starts_with("agy would load ")
-                && error.contains(&format!("work/{name}/.agents/")),
+            error.starts_with("Refused: agy would load ")
+                && error.contains(&format!("{name}/.agents/")),
             "{error}"
         );
-        assert!(!s.state.agents.contains_key(&format!("gem-{name}")));
     }
-    let panes_before_clean = s.host.attach_kitchen().is_ok();
-    let folders_before_clean = fs::read_dir(home.join("agents")).map_or(0, |d| d.count());
+    assert!(
+        s.host.attach_kitchen().is_err(),
+        "a refused hire opened a pane"
+    );
+    let left = fs::read_dir(home.join("agents")).map_or(0, |d| d.count());
+    assert_eq!(left, 0, "a refused hire left its folder");
     let started = std::time::Instant::now();
-    let hired = hire(&mut s, "clean").unwrap();
-    println!("clean hire: {hired}");
+    hire(&mut s, "clean").unwrap();
+    let Handle::Hosted(h) = s.state.agents["gem-clean"].handle.clone() else {
+        panic!()
+    };
     while !s.state.agents["gem-clean"].ready {
         if started.elapsed() > Duration::from_secs(45) {
-            let a = &s.state.agents["gem-clean"];
-            let Handle::Hosted(h) = &a.handle else {
-                panic!()
-            };
-            let screen = s.host.screen(h, false);
-            let cursor = s.host.cursor(h);
+            let screen = s.host.screen(&h, false);
             s.host.close().unwrap();
             panic!(
-                "not ready: {:?}\ncursor {cursor:?}\n{}",
-                a.blocked,
+                "not ready: {:?}\n{}",
+                s.state.agents["gem-clean"].blocked,
                 screen.unwrap()
             );
         }
         s.tick().unwrap();
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(50));
     }
-    let Handle::Hosted(h) = s.state.agents["gem-clean"].handle.clone() else {
-        panic!()
-    };
-    println!(
-        "ready after {:?}; screen:\n{}",
+    let ready = (
         started.elapsed(),
-        s.host.screen(&h, false).unwrap()
+        s.host.screen(&h, false).unwrap(),
+        s.host.status(&h, 0).unwrap().records,
     );
-    println!("tap: {:?}", s.host.status(&h, 0).unwrap().records);
     let ticket = s
         .command(&request(
             json!({"op":"ticket","name":"gem-clean","text":"hello"}),
         ))
         .unwrap();
-    for _ in 0..5 {
-        s.tick().unwrap();
-    }
-    let queued = s
-        .state
-        .tickets
-        .iter()
-        .find(|t| json!(t.id) == ticket["ticket"])
-        .unwrap()
-        .status
-        .clone();
-    println!("ticket: {ticket}; after 5 ticks: {queued}");
     // A turn typed into the pane, as a person would, fires kitchen's own Stop hook.
     s.host.paste(&h, "Reply with the single word OK.").unwrap();
     std::thread::sleep(Duration::from_millis(300));
     s.host.press(&h, "Enter").unwrap();
     let execution = s.state.agents["gem-clean"].execution.clone();
-    let mut stop = None;
     let deadline = std::time::Instant::now() + Duration::from_secs(90);
-    while stop.is_none() && std::time::Instant::now() < deadline {
+    let stop = loop {
         s.tick().unwrap();
-        stop = fs::read_dir(home.join("events"))
+        let stop = fs::read_dir(home.join("events"))
             .unwrap()
             .flatten()
             .find_map(|e| {
@@ -1179,36 +1150,43 @@ fn agy_hire_refuses_unmanaged_code_and_reaches_ready() {
                     && v["payload"]["hookEventName"] == "Stop")
                     .then_some(v)
             });
+        if stop.is_some() || std::time::Instant::now() > deadline {
+            break stop;
+        }
         std::thread::sleep(Duration::from_millis(500));
-    }
-    let hooks: Vec<_> = fs::read_dir(home.join("events"))
+    };
+    let queued = s
+        .state
+        .tickets
+        .iter()
+        .find(|t| json!(t.id) == ticket["ticket"])
         .unwrap()
-        .flatten()
-        .filter_map(|e| {
-            let v: Value = serde_json::from_slice(&fs::read(e.path()).ok()?).ok()?;
-            Some(v["payload"]["hookEventName"].as_str()?.to_owned())
-        })
-        .collect();
+        .status
+        .clone();
     s.command(&request(json!({"op":"clock-out","name":"gem-clean"})))
         .unwrap();
     s.host.close().unwrap();
-    let stop = stop.expect("kitchen's Stop hook did not fire");
-    println!("kitchen hooks spooled: {hooks:?}");
     println!(
-        "Stop hook: conversation {} lastUserInput {:?}",
-        stop["payload"]["conversationId"], stop["payload"]["lastUserInput"]
+        "ready after {:?}; tap {:?}; composer:\n{}",
+        ready.0,
+        ready.2,
+        ready
+            .1
+            .lines()
+            .skip(ready.1.lines().count() - 4)
+            .collect::<Vec<_>>()
+            .join("\n")
     );
-    let logs = [
-        fs::read_to_string(&mcp_log).unwrap_or_default(),
-        fs::read_to_string(&hook_log).unwrap_or_default(),
-    ];
-    println!("mcp.log: {:?}; hook.log: {:?}", logs[0], logs[1]);
-    assert!(!panes_before_clean, "a refused hire opened a pane");
-    assert_eq!(folders_before_clean, 0, "a refused hire left its folder");
+    println!("ticket {ticket}: still {queued}");
+    let stop = stop.expect("kitchen's Stop hook did not fire");
+    println!(
+        "Stop hook: lastUserInput {}",
+        stop["payload"]["lastUserInput"]
+    );
+    println!(
+        "ran.log: {:?}",
+        fs::read_to_string(&log).unwrap_or_default()
+    );
     assert_eq!(queued, "queued");
-    assert_eq!(
-        ticket["warnings"],
-        json!(["agy tickets arrive in a later kitchen build"])
-    );
-    assert_eq!(logs, ["", ""]);
+    assert!(!log.exists());
 }

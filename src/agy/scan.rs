@@ -1,18 +1,20 @@
 //! What agy would load besides kitchen's own files. agy 1.5.14 has no per-session way to leave
 //! out a project's MCP servers, plugins or hooks, so kitchen refuses to start it where any could
-//! load, and warns about the user's own global MCP servers and plugins.
+//! load, and warns about the user's own global MCP servers and plugins. Only a verified absence
+//! counts as absent: anything kitchen can't check refuses.
 use anyhow::{Result, anyhow, bail};
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
     fs,
     io::ErrorKind,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 /// The folder names agy searches for customizations in each root.
 const DOT_FOLDERS: [&str; 4] = [".agents", ".agent", "_agents", "_agent"];
-/// Entries in a dot folder that load code or servers: MCP, hooks, plugins and sidecars.
+/// Entries at the top of a dot folder that load code or servers: MCP, hooks, plugins and
+/// sidecars.
 const LOADERS: [&str; 6] = [
     "mcp_config.json",
     "hooks.json",
@@ -24,93 +26,124 @@ const LOADERS: [&str; 6] = [
 /// Names that mark a plugin anywhere inside a dot folder.
 const PLUGIN_MARKERS: [&str; 3] = ["plugin.json", ".antigravity-plugin", ".gemini-plugin"];
 const MAX_DEPTH: usize = 16;
+const CONFIG_LIMIT: u64 = 1024 * 1024;
 
 fn unchecked(path: &Path, error: impl std::fmt::Display) -> anyhow::Error {
     anyhow!("cannot check agy discovery in {}: {error}", path.display())
 }
 
-/// The refusal for files agy would load that kitchen doesn't manage.
-pub fn refusal(found: &[String]) -> anyhow::Error {
-    anyhow!(
-        "agy would load {}; kitchen cannot exclude project MCP servers, plugins or hooks for one session. Move them, or use a Claude or Codex cook.",
-        found.join(", ")
-    )
+/// Whether `path` exists, without following a final symlink. An error other than a missing
+/// entry can't be checked.
+fn present(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(unchecked(path, e)),
+    }
 }
 
-/// Every folder agy searches from `dirs`: each one, every ancestor up to `/`, and the personal
-/// folder a root's `.gemini/config.json` names, with `{user}` replaced by `user`.
+/// A small regular file's bytes, or `None` when it is verified absent. Anything else, such as a
+/// FIFO or a huge file, can't be checked.
+fn read_config(path: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(unchecked(path, e)),
+        Ok(m) if !m.is_file() || m.len() > CONFIG_LIMIT => {
+            Err(unchecked(path, "not a regular file of at most 1 MiB"))
+        }
+        Ok(_) => fs::read(path).map(Some).map_err(|e| unchecked(path, e)),
+    }
+}
+
+/// Every folder agy searches from `dirs`: each one and every ancestor up to `/`, both as given
+/// and as resolved, plus the personal folder a root's `.gemini/config.json` names.
 fn roots(dirs: &[PathBuf], user: &str) -> Result<BTreeSet<PathBuf>> {
-    let mut roots: BTreeSet<_> = dirs
-        .iter()
-        .flat_map(|dir| dir.ancestors().map(Path::to_path_buf))
-        .collect();
+    let mut roots = BTreeSet::new();
+    for dir in dirs {
+        let real = fs::canonicalize(dir).map_err(|e| unchecked(dir, e))?;
+        for path in [dir, &real] {
+            roots.extend(path.ancestors().map(Path::to_path_buf));
+        }
+    }
     let mut personal = Vec::new();
     for root in &roots {
         let config = root.join(".gemini/config.json");
-        let bytes = match fs::read(&config) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            Err(e) => return Err(unchecked(&config, e)),
+        let Some(bytes) = read_config(&config)? else {
+            continue;
         };
         let value: Value = serde_json::from_slice(&bytes).map_err(|e| unchecked(&config, e))?;
-        match &value["personal_customization_dir"] {
-            Value::Null => {}
-            Value::String(dir) => personal.push(root.join(dir.replace("{user}", user))),
+        let dir = match &value["personal_customization_dir"] {
+            Value::Null => continue,
+            Value::String(dir) => Path::new(dir),
             other => return Err(unchecked(&config, format!("unexpected {other}"))),
+        };
+        if dir.is_absolute()
+            || dir.components().any(|c| c == Component::ParentDir)
+            || user.contains('/')
+            || user.contains("..")
+        {
+            return Err(unchecked(&config, "unsafe personal_customization_dir"));
         }
+        let path = root.join(dir.to_string_lossy().replace("{user}", user));
+        if let Ok(real) = fs::canonicalize(&path) {
+            personal.push(real);
+        }
+        personal.push(path);
     }
     roots.extend(personal);
     Ok(roots)
 }
 
 /// Fails unless agy, started with `dirs` in its workspace, would load nothing that runs code
-/// from a dot folder outside `own`.
+/// from a dot folder outside kitchen's own folder `own`.
 pub fn project(dirs: &[PathBuf], own: &Path, user: &str) -> Result<()> {
-    let mut found = Vec::new();
+    let own = fs::canonicalize(own).map_err(|e| unchecked(own, e))?;
+    let mut found = BTreeSet::new();
     for root in roots(dirs, user)? {
+        match fs::read_dir(&root) {
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(unchecked(&root, e)),
+        }
+        if fs::canonicalize(&root).map_err(|e| unchecked(&root, e))? == own {
+            continue;
+        }
         for name in DOT_FOLDERS {
             let dot = root.join(name);
-            if dot.starts_with(own) {
-                continue;
-            }
             match fs::metadata(&dot) {
-                Ok(m) if m.is_dir() => {}
-                Ok(_) => continue,
-                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Ok(m) if m.is_dir() => walk(&dot, 0, &mut found)?,
+                Ok(_) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
                 Err(e) => return Err(unchecked(&dot, e)),
             }
-            for loader in LOADERS {
-                let path = dot.join(loader);
-                match fs::symlink_metadata(&path) {
-                    Ok(_) => found.push(path.display().to_string()),
-                    Err(e) if e.kind() == ErrorKind::NotFound => {}
-                    Err(e) => return Err(unchecked(&path, e)),
-                }
-            }
-            plugins(&dot, 0, &mut found)?;
         }
     }
     if !found.is_empty() {
-        return Err(refusal(&found));
+        bail!(
+            "Refused: agy would load {}, and kitchen can't turn them off for one cook. Move them out of the cook's folder and the folders above it, or hire a Claude or Codex cook.",
+            found.into_iter().collect::<Vec<_>>().join(", ")
+        );
     }
     Ok(())
 }
 
-fn plugins(dir: &Path, depth: usize, found: &mut Vec<String>) -> Result<()> {
+/// Looks each name up rather than comparing directory entries, so a case-insensitive volume
+/// finds `Plugin.JSON` as agy would.
+fn walk(dir: &Path, depth: usize, found: &mut BTreeSet<String>) -> Result<()> {
     if depth > MAX_DEPTH {
         return Err(unchecked(dir, "folders nest too deeply"));
     }
+    let loaders: &[&str] = if depth == 0 { &LOADERS } else { &[] };
+    for name in PLUGIN_MARKERS.iter().chain(loaders) {
+        let path = dir.join(name);
+        if present(&path)? {
+            found.insert(path.display().to_string());
+        }
+    }
     for entry in fs::read_dir(dir).map_err(|e| unchecked(dir, e))? {
         let path = entry.map_err(|e| unchecked(dir, e))?.path();
-        if path
-            .file_name()
-            .is_some_and(|n| PLUGIN_MARKERS.iter().any(|m| n == *m))
-        {
-            found.push(path.display().to_string());
-            continue;
-        }
         match fs::metadata(&path) {
-            Ok(m) if m.is_dir() => plugins(&path, depth + 1, found)?,
+            Ok(m) if m.is_dir() => walk(&path, depth + 1, found)?,
             Ok(_) => {}
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(e) => return Err(unchecked(&path, e)),
@@ -122,15 +155,15 @@ fn plugins(dir: &Path, depth: usize, found: &mut Vec<String>) -> Result<()> {
 /// Fails if agy has user-global hooks under `gemini` (`~/.gemini`): they would run in every
 /// cook with kitchen's environment.
 pub fn global_hooks(gemini: &Path) -> Result<()> {
-    let hooks: Vec<_> = ["config/hooks.json", "antigravity-cli/hooks.json"]
-        .iter()
-        .map(|p| gemini.join(p))
-        .filter(|p| fs::symlink_metadata(p).is_ok())
-        .map(|p| p.display().to_string())
-        .collect();
+    let mut hooks = Vec::new();
+    for path in ["config/hooks.json", "antigravity-cli/hooks.json"].map(|p| gemini.join(p)) {
+        if present(&path)? {
+            hooks.push(path.display().to_string());
+        }
+    }
     if !hooks.is_empty() {
         bail!(
-            "agy would run the global hooks in {}; they would run in every cook with kitchen's environment. Move them, or use a Claude or Codex cook.",
+            "Refused: agy would run the global hooks in {} in every cook, with kitchen's environment, and kitchen can't turn them off for its cooks. Remove them from those files (this changes your own agy sessions too), or hire a Claude or Codex cook.",
             hooks.join(", ")
         );
     }
@@ -138,63 +171,67 @@ pub fn global_hooks(gemini: &Path) -> Result<()> {
 }
 
 /// Warnings naming the user's global MCP servers and plugins under `gemini`, plus those
-/// `plugin_list` (`agy plugin list --json`) names. They are the user's own tools, as Claude
-/// cooks keep user MCP servers.
-pub fn global_tools(gemini: &Path, plugin_list: &str) -> Vec<String> {
+/// `plugin_list` (`agy plugin list --json`, or why it failed) names. They are the user's own
+/// tools, as Claude cooks keep user MCP servers.
+pub fn global_tools(gemini: &Path, plugin_list: Result<String, String>) -> Vec<String> {
     let mut warnings = Vec::new();
     let config = gemini.join("config");
+    let mut read = |path: &Path| match read_config(path) {
+        Ok(Some(bytes)) if bytes.iter().all(u8::is_ascii_whitespace) => None,
+        Ok(Some(bytes)) => serde_json::from_slice::<Value>(&bytes)
+            .map_err(|e| warnings.push(format!("Can't read {}: {e}", path.display())))
+            .ok(),
+        Ok(None) => None,
+        Err(e) => {
+            warnings.push(format!("{e:#}"));
+            None
+        }
+    };
     let mcp = config.join("mcp_config.json");
-    match fs::read(&mcp) {
-        Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => {}
-        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
-            Ok(v) => {
-                let names: Vec<_> = v["mcpServers"]
-                    .as_object()
-                    .map(|servers| servers.keys().cloned().collect())
-                    .unwrap_or_default();
-                if !names.is_empty() {
-                    warnings.push(format!(
-                        "agy cooks load your global MCP servers from {}: {}",
-                        mcp.display(),
-                        names.join(", ")
-                    ));
-                }
-            }
-            Err(e) => warnings.push(format!("cannot read {}: {e}", mcp.display())),
-        },
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => warnings.push(format!("cannot read {}: {e}", mcp.display())),
-    }
-    let mut plugins: BTreeSet<String> = serde_json::from_str::<Value>(plugin_list)
-        .ok()
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default()
-        .iter()
-        .map(|p| {
-            p["name"]
-                .as_str()
-                .map_or_else(|| p.to_string(), String::from)
+    let servers: Vec<_> = read(&mcp)
+        .and_then(|v| {
+            v["mcpServers"]
+                .as_object()
+                .map(|s| s.keys().cloned().collect())
         })
-        .collect();
-    if let Ok(entries) = fs::read_dir(config.join("plugins")) {
-        plugins.extend(
+        .unwrap_or_default();
+    let registered = read(&config.join("plugins.json"));
+    if !servers.is_empty() {
+        warnings.push(format!(
+            "agy cooks load your global MCP servers from {}: {}",
+            mcp.display(),
+            servers.join(", ")
+        ));
+    }
+    let name = |p: &Value| {
+        p["path"]
+            .as_str()
+            .or(p["name"].as_str())
+            .map_or_else(|| p.to_string(), String::from)
+    };
+    let mut plugins = BTreeSet::new();
+    match plugin_list
+        .and_then(|l| serde_json::from_str::<Vec<Value>>(&l).map_err(|e| e.to_string()))
+    {
+        Ok(listed) => plugins.extend(listed.iter().map(name)),
+        Err(e) => warnings.push(format!(
+            "Can't list agy's plugins (agy plugin list --json): {e}"
+        )),
+    }
+    match fs::read_dir(config.join("plugins")) {
+        Ok(entries) => plugins.extend(
             entries
                 .flatten()
                 .map(|e| e.file_name().to_string_lossy().into_owned()),
-        );
+        ),
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => warnings.push(format!(
+            "Can't list {}: {e}",
+            config.join("plugins").display()
+        )),
     }
-    if let Ok(bytes) = fs::read(config.join("plugins.json")) {
-        let registered = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
-        let entries = registered["entries"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        plugins.extend(entries.iter().map(|e| {
-            e["path"]
-                .as_str()
-                .or(e["name"].as_str())
-                .map_or_else(|| e.to_string(), String::from)
-        }));
+    if let Some(entries) = registered.as_ref().and_then(|v| v["entries"].as_array()) {
+        plugins.extend(entries.iter().map(name));
     }
     if !plugins.is_empty() {
         warnings.push(format!(
@@ -205,30 +242,30 @@ pub fn global_tools(gemini: &Path, plugin_list: &str) -> Vec<String> {
     warnings
 }
 
-/// Fails unless every hook in agy's `/hooks` listing runs `ours`, and at least one does, which
-/// shows the listing came from this workspace.
-pub fn hooks(listing: &str, ours: &str) -> Result<()> {
-    let mut seen = false;
-    let mut foreign = Vec::new();
-    for line in listing.lines().filter(|l| !l.trim().is_empty()) {
-        let fields: Vec<_> = line.split('\t').collect();
-        let [group, _, event, _, _, command] = fields[..] else {
-            bail!("cannot read agy's hook list: {line}");
-        };
-        if command == ours {
-            seen = true;
-        } else {
-            foreign.push(format!("{group} {event}: {command}"));
-        }
-    }
+/// Fails unless agy's `/hooks` listing holds exactly kitchen's `expected` rows.
+pub fn hooks(listing: &str, expected: &[String]) -> Result<()> {
+    let mut rows: Vec<_> = listing.lines().filter(|l| !l.trim().is_empty()).collect();
+    rows.sort();
+    let foreign: Vec<_> = rows
+        .iter()
+        .filter(|row| !expected.iter().any(|e| e == *row))
+        .map(|row| match row.split('\t').collect::<Vec<_>>()[..] {
+            [group, _, event, _, _, command] => format!("{group} {event}: {command}"),
+            _ => row.to_string(),
+        })
+        .collect();
     if !foreign.is_empty() {
         bail!(
-            "agy would run hooks kitchen doesn't manage ({}); they could change how a cook's turn ends. Move them, or use a Claude or Codex cook.",
+            "Refused: agy would run hooks kitchen doesn't manage ({}); they could change how a cook's turn ends. Move them, or use a Claude or Codex cook.",
             foreign.join("; ")
         );
     }
-    if !seen {
-        bail!("cannot check agy hooks: agy did not list kitchen's own hooks");
+    let mut expected: Vec<_> = expected.iter().map(String::as_str).collect();
+    expected.sort();
+    if rows != expected {
+        bail!(
+            "Can't check agy hooks: agy -p /hooks didn't list exactly kitchen's own hooks. Run agy -p /hooks to see why, then hire again."
+        );
     }
     Ok(())
 }
@@ -239,7 +276,9 @@ mod tests {
 
     const HOOKS: &str = include_str!("../../tests/agy-1.5.14/hooks.tsv");
 
-    fn tree(base: &Path, files: &[&str]) {
+    fn tree(files: &[&str]) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
         for file in files {
             let path = base.join(file);
             if file.ends_with('/') {
@@ -249,6 +288,13 @@ mod tests {
                 fs::write(path, "{}").unwrap();
             }
         }
+        (dir, base)
+    }
+
+    fn check(base: &Path, dirs: &[&str], user: &str) -> Result<()> {
+        fs::create_dir_all(base.join("own")).unwrap();
+        let dirs: Vec<_> = dirs.iter().map(|d| base.join(d)).collect();
+        project(&dirs, &base.join("own"), user)
     }
 
     #[test]
@@ -265,65 +311,68 @@ mod tests {
                 "rules/deep/.antigravity-plugin/",
                 ".gemini-plugin/",
             ] {
-                let dir = tempfile::tempdir().unwrap();
-                let base = fs::canonicalize(dir.path()).unwrap();
-                tree(&base, &[&format!("p/{dot}/{loader}"), "p/w/"]);
-                let error = project(&[base.join("p/w")], &base.join("own"), "u")
-                    .unwrap_err()
-                    .to_string();
+                let (_dir, base) = tree(&[&format!("p/{dot}/{loader}"), "p/w/"]);
+                let error = check(&base, &["p/w"], "u").unwrap_err().to_string();
                 let want = base.join("p").join(dot).join(loader.trim_end_matches('/'));
+                assert!(error.starts_with("Refused: agy would load "), "{error}");
                 assert!(error.contains(&want.display().to_string()), "{error}");
-                assert!(error.starts_with("agy would load "), "{error}");
             }
         }
     }
 
     #[test]
     fn allows_text_customizations_and_kitchens_own_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let base = fs::canonicalize(dir.path()).unwrap();
-        tree(
-            &base,
-            &[
-                "w/AGENTS.md",
-                "w/GEMINI.md",
-                "w/.agents/rules/a.md",
-                "w/.agents/skills/s/SKILL.md",
-                "w/.agents/agents/a.md",
-                "w/.agents/workflows/w.md",
-                "w/.agents/skills.json",
-                "w/.agents/rules.json",
-                "w/.agents/agents.json",
-                "own/.agents/hooks.json",
-            ],
-        );
-        project(&[base.join("w"), base.join("own")], &base.join("own"), "u").unwrap();
+        let (_dir, base) = tree(&[
+            "w/AGENTS.md",
+            "w/GEMINI.md",
+            "w/.agents/rules/a.md",
+            "w/.agents/skills/s/SKILL.md",
+            "w/.agents/agents/a.md",
+            "w/.agents/workflows/w.md",
+            "w/.agents/skills.json",
+            "w/.agents/rules.json",
+            "w/.agents/agents.json",
+            "own/.agents/hooks.json",
+        ]);
+        check(&base, &["w", "own"], "u").unwrap();
+        // Only kitchen's folder itself is exempt, not a folder whose name merely starts with it.
+        let (_dir, base) = tree(&["own-other/.agents/hooks.json"]);
+        assert!(check(&base, &["own-other"], "u").is_err());
     }
 
     #[test]
-    fn walks_above_a_git_root_and_into_the_personal_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let base = fs::canonicalize(dir.path()).unwrap();
-        tree(
-            &base,
-            &["a/.agents/mcp_config.json", "a/repo/.git/", "a/repo/w/"],
-        );
-        let error = project(&[base.join("a/repo/w")], &base.join("own"), "u").unwrap_err();
+    fn walks_the_logical_and_resolved_ancestors_and_the_personal_folder() {
+        let (_dir, base) = tree(&["a/.agents/mcp_config.json", "a/repo/.git/", "a/repo/w/"]);
+        let error = check(&base, &["a/repo/w"], "u").unwrap_err();
         assert!(error.to_string().contains("a/.agents/mcp_config.json"));
-        let dir = tempfile::tempdir().unwrap();
-        let base = fs::canonicalize(dir.path()).unwrap();
-        fs::create_dir_all(base.join("r/.gemini")).unwrap();
-        fs::write(
-            base.join("r/.gemini/config.json"),
-            r#"{"personal_customization_dir":"people/{user}"}"#,
-        )
-        .unwrap();
-        tree(&base, &["r/people/ana/_agent/hooks.json", "r/w/"]);
-        let error = project(&[base.join("r/w")], &base.join("own"), "ana").unwrap_err();
+        let (_dir, base) = tree(&["real/.agents/hooks.json", "real/w/", "links/"]);
+        std::os::unix::fs::symlink(base.join("real/w"), base.join("links/w")).unwrap();
+        let error = check(&base, &["links/w"], "u").unwrap_err();
+        assert!(
+            error.to_string().contains("real/.agents/hooks.json"),
+            "{error}"
+        );
+        let (_dir, base) = tree(&["r/people/ana/_agent/hooks.json", "r/w/"]);
+        let config = base.join("r/.gemini/config.json");
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::write(&config, r#"{"personal_customization_dir":"people/{user}"}"#).unwrap();
+        let error = check(&base, &["r/w"], "ana").unwrap_err();
         assert!(error.to_string().contains("people/ana/_agent/hooks.json"));
-        project(&[base.join("r/w")], &base.join("own"), "bob").unwrap();
-        fs::write(base.join("r/.gemini/config.json"), "{").unwrap();
-        let error = project(&[base.join("r/w")], &base.join("own"), "bob").unwrap_err();
+        check(&base, &["r/w"], "bob").unwrap();
+        for (dir, user) in [
+            ("/etc/{user}", "bob"),
+            ("../{user}", "bob"),
+            ("people/{user}", "../x"),
+        ] {
+            fs::write(&config, json_dir(dir)).unwrap();
+            let error = check(&base, &["r/w"], user).unwrap_err().to_string();
+            assert!(
+                error.ends_with("unsafe personal_customization_dir"),
+                "{error}"
+            );
+        }
+        fs::write(&config, "{").unwrap();
+        let error = check(&base, &["r/w"], "bob").unwrap_err();
         assert!(
             error
                 .to_string()
@@ -331,42 +380,83 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_unreadable_dot_folder_refuses() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let base = fs::canonicalize(dir.path()).unwrap();
-        tree(&base, &["w/.agents/skills/"]);
-        let locked = base.join("w/.agents/skills");
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-        let result = project(&[base.join("w")], &base.join("own"), "u");
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
-        let error = result.unwrap_err().to_string();
-        assert!(
-            error.contains("cannot check agy discovery in") && error.contains("skills"),
-            "{error}"
-        );
+    fn json_dir(dir: &str) -> String {
+        serde_json::json!({ "personal_customization_dir": dir }).to_string()
     }
 
     #[test]
+    fn plugin_markers_are_looked_up_so_case_variants_count_where_the_volume_ignores_case() {
+        let (_dir, base) = tree(&["w/.agents/skills/s/Plugin.JSON", "case/a"]);
+        let insensitive = base.join("case/A").exists();
+        let result = check(&base, &["w"], "u");
+        assert_eq!(result.is_err(), insensitive, "{result:?}");
+    }
+
+    #[test]
+    fn anything_unverifiable_refuses() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, base) = tree(&["w/.agents/skills/"]);
+        let locked = base.join("w/.agents/skills");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let result = check(&base, &["w"], "u");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.starts_with("cannot check agy discovery in") && error.contains("skills"),
+            "{error}"
+        );
+        let (_dir, base) = tree(&["w/.agents/x/", "w/.gemini/"]);
+        std::os::unix::fs::symlink("loop", base.join("w/.agents/loop")).unwrap();
+        assert!(
+            check(&base, &["w"], "u")
+                .unwrap_err()
+                .to_string()
+                .contains("loop")
+        );
+        fs::remove_file(base.join("w/.agents/loop")).unwrap();
+        let fifo = base.join("w/.gemini/config.json");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let error = check(&base, &["w"], "u").unwrap_err().to_string();
+        assert!(
+            error.ends_with("not a regular file of at most 1 MiB"),
+            "{error}"
+        );
+        let (_dir, gemini) = tree(&["config/"]);
+        fs::set_permissions(gemini.join("config"), fs::Permissions::from_mode(0o000)).unwrap();
+        let result = global_hooks(&gemini);
+        fs::set_permissions(gemini.join("config"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .starts_with("cannot check agy discovery in")
+        );
+    }
+    use std::process::Command;
+
+    #[test]
     fn global_hooks_refuse_and_global_mcp_and_plugins_warn() {
-        let dir = tempfile::tempdir().unwrap();
-        let gemini = dir.path();
-        tree(gemini, &["config/"]);
+        let (_dir, gemini) = tree(&["config/"]);
         fs::write(gemini.join("config/mcp_config.json"), "").unwrap();
-        assert_eq!(global_tools(gemini, "[]"), Vec::<String>::new());
+        assert_eq!(global_tools(&gemini, Ok("[]".into())), Vec::<String>::new());
         fs::write(
             gemini.join("config/mcp_config.json"),
             r#"{"mcpServers":{"notes":{},"search":{}}}"#,
         )
         .unwrap();
-        tree(gemini, &["config/plugins/local/"]);
+        fs::create_dir_all(gemini.join("config/plugins/local")).unwrap();
         fs::write(
             gemini.join("config/plugins.json"),
             r#"{"entries":[{"path":"/opt/p"}]}"#,
         )
         .unwrap();
-        let warnings = global_tools(gemini, r#"[{"name":"builtin"}]"#);
+        let warnings = global_tools(&gemini, Ok(r#"[{"name":"builtin"}]"#.into()));
         assert!(
             warnings[0].ends_with("mcp_config.json: notes, search"),
             "{warnings:?}"
@@ -375,41 +465,65 @@ mod tests {
             warnings[1],
             "agy cooks load your global plugins: /opt/p, builtin, local"
         );
+        fs::write(gemini.join("config/plugins.json"), "{").unwrap();
+        let warnings = global_tools(&gemini, Err("exited with 1".into()));
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.starts_with("Can't read ") && w.contains("plugins.json")),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings.contains(
+                &"Can't list agy's plugins (agy plugin list --json): exited with 1".into()
+            )
+        );
+        assert!(
+            global_tools(&gemini, Ok("nope".into()))
+                .iter()
+                .any(|w| w.starts_with("Can't list agy's plugins"))
+        );
         for hooks in ["config/hooks.json", "antigravity-cli/hooks.json"] {
-            tree(gemini, &[hooks]);
-            let error = global_hooks(gemini).unwrap_err().to_string();
-            assert!(error.contains(hooks), "{error}");
+            fs::create_dir_all(gemini.join(hooks).parent().unwrap()).unwrap();
+            fs::write(gemini.join(hooks), "{}").unwrap();
+            let error = global_hooks(&gemini).unwrap_err().to_string();
+            assert!(
+                error.starts_with("Refused: agy would run the global hooks in ")
+                    && error.contains(hooks),
+                "{error}"
+            );
             fs::remove_file(gemini.join(hooks)).unwrap();
         }
     }
 
     #[test]
-    fn hook_listing_allows_only_kitchens_own() {
-        let ours = "/bin/true kitstop";
-        let error = hooks(HOOKS, ours).unwrap_err().to_string();
+    fn hook_listing_must_be_exactly_kitchens_rows() {
+        let ours: Vec<String> = HOOKS
+            .lines()
+            .filter(|l| l.ends_with("kitstop"))
+            .map(String::from)
+            .collect();
+        let error = hooks(HOOKS, &ours).unwrap_err().to_string();
         assert!(
             error.contains(
-                "kitchen PreToolUse: /bin/true kitpre; proj SessionStart: /bin/echo projhook"
+                "(kitchen PreToolUse: /bin/true kitpre; proj SessionStart: /bin/echo projhook)"
             ),
             "{error}"
         );
-        let own: String = HOOKS
-            .lines()
-            .filter(|l| l.ends_with(ours))
-            .map(|l| format!("{l}\n"))
-            .collect();
-        hooks(&own, ours).unwrap();
+        hooks(&format!("{}\n", ours[0]), &ours).unwrap();
+        let mut more = ours.clone();
+        more.push("kitchen\tenabled\tSessionStart\t-\tcommand\t/bin/true kitstop".into());
         assert!(
-            hooks("", ours)
+            hooks(&ours[0], &more)
                 .unwrap_err()
                 .to_string()
-                .contains("did not list")
+                .starts_with("Can't check agy hooks")
         );
         assert!(
-            hooks("odd line\n", ours)
+            hooks("", &ours)
                 .unwrap_err()
                 .to_string()
-                .contains("cannot read")
+                .starts_with("Can't check agy hooks")
         );
     }
 }

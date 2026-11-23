@@ -173,7 +173,13 @@ impl Supervisor {
         if let Some(launch) = hired {
             agent.handle = match terminal {
                 Some(pid) => Handle::Terminal(platform::Process::capture(pid)?),
-                None => Handle::Hosted(self.host.start(&launch)?),
+                None => Handle::Hosted(self.host.start(&launch).map_err(|e| {
+                    if backend != Backend::Agy {
+                        return e;
+                    }
+                    let _ = fs::remove_dir_all(self.home.join("agents").join(&execution));
+                    e.context("agy didn't start, and tmux has no pane left to show its screen")
+                })?),
             };
             if terminal.is_some() {
                 foreground = Some(launch);
@@ -465,7 +471,9 @@ impl Supervisor {
                 self.save()?;
                 let mut response = json!({"ticket":id,"status":"queued"});
                 if self.state.agents[name].backend == Backend::Agy {
-                    response["warnings"] = json!(["agy tickets arrive in a later kitchen build"]);
+                    response["warnings"] = json!([
+                        "Queued, but agy cooks can't take tickets in this kitchen build, so it won't be delivered."
+                    ]);
                 }
                 Ok(response)
             }

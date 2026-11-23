@@ -74,8 +74,8 @@ pub fn detach(command: &mut Command) {
         });
     }
 }
-/// The home folder the user database records for this process's user, independent of `$HOME`.
-pub fn account_home() -> Option<PathBuf> {
+/// The user database's entry for this process's user: its account name and home folder.
+fn account() -> Option<(std::ffi::OsString, PathBuf)> {
     use std::os::unix::ffi::OsStrExt;
     let mut buffer = vec![0 as libc::c_char; 16 * 1024];
     let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
@@ -90,13 +90,28 @@ pub fn account_home() -> Option<PathBuf> {
             &mut found,
         )
     };
-    if status != 0 || found.is_null() || entry.pw_dir.is_null() {
+    if status != 0 || found.is_null() || entry.pw_dir.is_null() || entry.pw_name.is_null() {
         return None;
     }
-    // SAFETY: getpwuid_r succeeded, so pw_dir points to a NUL-terminated string inside `buffer`.
-    let dir = unsafe { std::ffi::CStr::from_ptr(entry.pw_dir) };
-    let dir = PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes()));
-    dir.is_absolute().then_some(dir)
+    // SAFETY: getpwuid_r succeeded, so both point to NUL-terminated strings inside `buffer`.
+    let (name, dir) = unsafe {
+        (
+            std::ffi::CStr::from_ptr(entry.pw_name),
+            std::ffi::CStr::from_ptr(entry.pw_dir),
+        )
+    };
+    let os = |c: &std::ffi::CStr| std::ffi::OsStr::from_bytes(c.to_bytes()).to_owned();
+    Some((os(name), PathBuf::from(os(dir))))
+}
+/// The home folder the user database records for this process's user, independent of `$HOME`.
+pub fn account_home() -> Option<PathBuf> {
+    account()
+        .map(|(_, dir)| dir)
+        .filter(|dir| dir.is_absolute())
+}
+/// The user database's account name for this process's user, independent of `$USER`.
+pub fn account_name() -> Option<String> {
+    account().and_then(|(name, _)| name.into_string().ok())
 }
 
 pub fn quote(s: &str) -> String {

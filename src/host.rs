@@ -252,8 +252,14 @@ impl Host for Multiplexer {
         if let Some((dir, gate)) = tap
             && let Err(e) = self.tap(&result, &dir, &gate)
         {
-            let _ = self.run(&["kill-pane", "-t", result.split(':').next().unwrap()]);
-            return Err(e.context("cannot tap the agent's pane"));
+            let pane = result.split(':').next().unwrap();
+            let screen = self
+                .run(&["capture-pane", "-p", "-t", pane])
+                .unwrap_or_default();
+            let _ = self.run(&["kill-pane", "-t", pane]);
+            return Err(e.context(format!(
+                "cannot tap the agent's pane; its last screen lines:\n{screen}"
+            )));
         }
         Ok(result)
     }

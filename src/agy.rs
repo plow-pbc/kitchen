@@ -9,9 +9,11 @@ use crate::{platform, settings::Permissions, tap};
 use anyhow::{Context, Result, bail};
 use serde_json::json;
 use std::{
+    collections::{BTreeMap, HashMap},
     env, fs,
     path::{Path, PathBuf},
     process::{Command, Output},
+    time::{Duration, Instant},
 };
 
 /// The agy release kitchen's pinned formats come from.
@@ -21,53 +23,124 @@ const SIGN_IN: &str = "Please sign in to view available models";
 /// The placeholder agy's composer shows until the first key, in place of a bare `>`.
 const START_HINT: &str = "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)";
 const ROLE_LINES: &str = "\nYou are running in Antigravity CLI. Tickets arrive as messages whose first line is `Kitchen ticket <id>`; your final reply to a ticket is its report. When a ticket names a tool or command, use exactly that one.\n";
+const HOOK_EVENTS: [&str; 3] = ["SessionStart", "PreInvocation", "Stop"];
+/// How long the empty composer must hold still before the cook counts as ready.
+const SETTLE: Duration = Duration::from_millis(300);
+/// How long agy's startup sign-in record may last before it means nobody is signed in.
+const SIGN_IN_GRACE: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub struct Agy {
     warnings: Vec<String>,
+    starting: HashMap<String, Startup>,
 }
 
-fn program(path: &std::ffi::OsStr) -> Result<PathBuf> {
-    platform::find_executable("agy", path).with_context(|| {
-        format!(
-            "agy not found in PATH {}; install Antigravity CLI",
-            path.to_string_lossy()
-        )
-    })
+/// What readiness has seen of a starting cook's pane, across supervisor ticks.
+#[derive(Default)]
+struct Startup {
+    screen: Option<String>,
+    /// When the current screen first showed the empty composer.
+    settled: Option<Instant>,
+    signing_in: Option<Instant>,
 }
 
-fn agy() -> Result<PathBuf> {
-    program(&env::var_os("PATH").unwrap_or_default())
+/// The environment agy's checks and its pane both run in: the supervisor's, without tmux's or a
+/// parent session's variables, plus the cook's own.
+fn environment(home: &Path, agent: &Agent) -> Result<BTreeMap<String, String>> {
+    let valid = |k: &str| {
+        k.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    let mut vars: BTreeMap<_, _> = env::vars()
+        .filter(|(k, _)| {
+            valid(k)
+                && !["TMUX", "TMUX_PANE", "TERM"].contains(&k.as_str())
+                && !session::SESSION_VARS.contains(&k.as_str())
+        })
+        .collect();
+    vars.extend(session::environment(home, &agent.name, &agent.execution)?);
+    vars.remove("KITCHEN_USER_STATUSLINE");
+    vars.insert(tap::OSC_ENV.into(), "on".into());
+    Ok(vars)
 }
 
-fn gemini() -> Result<PathBuf> {
-    Ok(PathBuf::from(env::var_os("HOME").context("HOME is not set")?).join(".gemini"))
-}
-
-fn version(agy: &Path) -> String {
+fn run(agy: &Path, vars: &BTreeMap<String, String>, args: &[String], cwd: &Path) -> Result<Output> {
     Command::new(agy)
-        .arg("--version")
+        .env_clear()
+        .envs(vars)
+        .args(args)
+        .current_dir(cwd)
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .unwrap_or_else(|e| format!("unknown ({e})"))
+        .with_context(|| format!("can't run agy {}", args.join(" ")))
 }
 
-fn untested(seen: &str) -> Option<String> {
-    (seen != TESTED).then(|| format!("agy {seen} is untested; kitchen was tested with {TESTED}"))
+/// Why a command failed: its stderr, or else its exit status.
+fn failure(output: &Output, what: &str) -> String {
+    match String::from_utf8_lossy(&output.stderr).trim() {
+        "" => format!("{what} exited with {}", output.status),
+        stderr => stderr.to_owned(),
+    }
+}
+
+/// The pane's launch: agy with exactly `vars`, in `cwd`, and with the pane's own TERM. The pane
+/// starts through a login shell, which may change HOME, USER, PATH or the folder; `env -i` and
+/// `cd` undo whatever it set, so agy sees what its checks saw.
+fn pinned(
+    agy: &Path,
+    vars: &BTreeMap<String, String>,
+    args: Vec<String>,
+    cwd: &Path,
+) -> Vec<String> {
+    let mut argv: Vec<String> = [
+        "-c",
+        "cd \"$1\" || exit 1; shift; exec /usr/bin/env -i TERM=\"$TERM\" \"$@\"",
+        "agy",
+    ]
+    .map(String::from)
+    .into();
+    argv.push(cwd.display().to_string());
+    argv.extend(vars.iter().map(|(k, v)| format!("{k}={v}")));
+    argv.push(agy.display().to_string());
+    argv.extend(args);
+    argv
+}
+
+fn untested(version: Result<String>) -> Option<String> {
+    match version {
+        Ok(v) if v == TESTED => None,
+        Ok(v) => Some(format!(
+            "agy {v} is untested; kitchen was tested with {TESTED}. If the cook doesn't start or stays paused, use agy {TESTED}."
+        )),
+        Err(e) => Some(format!(
+            "Can't read agy's version ({e:#}); kitchen was tested with {TESTED}."
+        )),
+    }
+}
+
+fn version(output: Result<Output>) -> Result<String> {
+    let output = output?;
+    match String::from_utf8_lossy(&output.stdout).trim() {
+        v if output.status.success() && !v.is_empty() => Ok(v.to_owned()),
+        _ => bail!("{}", failure(&output, "agy --version")),
+    }
 }
 
 /// Reads `agy models`, which lists models only for a signed-in account.
 fn signed_in(models: &Output) -> Result<()> {
     let stdout = String::from_utf8_lossy(&models.stdout);
-    let stderr = String::from_utf8_lossy(&models.stderr);
-    if stdout.contains(SIGN_IN) || stderr.contains(SIGN_IN) {
-        bail!("agy is not signed in; run agy once and sign in");
+    if stdout.contains(SIGN_IN) || String::from_utf8_lossy(&models.stderr).contains(SIGN_IN) {
+        bail!("agy is not signed in; run agy once and sign in, then hire again.");
     }
     if !models.status.success() {
-        bail!("cannot check agy sign-in: {}", stderr.trim());
+        bail!(
+            "Can't check agy sign-in: {}. Run agy models to see why, then hire again.",
+            failure(models, "agy models")
+        );
     }
     if !stdout.lines().any(|line| line.contains('\t')) {
-        bail!("agy lists no models; check the account or quota");
+        bail!(
+            "agy models lists no models for this account. Check its access or quota, then hire again."
+        );
     }
     Ok(())
 }
@@ -88,10 +161,13 @@ fn write_folder(home: &Path, agent: &Agent) -> Result<PathBuf> {
     }
     fs::create_dir_all(dir.join(".agents/rules"))?;
     let hook = json!([{"type":"command","command":hook_command(home),"timeout":10}]);
-    let hooks = json!({"kitchen":{"SessionStart":hook,"PreInvocation":hook,"Stop":hook}});
+    let hooks: serde_json::Map<_, _> = HOOK_EVENTS
+        .iter()
+        .map(|e| (e.to_string(), hook.clone()))
+        .collect();
     fs::write(
         dir.join(".agents/hooks.json"),
-        serde_json::to_vec_pretty(&hooks)?,
+        serde_json::to_vec_pretty(&json!({ "kitchen": hooks }))?,
     )?;
     let role = fs::read_to_string(home.join(format!("plugin/roles/{}.md", agent.role)))?;
     fs::write(
@@ -102,15 +178,18 @@ fn write_folder(home: &Path, agent: &Agent) -> Result<PathBuf> {
 }
 
 /// The workspace flags: the kitchen folder, notes and wiki, and the session-only settings.
-fn workspace(home: &Path, agent: &Agent, dir: &Path) -> Result<Vec<String>> {
-    let [notes, wiki] = session::shared_dirs(home)?;
-    let shared = [notes.display().to_string(), wiki.display().to_string()];
+fn workspace(home: &Path, agent: &Agent, dirs: &[PathBuf; 3]) -> Result<Vec<String>> {
+    let [dir, notes, wiki] = dirs.each_ref().map(|d| d.display().to_string());
     // Rules use agy's own `read_file(<dir>)` / `write_file(<dir>)` grammar, read from the agy
     // binary. agy accepts any rule string without complaint, so a rule it doesn't understand
     // would grant nothing; notes and wiki are trusted workspaces either way.
+    let allow: Vec<_> = [&notes, &wiki]
+        .iter()
+        .flat_map(|d| [format!("read_file({d})"), format!("write_file({d})")])
+        .collect();
     let settings = json!({
-        "trustedWorkspaces": [agent.cwd.display().to_string(), dir.display().to_string(), &shared[0], &shared[1]],
-        "permissions": {"allow": shared.iter().flat_map(|d| [format!("read_file({d})"), format!("write_file({d})")]).collect::<Vec<_>>()},
+        "trustedWorkspaces": [agent.cwd.display().to_string(), &dir, &notes, &wiki],
+        "permissions": {"allow": allow},
     });
     let path = home
         .join("agents")
@@ -118,11 +197,7 @@ fn workspace(home: &Path, agent: &Agent, dir: &Path) -> Result<Vec<String>> {
         .join("agy-settings.json");
     fs::write(&path, serde_json::to_vec_pretty(&settings)?)?;
     let mut args = Vec::new();
-    for added in [
-        dir.display().to_string(),
-        shared[0].clone(),
-        shared[1].clone(),
-    ] {
+    for added in [dir, notes, wiki] {
         args.extend(["--add-dir".into(), added]);
     }
     args.extend(["--settings".into(), path.display().to_string()]);
@@ -158,26 +233,96 @@ fn empty_composer(screen: &str) -> Option<usize> {
     .then_some(lines.len() - 3)
 }
 
-/// Whether the pane shows positive evidence that agy is ready: its last status record is idle or
-/// done, and two captures 300 ms apart show the same empty composer with the cursor in it.
-fn ready(host: &dyn Host, handle: &str) -> Result<bool> {
-    let status = host.status(handle, 0)?;
-    if !status
-        .records
-        .last()
-        .is_some_and(|r| matches!(r.state, tap::State::Idle | tap::State::Done))
-    {
-        return Ok(false);
+fn notice(a: &Agent, key: &str, text: String) -> (String, Lifecycle<'static>) {
+    let key = format!("{}:{key}", a.execution);
+    (
+        a.name.clone(),
+        Lifecycle::Notice {
+            key,
+            text,
+            outcome: "blocked",
+        },
+    )
+}
+
+impl Agy {
+    /// One readiness step for a starting cook. It is ready on positive evidence only: the tap's
+    /// last record is idle or done, and the pane has shown the same empty composer, with the
+    /// cursor in it, for `SETTLE` across ticks.
+    fn starting(
+        &mut self,
+        a: &Agent,
+        host: &dyn Host,
+        handle: &str,
+    ) -> Option<(String, Lifecycle<'static>)> {
+        let s = self.starting.entry(a.execution.clone()).or_default();
+        let status = match host.status(handle, 0) {
+            Ok(status) => status,
+            Err(e) => {
+                let text = match (e.downcast_ref::<tap::TapError>(), &s.screen) {
+                    (Some(fault), _) => format!(
+                        "agy {fault} (agy {}; kitchen was tested with {TESTED}); check the pane, then kitchen unpause {}",
+                        program(&env::var_os("PATH").unwrap_or_default())
+                            .and_then(|p| version(Command::new(p).arg("--version").output().map_err(Into::into)))
+                            .unwrap_or_else(|e| format!("version unknown: {e:#}")),
+                        a.name
+                    ),
+                    (None, Some(screen)) => format!(
+                        "agy exited before it was ready. Its last screen lines:\n{}",
+                        screen.lines().rev().take(10).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n")
+                    ),
+                    (None, None) => "agy exited before it was ready, and tmux has already removed its pane, so there are no screen lines to show.".into(),
+                };
+                return Some(notice(
+                    a,
+                    if text.starts_with("agy exited") {
+                        "exited"
+                    } else {
+                        "tap"
+                    },
+                    text,
+                ));
+            }
+        };
+        let last = status.records.last();
+        if last.is_some_and(|r| r.kind == Some(tap::Kind::Auth)) {
+            if s.signing_in.get_or_insert_with(Instant::now).elapsed() >= SIGN_IN_GRACE {
+                return Some(notice(
+                    a,
+                    "auth",
+                    "agy is not signed in; run agy once and sign in, then hire again.".into(),
+                ));
+            }
+        } else {
+            s.signing_in = None;
+        }
+        let screen = host.screen(handle, false).ok()?;
+        let composer = last.is_some_and(|r| matches!(r.state, tap::State::Idle | tap::State::Done))
+            && empty_composer(&screen)
+                .is_some_and(|row| host.cursor(handle).ok() == Some((2, row as u16)));
+        let same = s.screen.as_deref() == Some(&screen);
+        s.screen = Some(screen);
+        match s.settled {
+            Some(since) if composer && same && since.elapsed() >= SETTLE => {
+                self.starting.remove(&a.execution);
+                Some((a.name.clone(), Lifecycle::UiRead))
+            }
+            Some(_) if composer && same => None,
+            _ => {
+                s.settled = composer.then(Instant::now);
+                None
+            }
+        }
     }
-    let screen = host.screen(handle, false)?;
-    let Some(row) = empty_composer(&screen) else {
-        return Ok(false);
-    };
-    if host.cursor(handle)? != (2, row as u16) {
-        return Ok(false);
-    }
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    Ok(host.screen(handle, false)? == screen)
+}
+
+fn program(path: &std::ffi::OsStr) -> Result<PathBuf> {
+    platform::find_executable("agy", path).with_context(|| {
+        format!(
+            "agy isn't on PATH ({}). Install Antigravity CLI, then hire again.",
+            path.to_string_lossy()
+        )
+    })
 }
 
 impl Adapter for Agy {
@@ -185,17 +330,30 @@ impl Adapter for Agy {
         if agent.name == "sous" {
             bail!("the sous must use Claude");
         }
-        let agy = agy()?;
-        let mut warnings = Vec::new();
-        warnings.extend(untested(&version(&agy)));
-        signed_in(&Command::new(&agy).arg("models").output()?)?;
-        let plugins = Command::new(&agy)
-            .args(["plugin", "list", "--json"])
-            .output()?;
-        warnings.extend(scan::global_tools(
-            &gemini()?,
-            &String::from_utf8_lossy(&plugins.stdout),
-        ));
+        let vars = environment(home, agent)?;
+        let agy = program(vars.get("PATH").map_or("".as_ref(), |p| p.as_ref()))?;
+        let here = |args: &[&str]| {
+            run(
+                &agy,
+                &vars,
+                &args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+                &agent.cwd,
+            )
+        };
+        let mut warnings: Vec<_> = untested(version(here(&["--version"])))
+            .into_iter()
+            .collect();
+        signed_in(&here(&["models"])?)?;
+        let plugins = here(&["plugin", "list", "--json"])
+            .map_err(|e| format!("{e:#}"))
+            .and_then(|o| {
+                o.status
+                    .success()
+                    .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+                    .ok_or_else(|| failure(&o, "agy plugin list --json"))
+            });
+        let gemini = PathBuf::from(vars.get("HOME").context("HOME is not set")?).join(".gemini");
+        warnings.extend(scan::global_tools(&gemini, plugins));
         // Only agy names the conversation, once it starts.
         agent.session = None;
         let launch = self.launch(home, agent, false).inspect_err(|_| {
@@ -205,47 +363,56 @@ impl Adapter for Agy {
         Ok(Some(launch))
     }
     fn reopen(&mut self, _: &Path, _: &State, _: &Agent) -> Result<()> {
-        bail!("agy conversations don't resume in this kitchen build")
+        Ok(())
     }
-    fn launch(&mut self, home: &Path, agent: &Agent, _: bool) -> Result<Launch> {
-        let agy = agy()?;
-        scan::global_hooks(&gemini()?)?;
-        let dir = write_folder(home, agent)?;
-        let [notes, wiki] = session::shared_dirs(home)?;
-        let user = env::var("USER").ok().or_else(|| {
-            platform::account_home()?
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-        });
-        scan::project(
-            &[agent.cwd.clone(), dir.clone(), notes, wiki],
-            &dir,
-            &user.context("cannot tell the user's name for agy's personal folder")?,
-        )?;
-        let mut args = workspace(home, agent, &dir)?;
-        let listing = Command::new(&agy)
-            .args(&args)
-            .args(["-p", "/hooks"])
-            .current_dir(&agent.cwd)
-            .output()?;
-        if !listing.status.success() {
+    fn launch(&mut self, home: &Path, agent: &Agent, resume: bool) -> Result<Launch> {
+        if resume {
             bail!(
-                "cannot check agy hooks: {}",
-                String::from_utf8_lossy(&listing.stderr).trim()
+                "agy cooks can't resume their conversation in this kitchen build, so {} stays stopped and keeps its queued tickets. Clock it out and hire it again to start a new conversation.",
+                agent.name
             );
         }
-        scan::hooks(
-            &String::from_utf8_lossy(&listing.stdout),
-            &hook_command(home),
+        let vars = environment(home, agent)?;
+        let agy = program(vars.get("PATH").map_or("".as_ref(), |p| p.as_ref()))?;
+        scan::global_hooks(
+            &PathBuf::from(vars.get("HOME").context("HOME is not set")?).join(".gemini"),
         )?;
+        let dir = write_folder(home, agent)?;
+        let [notes, wiki] = session::shared_dirs(home)?;
+        let dirs = [dir, notes, wiki];
+        let user = vars.get("USER").cloned().or_else(platform::account_name).context(
+            "Can't find your user name, which agy uses for its personal folder. Set USER, then hire again.",
+        )?;
+        let roots: Vec<_> = std::iter::once(agent.cwd.clone())
+            .chain(dirs.iter().cloned())
+            .collect();
+        scan::project(&roots, &dirs[0], &user)?;
+        let mut args = workspace(home, agent, &dirs)?;
+        let listing = run(
+            &agy,
+            &vars,
+            &[args.clone(), vec!["-p".into(), "/hooks".into()]].concat(),
+            &agent.cwd,
+        )?;
+        if !listing.status.success() {
+            bail!(
+                "Can't check agy hooks: {}. Run agy -p /hooks to see why, then hire again.",
+                failure(&listing, "agy -p /hooks")
+            );
+        }
+        let ours = hook_command(home);
+        let expected: Vec<_> = HOOK_EVENTS
+            .iter()
+            .map(|e| format!("kitchen\tenabled\t{e}\t-\tcommand\t{ours}"))
+            .collect();
+        scan::hooks(&String::from_utf8_lossy(&listing.stdout), &expected)?;
         args.extend(options(agent));
-        let mut vars = session::environment(home, &agent.name, &agent.execution)?;
-        vars.remove("KITCHEN_USER_STATUSLINE");
-        vars.insert(tap::OSC_ENV.into(), "on".into());
+        let mut env = session::environment(home, &agent.name, &agent.execution)?;
+        env.insert(tap::OSC_ENV.into(), "on".into());
         Ok(Launch {
-            program: agy.display().to_string(),
-            args,
-            env: vars,
+            program: "/bin/sh".into(),
+            args: pinned(&agy, &vars, args, &agent.cwd),
+            env,
             cwd: agent.cwd.clone(),
         })
     }
@@ -263,36 +430,18 @@ impl Adapter for Agy {
     }
     fn observe(&mut self, _: &Path, host: &dyn Host, state: &State) -> Result<Events<'static>> {
         let mut events = Vec::new();
+        let mut seen = Vec::new();
         for a in state.agents.values() {
             let Handle::Hosted(handle) = &a.handle else {
                 continue;
             };
-            if a.backend != Backend::Agy || a.startup_deadline.is_none() || a.paused.is_some() {
-                continue;
-            }
-            match ready(host, handle) {
-                Ok(true) => events.push((a.name.clone(), Lifecycle::UiRead)),
-                Ok(false) => {}
-                Err(e) => {
-                    if let Some(fault) = e.downcast_ref::<tap::TapError>() {
-                        let text = format!(
-                            "agy {fault} (agy {}; kitchen tested {TESTED}); check the pane, then kitchen unpause {}",
-                            agy().map_or_else(|e| e.to_string(), |p| version(&p)),
-                            a.name
-                        );
-                        let key = format!("{}:tap", a.execution);
-                        events.push((
-                            a.name.clone(),
-                            Lifecycle::Notice {
-                                key,
-                                text,
-                                outcome: "blocked",
-                            },
-                        ));
-                    }
-                }
+            if a.backend == Backend::Agy && a.startup_deadline.is_some() && a.paused.is_none() {
+                seen.push(a.execution.clone());
+                events.extend(self.starting(a, host, handle));
             }
         }
+        self.starting
+            .retain(|execution, _| seen.contains(execution));
         Ok(events)
     }
     fn warnings(&mut self) -> Vec<String> {
@@ -344,7 +493,8 @@ mod tests {
         let folder = write_folder(&home, &a).unwrap();
         assert!(!folder.join("stale").exists());
         let [notes, wiki] = session::shared_dirs(&home).unwrap();
-        let mut args = workspace(&home, &a, &folder).unwrap();
+        let dirs = [folder.clone(), notes.clone(), wiki.clone()];
+        let mut args = workspace(&home, &a, &dirs).unwrap();
         args.extend(options(&a));
         let settings = home.join("agents/x1/agy-settings.json");
         let d = |p: &Path| p.display().to_string();
@@ -427,18 +577,22 @@ mod tests {
         let error = program("/nonexistent".as_ref()).unwrap_err().to_string();
         assert_eq!(
             error,
-            "agy not found in PATH /nonexistent; install Antigravity CLI"
+            "agy isn't on PATH (/nonexistent). Install Antigravity CLI, then hire again."
         );
         let models = "Fetching available models...\ngemini-3.8-flash-low\tGemini 3.8 Flash (Low)\n";
         signed_in(&output(0, models, "")).unwrap();
         for (out, want) in [
             (
                 output(1, "", "network down\n"),
-                "cannot check agy sign-in: network down",
+                "Can't check agy sign-in: network down. Run agy models to see why, then hire again.",
+            ),
+            (
+                output(2, "", ""),
+                "Can't check agy sign-in: agy models exited with exit status: 2. Run agy models to see why, then hire again.",
             ),
             (
                 output(0, "Fetching available models...\n", ""),
-                "agy lists no models; check the account or quota",
+                "agy models lists no models for this account. Check its access or quota, then hire again.",
             ),
             (
                 output(
@@ -446,7 +600,7 @@ mod tests {
                     "Please sign in to view available models. Launch the CLI without arguments to sign in.\n",
                     "",
                 ),
-                "agy is not signed in; run agy once and sign in",
+                "agy is not signed in; run agy once and sign in, then hire again.",
             ),
         ] {
             assert_eq!(signed_in(&out).unwrap_err().to_string(), want);
@@ -455,10 +609,279 @@ mod tests {
 
     #[test]
     fn other_agy_versions_warn() {
-        assert_eq!(untested("1.5.14"), None);
+        assert_eq!(untested(version(Ok(output(0, "1.5.14\n", "")))), None);
         assert_eq!(
-            untested("1.6.0").unwrap(),
-            "agy 1.6.0 is untested; kitchen was tested with 1.5.14"
+            untested(version(Ok(output(0, "1.6.0\n", "")))).unwrap(),
+            "agy 1.6.0 is untested; kitchen was tested with 1.5.14. If the cook doesn't start or stays paused, use agy 1.5.14."
+        );
+        assert_eq!(
+            untested(version(Ok(output(1, "", "boom")))).unwrap(),
+            "Can't read agy's version (boom); kitchen was tested with 1.5.14."
+        );
+    }
+
+    #[test]
+    fn the_pane_gets_the_environment_the_checks_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = fs::canonicalize(dir.path()).unwrap().join("kh/kitchens/k1");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(
+            home.join("project.json"),
+            json!({"name":"k","cwd":home}).to_string(),
+        )
+        .unwrap();
+        let vars = environment(&home, &agent(&home, json!({}))).unwrap();
+        for key in ["HOME", "USER", "PATH"] {
+            assert_eq!(vars.get(key).cloned(), env::var(key).ok(), "{key}");
+        }
+        for key in [
+            "TMUX",
+            "TMUX_PANE",
+            "TERM",
+            "CLAUDECODE",
+            "KITCHEN_USER_STATUSLINE",
+        ] {
+            assert!(!vars.contains_key(key), "{key}");
+        }
+        assert_eq!(vars[tap::OSC_ENV], "on");
+        let argv = pinned(
+            Path::new("/x/agy"),
+            &vars,
+            vec!["--flag".into()],
+            Path::new("/w"),
+        );
+        assert_eq!(
+            argv[..4],
+            [
+                "-c",
+                "cd \"$1\" || exit 1; shift; exec /usr/bin/env -i TERM=\"$TERM\" \"$@\"",
+                "agy",
+                "/w"
+            ]
+        );
+        let assigned: BTreeMap<_, _> = argv[4..4 + vars.len()]
+            .iter()
+            .map(|kv| {
+                kv.split_once('=')
+                    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(assigned, vars);
+        assert_eq!(argv[4 + vars.len()..], ["/x/agy", "--flag"]);
+    }
+
+    #[test]
+    #[ignore = "live host check: requires tmux"]
+    fn a_login_shell_cannot_change_what_agy_sees() {
+        use crate::session::Host;
+        let root = tempfile::Builder::new()
+            .prefix("env-test-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let root = fs::canonicalize(root.path()).unwrap();
+        let (profile, work) = (root.join("profile"), root.join("work"));
+        fs::create_dir_all(&profile).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        // A login profile that moves HOME, USER, PATH and the folder.
+        fs::write(
+            profile.join(".bash_profile"),
+            "export HOME=/elsewhere USER=other PATH=/nowhere; cd /\n",
+        )
+        .unwrap();
+        let mut host = crate::host::Multiplexer::new(&root).unwrap();
+        let sleeper = Launch {
+            program: "/bin/sleep".into(),
+            args: vec!["30".into()],
+            env: BTreeMap::new(),
+            cwd: work.clone(),
+        };
+        host.start(&sleeper).unwrap();
+        let socket = crate::runtime::socket_path(&root, "host.sock").unwrap();
+        let tmux = Command::new("tmux")
+            .arg("-S")
+            .arg(&socket)
+            .args(["set-environment", "-g", "HOME"])
+            .arg(&profile)
+            .status();
+        assert!(tmux.unwrap().success());
+        let vars: BTreeMap<_, _> = ["HOME", "USER", "PATH"]
+            .map(|k| (k.to_owned(), env::var(k).unwrap()))
+            .into();
+        let dump = |name: &str| {
+            format!(
+                "{{ /usr/bin/env; /bin/pwd; }} > {0}.tmp && /bin/mv {0}.tmp {0}; exec /bin/sleep 30",
+                root.join(name).display()
+            )
+        };
+        let pinned_launch = Launch {
+            program: "/bin/sh".into(),
+            args: pinned(
+                Path::new("/bin/sh"),
+                &vars,
+                vec!["-c".into(), dump("pinned")],
+                &work,
+            ),
+            env: BTreeMap::new(),
+            cwd: work.clone(),
+        };
+        let plain = Launch {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), dump("plain")],
+            env: BTreeMap::new(),
+            cwd: work.clone(),
+        };
+        host.start(&pinned_launch).unwrap();
+        host.start(&plain).unwrap();
+        let read = |name: &str| {
+            for _ in 0..250 {
+                if let Ok(text) = fs::read_to_string(root.join(name)) {
+                    return text;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("{name} never written");
+        };
+        let (pinned_env, plain_env) = (read("pinned"), read("plain"));
+        host.close().unwrap();
+        let get = |text: &str, key: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(&format!("{key}=")))
+                .map(String::from)
+        };
+        println!(
+            "login shell alone: HOME={:?} USER={:?} PATH={:?} pwd={:?}",
+            get(&plain_env, "HOME"),
+            get(&plain_env, "USER"),
+            get(&plain_env, "PATH"),
+            plain_env.lines().last()
+        );
+        println!(
+            "pinned launch:     HOME={:?} USER={:?} PATH={:?} pwd={:?}",
+            get(&pinned_env, "HOME"),
+            get(&pinned_env, "USER"),
+            get(&pinned_env, "PATH"),
+            pinned_env.lines().last()
+        );
+        assert_eq!(
+            get(&plain_env, "HOME").as_deref(),
+            Some("/elsewhere"),
+            "the profile didn't run"
+        );
+        for (key, value) in &vars {
+            assert_eq!(get(&pinned_env, key).as_ref(), Some(value), "{key}");
+        }
+        assert_eq!(pinned_env.lines().last(), Some(work.to_str().unwrap()));
+        assert!(get(&pinned_env, "TERM").is_some());
+    }
+
+    /// A pane whose tap, screen and cursor a test sets.
+    #[derive(Default)]
+    struct Pane {
+        records: std::cell::RefCell<Vec<&'static str>>,
+        screen: std::cell::RefCell<Option<String>>,
+    }
+    impl Host for Pane {
+        fn start(&mut self, _: &Launch) -> Result<String> {
+            unimplemented!()
+        }
+        fn alive(&mut self, _: &str) -> bool {
+            true
+        }
+        fn stop(&mut self, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn view(&self, _: &str) -> String {
+            String::new()
+        }
+        fn close(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn screen(&self, _: &str, _: bool) -> Result<String> {
+            self.screen.borrow().clone().context("stale session handle")
+        }
+        fn cursor(&self, _: &str) -> Result<(u16, u16)> {
+            Ok((2, 8))
+        }
+        fn status(&self, _: &str, _: u64) -> Result<tap::Tap> {
+            self.screen
+                .borrow()
+                .as_ref()
+                .context("stale session handle")?;
+            let records = self
+                .records
+                .borrow()
+                .iter()
+                .map(|r| tap::parse(r).unwrap())
+                .collect();
+            Ok(tap::Tap { records, offset: 0 })
+        }
+    }
+
+    #[test]
+    fn readiness_needs_a_settled_composer_across_ticks_and_current_tap_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = agent(
+            dir.path(),
+            json!({"handle":{"Hosted":"%1:1"},"startup_deadline":1}),
+        );
+        let pane = Pane::default();
+        *pane.screen.borrow_mut() = Some(START.trim_end().into());
+        *pane.records.borrow_mut() = vec![
+            "state=blocked:kind=auth:app=antigravity",
+            "state=idle:app=antigravity",
+        ];
+        let mut agy = Agy::default();
+        let step = |agy: &mut Agy| {
+            agy.starting(&a, &pane, "%1:1")
+                .map(|(_, fact)| matches!(fact, Lifecycle::UiRead))
+        };
+        assert_eq!(step(&mut agy), None);
+        assert_eq!(step(&mut agy), None, "ready before the screen settled");
+        std::thread::sleep(SETTLE);
+        pane.records
+            .borrow_mut()
+            .push("state=working:app=antigravity");
+        assert_eq!(step(&mut agy), None, "ready although the tap moved on");
+        pane.records.borrow_mut().push("state=idle:app=antigravity");
+        assert_eq!(step(&mut agy), None);
+        std::thread::sleep(SETTLE);
+        assert_eq!(step(&mut agy), Some(true));
+        // A sign-in record that outlasts its grace is reported, not waited on.
+        *pane.records.borrow_mut() = vec!["state=blocked:kind=auth:app=antigravity"];
+        assert_eq!(step(&mut agy), None);
+        agy.starting.get_mut("x1").unwrap().signing_in = Some(Instant::now() - SIGN_IN_GRACE);
+        let Some((_, Lifecycle::Notice { text, .. })) = agy.starting(&a, &pane, "%1:1") else {
+            panic!()
+        };
+        assert_eq!(
+            text,
+            "agy is not signed in; run agy once and sign in, then hire again."
+        );
+        // A pane gone before ready shows the last screen it had.
+        *pane.screen.borrow_mut() = None;
+        let Some((_, Lifecycle::Notice { text, .. })) = agy.starting(&a, &pane, "%1:1") else {
+            panic!()
+        };
+        assert!(text.starts_with("agy exited before it was ready. Its last screen lines:\n") && text.ends_with("? for shortcuts                                                                                                auto · Gemini 3.8 Flash · low"), "{text}");
+        let Some((_, Lifecycle::Notice { text, .. })) = Agy::default().starting(&a, &pane, "%1:1")
+        else {
+            panic!()
+        };
+        assert!(text.contains("tmux has already removed its pane"), "{text}");
+    }
+
+    #[test]
+    fn resuming_keeps_the_cook_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = Agy::default()
+            .launch(dir.path(), &agent(dir.path(), json!({})), true)
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("stays stopped and keeps its queued tickets"),
+            "{error}"
         );
     }
 

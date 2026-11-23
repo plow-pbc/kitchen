@@ -86,7 +86,7 @@ enum Action {
         /// Working folder; defaults to the selected project.
         #[arg(long)]
         cwd: Option<PathBuf>,
-        /// Model ID or shorthand: astra for Codex; fable, sonnet, or opus for Claude Code; an agy model ID for agy.
+        /// Model ID or shorthand: astra for Codex; fable, sonnet, or opus for Claude Code; for agy, a model ID from agy models.
         #[arg(long)]
         model: Option<String>,
         /// Reasoning effort; Claude Code and agy map ultra to max.
