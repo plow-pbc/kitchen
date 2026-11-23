@@ -6521,7 +6521,7 @@ fn the_live_board_gives_the_terminal_back_when_it_is_signalled() {
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
         let mut board = on_pty(&k, &["board"], 80, 24);
         let output = board.output.clone();
-        wait_for_output(&output, "Sous owes");
+        wait_for_output(&output, "waiting on you");
         // SAFETY: kill only sends a signal to the child this test started.
         assert_eq!(unsafe { libc::kill(board.child.id() as i32, signal) }, 0);
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -6560,7 +6560,7 @@ fn the_live_board_ends_every_time_its_terminal_goes_away_mid_typing() {
         let mut board = on_pty(&k, &["board"], 80, 24);
         // Every other round closes it at some point while the board is starting.
         if round % 2 == 0 {
-            wait_for_output(&board.output, "Sous owes");
+            wait_for_output(&board.output, "waiting on you");
         } else {
             thread::sleep(Duration::from_millis(round * 8));
         }
@@ -6597,7 +6597,7 @@ fn keys_typed_while_a_jump_has_the_terminal_never_reach_the_board() {
     assert!(opened.status.success());
     k.wait(|s| agent(s, "sous")["ready"] == true);
     let mut board = on_pty(&k, &["board"], 80, 24);
-    wait_for_output(&board.output, "Sous owes");
+    wait_for_output(&board.output, "waiting on you");
     let mut keys = fs::File::from(board.master.as_ref().unwrap().try_clone().unwrap());
     keys.write_all(b"s").unwrap();
     // The board hands its terminal over by leaving its alternate screen.
@@ -6628,7 +6628,7 @@ fn keys_typed_while_a_jump_has_the_terminal_never_reach_the_board() {
 fn the_live_board_ends_when_its_terminal_goes_away() {
     let k = board_kitchen();
     let mut board = on_pty(&k, &["board"], 80, 24);
-    wait_for_output(&board.output, "Sous owes");
+    wait_for_output(&board.output, "waiting on you");
     board.hang_up();
     let deadline = Instant::now() + Duration::from_secs(5);
     while board.child.try_wait().unwrap().is_none() {

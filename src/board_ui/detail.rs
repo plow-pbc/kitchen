@@ -1,6 +1,6 @@
 //! Everything about one item, wrapped to a width and never cut short: a question with every
 //! option, a ticket with its whole text and latest report, an ask with its questions, tickets
-//! and newest thread entries. A layout shows it beside its list.
+//! and newest thread entries. The tree shows it beside itself on a wide screen.
 
 use super::{
     Context,
@@ -272,4 +272,25 @@ fn ask(cx: &Context, id: crate::board::AskId, d: &mut Detail) {
             _ => d.add(DIM, format!("{when}{}", widgets::entry_text(model, row))),
         }
     }
+}
+
+/// Draws `lines` into `area` from line `scroll`, a `↓` marking more below, and returns the
+/// scroll it drew at: never past the point where the last line is in view.
+pub fn draw(
+    frame: &mut ratatui::Frame,
+    area: ratatui::layout::Rect,
+    lines: Vec<Line<'static>>,
+    scroll: usize,
+) -> usize {
+    let height = usize::from(area.height);
+    let scroll = scroll.min(lines.len().saturating_sub(height));
+    let more = lines.len() > scroll + height;
+    let shown: Vec<_> = lines.into_iter().skip(scroll).take(height).collect();
+    frame.render_widget(ratatui::widgets::Paragraph::new(shown), area);
+    if more && area.width > 0 && area.height > 0 {
+        frame
+            .buffer_mut()
+            .set_string(area.right() - 1, area.bottom() - 1, "↓", DIM);
+    }
+    scroll
 }

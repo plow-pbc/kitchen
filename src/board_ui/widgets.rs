@@ -1,4 +1,4 @@
-//! Drawing pieces every layout may reuse: the state colours, one-line rows that fit any width,
+//! Drawing pieces the board reuses: the state colours, one-line rows that fit any width,
 //! a selection that survives snapshots, one-line wording for thread entries, the thread itself
 //! and a short card for any item. Colour marks state only: yellow waits on you, magenta waits on
 //! the sous, cyan is working, green is done, red failed.
@@ -40,31 +40,8 @@ pub use super::digest::tag as ask_tag;
 pub struct Cursor {
     selected: Option<Item>,
     index: usize,
-    /// The selected item's ask, as `follow` last saw it.
-    ask: Option<AskId>,
 }
 impl Cursor {
-    /// Keeps the selection on its ask when a snapshot has taken its item away: on the ask's
-    /// own row, else the ask's row nearest where it was. With nothing of that ask in `rows`,
-    /// the selection falls to the row where it was.
-    pub fn follow(&mut self, rows: &[Item], model: &Model) {
-        let found = self
-            .selected
-            .as_ref()
-            .is_some_and(|item| rows.contains(item));
-        if let (false, Some(ask)) = (found, self.ask) {
-            let near = |i: &usize| i.abs_diff(self.index);
-            let index = rows.iter().position(|r| *r == Item::Ask(ask)).or_else(|| {
-                (0..rows.len())
-                    .filter(|i| model.ask_of(&rows[*i]) == Some(ask))
-                    .min_by_key(near)
-            });
-            if let Some(index) = index {
-                self.select(rows, index);
-            }
-        }
-        self.ask = self.selected(rows).and_then(|item| model.ask_of(&item));
-    }
     /// The selected row among `rows`, after a snapshot may have moved or removed it.
     pub fn resolve(&mut self, rows: &[Item]) -> Option<usize> {
         if rows.is_empty() {
@@ -346,17 +323,8 @@ pub fn explainer_age(cx: &Context, ask: AskId) -> Option<String> {
     })
 }
 
-/// A few lines about `item`, for a footer or a card beside a list.
+/// A few lines about `item`, for the footer under the tree.
 pub fn card(cx: &Context, item: &Item) -> Vec<Line<'static>> {
-    item_card(cx, item, true)
-}
-
-/// A card whose selected row already identifies its ask.
-pub fn card_in_context(cx: &Context, item: &Item) -> Vec<Line<'static>> {
-    item_card(cx, item, false)
-}
-
-fn item_card(cx: &Context, item: &Item, show_tag: bool) -> Vec<Line<'static>> {
     let model = cx.model;
     let ask = model.ask_of(item);
     let ask_line = || {
@@ -364,12 +332,7 @@ fn item_card(cx: &Context, item: &Item, show_tag: bool) -> Vec<Line<'static>> {
             .and_then(|a| model.ask(a))
             .map(|a| a.ask.title.clone())
             .unwrap_or_default();
-        let label = if show_tag {
-            format!("{} {title}", tag(ask))
-        } else {
-            title
-        };
-        Line::from(Span::styled(label, DIM))
+        Line::from(Span::styled(format!("{} {title}", tag(ask)), DIM))
     };
     match item {
         Item::Ask(id) => {
@@ -378,10 +341,7 @@ fn item_card(cx: &Context, item: &Item, show_tag: bool) -> Vec<Line<'static>> {
             };
             let mut lines = vec![Line::from(Span::styled(a.ask.title.clone(), BOLD))];
             let questions = a.open_questions.len();
-            let mut about = Vec::new();
-            if show_tag {
-                about.push(id.to_string());
-            }
+            let mut about = vec![id.to_string()];
             if let Source::Kitchen(kitchen) = &a.ask.source {
                 about.push(format!("from {kitchen}"));
             }

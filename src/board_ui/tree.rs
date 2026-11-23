@@ -1,5 +1,6 @@
-//! Tree: the ranked ask tree with questions inline under the ask they block, and the selected
-//! ask's thread beside it when wide.
+//! Tree: the ranked ask tree with questions inline under the ask they block, and everything
+//! about the selected row beside it when wide. Enter on an ask, or on work linked to one, opens
+//! the ask's thread; `o` opens a row's full text.
 //!
 //! Under each ask sit, in order: its open questions, what the sous owes on it, its cooks'
 //! working, queued and unread tickets, its child asks, and its finished tickets folded into one
@@ -7,12 +8,12 @@
 //! sinks; rank order holds otherwise. Work whose ask is not in the tree (unlinked, or under a
 //! dropped ask) gathers in one group at the bottom, each row tagged with its ask.
 //!
-//! The rows are rebuilt from the model on every draw and key. The layout keeps only what the
+//! The rows are rebuilt from the model on every draw and key. The tree keeps only what the
 //! head chef chose: the selected row, which rows he folded or unfolded, and the scroll offset.
 
 use crate::board::{AskId, AskState, Source};
 use crate::board_ui::{
-    Action, Context, Layout, Selected,
+    Action, Context, detail,
     digest::owed_text,
     model::{Item, Model, Owed, age, first_line},
     widgets::{self, BOLD, DIM, DONE, SOUS, WORKING, YOU, ask_tag},
@@ -39,17 +40,22 @@ const STATUS_TREE: u16 = 3;
 const WIDE: u16 = 100;
 /// The footer's height under the tree when narrow, its rule included.
 const FOOTER: u16 = 5;
-/// The most rows the card above the thread takes when wide, its rule included.
-const SIDE_CARD: usize = 8;
 /// The widest a ticket's summary gets in a card.
 const SUMMARY: usize = 100;
 
-pub fn new() -> Box<dyn Layout> {
-    Box::new(Tree::default())
+/// What the tree made of a jump to an item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Selected {
+    /// The tree has no row for the item.
+    No,
+    /// Its row is selected.
+    Row,
+    /// Its row is selected and everything about it shows beside the tree.
+    WithDetail,
 }
 
 #[derive(Default)]
-struct Tree {
+pub struct Tree {
     selected: Option<Node>,
     /// The selected row's position, for when its node goes away.
     index: usize,
@@ -62,6 +68,11 @@ struct Tree {
     folds: Vec<(Node, bool)>,
     /// The first tree line shown.
     scroll: usize,
+    /// The row the detail pane showed last frame, and how far the pane is scrolled.
+    shown: Option<Node>,
+    detail_scroll: usize,
+    /// The last frame had room for the detail pane.
+    wide: bool,
 }
 
 /// One selectable row of the tree.
@@ -616,8 +627,9 @@ impl Tree {
     }
 }
 
-impl Layout for Tree {
-    fn draw(&mut self, frame: &mut Frame, area: Rect, cx: &Context) {
+impl Tree {
+    /// Draws the main screen into `area`.
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect, cx: &Context) {
         let shape = Shape::new(cx.model);
         let rows = self.kept_rows(&shape);
         // On a short terminal the spacer goes first, then the footer shrinks, and with only a
@@ -632,7 +644,12 @@ impl Layout for Tree {
         .areas(area);
         frame.render_widget(Paragraph::new(status(cx.model)), top);
         let selected = self.resolve(&rows, cx.model).map(|i| rows[i].node.clone());
-        if area.width >= WIDE {
+        self.wide = area.width >= WIDE;
+        if selected != self.shown {
+            self.detail_scroll = 0;
+        }
+        self.shown = selected.clone();
+        if self.wide {
             let left = (area.width * 11 / 20).clamp(56, 72);
             let [tree, _, rule, _, side] = Split::horizontal([
                 Constraint::Length(left),
@@ -646,7 +663,12 @@ impl Layout for Tree {
             let bar = vec![Line::from(Span::styled("│", DIM)); usize::from(rule.height)];
             frame.render_widget(Paragraph::new(bar), rule);
             if let Some(node) = selected {
-                draw_side(frame, side, cx, &shape, &node);
+                let width = usize::from(side.width);
+                let lines = match &node {
+                    Node::Item(item) => detail::lines(cx, item, width),
+                    node => card(cx, &shape, node),
+                };
+                self.detail_scroll = detail::draw(frame, side, lines, self.detail_scroll);
             }
         } else {
             let footer = FOOTER.min(body.height.saturating_sub(MIN_TREE));
@@ -666,10 +688,14 @@ impl Layout for Tree {
         }
     }
 
-    fn key(&mut self, key: KeyEvent, cx: &Context) -> Option<Action> {
+    /// The action for a key pressed on the main screen, or `None` to leave it to the shell.
+    pub fn key(&mut self, key: KeyEvent, cx: &Context) -> Option<Action> {
         let shape = Shape::new(cx.model);
         let rows = self.kept_rows(&shape);
-        let index = self.resolve(&rows, cx.model)?;
+        // An empty board still reaches the sous.
+        let Some(index) = self.resolve(&rows, cx.model) else {
+            return (key.code == KeyCode::Char('s')).then_some(Action::JumpToSous(None));
+        };
         self.driven = true;
         let node = rows[index].node.clone();
         let ask = ask_of(cx.model, &node);
@@ -710,6 +736,10 @@ impl Layout for Tree {
                     }
                 };
             }
+            KeyCode::Char('J') | KeyCode::PageDown => self.detail_scroll += 3,
+            KeyCode::Char('K') | KeyCode::PageUp => {
+                self.detail_scroll = self.detail_scroll.saturating_sub(3)
+            }
             KeyCode::Char('o') => {
                 if let Node::Item(item) = node {
                     return Some(Action::OpenText(item));
@@ -744,7 +774,8 @@ impl Layout for Tree {
         None
     }
 
-    fn select(&mut self, item: &Item, cx: &Context) -> Selected {
+    /// Selects `item`'s row, unfolding what holds it, for the head chef's jump to an ID.
+    pub fn jump_to(&mut self, item: &Item, cx: &Context) -> Selected {
         let model = cx.model;
         let shape = Shape::new(model);
         // An ask's own row needs its parents open; anything else needs the ask it sits under.
@@ -775,46 +806,28 @@ impl Layout for Tree {
         self.select(&rows, index);
         self.ask = ask_of(model, &node);
         self.driven = true;
-        Selected::Row
+        if self.wide {
+            Selected::WithDetail
+        } else {
+            Selected::Row
+        }
     }
 
-    fn hint(&self) -> &'static str {
-        "↵ open · a answer · m msg · c/s jump"
+    /// The tree's keys for the hint line; the shell adds its own.
+    pub fn hint(&self) -> &'static str {
+        if self.wide {
+            "↵ open · J/K scroll detail · o read · a answer · m msg · c/s jump"
+        } else {
+            "↵ open · o read · a answer · m msg"
+        }
     }
-}
 
-/// The right-hand side when wide: a card for the selected row unless it is an ask, then its
-/// ask's live thread.
-fn draw_side(frame: &mut Frame, area: Rect, cx: &Context, shape: &Shape, node: &Node) {
-    let ask = ask_of(cx.model, node);
-    let card = match node {
-        Node::Item(Item::Ask(_)) => Vec::new(),
-        node => card(cx, shape, node),
-    };
-    let card_height = if card.is_empty() {
-        0
-    } else {
-        let width = usize::from(area.width.max(1));
-        let wrapped: usize = card.iter().map(|l| l.width().div_ceil(width).max(1)).sum();
-        u16::try_from((wrapped + 1).min(SIDE_CARD)).unwrap_or(u16::MAX)
-    };
-    let [top, thread] =
-        Split::vertical([Constraint::Length(card_height), Constraint::Fill(1)]).areas(area);
-    if !card.is_empty() {
-        frame.render_widget(
-            Paragraph::new(card)
-                .block(Block::default().borders(Borders::BOTTOM).border_style(DIM))
-                .wrap(Wrap { trim: true }),
-            top,
-        );
-    }
-    if let Some(ask) = ask {
-        let thread = Rect {
-            y: thread.y + u16::from(card_height > 0),
-            height: thread.height.saturating_sub(u16::from(card_height > 0)),
-            ..thread
-        };
-        widgets::draw_thread(frame, thread, cx, ask, None);
+    /// The item the last frame showed in full, so the shell can fetch a report it lacks.
+    pub fn detail(&self) -> Option<Item> {
+        match &self.shown {
+            Some(Node::Item(item)) if self.wide => Some(item.clone()),
+            _ => None,
+        }
     }
 }
 
@@ -858,6 +871,16 @@ mod tests {
             fetch_error: None,
         };
         tree.key(KeyEvent::from(code), &cx)
+    }
+
+    #[test]
+    fn an_empty_board_still_jumps_to_the_sous() {
+        let mut tree = Tree::default();
+        let model = Model::default();
+        assert_eq!(
+            press(&mut tree, &model, KeyCode::Char('s')),
+            Some(Action::JumpToSous(None))
+        );
     }
 
     fn assert_has(text: &str, wants: &[&str]) {
@@ -1257,7 +1280,7 @@ mod tests {
 
     #[test]
     fn the_hint_and_the_shells_keys_fit_sixty_columns() {
-        assert!(Tree::default().hint().width() + " · L layout · q quit".width() <= 60);
+        assert!(Tree::default().hint().width() + " · / id · q quit".width() <= 60);
     }
 
     #[test]
