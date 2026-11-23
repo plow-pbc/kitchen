@@ -4978,10 +4978,13 @@ fn hold_kitchen_lock(k: &Kitchen, id: &str) -> fs::File {
         .write(true)
         .open(locks.join(format!("{id}.lock")))
         .unwrap();
-    assert_eq!(
-        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-        0
-    );
+    // A close that its running supervisor answered returns before that supervisor exits and
+    // releases the lock, so wait for it as an open would.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        assert!(Instant::now() < deadline, "kitchen lock still held");
+        thread::sleep(Duration::from_millis(20));
+    }
     file
 }
 
