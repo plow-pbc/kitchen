@@ -108,10 +108,9 @@ impl Board {
         self.on.then(crate::pause::now)
     }
     pub fn ask(&self, id: AskId) -> Result<&Ask> {
-        self.asks
-            .iter()
-            .find(|a| a.id == id)
-            .with_context(|| format!("unknown ask {id}; run kitchen ask list for current IDs"))
+        self.asks.iter().find(|a| a.id == id).with_context(|| {
+            format!("unknown ask {id}; run kitchen ask list --state all for every ask's ID")
+        })
     }
     fn ask_mut(&mut self, id: AskId) -> &mut Ask {
         self.asks
@@ -495,13 +494,15 @@ fn explainer_link(link: &str) -> Result<String> {
         Some(rest) => url_host(rest).is_some() && !link.chars().any(char::is_whitespace),
         None => {
             let path = std::path::Path::new(&link);
-            path.is_absolute() && path.is_file()
+            let html = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
+            path.is_absolute() && path.is_file() && html
         }
     };
     if !usable {
-        bail!(
-            "Refused: the explainer {link} is neither a complete http(s) URL nor an existing file. Give a full URL with its host, like https://example.com/page.html, or the path of a page you have written."
-        );
+        bail!("Refused: pass an existing HTML file or a full https:// or http:// URL, not {link}.");
     }
     Ok(link)
 }
@@ -849,7 +850,7 @@ impl State {
         match q.state {
             QuestionState::Withdrawn => return Ok(()),
             QuestionState::Answered => bail!(
-                "Refused: question {id} is already answered, so it stays in the record. File a new question if the decision changed."
+                "Refused: question {id} is already answered, so it can't be withdrawn. File a new question if the decision changed."
             ),
             QuestionState::Open => {}
         }
@@ -1106,10 +1107,9 @@ impl<'a> Index<'a> {
         self.children.get(&parent).map_or(&[], Vec::as_slice)
     }
     fn ask(&self, id: AskId) -> Result<&'a Ask> {
-        self.asks
-            .get(&id)
-            .copied()
-            .with_context(|| format!("unknown ask {id}; run kitchen ask list for current IDs"))
+        self.asks.get(&id).copied().with_context(|| {
+            format!("unknown ask {id}; run kitchen ask list --state all for every ask's ID")
+        })
     }
     fn view(&self, id: AskId) -> Result<AskView<'a>> {
         let ask = self.ask(id)?;

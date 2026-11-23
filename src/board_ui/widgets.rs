@@ -170,7 +170,7 @@ pub fn entry_text(model: &Model, row: &EntryRow) -> String {
         Event::AskDone => "Done".into(),
         Event::AskDropped { reason } => format!("Dropped: {reason}"),
         Event::AskReopened => "Reopened".into(),
-        Event::ExplainerSet { link: Some(link) } => format!("Explainer: {link}"),
+        Event::ExplainerSet { link: Some(link) } => format!("Explainer attached: {link}"),
         Event::ExplainerSet { link: None } => "Explainer removed".into(),
         Event::TicketQueued { ticket: id, cook } => format!("{cook} queued: {}", ticket(id)),
         Event::TicketStarted { ticket: id, cook } => format!("{cook} started: {}", ticket(id)),
@@ -231,8 +231,8 @@ pub fn entry_text(model: &Model, row: &EntryRow) -> String {
 pub fn explainer_age(cx: &Context, ask: AskId) -> Option<String> {
     let explainer = cx.model.ask(ask)?.ask.explainer.as_ref()?;
     Some(match age(cx.now, explainer.set_at).as_str() {
-        "now" => "explainer just made".to_owned(),
-        old => format!("explainer {old} old"),
+        "now" => "Explainer attached just now".to_owned(),
+        old => format!("Explainer attached {old} ago"),
     })
 }
 
@@ -259,7 +259,7 @@ pub fn card(cx: &Context, item: &Item) -> Vec<Line<'static>> {
                 about.push(format!("from {kitchen}"));
             }
             if let Some(explainer) = explainer_age(cx, *id) {
-                about.push(format!("{explainer}: e open, E refresh"));
+                about.push(format!("{explainer}: e open · E ask for refresh"));
             }
             if !about.is_empty() {
                 lines.push(Line::from(Span::styled(about.join(" · "), DIM)));
@@ -294,7 +294,7 @@ pub fn card(cx: &Context, item: &Item) -> Vec<Line<'static>> {
             if q.text.trim() != first_line(&q.text) {
                 lines.insert(
                     1,
-                    Line::from(Span::styled("More to it: o reads it all", DIM)),
+                    Line::from(Span::styled("More to it: o read the full question", DIM)),
                 );
             }
             lines

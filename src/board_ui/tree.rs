@@ -940,7 +940,7 @@ impl Tree {
     /// The tree's keys for the hint line; the shell adds its own.
     pub fn hint(&self) -> &'static str {
         if self.wide {
-            "↵ open · J/K scroll detail · o read · a answer · m msg · c/s jump"
+            "↵ open · J/K scroll detail · o read · a answer · m message · c cook · s sous"
         } else {
             "↵ open · o read · a ans · m msg · c/s jump"
         }

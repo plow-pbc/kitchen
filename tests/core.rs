@@ -5230,10 +5230,10 @@ fn a_ticket_title_leads_its_text_and_names_its_board_row() {
 
     let long = "x".repeat(61);
     for (title, said) in [
-        ("two\nlines", "--title is one line"),
+        ("two\nlines", "a ticket title is one line"),
         (
             long.as_str(),
-            "--title is 61 characters; keep it to 60 or fewer",
+            "the ticket title is 61 characters; keep it to 60 or fewer",
         ),
         ("  ", "--title is empty"),
     ] {
@@ -5580,7 +5580,7 @@ fn with_the_board_off_board_commands_say_how_to_turn_it_on() {
     let off = answer(&as_agent(&k, "sous", &["ask", "list"])).unwrap_err();
     assert!(
         off.starts_with(
-            "ERR_KITCHEN The board is off in this kitchen. To turn it on, put board = true in"
+            "ERR_KITCHEN Refused: the board is off in this kitchen. To turn it on, put board = true in kitchens/"
         ),
         "{off}"
     );
@@ -5590,7 +5590,7 @@ fn with_the_board_off_board_commands_say_how_to_turn_it_on() {
         "sous",
         &["ticket", "worker", "x", "--ask", "A1"],
     ));
-    assert!(linked.unwrap_err().contains("The board is off"));
+    assert!(linked.unwrap_err().contains("the board is off"));
     let titled = answer(&as_agent(
         &k,
         "sous",
@@ -5615,7 +5615,7 @@ fn with_the_board_off_board_commands_say_how_to_turn_it_on() {
             refused["error"]
                 .as_str()
                 .unwrap()
-                .contains("The board is off"),
+                .contains("the board is off"),
             "{op}: {refused}"
         );
     }
@@ -5975,7 +5975,7 @@ fn subscribing_with_the_board_off_says_how_to_turn_it_on() {
         answer["error"]
             .as_str()
             .unwrap()
-            .starts_with("The board is off in this kitchen"),
+            .starts_with("Refused: the board is off in this kitchen"),
         "{answer}"
     );
 }
@@ -6090,7 +6090,7 @@ fn peer_retries_keep_their_link_and_replies_must_answer_a_ticket_this_kitchen_se
     )
     .unwrap_err();
     assert!(
-        unchecked.contains("its supervisor isn't running to check this ticket's ask")
+        unchecked.contains("supervisor isn't running, so it can't check this ticket's --ask")
             && unchecked.contains("open --resume --detach"),
         "{unchecked}"
     );
@@ -6654,19 +6654,15 @@ fn the_board_with_the_board_off_says_how_to_turn_it_on() {
     k.open();
     let off = answer(&k.command().args(["board", "--digest"]).output().unwrap()).unwrap_err();
     assert!(
-        off.starts_with("ERR_KITCHEN The board is off in this kitchen. To turn it on"),
+        off.starts_with("ERR_KITCHEN Refused: the board is off in this kitchen. To turn it on"),
         "{off}"
     );
     let id = k.instance();
     let id = id.file_name().unwrap().to_string_lossy();
+    // Only the kitchen's own file, named inside the state folder: no absolute path.
     assert!(
-        off.contains(&format!(
-            "{}/config.toml for this kitchen alone, ",
-            k.instance().display()
-        )) && off.contains(".kitchen/config.toml for every kitchen of this project, or ")
-            && off.contains(&format!(
-                "kitchen --kitchen-id {id} suspend and kitchen --kitchen-id {id} open --resume"
-            )),
+        off.contains(&format!("put board = true in kitchens/{id}/config.toml in the kitchen state folder, then run kitchen --kitchen-id {id} suspend and kitchen --kitchen-id {id} open --resume."))
+            && !off.contains(&*k.home.path().to_string_lossy()),
         "{off}"
     );
 }
@@ -6796,7 +6792,7 @@ fn a_jump_types_nothing_and_only_the_head_chefs_ask_tag_can_be_typed() {
         unknown["error"]
             .as_str()
             .unwrap()
-            .contains("unknown ask A9"),
+            .contains("unknown ask A9; run kitchen ask list --state all for every ask's ID"),
         "{unknown}"
     );
     let cook =
@@ -6875,7 +6871,7 @@ fn explainers_show_in_listings_and_snapshots_and_the_head_chef_can_ask_for_a_ref
     assert!(
         hostless
             .unwrap_err()
-            .contains("Give a full URL with its host")
+            .contains("Refused: pass an existing HTML file or a full https:// or http:// URL")
     );
     assert_eq!(
         k.call(&["ask", "list"])["asks"][0]["explainer"]["link"],
@@ -7516,6 +7512,59 @@ fn an_argument_that_is_not_utf8_is_a_usage_error_not_a_crash() {
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(String::from_utf8_lossy(&out.stderr).starts_with("ERR_USAGE "));
     }
+}
+
+#[test]
+fn help_says_who_uses_each_board_command_and_its_examples_paste_cleanly() {
+    let k = Kitchen::new();
+    let help = |args: &[&str]| {
+        let out = k.command().args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let top = help(&["--help"]);
+    for (command, says) in [
+        (
+            "ask",
+            "the sous creates and updates asks; the head chef lists and reads them. Requires board = true",
+        ),
+        (
+            "question",
+            "the sous files them; the head chef lists, reads and answers them. Requires board = true",
+        ),
+        (
+            "board",
+            "Show what waits on you, what the sous owes, and every ask. Requires board = true",
+        ),
+        (
+            "config",
+            "A running kitchen keeps the values it read when it started",
+        ),
+    ] {
+        let line = top
+            .lines()
+            .find(|l| l.trim_start().starts_with(command))
+            .unwrap();
+        assert!(line.contains(says), "{line}");
+    }
+    let ask = help(&["ask", "--help"]);
+    assert!(ask.contains("  # prints A1\n  kitchen ask create"), "{ask}");
+    assert!(!ask.contains("-> ") && !ask.contains("      ("), "{ask}");
+    let board = help(&["board", "--help"]);
+    assert!(!board.contains("rex"), "{board}");
+    assert!(
+        board.contains("an ask, question, ticket or report ID"),
+        "{board}"
+    );
+    let ticket = help(&["ticket", "--help"]);
+    for says in [
+        "Board only. Link a new ticket to an open ask on your board. Required when your board is on. For a reply, use --reply-to",
+        "Board only. Title the ask created by the receiving kitchen's board",
+        "Board only. Makes a retry safe",
+    ] {
+        assert!(ticket.contains(says), "{ticket}");
+    }
+    assert!(!help(&["question", "answer", "--help"]).contains(" his "));
 }
 
 #[test]

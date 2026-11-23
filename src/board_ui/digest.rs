@@ -171,7 +171,7 @@ impl<'a> Digest<'a> {
     /// The digest as text wrapped to `width` columns.
     pub fn text(&self, width: usize) -> String {
         let mut out = Out::new(width);
-        out.line(0, &format!("Kitchen board, revision {}", self.revision));
+        out.line(0, "Kitchen board");
 
         out.section("Waiting on the head chef");
         for q in &self.waiting {
@@ -231,8 +231,7 @@ impl<'a> Digest<'a> {
         }
         out.none(self.asks.is_empty());
         if self.dropped > 0 {
-            let s = if self.dropped == 1 { "" } else { "s" };
-            out.line(2, &format!("({} dropped ask{s} folded away)", self.dropped));
+            out.line(2, &format!("Dropped asks omitted: {}", self.dropped));
         }
         out.text
     }
@@ -387,7 +386,7 @@ mod tests {
             "eng completed now [A2] #id Write a failing test",
             "A1 Fix the login bug",
             "    A2 Add a test",
-            "(1 dropped ask folded away)",
+            "Dropped asks omitted: 1",
         ] {
             assert!(text.contains(want), "missing {want:?} in\n{text}");
         }

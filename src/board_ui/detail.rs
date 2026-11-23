@@ -152,7 +152,11 @@ fn item_detail(cx: &Context, item: &Item, d: &mut Detail) {
                         Author::HeadChef => "You wrote",
                         Author::Sous => "The sous wrote",
                     };
-                    d.add(BOLD, format!("{who} {} ago", age(cx.now, row.entry.at)));
+                    let when = match age(cx.now, row.entry.at).as_str() {
+                        "now" => "just now".to_owned(),
+                        old => format!("{old} ago"),
+                    };
+                    d.add(BOLD, format!("{who} {when}"));
                     d.add(Style::new(), text.clone());
                 }
                 _ => d.add(Style::new(), widgets::entry_text(model, row)),

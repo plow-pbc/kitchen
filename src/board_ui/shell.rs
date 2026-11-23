@@ -50,7 +50,7 @@ const LOADING: &str = super::detail::FETCHING;
 const LABEL_SEEN: usize = 3;
 /// The shell's own keys, added to the tree's hint where they fit, the shorter form if only that
 /// does.
-const SHELL_KEYS: [&str; 2] = [" · / id · q quit", " · q quit"];
+const SHELL_KEYS: [&str; 2] = [" · / find · q quit", " · q quit"];
 /// The longest a new snapshot waits for the next key to end the board's wait.
 const POLL: Duration = Duration::from_millis(20);
 
@@ -736,7 +736,7 @@ impl Shell {
         let id = id.trim().trim_start_matches('[').trim_end_matches(']');
         let model = &self.model;
         if id.is_empty() {
-            return Err("Type an ID such as Q6, A3 or a ticket ID".into());
+            return Err("Type an ask, question, ticket or report ID, such as A3 or Q6".into());
         }
         let question = id.parse::<QuestionId>().ok();
         let ask = id.parse::<AskId>().ok();
@@ -1089,7 +1089,7 @@ impl Shell {
         match &self.input {
             None => Vec::new(),
             Some(Input::Find { text }) => vec![
-                rule("Go to an ID: Q6, A3 or a ticket ID".into()),
+                rule("Go to an ask, question, ticket or report ID".into()),
                 Line::from(vec![
                     Span::styled("› ", YOU),
                     Span::raw(tail(text, width.saturating_sub(3))),
@@ -1350,7 +1350,7 @@ mod tests {
             "›   ? Q1 Ship today, or wait for review?",
             "#id qa Check the fix",
             "▾ A2 Add a test",
-            "↵ open · o read · a ans · m msg · c/s jump · / id · q quit",
+            "↵ open · o read · a ans · m msg · c/s jump · / find · q quit",
         ] {
             assert!(text.contains(want), "missing {want:?} in\n{text}");
         }
@@ -1511,7 +1511,10 @@ mod tests {
         let mut shell = shell();
         shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
         let text = screen(&mut shell, 60);
-        assert!(text.contains("More to it: o reads it all"), "{text}");
+        assert!(
+            text.contains("More to it: o read the full question"),
+            "{text}"
+        );
         assert!(text.contains("o read"), "{text}");
         assert!(!text.contains("Review is a day out."), "{text}");
         press(&mut shell, KeyCode::Char('o'));
@@ -1548,7 +1551,7 @@ mod tests {
             text
         };
         assert!(
-            prompt.contains("Go to an ID: Q6, A3 or a ticket ID"),
+            prompt.contains("Go to an ask, question, ticket or report ID"),
             "{prompt}"
         );
         jump(&mut shell, "q1");
@@ -1743,7 +1746,7 @@ mod tests {
         let hint = text.lines().last().unwrap().trim_end();
         assert_eq!(
             hint,
-            "↵ open · o read · a ans · m msg · c/s jump · / id · q quit"
+            "↵ open · o read · a ans · m msg · c/s jump · / find · q quit"
         );
     }
 
@@ -1933,12 +1936,12 @@ mod tests {
             .map(|line| line.to_string())
             .collect();
         assert!(
-            card[1].contains("explainer 3h old: e open, E refresh"),
+            card[1].contains("Explainer attached 3h ago: e open · E ask for refresh"),
             "{card:?}"
         );
         assert!(!card.concat().contains("ticket"), "no counts: {card:?}");
         shell.apply(Action::OpenThread(AskId(2)));
-        assert!(screen(&mut shell, 60).contains("open · explainer 3h old"));
+        assert!(screen(&mut shell, 60).contains("open · Explainer attached 3h ago"));
         // An ask without one says so instead of asking anybody.
         shell.apply(Action::RefreshExplainer(AskId(1)));
         assert_eq!(
@@ -2347,6 +2350,32 @@ mod tests {
             compose_id(&shell),
             (id, true),
             "a retry reuses the request ID"
+        );
+    }
+
+    #[test]
+    fn a_message_from_just_now_says_so() {
+        let mut state = state();
+        state.post(AskId(1), Author::Sous, "On it").unwrap();
+        let shell = {
+            let mut shell = shell();
+            shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
+            shell
+        };
+        let index = shell.model.entries.len() - 1;
+        let cx = Context {
+            model: &shell.model,
+            now: crate::pause::now(),
+            fetched: &shell.fetched,
+            fetch_error: None,
+        };
+        let text: Vec<String> = super::super::detail::lines(&cx, &Item::Entry(index), 80)
+            .iter()
+            .map(|l| l.to_string())
+            .collect();
+        assert!(
+            text.iter().any(|l| l == "The sous wrote just now"),
+            "{text:?}"
         );
     }
 

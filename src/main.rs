@@ -31,6 +31,13 @@ use std::{
     time::Duration,
 };
 
+/// The help of every --request-id, as a literal so one option can add to it.
+macro_rules! request_id_help {
+    () => {
+        "Makes a retry safe: the same KEY with the same request returns the first result instead of doing it twice"
+    };
+}
+
 #[derive(Parser)]
 #[command(
     version = update::version(),
@@ -98,6 +105,7 @@ enum Action {
     ClockOut { name: String },
     /// Queue a task for a cook or another kitchen’s sous.
     Ticket {
+        /// The cook to ticket, or sous for another kitchen's sous (with --kitchen).
         name: String,
         /// Full task instructions, including the expected result.
         #[arg(allow_hyphen_values = true)]
@@ -109,13 +117,12 @@ enum Action {
         /// Peer ticket ID to answer without asking for another reply.
         #[arg(long)]
         reply_to: Option<String>,
-        /// Board only: the board ask this ticket serves; required while the board is on, except
-        /// for --reply-to answers. For another kitchen's sous, an ask on your own board.
+        /// Board only. Link a new ticket to an open ask on your board. Required when your board is
+        /// on. For a reply, use --reply-to.
         #[arg(long, value_name = "ID", conflicts_with = "reply_to")]
         ask: Option<board::AskId>,
-        /// Board only, for another kitchen's sous: the title of the ask that kitchen's board
-        /// creates for this ticket. Defaults to the ticket's first line, its --title when given. A title that is exactly a flag is
-        /// written --new-ask=--TITLE.
+        /// Board only. Title the ask created by the receiving kitchen's board. Defaults to the
+        /// ticket's first nonblank line. A title that is exactly a flag is written --new-ask=--TITLE.
         #[arg(
             long,
             value_name = "TITLE",
@@ -123,20 +130,21 @@ enum Action {
             allow_hyphen_values = true
         )]
         new_ask: Option<String>,
-        /// Board only: makes a retry safe: the same KEY with the same request returns the first
-        /// result instead of doing it twice.
-        #[arg(long, value_name = "KEY")]
+        #[arg(long, value_name = "KEY", help = concat!("Board only. ", request_id_help!()))]
         request_id: Option<String>,
     },
-    /// Keep the board's asks: what the head chef asked for, as a tree. Needs the board setting.
+    /// What the head chef asked for, as a tree: the sous creates and updates asks; the head chef
+    /// lists and reads them. Requires board = true.
     #[command(subcommand, after_help = ASK_EXAMPLE)]
     Ask(AskAction),
-    /// File the decisions the sous needs from the head chef, and record the answers. Needs the
-    /// board setting.
+    /// Decisions the sous needs from the head chef: the sous files them; the head chef lists,
+    /// reads and answers them. Requires board = true.
     #[command(subcommand, after_help = ASK_EXAMPLE)]
     Question(QuestionAction),
-    /// Show the board: what waits on you, what the sous owes, and the asks and their work.
-    /// Live in a terminal; on a pipe, or with --digest, plain text. Needs the board setting.
+    /// Show what waits on you, what the sous owes, and every ask. Requires board = true.
+    ///
+    /// Live in a terminal; on a pipe, or with --digest, plain text; with --json, the digest as
+    /// JSON.
     Board {
         /// Print the board once as plain text, wrapped to the terminal or COLUMNS.
         #[arg(long, conflicts_with = "json")]
@@ -146,10 +154,10 @@ enum Action {
         json: bool,
         /// Inside Rex: open jumps to an agent in a split of this Rex session instead of in
         /// the board's own pane.
-        #[arg(long, value_name = "SESSION", conflicts_with_all = ["digest", "json"])]
+        #[arg(long, value_name = "SESSION", conflicts_with_all = ["digest", "json"], hide = true)]
         rex_session: Option<String>,
-        /// Open the live board on this item, with its full detail: a question (Q6), an ask
-        /// (A3) or a ticket ID.
+        /// Open the live board on this item, with its full detail: an ask, question, ticket or
+        /// report ID, such as A3 or Q6.
         #[arg(long, value_name = "ID", conflicts_with_all = ["digest", "json"])]
         select: Option<String>,
     },
@@ -174,7 +182,8 @@ enum Action {
         #[arg(long)]
         json: bool,
     },
-    /// Show this kitchen's settings (permissions, board) and the file each came from.
+    /// Show this kitchen's settings (permissions, board) as its settings files set them now, and
+    /// the file each came from. A running kitchen keeps the values it read when it started.
     Config,
     /// List known kitchens and running supervisors.
     Ls,
@@ -208,21 +217,26 @@ enum Action {
 /// The refusal of `--ask` on a ticket from a kitchen whose board is off.
 pub const BOARD_OFF_ASK: &str = "Refused: --ask names an ask on your own kitchen's board, and your kitchen's board is off. Send without --ask.";
 
-const REQUEST_ID: &str = "Makes a retry safe: the same KEY with the same request returns the first result instead of doing it twice";
+const REQUEST_ID: &str = request_id_help!();
 
 const ASK_EXAMPLE: &str = "\
 Example, from the sous (each command prints the new ID; use the one you get):
-  kitchen ask create \"Fix the login bug\"                          -> A1
-  kitchen ask create \"Add a regression test\" --parent A1          -> A2
+  # prints A1
+  kitchen ask create \"Fix the login bug\"
+  # prints A2
+  kitchen ask create \"Add a regression test\" --parent A1
   kitchen ticket eng \"Write a failing test for the login bug; report DONE.\" \\
       --title \"Login bug regression test\" --ask A2
+  # prints Q1
   kitchen question file A1 \"Ship today?
 The login fix is ready; review would take a day.\" \\
       --option \"Ship today\" \"users are locked out now\" \\
       --option \"Wait for review\" \"the fix touches session handling\" \\
-      --recommend 1                                                 -> Q1
-  kitchen question answer Q1 --choice 1      (the head chef said so in chat)
-  kitchen ask thread A1                      (the ask and its events, oldest first)
+      --recommend 1
+  # the head chef said so in chat
+  kitchen question answer Q1 --choice 1
+  # the ask and its events, oldest first
+  kitchen ask thread A1
 
 Text may start with a hyphen. When the text of --title, --drop or --reason is exactly one of
 the command's flags, join them with =, as in --title=--done.";
@@ -247,7 +261,9 @@ enum AskAction {
         .args(["title", "parent", "root", "rank", "done", "reopen", "drop", "explainer",
             "no_explainer"])))]
     Update {
+        /// The ask to change, such as A3.
         ask: board::AskId,
+        /// Its new title.
         #[arg(long, allow_hyphen_values = true)]
         title: Option<String>,
         /// Move it under this ask.
@@ -268,8 +284,8 @@ enum AskAction {
         /// It won't be done, and why. Withdraws its open questions.
         #[arg(long, value_name = "REASON", allow_hyphen_values = true)]
         drop: Option<String>,
-        /// Attach an HTML page explaining the ask: a file path or an http(s) URL. Attach it
-        /// again after refreshing it, so the board shows its new age.
+        /// Attach a page explaining the ask: an existing .html or .htm file, or a full http(s)
+        /// URL. Attach it again after refreshing it, so the board shows its new age.
         #[arg(long, value_name = "LINK", conflicts_with = "no_explainer")]
         explainer: Option<String>,
         /// Detach the ask's explainer.
@@ -287,7 +303,9 @@ enum AskAction {
     Thread { ask: board::AskId },
     /// Move a ticket to another ask, for example when an ask splits; both threads record it.
     Relink {
+        /// The ticket ID, or a unique prefix of it.
         ticket: String,
+        /// The ask to link it to.
         #[arg(long, value_name = "ID")]
         ask: board::AskId,
     },
@@ -321,8 +339,8 @@ enum QuestionAction {
         #[arg(long, value_name = "KEY", help = REQUEST_ID)]
         request_id: Option<String>,
     },
-    /// Record the head chef's answer: an option number, or the head chef's own words. The sous records
-    /// answers given in chat; from the head chef's shell the answer also goes to the sous.
+    /// Record the head chef's answer: an option number or their own words. Run from the head
+    /// chef's shell, it also tells the sous.
     #[command(group(clap::ArgGroup::new("reply").required(true).args(["choice", "text"])))]
     Answer {
         question: board::QuestionId,
@@ -336,13 +354,16 @@ enum QuestionAction {
     /// Withdraw an open question; its history stays in the thread.
     Withdraw {
         question: board::QuestionId,
+        /// Why it no longer needs an answer.
         #[arg(long, allow_hyphen_values = true)]
         reason: Option<String>,
     },
     /// List questions; open ones by default.
     List {
+        /// Only the questions on this ask.
         #[arg(long, value_name = "ID")]
         ask: Option<board::AskId>,
+        /// Which questions to list.
         #[arg(long, value_enum, default_value_t)]
         state: board::QuestionFilter,
     },
@@ -692,7 +713,7 @@ fn run(cli: Cli) -> Result<()> {
                         _ => {
                             let id = own.file_name().unwrap_or_default().to_string_lossy();
                             bail!(
-                                "Refused: your kitchen may keep a board, and its supervisor isn't running to check this ticket's ask. Start it with kitchen --kitchen-id {} open --resume --detach, then send again.",
+                                "Refused: your kitchen's supervisor isn't running, so it can't check this ticket's --ask. Start it with kitchen --kitchen-id {} open --resume --detach, then send again.",
                                 platform::quote(&id)
                             );
                         }
@@ -1186,13 +1207,11 @@ fn titled(title: &str, text: &str) -> Result<String> {
         bail!("Refused: --title is empty; give the ticket a few words, or leave --title out.");
     }
     if title.contains(['\n', '\r']) {
-        bail!("Refused: --title is one line; put the detail in the ticket text.");
+        bail!("Refused: a ticket title is one line; put the detail in the ticket text.");
     }
     let length = title.chars().count();
     if length > TITLE_MAX {
-        bail!(
-            "Refused: --title is {length} characters; keep it to {TITLE_MAX} or fewer, a few words naming the work."
-        );
+        bail!("Refused: the ticket title is {length} characters; keep it to {TITLE_MAX} or fewer.");
     }
     Ok(format!("{title}\n\n{text}"))
 }

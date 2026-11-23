@@ -476,19 +476,26 @@ fn an_explainer_is_attached_refreshed_and_detached_and_a_refresh_asks_the_sous()
     s.create_ask("ship", None, None, Source::HeadChef).unwrap();
     let error = s.refresh_explainer(ask(1)).unwrap_err().to_string();
     assert!(error.contains("no explainer to refresh"), "{error}");
-    let page = tempfile::NamedTempFile::new().unwrap();
+    let page = tempfile::Builder::new().suffix(".html").tempfile().unwrap();
     let path = page.path().display().to_string();
+    let text = tempfile::NamedTempFile::new().unwrap();
+    let text = text.path().display().to_string();
     let attach = |link: Option<&str>| AskChanges {
         explainer: Some(link.map(String::from)),
         ..Default::default()
     };
-    for bad in ["relative.html", "/no/such/page.html", "ftp://x/y"] {
+    for bad in [
+        "relative.html",
+        "/no/such/page.html",
+        "ftp://x/y",
+        text.as_str(),
+    ] {
         let error = s
             .update_ask(ask(1), &attach(Some(bad)))
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("neither a complete http(s) URL nor an existing file"),
+            error.contains("Refused: pass an existing HTML file or a full https:// or http:// URL"),
             "{error}"
         );
     }
@@ -568,7 +575,7 @@ fn an_explainer_url_needs_a_host_and_a_refused_one_keeps_the_working_link() {
     ] {
         let error = attach(&mut s, bad).unwrap_err().to_string();
         assert!(
-            error.contains("Give a full URL with its host"),
+            error.contains("Refused: pass an existing HTML file or a full https:// or http:// URL"),
             "{bad}: {error}"
         );
     }

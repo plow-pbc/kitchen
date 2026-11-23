@@ -122,26 +122,16 @@ impl Supervisor {
     pub(super) fn same_board(&self, request: &Request) -> Result<()> {
         match request.history() {
             Some(history) if history != self.state.board.history => bail!(
-                "Refused: this was sent from a board of the kitchen before it was closed and opened again, so its IDs name other records now. Nothing changed; check the board again and resend."
+                "Refused: the kitchen was closed and opened again since this board loaded, so its IDs now name other items. Nothing changed; reopen the board and try again."
             ),
             _ => Ok(()),
         }
     }
 
     pub(super) fn board_off(&self) -> anyhow::Error {
-        let file = crate::settings::files_for_kitchen(&self.home)
-            .map(|[global, project, own]| {
-                format!(
-                    "{} for this kitchen alone, {} for every kitchen of this project, or {} for every kitchen",
-                    own.display(),
-                    project.display(),
-                    global.display()
-                )
-            })
-            .unwrap_or_else(|_| "the project's .kitchen/config.toml".into());
         let id = self.home.file_name().unwrap_or_default().to_string_lossy();
         anyhow::anyhow!(
-            "The board is off in this kitchen. To turn it on, put board = true in {file}, then restart the kitchen with kitchen --kitchen-id {id} suspend and kitchen --kitchen-id {id} open --resume."
+            "Refused: the board is off in this kitchen. To turn it on, put board = true in kitchens/{id}/config.toml in the kitchen state folder, then run kitchen --kitchen-id {id} suspend and kitchen --kitchen-id {id} open --resume."
         )
     }
 
