@@ -95,11 +95,12 @@ impl Supervisor {
             a.ticket_prompt = None;
         }
     }
-    /// Reports the cook's open ticket as interrupted and lets its queue move. Its turn's prompt is
-    /// kept, so a reply that still arrives becomes an untracked report.
+    /// Reports the cook's open ticket as interrupted and lets its queue move. Its turn is kept
+    /// apart, so a reply that still arrives becomes an untracked report.
     fn free(&mut self, name: &str, reason: &str) {
         let a = self.state.agents.get_mut(name).unwrap();
         a.busy = false;
+        a.released = a.prompt.take().or(a.released.take());
         a.ticket_prompt = None;
         if let Some(ticket) = a.active.take() {
             self.state.report(&ticket, reason.into(), "interrupted");
@@ -166,6 +167,7 @@ impl Supervisor {
             ticket_prompt: None,
             session: Some(execution.clone()),
             last_observed_turn: None,
+            released: None,
             context: None,
             transcript: None,
             imported: false,

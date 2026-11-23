@@ -1037,12 +1037,24 @@ fn release_frees_the_cook_and_keeps_its_late_reply() {
     assert!(a.paused.is_none() && a.blocked.is_none() && a.active.is_none() && !a.busy);
     assert_eq!(s.state.tickets[0].status, "interrupted");
     assert_eq!(s.state.tickets[1].status, "queued");
+    // The queue moves on before the released turn's reply arrives, as a Codex delivery records it.
+    let a = s.state.agents.get_mut("eng").unwrap();
+    (a.active, a.prompt, a.ticket_prompt) =
+        (Some("t2".into()), Some("p2".into()), Some("p2".into()));
+    a.busy = true;
+    s.state.tickets[1].status = "delivered".into();
     s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":"late reply"}}), "late");
     let late = s.state.reports.last().unwrap();
     assert_eq!(
         (late.ticket.as_deref(), late.text.as_str()),
         (None, "late reply")
     );
+    let a = &s.state.agents["eng"];
+    assert_eq!(
+        (a.active.as_deref(), a.prompt.as_deref()),
+        (Some("t2"), Some("p2"))
+    );
+    assert!(a.busy);
 }
 #[test]
 fn reconnect_facts_never_reach_a_replacement_cook() {
