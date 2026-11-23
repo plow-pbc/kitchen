@@ -734,7 +734,7 @@ impl Tree {
                 let width = usize::from(side.width);
                 let lines = match &node {
                     Node::Item(item) => detail::lines(cx, item, width),
-                    node => card(cx, node),
+                    node => detail::wrapped(card(cx, node), width),
                 };
                 self.detail_scroll = detail::draw(frame, side, lines, self.detail_scroll);
             }

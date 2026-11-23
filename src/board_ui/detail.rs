@@ -294,3 +294,17 @@ pub fn draw(
     }
     scroll
 }
+
+/// `lines` wrapped to `width`, each keeping its first span's style.
+pub fn wrapped(lines: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>> {
+    lines
+        .into_iter()
+        .flat_map(|line| {
+            let style = line.spans.first().map_or(line.style, |s| s.style);
+            let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            wrap(&text, width, 0, 0)
+                .into_iter()
+                .map(move |row| Line::from(Span::styled(row, style)))
+        })
+        .collect()
+}
