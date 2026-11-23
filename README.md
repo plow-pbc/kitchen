@@ -2,7 +2,7 @@
 
 Run a team of Claude Code and Codex agents, led by a Claude Code session you talk to.
 
-The session you talk to is the **sous**. The sous hands **tickets** (tasks) to **cooks** (coding agents) and
+You are the **head chef**. The session you talk to is the **sous**. The sous hands **tickets** (tasks) to **cooks** (coding agents) and
 reads their **reports** when they finish.
 
 ## Install
@@ -101,14 +101,17 @@ from you as **questions**, and links each ticket to the ask it serves. Turn it o
 one of these files:
 
 - For all of your kitchens: `~/.kitchen/config.toml`.
-- For every kitchen of one project: the project's `.kitchen/config.toml`.
+- For every kitchen of one project, including the worktrees opened from it: the project's `.kitchen/config.toml`.
 - For one kitchen only: `~/.kitchen/kitchens/<id>/config.toml`, where `kitchen ls` shows the `<id>`.
 
+When more than one of these sets it, the last one wins: global, then project, then the kitchen's own.
+
 A kitchen reads the setting when it starts, so restart a running one with `kitchen suspend`, then
-`kitchen open --resume`. `kitchen config` shows whether the board is on and which file set it. `kitchen board` then
-shows what waits on you, what the sous owes you and every ask with its work. With the board off, `kitchen ask`,
-`kitchen question` and `kitchen board` refuse and say how to turn it on, and the kitchen keeps the state format of
-releases before the board. Once it has run with the board on, it keeps the board's format even if you turn it off.
+`kitchen open --resume`. `kitchen config` shows the setting in these files now and which file set it; a running
+kitchen keeps the value it read when it started. `kitchen board` then shows what waits on you, what the sous owes you
+and every ask with its work. With the board off, `kitchen ask`, `kitchen question` and `kitchen board` refuse and say
+how to turn it on, and an older release of kitchen can still resume the kitchen. Once a kitchen has run with the board
+on, an older release can't resume it, even after you turn the board off.
 
 ## Updating
 
@@ -126,8 +129,8 @@ are deleted on close, and every worktree of a repository shares one **wiki**, wh
 `$KITCHEN_NOTES` and `$KITCHEN_WIKI`.
 
 By default, agents keep their permission checks: Claude runs in auto mode, and Codex in its sandbox with approvals.
-To turn them off, put `permissions = "yolo"` in `~/.kitchen/config.toml`, in a project's `.kitchen/config.toml`, or in
-one kitchen's own `~/.kitchen/kitchens/<id>/config.toml`; each key takes the last of these that sets it.
+To turn them off, put `permissions = "yolo"` in one of the settings files listed under [The board](#the-board); the
+same order decides which one wins.
 A change applies to agents that start after it: a new kitchen's sous, newly hired cooks, and agents that
 `kitchen open --resume` restarts. Agents already running keep the setting they started with; to apply it to them, run
 `kitchen suspend`, then `kitchen open --resume`. `kitchen config` shows which file set it, and `kitchen status` shows
