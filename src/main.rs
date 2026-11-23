@@ -109,12 +109,12 @@ enum Action {
         /// Peer ticket ID to answer without asking for another reply.
         #[arg(long)]
         reply_to: Option<String>,
-        /// The board ask this ticket serves; required while the board is on, except for
-        /// --reply-to answers. For another kitchen's sous, an ask on your own board.
+        /// Board only: the board ask this ticket serves; required while the board is on, except
+        /// for --reply-to answers. For another kitchen's sous, an ask on your own board.
         #[arg(long, value_name = "ID", conflicts_with = "reply_to")]
         ask: Option<board::AskId>,
-        /// For another kitchen's sous: the title of the ask that kitchen's board creates for this
-        /// ticket. Defaults to the ticket's first line, its --title when given. A title that is exactly a flag is
+        /// Board only, for another kitchen's sous: the title of the ask that kitchen's board
+        /// creates for this ticket. Defaults to the ticket's first line, its --title when given. A title that is exactly a flag is
         /// written --new-ask=--TITLE.
         #[arg(
             long,
@@ -129,7 +129,8 @@ enum Action {
     /// Keep the board's asks: what the head chef asked for, as a tree. Needs the board setting.
     #[command(subcommand, after_help = ASK_EXAMPLE)]
     Ask(AskAction),
-    /// File the decisions the sous needs from the head chef, and record his answers.
+    /// File the decisions the sous needs from the head chef, and record the answers. Needs the
+    /// board setting.
     #[command(subcommand, after_help = ASK_EXAMPLE)]
     Question(QuestionAction),
     /// Show the board: what waits on you, what the sous owes, and the asks and their work.
@@ -315,15 +316,15 @@ enum QuestionAction {
         #[arg(long, value_name = "KEY", help = REQUEST_ID)]
         request_id: Option<String>,
     },
-    /// Record the head chef's answer: an option number, or his own words. The sous records
+    /// Record the head chef's answer: an option number, or the head chef's own words. The sous records
     /// answers given in chat; from the head chef's shell the answer also goes to the sous.
     #[command(group(clap::ArgGroup::new("reply").required(true).args(["choice", "text"])))]
     Answer {
         question: board::QuestionId,
-        /// The 1-based option he picked.
+        /// The 1-based option the head chef picked.
         #[arg(long, value_name = "N")]
         choice: Option<usize>,
-        /// His answer in his own words.
+        /// The head chef's answer, in their own words.
         #[arg(allow_hyphen_values = true)]
         text: Option<String>,
     },
