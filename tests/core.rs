@@ -7726,7 +7726,7 @@ fn help_says_who_uses_each_board_command_and_its_examples_paste_cleanly() {
         ),
         (
             "config",
-            "A running kitchen keeps the values it read when it started",
+            "A running kitchen keeps the board setting it read when it started",
         ),
     ] {
         let line = top
@@ -7748,11 +7748,16 @@ fn help_says_who_uses_each_board_command_and_its_examples_paste_cleanly() {
     for says in [
         "Board only. Link a new ticket to an open ask on your board. Required when your board is on. For a reply, use --reply-to",
         "Board only. Title the ask created by the receiving kitchen's board",
-        "Board only. Makes a retry safe",
+        "Board only. When the receiving kitchen's board is on, the same KEY with the same request returns the first result instead of doing it twice. A kitchen with its board off keeps no keys",
     ] {
         assert!(ticket.contains(says), "{ticket}");
     }
     assert!(!help(&["question", "answer", "--help"]).contains(" his "));
+    let relink = help(&["ask", "relink", "--help"]);
+    assert!(
+        relink.contains("The full or displayed ticket ID"),
+        "{relink}"
+    );
 }
 
 #[test]

@@ -31,13 +31,6 @@ use std::{
     time::Duration,
 };
 
-/// The help of every --request-id, as a literal so one option can add to it.
-macro_rules! request_id_help {
-    () => {
-        "Makes a retry safe: the same KEY with the same request returns the first result instead of doing it twice"
-    };
-}
-
 #[derive(Parser)]
 #[command(
     version = update::version(),
@@ -130,7 +123,11 @@ enum Action {
             allow_hyphen_values = true
         )]
         new_ask: Option<String>,
-        #[arg(long, value_name = "KEY", help = concat!("Board only. ", request_id_help!()))]
+        #[arg(
+            long,
+            value_name = "KEY",
+            help = "Board only. When the receiving kitchen's board is on, the same KEY with the same request returns the first result instead of doing it twice. A kitchen with its board off keeps no keys"
+        )]
         request_id: Option<String>,
     },
     /// What the head chef asked for, as a tree: the sous creates and updates asks; the head chef
@@ -183,7 +180,7 @@ enum Action {
         json: bool,
     },
     /// Show this kitchen's settings (permissions, board) as its settings files set them now, and
-    /// the file each came from. A running kitchen keeps the values it read when it started.
+    /// the file each came from. A running kitchen keeps the board setting it read when it started.
     Config,
     /// List known kitchens and running supervisors.
     Ls,
@@ -217,7 +214,7 @@ enum Action {
 /// The refusal of `--ask` on a ticket from a kitchen whose board is off.
 pub const BOARD_OFF_ASK: &str = "Refused: --ask names an ask on your own kitchen's board, and your kitchen's board is off. Send without --ask.";
 
-const REQUEST_ID: &str = request_id_help!();
+const REQUEST_ID: &str = "Makes a retry safe: the same KEY with the same request returns the first result instead of doing it twice";
 
 const ASK_EXAMPLE: &str = "\
 Example, from the sous (each command prints the new ID; use the one you get):
@@ -303,7 +300,7 @@ enum AskAction {
     Thread { ask: board::AskId },
     /// Move a ticket to another ask, for example when an ask splits; both threads record it.
     Relink {
-        /// The ticket ID, or a unique prefix of it.
+        /// The full or displayed ticket ID.
         ticket: String,
         /// The ask to link it to.
         #[arg(long, value_name = "ID")]
