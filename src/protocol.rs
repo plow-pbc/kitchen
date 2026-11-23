@@ -88,6 +88,11 @@ pub enum Request {
         key: String,
         expect: String,
     },
+    Type {
+        name: String,
+        text: String,
+        expect: String,
+    },
     /// An `op` this build does not know; `decode_request` refuses it, so the supervisor never sees it.
     #[serde(other)]
     Unknown,

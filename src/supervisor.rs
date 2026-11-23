@@ -608,7 +608,16 @@ impl Supervisor {
                     json!({"agent":a.name,"state":a.state(alive),"lines":screen.lines().collect::<Vec<_>>()}),
                 )
             }
-            Request::Press { name, key, expect } => {
+            Request::Press {
+                name,
+                key: input,
+                expect,
+            }
+            | Request::Type {
+                name,
+                text: input,
+                expect,
+            } => {
                 let a = self
                     .state
                     .agents
@@ -620,12 +629,17 @@ impl Supervisor {
                         "STALE_SCREEN: expected text is no longer on screen; run kitchen peek and retry with current text"
                     );
                 }
-                if let Handle::Hosted(h) = &a.handle {
-                    self.host.press(h, key)?;
-                } else {
+                let Handle::Hosted(h) = &a.handle else {
                     bail!("UNSUPPORTED: foreground keyboard");
+                };
+                if matches!(request, Request::Press { .. }) {
+                    self.host.press(h, input)?;
+                    Ok(json!({"pressed":input}))
+                } else {
+                    // The typed text may be a secret, so the reply does not repeat it.
+                    self.host.type_text(h, input)?;
+                    Ok(json!({"typed":true}))
                 }
-                Ok(json!({"pressed":key}))
             }
             Request::ClockOut { name } => {
                 if name == "sous" {
