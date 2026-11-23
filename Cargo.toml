@@ -11,6 +11,7 @@ anyhow = "1"
 chrono = "0.4"
 chrono-tz = "0.10"
 clap = { version = "4", features = ["derive"] }
+data-encoding = "2.11.1"
 libc = "0.2"
 minisign-verify = "0.3.0"
 serde = { version = "1", features = ["derive"] }

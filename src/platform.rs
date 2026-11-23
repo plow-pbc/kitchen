@@ -26,6 +26,22 @@ pub fn alive(pid: u32) -> bool {
         unsafe { libc::kill(pid, 0) == 0 }
     })
 }
+/// The absolute path of the program `Command::new(name)` would run, found on this process's
+/// PATH.
+pub fn executable(name: &str) -> Result<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    find_executable(name, &path)
+        .with_context(|| format!("{name} not found in PATH {}", path.to_string_lossy()))
+}
+pub fn find_executable(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::split_paths(path)
+        .map(|dir| dir.join(name))
+        .find(|file| {
+            fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+        .and_then(|file| fs::canonicalize(file).ok())
+}
 pub fn stop(pid: u32) {
     if let Some(pid) = signal_target(pid) {
         // SAFETY: kill takes plain integers and touches no memory; failure is only returned.
@@ -402,6 +418,23 @@ impl Drop for Endpoint {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_relative_path_entry_resolves_to_an_absolute_program() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir_in("target").unwrap();
+        let tool = dir.path().join("tool");
+        fs::write(&tool, "").unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        let relative = dir
+            .path()
+            .strip_prefix(std::env::current_dir().unwrap())
+            .unwrap();
+        let path = std::env::join_paths(["/nonexistent".as_ref(), relative]).unwrap();
+        let found = find_executable("tool", &path).unwrap();
+        assert!(found.is_absolute(), "{}", found.display());
+        assert_eq!(found, fs::canonicalize(&tool).unwrap());
+        assert_eq!(find_executable("missing", &path), None);
+    }
     #[test]
     fn instance_values_are_whole_canonical_folders() {
         let root = tempfile::tempdir().unwrap();

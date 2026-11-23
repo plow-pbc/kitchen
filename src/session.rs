@@ -69,6 +69,23 @@ pub trait Host {
     fn press(&self, _handle: &str, _key: &str) -> Result<()> {
         bail!("UNSUPPORTED: host has no keyboard")
     }
+    /// Pastes `text` as one bracketed paste, without pressing Enter.
+    // Until a terminal-CLI adapter drives panes, only the host tests call this and the two below.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn paste(&self, _handle: &str, _text: &str) -> Result<()> {
+        bail!("UNSUPPORTED: host cannot paste")
+    }
+    /// The program status records the pane printed after byte offset `from`. A tap that can't
+    /// be trusted is a `crate::tap::TapError`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn status(&self, _handle: &str, _from: u64) -> Result<crate::tap::Tap> {
+        bail!("UNSUPPORTED: host has no status tap")
+    }
+    /// The pane's cursor as (column, row), both from 0.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn cursor(&self, _handle: &str) -> Result<(u16, u16)> {
+        bail!("UNSUPPORTED: host has no cursor")
+    }
     fn close(&mut self) -> Result<()>;
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]

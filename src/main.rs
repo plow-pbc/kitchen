@@ -12,6 +12,7 @@ mod settings;
 mod state;
 mod statusline;
 mod supervisor;
+mod tap;
 #[cfg(feature = "test-host")]
 mod test_host;
 mod update;
@@ -483,6 +484,15 @@ fn main() {
         Some("statusline") => {
             let _ = statusline::run();
             return;
+        }
+        // pipe-pane's filter; it exits on error, which tmux shows as a closed pipe.
+        Some("pane-status") => {
+            if let Some(path) = args.next()
+                && tap::filter(std::path::Path::new(&path)).is_ok()
+            {
+                return;
+            }
+            std::process::exit(1);
         }
         _ => {}
     }
