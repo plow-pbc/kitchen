@@ -36,17 +36,6 @@ const SETTINGS: &[&[&str]] = &[
 /// The pane option that names a pane's status tap file.
 const TAP_OPTION: &str = "@kitchen_tap";
 
-/// The program `Command::new(name)` would run, found on this process's PATH.
-fn executable(name: &str) -> Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(name))
-        .find(|file| {
-            fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
-        .with_context(|| format!("{name} not found in PATH {}", path.to_string_lossy()))
-}
 /// Whether a tmux version is at least 3.7, the first release with the `pane_pipe_pid` and
 /// `bracket_paste_flag` formats that a status tap and `paste` rely on.
 fn tap_capable(version: &str) -> bool {
@@ -192,7 +181,7 @@ impl Host for Multiplexer {
         let wait = match &tap {
             Some((_, gate)) => format!(
                 "{} -S {} wait-for {gate} || exit 1; ",
-                quote(&executable("tmux")?.to_string_lossy()),
+                quote(&crate::platform::executable("tmux")?.to_string_lossy()),
                 quote(&self.socket.to_string_lossy())
             ),
             None => String::new(),
@@ -607,7 +596,7 @@ mod tests {
                 "#{pane_start_command}",
             ])
             .unwrap();
-        let tmux = executable("tmux").unwrap();
+        let tmux = crate::platform::executable("tmux").unwrap();
         assert!(
             tmux.is_absolute() && started.contains(&format!("{}'", tmux.display())),
             "{started}"
