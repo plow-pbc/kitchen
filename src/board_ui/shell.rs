@@ -2413,6 +2413,34 @@ mod tests {
     }
 
     #[test]
+    fn a_history_ticket_is_one_row_with_its_state_in_view() {
+        let mut state = state();
+        let title = "Write a failing test for the login bug that keeps going well past the edge";
+        state.tickets[0].text = format!("{title}\nand its detail.");
+        let mut shell = shell();
+        shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
+        shell.apply(Action::OpenThread(AskId(2)));
+        let text = screen(&mut shell, 60);
+        let lines: Vec<_> = text.lines().filter(|l| l.contains("#id eng")).collect();
+        assert_eq!(lines.len(), 1, "{text}");
+        assert!(
+            lines[0].contains("…") && lines[0].trim_end().ends_with("— completed now"),
+            "{text}"
+        );
+        assert!(!text.contains("past the edge"), "{text}");
+        // The header's second line is the ask's state alone.
+        assert_eq!(text.lines().nth(2).unwrap().trim_end(), "open", "{text}");
+        press(&mut shell, KeyCode::Char('g'));
+        press(&mut shell, KeyCode::Char('j'));
+        press(&mut shell, KeyCode::Enter);
+        let text = screen(&mut shell, 60);
+        assert!(
+            text.contains("past the edge") && text.contains("and its detail."),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn a_thread_drills_down_to_full_text_and_back() {
         let mut shell = shell();
         shell.apply(Action::OpenThread(AskId(2)));

@@ -16,6 +16,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::Paragraph,
 };
+use unicode_width::UnicodeWidthStr;
 
 /// The ticket an event is about, when it is one of a ticket's lifecycle events.
 fn lifecycle_ticket(event: &Event) -> Option<&str> {
@@ -77,7 +78,6 @@ fn header(cx: &Context, ask: AskId, width: usize) -> Vec<Line<'static>> {
         about.push(format!("from {kitchen}"));
     }
     about.extend(widgets::explainer_age(cx, ask));
-    about.push("oldest first; a ticket is one line with its state now".into());
     for l in wrap(&about.join(" · "), width, 0, 2) {
         lines.push(Line::from(Span::styled(l, DIM)));
     }
@@ -85,29 +85,33 @@ fn header(cx: &Context, ask: AskId, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
-/// One row's text and style, without its age column.
-fn row_text(cx: &Context, item: &Item) -> (String, Style) {
+/// One row's text and style, without its age column, and for a ticket the state that ends its
+/// one-row line.
+fn row_text(cx: &Context, item: &Item) -> (String, Style, Option<Span<'static>>) {
     let model = cx.model;
     match item {
         Item::Ticket(id) => match model.ticket(id) {
             Some(t) => {
                 let state = widgets::ticket_state(model, t, cx.now);
                 let text = format!(
-                    "{} {} {} — {}",
+                    "{} {} {}",
                     crate::state::short(id),
                     t.cook,
-                    first_line(&t.text),
-                    state.content
+                    first_line(&t.text)
                 );
-                (text, state.style)
+                let tail = Span::styled(format!(" — {}", state.content), state.style);
+                (text, Style::new(), Some(tail))
             }
-            None => (format!("ticket {}", crate::state::short(id)), DIM),
+            None => (format!("ticket {}", crate::state::short(id)), DIM, None),
         },
         Item::Entry(index) => match model.entries.get(*index) {
-            Some(row) => entry(model, row),
-            None => (String::new(), DIM),
+            Some(row) => {
+                let (text, style) = entry(model, row);
+                (text, style, None)
+            }
+            None => (String::new(), DIM, None),
         },
-        _ => (String::new(), DIM),
+        _ => (String::new(), DIM, None),
     }
 }
 
@@ -178,20 +182,37 @@ pub fn draw(frame: &mut Frame, area: Rect, cx: &Context, ask: AskId, selected: O
     for (n, item) in rows.iter().enumerate() {
         let on = selected == Some(n);
         let at = when(cx.model, ask, item).map_or_else(String::new, |at| age(cx.now, at));
-        let (text, style) = row_text(cx, item);
+        let (text, style, tail) = row_text(cx, item);
         let start = lines.len();
+        let mark = if on { "› " } else { "  " };
+        let lead = Span::styled(format!("{mark}{at:>4} "), DIM);
+        // A ticket is one row: its title cut to fit, its state always in view after it; the
+        // whole text is a key away.
+        if let Some(tail) = tail {
+            let room = width.saturating_sub(7 + tail.content.width());
+            let head = if room > 1 {
+                widgets::truncate(&text, room)
+            } else {
+                String::new()
+            };
+            let line = Line::from(vec![lead, Span::styled(head, style), tail]);
+            lines.push(if on { line.style(SELECTED) } else { line });
+            if on {
+                chosen = (start, lines.len());
+            }
+            continue;
+        }
         // Each paragraph of the text wraps under the text, past the marker and age column.
         let mut first = true;
         for paragraph in text.split('\n') {
             for part in wrap(paragraph, width, 7, 7) {
                 let lead = if first {
-                    let mark = if on { "› " } else { "  " };
-                    format!("{mark}{at:>4} ")
+                    lead.clone()
                 } else {
-                    " ".repeat(7)
+                    Span::raw(" ".repeat(7))
                 };
                 first = false;
-                let line = Line::from(vec![Span::styled(lead, DIM), Span::styled(part, style)]);
+                let line = Line::from(vec![lead, Span::styled(part, style)]);
                 lines.push(if on { line.style(SELECTED) } else { line });
             }
         }
