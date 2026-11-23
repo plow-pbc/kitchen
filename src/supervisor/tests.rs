@@ -1105,77 +1105,50 @@ fn status_shows_how_long_the_active_ticket_has_been_open() {
     assert!((90..95).contains(&open), "{open}");
 }
 #[test]
-fn a_released_codex_turn_that_ends_while_disconnected_still_reports() {
-    let (home, mut s) = active();
-    let path = home.path().join("codex.sock");
-    let _mock = codex_mock::Server::start(&path);
-    s.codex = codex::Runtime::for_test(&path);
-    let mut a = s.state.agents["eng"].clone();
-    a.backend = Backend::Codex;
-    let client = s.codex.client().unwrap();
-    a.session = Some(client.start_thread(&a, json!({})).unwrap());
-    client.start_turn(&a, "role", &[]).unwrap();
-    let turn = client.start_turn(&a, "work", &[]).unwrap();
-    (a.prompt, a.ticket_prompt) = (Some(turn.clone()), Some(turn.clone()));
-    a.last_observed_turn = Some(turn);
-    s.state.agents.insert("eng".into(), a);
-    s.command(&request(json!({"op":"release","name":"eng"})))
-        .unwrap();
-    // The turn completes while kitchen is disconnected, so only reconciliation can see it.
-    std::thread::sleep(Duration::from_millis(300));
-    s.codex
-        .reconnect_for_test(&path, home.path(), &s.state)
-        .unwrap();
-    s.drain_events().unwrap();
-    let late = s.state.reports.last().unwrap();
-    assert_eq!(
-        (late.ticket.as_deref(), late.text.as_str()),
-        (None, "DONE: work")
-    );
-}
-#[test]
-fn recovering_a_released_codex_turn_keeps_the_history_marker() {
-    let (home, mut s) = active();
-    let path = home.path().join("codex.sock");
-    let _mock = codex_mock::Server::start(&path);
-    s.codex = codex::Runtime::for_test(&path);
-    let mut a = s.state.agents["eng"].clone();
-    a.backend = Backend::Codex;
-    let client = s.codex.client().unwrap();
-    a.session = Some(client.start_thread(&a, json!({})).unwrap());
-    client.start_turn(&a, "role", &[]).unwrap();
-    let p1 = client.start_turn(&a, "first", &[]).unwrap();
-    (a.prompt, a.ticket_prompt) = (Some(p1.clone()), Some(p1.clone()));
-    a.last_observed_turn = Some(p1);
-    s.state.agents.insert("eng".into(), a);
-    s.command(&request(json!({"op":"release","name":"eng"})))
-        .unwrap();
-    s.state.tickets.push(Ticket {
-        id: "t2".into(),
-        ..s.state.tickets[0].clone()
-    });
-    let a = s.state.agents.get_mut("eng").unwrap();
-    let p2 = s
-        .codex
-        .client()
-        .unwrap()
-        .start_turn(a, "second", &[])
-        .unwrap();
-    (a.active, a.prompt, a.ticket_prompt) = (Some("t2".into()), Some(p2.clone()), Some(p2));
-    a.busy = true;
-    // Both turns complete while kitchen is disconnected, and it reconnects twice.
-    std::thread::sleep(Duration::from_millis(300));
-    for _ in 0..2 {
-        s.codex
-            .reconnect_for_test(&path, home.path(), &s.state)
+fn a_released_codex_turn_that_ends_while_disconnected_reports_once() {
+    for newer_ticket in [false, true] {
+        let (home, mut s) = active();
+        let path = home.path().join("codex.sock");
+        let _mock = codex_mock::Server::start(&path);
+        s.codex = codex::Runtime::for_test(&path);
+        let mut a = s.state.agents["eng"].clone();
+        a.backend = Backend::Codex;
+        let client = s.codex.client().unwrap();
+        a.session = Some(client.start_thread(&a, json!({})).unwrap());
+        client.start_turn(&a, "role", &[]).unwrap();
+        let p1 = client.start_turn(&a, "first", &[]).unwrap();
+        (a.prompt, a.ticket_prompt) = (Some(p1.clone()), Some(p1.clone()));
+        a.last_observed_turn = Some(p1);
+        s.state.agents.insert("eng".into(), a);
+        s.command(&request(json!({"op":"release","name":"eng"})))
             .unwrap();
-        s.drain_events().unwrap();
+        if newer_ticket {
+            s.state.tickets.push(Ticket {
+                id: "t2".into(),
+                ..s.state.tickets[0].clone()
+            });
+            let a = s.state.agents.get_mut("eng").unwrap();
+            let p2 = s.codex.client().unwrap().start_turn(a, "second", &[]);
+            (a.active, a.ticket_prompt) = (Some("t2".into()), Some(p2.unwrap()));
+            (a.prompt, a.busy) = (a.ticket_prompt.clone(), true);
+        }
+        // The turns complete while kitchen is disconnected; only reconciliation can see them.
+        std::thread::sleep(Duration::from_millis(300));
+        for _ in 0..2 {
+            s.codex
+                .reconnect_for_test(&path, home.path(), &s.state)
+                .unwrap();
+            s.drain_events().unwrap();
+        }
+        let count = |text: &str, ticket: Option<&str>| {
+            (s.state.reports.iter())
+                .filter(|r| r.text == text && r.ticket.as_deref() == ticket)
+                .count()
+        };
+        assert_eq!(count("DONE: first", None), 1, "{newer_ticket}");
+        let newer = usize::from(newer_ticket);
+        assert_eq!(count("DONE: second", Some("t2")), newer, "{newer_ticket}");
+        let second = s.state.reports.iter().filter(|r| r.text == "DONE: second");
+        assert_eq!(second.count(), newer, "{newer_ticket}");
     }
-    let texts: Vec<_> = s.state.reports.iter().map(|r| r.text.as_str()).collect();
-    assert_eq!(
-        texts.iter().filter(|t| **t == "DONE: second").count(),
-        1,
-        "{texts:?}"
-    );
-    assert!(texts.contains(&"DONE: first"), "{texts:?}");
 }
