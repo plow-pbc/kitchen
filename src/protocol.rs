@@ -358,8 +358,9 @@ pub fn decode_request(line: &str, kitchen: &str) -> Result<Request> {
 
 /// A supervisor's answer that it refused a request, so nothing was done; any other failure of a
 /// request leaves open whether it was.
+/// It holds the message and the format version the answer was stamped with.
 #[derive(Debug)]
-pub struct Refusal(pub String);
+pub struct Refusal(pub String, pub u64);
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
@@ -369,13 +370,12 @@ impl std::error::Error for Refusal {}
 
 /// Returns a supervisor response line as JSON, or its error message as a `Refusal`.
 pub fn decode_response(line: &str) -> Result<Value> {
-    let response: Value = read(
-        serde_json::from_str(line).context("invalid supervisor response")?,
-        "supervisor response",
-    )?;
+    let response: Value = serde_json::from_str(line).context("invalid supervisor response")?;
+    let version = version_of(&response, "supervisor response")?;
+    let response: Value = read(response, "supervisor response")?;
     if let Some(error) = response.get("error") {
         let error = error.as_str().unwrap_or("request failed");
-        return Err(Refusal(error.into()).into());
+        return Err(Refusal(error.into(), version).into());
     }
     Ok(response)
 }

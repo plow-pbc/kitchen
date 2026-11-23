@@ -8010,6 +8010,36 @@ fn a_board_off_peer_send_goes_through_while_its_own_supervisor_is_full() {
 }
 
 #[test]
+fn a_busy_supervisor_with_its_board_on_refuses_a_send_whatever_the_settings_say() {
+    let k = Kitchen::new();
+    k.open();
+    // Board off on disk, but the running supervisor answers in the board's format: it started
+    // with the board on, so an unlinked send would skip its board.
+    let _busy = replace_supervisor(
+        &k,
+        r#"{"version":3,"error":"the supervisor is serving too many connections; retry"}"#,
+        None,
+    );
+    let other = k.home.path().join("peer");
+    fs::create_dir(&other).unwrap();
+    k.command()
+        .current_dir(&other)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    let refused = answer(
+        &k.command()
+            .args(["ticket", "sous", "Review it", "--kitchen", "peer"])
+            .output()
+            .unwrap(),
+    )
+    .unwrap_err();
+    assert!(refused.contains("too many connections"), "{refused}");
+    let theirs = k.call(&["status", "--full", "--kitchen", "peer"])["tickets"].clone();
+    assert_eq!(theirs, json!([]));
+}
+
+#[test]
 fn an_answer_from_a_board_kitchen_shows_in_the_thread_of_the_ask_it_answers() {
     let k = Kitchen::new();
     k.open();

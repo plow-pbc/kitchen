@@ -2110,7 +2110,7 @@ mod tests {
             toast.contains("queued") && !toast.contains("sent"),
             "{toast}"
         );
-        let refusal = crate::protocol::Refusal("Refused: ask A1 is done".into());
+        let refusal = crate::protocol::Refusal("Refused: ask A1 is done".into(), 3);
         shell.finish(Done::Refreshed(AskId(1), Err(refusal.into())));
         assert_eq!(shell.toast.as_deref(), Some("Not sent: ask A1 is done"));
         shell.finish(Done::Refreshed(AskId(1), Err(anyhow::anyhow!("timed out"))));
@@ -2141,6 +2141,7 @@ mod tests {
         // Answered meanwhile from another session: the kitchen refuses this one.
         let refusal = crate::protocol::Refusal(
             "Refused: question Q1 was already answered with option 1. File a new question if the decision changed.".into(),
+            3,
         );
         shell.finish(Done::Answered(op, QuestionId(1), Err(refusal.into())));
         let text = screen(&mut shell, 60);

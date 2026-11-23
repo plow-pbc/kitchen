@@ -211,12 +211,17 @@ enum Action {
     #[command(hide = true)]
     Supervisor,
 }
-/// Whether a request failed without its supervisor deciding it: it couldn't be reached or was
-/// too busy, or it is too old to know the request. A board-off send then goes ahead as it would
-/// with no supervisor to ask.
+/// Whether a request failed without its supervisor deciding it, from a supervisor whose board
+/// is off: it couldn't be reached, or answered in a format from before the board that it was too
+/// busy or too old to know the request. A board-off send then goes ahead as it would with no
+/// supervisor to ask. One that answers in the board's format runs with its board on, whatever
+/// the settings say now, so its refusal stands.
 fn unanswered(error: &anyhow::Error) -> bool {
     match error.downcast_ref::<protocol::Refusal>() {
-        Some(refusal) => refusal.0.starts_with("UNSUPPORTED") || refusal.0.ends_with("; retry"),
+        Some(protocol::Refusal(_, version)) if *version >= protocol::VERSION => false,
+        Some(protocol::Refusal(text, _)) => {
+            text.starts_with("UNSUPPORTED") || text.ends_with("; retry")
+        }
         None => true,
     }
 }
