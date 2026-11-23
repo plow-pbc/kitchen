@@ -378,6 +378,10 @@ pub fn install(home: &Path, binary: &Path) -> Result<()> {
             "skills/using-kitchen/SKILL.md",
             include_str!("../plugin/skills/using-kitchen/SKILL.md"),
         ),
+        (
+            "skills/using-board/SKILL.md",
+            include_str!("../plugin/skills/using-board/SKILL.md"),
+        ),
     ] {
         let p = root.join(path);
         fs::create_dir_all(p.parent().unwrap())?;

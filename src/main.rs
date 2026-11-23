@@ -144,6 +144,10 @@ enum Action {
         /// the board's own pane.
         #[arg(long, value_name = "SESSION", conflicts_with_all = ["digest", "json"])]
         rex_session: Option<String>,
+        /// Open the live board on this item, with its full detail: a question (Q6), an ask
+        /// (A3) or a ticket ID.
+        #[arg(long, value_name = "ID", conflicts_with_all = ["digest", "json"])]
+        select: Option<String>,
     },
     /// List unread reports or acknowledge one.
     Reports {
@@ -467,12 +471,13 @@ fn run(cli: Cli) -> Result<()> {
         digest,
         json,
         rex_session,
+        select,
     } = cli.command
     {
         let form = match (digest, json) {
             (_, true) => board_ui::Form::Json,
             (true, _) => board_ui::Form::Digest,
-            _ => board_ui::Form::Live(layout, rex_session),
+            _ => board_ui::Form::Live(layout, rex_session, select),
         };
         return board_ui::run(&home, caller(&root, &home)?, form, cli.pretty);
     }

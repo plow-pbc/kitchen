@@ -4,7 +4,7 @@
 //! Tree layout's.
 
 use crate::board_ui::{
-    Action, Context, Layout, detail,
+    Action, Context, Layout, Selected, detail,
     digest::owed_text,
     model::{Item, first_line},
     widgets::{self, BOLD, Cursor, DIM, SOUS, YOU, ask_tag},
@@ -31,6 +31,8 @@ struct Lanes {
     /// The item the detail pane showed last frame, and how far it is scrolled.
     shown: Option<Item>,
     scroll: usize,
+    /// The last frame had room for the detail pane.
+    wide: bool,
 }
 
 enum Row {
@@ -84,15 +86,19 @@ fn items(rows: &[Row]) -> Vec<Item> {
 
 fn item_line(cx: &Context, item: &Item, selected: bool, width: usize) -> Line<'static> {
     let m = cx.model;
+    // The row's own ID, after its ask's, so a chat reference finds it.
+    let mut id = None;
     let (text, status) = match item {
-        Item::Question(id) => {
-            let text = m.question(*id).map_or("", |q| first_line(&q.text));
+        Item::Question(q) => {
+            id = Some(q.to_string());
+            let text = m.question(*q).map_or("", |q| first_line(&q.text));
             (Span::styled(text.to_owned(), YOU), None)
         }
-        Item::Ticket(id) => {
-            let Some(ticket) = m.ticket(id) else {
+        Item::Ticket(t) => {
+            let Some(ticket) = m.ticket(t) else {
                 return Line::default();
             };
+            id = Some(crate::state::short(t).to_owned());
             let text = format!("{} · {}", ticket.cook, first_line(&ticket.text));
             (
                 Span::raw(text),
@@ -109,10 +115,9 @@ fn item_line(cx: &Context, item: &Item, selected: bool, width: usize) -> Line<'s
             (Span::styled(text, SOUS), None)
         }
     };
-    let left = vec![
-        Span::styled(format!("{} ", ask_tag(m.ask_of(item))), DIM),
-        text,
-    ];
+    let mut left = vec![Span::styled(format!("{} ", ask_tag(m.ask_of(item))), DIM)];
+    left.extend(id.map(|id| Span::styled(format!("{id} "), DIM)));
+    left.push(text);
     widgets::row(selected, left, status, width)
 }
 
@@ -201,7 +206,8 @@ impl Layout for Lanes {
             self.scroll = 0;
         }
         self.shown = item.clone();
-        if area.width >= WIDE {
+        self.wide = area.width >= WIDE;
+        if self.wide {
             let [left, right] = Split::horizontal([Constraint::Fill(1), Constraint::Fill(1)])
                 .spacing(1)
                 .areas(area);
@@ -279,5 +285,18 @@ impl Layout for Lanes {
 
     fn detail(&self) -> Option<Item> {
         self.shown.clone()
+    }
+
+    fn select(&mut self, item: &Item, cx: &Context) -> Selected {
+        let items = items(&lane_rows(cx));
+        let Some(index) = items.iter().position(|i| i == item) else {
+            return Selected::No;
+        };
+        self.lanes.select(&items, index);
+        if self.wide {
+            Selected::WithDetail
+        } else {
+            Selected::Row
+        }
     }
 }

@@ -237,11 +237,12 @@ impl Work<'_> {
     fn text(&self, now: u64) -> String {
         let when = self.since.map(|t| format!(" {}", age(now, t)));
         format!(
-            "{} {}{} {} {}",
+            "{} {}{} {} {} {}",
             self.cook,
             self.status,
             when.unwrap_or_default(),
             tag(self.ask),
+            self.ticket,
             self.summary
         )
     }
@@ -369,6 +370,7 @@ mod tests {
         for line in text.lines() {
             assert!(line.width() <= 60, "too wide: {line:?}");
         }
+        let text = super::super::model::tests::mask_ids(&text);
         for want in [
             "Waiting on the head chef",
             "Q1 [A1] Ship today, or wait for review?",
@@ -376,8 +378,8 @@ mod tests {
             "[A2] eng's report (completed) is unread",
             "[A2] No reply yet to \"Then fix it\"",
             "[A1] A head-chef message is queued for the sous",
-            "qa queued now [A1] Check the fix",
-            "eng completed now [A2] Write a failing test",
+            "qa queued now [A1] #id Check the fix",
+            "eng completed now [A2] #id Write a failing test",
             "A1 Fix the login bug",
             "    A2 Add a test",
             "(1 dropped ask folded away)",

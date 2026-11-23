@@ -91,7 +91,7 @@ fn item_detail(cx: &Context, item: &Item, d: &mut Detail) {
                 return;
             };
             let (first, rest) = q.text.split_once('\n').unwrap_or((&q.text, ""));
-            d.add(BOLD, first);
+            d.add(BOLD, format!("{} {first}", q.id));
             if !rest.trim().is_empty() {
                 d.add(Style::new(), rest.trim());
             }

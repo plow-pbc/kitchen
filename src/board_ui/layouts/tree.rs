@@ -12,7 +12,7 @@
 
 use crate::board::{AskId, AskState, Source};
 use crate::board_ui::{
-    Action, Context, Layout,
+    Action, Context, Layout, Selected,
     digest::owed_text,
     model::{Item, Model, Owed, age, first_line},
     widgets::{self, BOLD, DIM, DONE, SOUS, WORKING, YOU, ask_tag},
@@ -449,6 +449,7 @@ fn line(
                 return Line::default();
             };
             left.push(Span::styled("? ", YOU.patch(BOLD)));
+            left.push(Span::styled(format!("{id} "), DIM));
             // The recommendation is in the card; the row keeps its width for the question.
             left.push(Span::styled(first_line(&q.text).to_owned(), YOU));
             None
@@ -460,7 +461,10 @@ fn line(
             if shape.home(t.ask).is_none() {
                 left.push(Span::styled(format!("{} ", ask_tag(t.ask)), DIM));
             }
-            left.push(Span::styled(format!("{} ", t.cook), DIM));
+            left.push(Span::styled(
+                format!("{} {} ", crate::state::short(id), t.cook),
+                DIM,
+            ));
             left.push(Span::raw(first_line(&t.text).to_owned()));
             Some(ticket_state(model, t, now))
         }
@@ -737,8 +741,42 @@ impl Layout for Tree {
         None
     }
 
+    fn select(&mut self, item: &Item, cx: &Context) -> Selected {
+        let model = cx.model;
+        let shape = Shape::new(model);
+        // An ask's own row needs its parents open; anything else needs the ask it sits under.
+        let (mut ask, holder) = match item {
+            Item::Ask(id) => (model.ask(*id).and_then(|a| a.ask.parent), None),
+            _ => {
+                let home = shape.home(model.ask_of(item));
+                (home, Some(home))
+            }
+        };
+        while let Some(id) = ask.filter(|a| shape.shown.contains(a)) {
+            self.set_open(Node::Item(Item::Ask(id)), true);
+            ask = model.ask(id).and_then(|a| a.ask.parent);
+        }
+        if let Some(home) = holder {
+            if home.is_none() {
+                self.set_open(Node::Other, true);
+            }
+            if matches!(item, Item::Ticket(id) if model.done.contains(id)) {
+                self.set_open(Node::Done(home), true);
+            }
+        }
+        let rows = self.rows(&shape);
+        let node = Node::Item(item.clone());
+        let Some(index) = rows.iter().position(|r| r.node == node) else {
+            return Selected::No;
+        };
+        self.select(&rows, index);
+        self.ask = ask_of(model, &node);
+        self.driven = true;
+        Selected::Row
+    }
+
     fn hint(&self) -> &'static str {
-        "j/k ↵ open · a answer · m msg · c/s jump"
+        "↵ open · a answer · m msg · c/s jump"
     }
 }
 
@@ -798,14 +836,15 @@ mod tests {
             .draw(|frame| tree.draw(frame, frame.area(), &cx))
             .unwrap();
         let buffer = terminal.backend().buffer();
-        (0..buffer.area.height)
+        let text = (0..buffer.area.height)
             .map(|y| {
                 (0..buffer.area.width)
                     .map(|x| buffer[(x, y)].symbol())
                     .collect::<String>()
             })
             .collect::<Vec<_>>()
-            .join("\n")
+            .join("\n");
+        crate::board_ui::model::tests::mask_ids(&text)
     }
 
     fn press(tree: &mut Tree, model: &Model, code: KeyCode) -> Option<Action> {
@@ -833,9 +872,9 @@ mod tests {
             &[
                 "waiting on you · waiting on the sous",
                 "▾ A1 Fix the login bug",
-                "›   ? Ship today, or wait for review?",
+                "›   ? Q1 Ship today, or wait for review?",
                 "A head-chef message is queued for the sous",
-                "qa Check the fix",
+                "#id qa Check the fix",
                 "▾ A2 Add a test",
                 "eng Write a failing test",
                 "completed, unread",
@@ -845,9 +884,9 @@ mod tests {
         assert!(!text.contains("Old idea"), "dropped asks are folded away");
         let lines: Vec<_> = text.lines().collect();
         let at = |want: &str| lines.iter().position(|l| l.contains(want)).unwrap();
-        assert!(at("? Ship today") < at("qa Check the fix"));
+        assert!(at("? Q1 Ship today") < at("#id qa Check the fix"));
         assert!(
-            at("qa Check the fix") < at("A2 Add a test"),
+            at("#id qa Check the fix") < at("A2 Add a test"),
             "work before child asks"
         );
         assert!(lines.iter().all(|l| l.width() <= 60));
@@ -1027,7 +1066,7 @@ mod tests {
         let model = model(&state);
         let mut tree = Tree::default();
         let text = screen(&mut tree, &model, 60, 20);
-        assert_has(&text, &["[A1] eng Work for a dropped ask"]);
+        assert_has(&text, &["[A1] #id eng Work for a dropped ask"]);
         press(&mut tree, &model, KeyCode::Char('G'));
         assert_eq!(
             press(&mut tree, &model, KeyCode::Enter),
@@ -1048,7 +1087,7 @@ mod tests {
         let text = screen(&mut tree, &model, 60, 20);
         assert_has(
             &text,
-            &["▾ Other work", "[unlinked] eng From before the board"],
+            &["▾ Other work", "[unlinked] #id eng From before the board"],
         );
         press(&mut tree, &model, KeyCode::Char('G'));
         assert_eq!(
@@ -1184,7 +1223,10 @@ mod tests {
         let model = model(&state);
         let mut tree = Tree::default();
         let text = screen(&mut tree, &model, 60, 10);
-        assert_has(&text, &["A2 Second by rank", "? Which way?", "A3 Level 0"]);
+        assert_has(
+            &text,
+            &["A2 Second by rank", "? Q1 Which way?", "A3 Level 0"],
+        );
         assert!(
             !text.contains("──"),
             "no footer when it would cost tree rows\n{text}"
@@ -1202,12 +1244,12 @@ mod tests {
     fn a_tiny_area_goes_to_tree_rows_before_the_status_line() {
         let model = model(&two_roots());
         let text = screen(&mut Tree::default(), &model, 60, 1);
-        assert!(text.contains("? Which way?"), "{text}");
+        assert!(text.contains("? Q1 Which way?"), "{text}");
         let text = screen(&mut Tree::default(), &model, 60, 3);
         assert!(!text.contains("waiting on you"), "{text}");
-        assert_has(&text, &["A2 Second by rank", "? Which way?"]);
+        assert_has(&text, &["A2 Second by rank", "? Q1 Which way?"]);
         let text = screen(&mut Tree::default(), &model, 60, 4);
-        assert_has(&text, &["waiting on you", "? Which way?"]);
+        assert_has(&text, &["waiting on you", "? Q1 Which way?"]);
     }
 
     #[test]

@@ -14,7 +14,7 @@
 //! shows a change the supervisor hasn't saved.
 
 use super::{
-    Action, Context, Layout, LayoutKind,
+    Action, Context, Layout, LayoutKind, Selected,
     client::{self, Feed, Mailbox},
     jump::{Jumped, Tag, Target},
     keys::Keys,
@@ -49,11 +49,21 @@ const LOADING: &str = super::detail::FETCHING;
 const LABEL_SEEN: usize = 3;
 /// The shell's own keys, added to a layout's hint where they fit, the shorter form if only that
 /// does.
-const SHELL_KEYS: [&str; 2] = [" · L layout · q quit", " · q quit"];
+const SHELL_KEYS: [&str; 3] = [
+    " · / id · L layout · q quit",
+    " · L layout · q quit",
+    " · q quit",
+];
 /// The longest a new snapshot waits for the next key to end the board's wait.
 const POLL: Duration = Duration::from_millis(20);
 
-pub fn run(home: &Path, by: Caller, layout: LayoutKind, rex: Option<String>) -> Result<()> {
+pub fn run(
+    home: &Path,
+    by: Caller,
+    layout: LayoutKind,
+    rex: Option<String>,
+    select: Option<String>,
+) -> Result<()> {
     // The first snapshot comes before the terminal changes, so a closed kitchen or a board that
     // is off ends with the command's ordinary error.
     let model = client::fetch(home)?;
@@ -69,7 +79,7 @@ pub fn run(home: &Path, by: Caller, layout: LayoutKind, rex: Option<String>) -> 
     // SIGTERM, SIGINT and SIGHUP end the loop like q does, so the terminal is put back.
     crate::platform::watch_termination()?;
     let mut terminal = ratatui::init();
-    let result = shell.run(&mut terminal, &inbox);
+    let result = shell.run(&mut terminal, &inbox, select);
     ratatui::restore();
     // And any this board's own viewers left, on the way out.
     let _ = client::sweep_views(home);
@@ -113,6 +123,8 @@ enum Input {
         /// The request sent from this panel and still waiting for the supervisor's answer.
         pending: Option<u64>,
     },
+    /// The ID to jump to, as typed.
+    Find { text: String },
     Compose {
         ask: AskId,
         text: String,
@@ -187,10 +199,20 @@ impl Shell {
         }
     }
 
-    fn run(&mut self, terminal: &mut DefaultTerminal, inbox: &Mailbox) -> Result<()> {
+    fn run(
+        &mut self,
+        terminal: &mut DefaultTerminal,
+        inbox: &Mailbox,
+        select: Option<String>,
+    ) -> Result<()> {
         let keys = Keys::start()?;
         let mut drawn = Instant::now();
         terminal.draw(|frame| self.draw(frame))?;
+        // After the first frame, so the layout knows how wide it is.
+        if let Some(id) = select {
+            self.go_to(&id);
+            terminal.draw(|frame| self.draw(frame))?;
+        }
         loop {
             if crate::platform::termination_requested() {
                 return Ok(());
@@ -381,6 +403,15 @@ impl Shell {
             KeyCode::Esc | KeyCode::Char('q') => Some(Action::Quit),
             _ => None,
         });
+        let action = action.or_else(|| match key.code {
+            KeyCode::Char('/') => {
+                self.input = Some(Input::Find {
+                    text: String::new(),
+                });
+                Some(Action::KeyHandled)
+            }
+            _ => None,
+        });
         if action.is_none() && self.screens.is_empty() {
             self.toast = match key.code {
                 KeyCode::Char('a') => Some("No open question here".into()),
@@ -486,6 +517,22 @@ impl Shell {
     }
 
     fn input_key(&mut self, key: KeyEvent) {
+        if let Some(Input::Find { text }) = &mut self.input {
+            match key.code {
+                KeyCode::Esc => self.input = None,
+                KeyCode::Backspace => {
+                    text.pop();
+                }
+                KeyCode::Char(c) => text.push(c),
+                KeyCode::Enter => {
+                    let id = std::mem::take(text);
+                    self.input = None;
+                    self.go_to(&id);
+                }
+                _ => {}
+            }
+            return;
+        }
         let Some(input) = &mut self.input else { return };
         match (input, key.code) {
             (Input::Answer { editing, .. }, KeyCode::Esc) if *editing => *editing = false,
@@ -667,6 +714,61 @@ impl Shell {
     /// so it is made one plain line first.
     fn say(&mut self, text: impl AsRef<str>) {
         self.toast = Some(plain_line(text.as_ref()));
+    }
+
+    /// Selects the item named by `id` in the layout, with its full detail on screen: beside its
+    /// row when the layout shows it there, else on the item's own screen over the board.
+    fn go_to(&mut self, id: &str) {
+        let item = match self.find(id) {
+            Ok(item) => item,
+            Err(why) => return self.say(why),
+        };
+        self.screens.clear();
+        let now = crate::pause::now();
+        let cx = Context {
+            model: &self.model,
+            now,
+            fetched: &self.fetched,
+            fetch_error: self.fetch_error.as_ref(),
+        };
+        let selected = self.layouts[self.kind as usize].select(&item, &cx);
+        if selected != Selected::WithDetail {
+            self.apply(Action::OpenText(item.clone()));
+        }
+        self.say(widgets::label(&self.model, &item));
+    }
+
+    /// The item an ID names: `Q6`, `A3` (brackets allowed), or a ticket ID or its first four
+    /// characters or more.
+    fn find(&self, id: &str) -> Result<Item, String> {
+        let id = id.trim().trim_start_matches('[').trim_end_matches(']');
+        let model = &self.model;
+        if id.is_empty() {
+            return Err("Type an ID such as Q6, A3 or a ticket ID".into());
+        }
+        if let Ok(q) = id.parse::<QuestionId>() {
+            return model
+                .question(q)
+                .map(|_| Item::Question(q))
+                .ok_or_else(|| format!("No question {q} on this board"));
+        }
+        if let Ok(a) = id.parse::<AskId>() {
+            return model
+                .ask(a)
+                .map(|_| Item::Ask(a))
+                .ok_or_else(|| format!("No ask {a} on this board"));
+        }
+        let lower = id.to_lowercase();
+        let tickets: Vec<_> = model
+            .tickets
+            .iter()
+            .filter(|t| lower.len() >= 4 && t.id.starts_with(&lower))
+            .collect();
+        match tickets[..] {
+            [t] => Ok(Item::Ticket(t.id.clone())),
+            [] => Err(format!("No {id} on this board; try Q6, A3 or a ticket ID")),
+            _ => Err(format!("{id} matches several tickets; type more of it")),
+        }
     }
 
     /// Closes the input panel when its write succeeded, and says how it went either way. Only
@@ -902,6 +1004,7 @@ impl Shell {
                 "j/k pick · 1-9 option · Enter send · Esc cancel".to_owned()
             }
             (Some(Input::Compose { .. }), _) => "Enter send · Esc cancel".to_owned(),
+            (Some(Input::Find { .. }), _) => "Enter go · Esc cancel".to_owned(),
             // The shell's own keys go last, and only while the layout's keys fit beside them.
             (None, true) => {
                 let keys = SHELL_KEYS
@@ -979,6 +1082,14 @@ impl Shell {
         };
         match &self.input {
             None => Vec::new(),
+            Some(Input::Find { text }) => vec![
+                rule("Go to an ID: Q6, A3 or a ticket ID".into()),
+                Line::from(vec![
+                    Span::styled("› ", YOU),
+                    Span::raw(tail(text, width.saturating_sub(3))),
+                    Span::styled("▏", YOU),
+                ]),
+            ],
             Some(Input::Compose {
                 ask, text, pending, ..
             }) => {
@@ -1208,14 +1319,15 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|frame| shell.draw(frame)).unwrap();
         let buffer = terminal.backend().buffer();
-        (0..buffer.area.height)
+        let text = (0..buffer.area.height)
             .map(|y| {
                 (0..buffer.area.width)
                     .map(|x| buffer[(x, y)].symbol())
                     .collect::<String>()
             })
             .collect::<Vec<_>>()
-            .join("\n")
+            .join("\n");
+        super::super::model::tests::mask_ids(&text)
     }
 
     fn press(shell: &mut Shell, code: KeyCode) -> bool {
@@ -1228,10 +1340,10 @@ mod tests {
         for want in [
             "kitchen board · test",
             "\nYou ",
-            "[A1] Ship today, or wait for review?",
+            "[A1] Q1 Ship today, or wait for review?",
             "\nSous owes ",
             "[A2] eng's report (completed) is unread",
-            "[A1] qa · Check the fix",
+            "[A1] #id qa · Check the fix",
             "↵ open · o read · a answer · m message · L layout · q quit",
         ] {
             assert!(text.contains(want), "missing {want:?} in\n{text}");
@@ -1249,7 +1361,7 @@ mod tests {
         let wide = screen(&mut shell, 120);
         assert!(!wide.contains("Asks by priority"), "{wide}");
         for want in [
-            "│ Ship today, or wait for review?",
+            "│ Q1 Ship today, or wait for review?",
             "│ Review is a day out; the fix touches session handling.",
             "│ 1. Ship today (recommended)",
             "│    users are locked out",
@@ -1400,6 +1512,107 @@ mod tests {
         assert!(text.contains("1. Ship today (recommended)"), "{text}");
     }
 
+    fn jump(shell: &mut Shell, id: &str) {
+        press(shell, KeyCode::Char('/'));
+        for c in id.chars() {
+            press(shell, KeyCode::Char(c));
+        }
+        press(shell, KeyCode::Enter);
+    }
+
+    #[test]
+    fn slash_jumps_to_an_id_with_its_full_detail_in_every_layout() {
+        // Wide Lanes selects the row and shows the detail beside it.
+        let mut shell = shell();
+        press(&mut shell, KeyCode::Char('G'));
+        screen(&mut shell, 120);
+        let prompt = {
+            press(&mut shell, KeyCode::Char('/'));
+            let text = screen(&mut shell, 120);
+            press(&mut shell, KeyCode::Esc);
+            text
+        };
+        assert!(
+            prompt.contains("Go to an ID: Q6, A3 or a ticket ID"),
+            "{prompt}"
+        );
+        jump(&mut shell, "q1");
+        assert!(shell.screens.is_empty());
+        let text = screen(&mut shell, 120);
+        assert!(
+            selected_row(&mut shell, 120).contains("[A1] Q1 Ship today"),
+            "{text}"
+        );
+        assert!(text.contains("│ 1. Ship today (recommended)"), "{text}");
+        assert!(
+            text.contains("Q1 Ship today, or wait for review?"),
+            "{text}"
+        );
+
+        // Narrow Lanes selects it and opens its full text over the board.
+        let mut shell = super::tests::shell();
+        press(&mut shell, KeyCode::Char('G'));
+        screen(&mut shell, 60);
+        jump(&mut shell, "Q1");
+        assert!(screen(&mut shell, 60).contains("Q1 [A1]"));
+        press(&mut shell, KeyCode::Esc);
+        assert!(selected_row(&mut shell, 60).contains("Q1 Ship today"));
+
+        // An ask Lanes has no row for opens its thread.
+        jump(&mut shell, "[A2]");
+        assert!(matches!(
+            shell.screens.last(),
+            Some(Screen::Thread { ask, .. }) if *ask == AskId(2)
+        ));
+
+        // Tree unfolds what holds a finished ticket to select it.
+        let mut shell = shell_in(LayoutKind::Tree);
+        screen(&mut shell, 60);
+        let done = shell.model.done[0].clone();
+        jump(&mut shell, crate::state::short(&done));
+        press(&mut shell, KeyCode::Esc);
+        let row = selected_row(&mut shell, 60);
+        assert!(row.contains("#id eng Write a failing test"), "{row}");
+
+        // Threads opens the ask's conversation on the question.
+        let mut shell = shell_in(LayoutKind::Threads);
+        screen(&mut shell, 120);
+        jump(&mut shell, "Q1");
+        press(&mut shell, KeyCode::Esc);
+        let text = screen(&mut shell, 120);
+        assert!(text.contains("› Q1 · Decision"), "{text}");
+    }
+
+    #[test]
+    fn an_unknown_id_says_so_and_changes_nothing() {
+        let mut shell = shell();
+        let before = selected_row(&mut shell, 60);
+        for (id, said) in [
+            ("Q99", "No question Q99 on this board"),
+            ("A9", "No ask A9 on this board"),
+            ("zzzz", "No zzzz on this board; try Q6, A3 or a ticket ID"),
+        ] {
+            jump(&mut shell, id);
+            let text = screen(&mut shell, 60);
+            assert!(text.contains(said), "{text}");
+            assert!(shell.screens.is_empty());
+            assert_eq!(selected_row(&mut shell, 60), before);
+        }
+    }
+
+    #[test]
+    fn every_layout_names_each_question_and_ticket_by_its_id() {
+        for kind in LayoutKind::ALL {
+            let mut shell = shell_in(kind);
+            if kind == LayoutKind::Threads {
+                press(&mut shell, KeyCode::Enter);
+            }
+            let text = screen(&mut shell, 120);
+            assert!(text.contains("Q1"), "{kind:?}\n{text}");
+            assert!(text.contains("#id"), "{kind:?}\n{text}");
+        }
+    }
+
     #[test]
     fn every_list_row_shows_only_a_questions_and_tickets_first_line() {
         let mut state = state();
@@ -1530,7 +1743,7 @@ mod tests {
     fn lanes_keeps_the_selection_on_its_ask_when_its_row_goes() {
         let mut state = state();
         let mut shell = shell();
-        assert!(selected_row(&mut shell, 120).contains("[A1] Ship today"));
+        assert!(selected_row(&mut shell, 120).contains("[A1] Q1 Ship today"));
         // The question is answered elsewhere: the selection stays on another of A1's rows.
         state
             .answer_question(QuestionId(1), &Reply::Choice(1), Via::Chat)
@@ -2220,11 +2433,11 @@ mod tests {
         shell.apply(Action::OpenThread(AskId(2)));
         let text = screen(&mut shell, 60);
         assert!(
-            text.contains("eng reported (mid-ticket): Migrate the store"),
+            text.contains("eng reported (mid-ticket): #id Migrate the store"),
             "{text}"
         );
         assert!(
-            text.contains("eng reported on: Migrate the store"),
+            text.contains("eng reported on: #id Migrate the store"),
             "{text}"
         );
         assert!(text.contains("Answer sent to billing"), "{text}");
@@ -2252,7 +2465,10 @@ mod tests {
         shell.apply(Action::OpenThread(AskId(2)));
         let text = screen(&mut shell, 60);
         assert!(text.contains("A2 Add a test"), "{text}");
-        assert!(text.contains("eng finished (completed): Write a"), "{text}");
+        assert!(
+            text.contains("eng finished (completed): #id Write a"),
+            "{text}"
+        );
         assert!(text.contains("You: Then fix it"), "{text}");
         assert!(
             !text.contains("sous queued"),

@@ -6707,6 +6707,20 @@ fn a_question_keeps_its_title_line_and_the_detail_after_it() {
         "{digest}"
     );
     assert!(!digest.contains("Lanes reads at a glance"), "{digest}");
+    // Off a terminal, a board opened on an item prints the digest like any live board.
+    let selected = k
+        .command()
+        .args(["board", "--select", "Q1"])
+        .output()
+        .unwrap();
+    assert!(selected.status.success());
+    assert!(String::from_utf8_lossy(&selected.stdout).contains("Q1 [A1] Which layout to keep?"));
+    let both = k
+        .command()
+        .args(["board", "--select", "Q1", "--digest"])
+        .output()
+        .unwrap();
+    assert!(!both.status.success(), "--select is for the live board");
 }
 
 #[test]

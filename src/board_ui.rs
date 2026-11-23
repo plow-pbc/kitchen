@@ -36,7 +36,8 @@
 //! may claim any other key, but should keep `j`/`k`/arrows for moving, Enter for drilling down,
 //! `m` for messaging the sous about the selected item's ask, `a` for answering, `c` for jumping to
 //! the selected item's cook, `s` for jumping to the sous with the item's ask typed, and `e`/`E`
-//! for opening the ask's explainer and asking for a fresh one.
+//! for opening the ask's explainer and asking for a fresh one. `/` is the shell's: it asks for an
+//! ID (`Q6`, `A3`, a ticket ID) and hands the item to [`Layout::select`].
 //!
 //! What every layout shows, and the house taste, are in the board spec (§6): waiting on you,
 //! owed by the sous, cooks working and queued, done newest first with age, asks with their
@@ -117,6 +118,22 @@ pub trait Layout {
     fn detail(&self) -> Option<Item> {
         None
     }
+    /// Selects `item`'s row, unfolding or switching sections as needed, for the head chef's
+    /// jump to an ID.
+    fn select(&mut self, _item: &Item, _cx: &Context) -> Selected {
+        Selected::No
+    }
+}
+
+/// What a layout made of a jump to an item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Selected {
+    /// It has no row for the item.
+    No,
+    /// Its row is selected.
+    Row,
+    /// Its row is selected and everything about it shows beside the row.
+    WithDetail,
 }
 
 /// The layouts, in the order the layout key cycles through them. `as usize` indexes `ALL`.
@@ -148,8 +165,9 @@ impl LayoutKind {
 /// How `kitchen board` shows the board.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Form {
-    /// The live board; jumps open in a split of the Rex session when one is named.
-    Live(LayoutKind, Option<String>),
+    /// The live board; jumps open in a split of the Rex session when one is named. With an
+    /// ID, it opens on that item.
+    Live(LayoutKind, Option<String>, Option<String>),
     Digest,
     Json,
 }
@@ -178,7 +196,7 @@ pub fn run(home: &Path, by: Caller, form: Form, pretty: bool) -> Result<()> {
             let digest = digest::Digest::new(&model, crate::pause::now());
             print!("{}", digest.text(digest_width(&out)));
         }
-        Form::Live(layout, rex) => shell::run(home, by, layout, rex)?,
+        Form::Live(layout, rex, select) => shell::run(home, by, layout, rex, select)?,
     }
     Ok(())
 }

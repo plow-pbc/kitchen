@@ -515,6 +515,30 @@ pub(super) mod tests {
         t.status = "completed".into();
     }
 
+    /// `text` with every short ticket ID (eight hex characters standing alone) as `#id`, so
+    /// screens built from random ticket IDs can be compared.
+    pub fn mask_ids(text: &str) -> String {
+        let chars: Vec<char> = text.chars().collect();
+        let mut out = String::new();
+        let mut i = 0;
+        while i < chars.len() {
+            let alone = |at: usize| at >= chars.len() || !chars[at].is_ascii_alphanumeric();
+            let start = i == 0 || !chars[i - 1].is_ascii_alphanumeric();
+            let hex = chars.len() - i >= 8
+                && chars[i..i + 8]
+                    .iter()
+                    .all(|c| c.is_ascii_digit() || ('a'..='f').contains(c));
+            if start && hex && alone(i + 8) {
+                out.push_str("#id");
+                i += 8;
+            } else {
+                out.push(chars[i]);
+                i += 1;
+            }
+        }
+        out
+    }
+
     pub fn model(state: &State) -> Model {
         let value = serde_json::to_value(state.snapshot(7, &Default::default()).unwrap()).unwrap();
         Model::from_snapshot(crate::protocol::stamp(&value).unwrap()).unwrap()

@@ -4,7 +4,7 @@
 use crate::{
     board::{AskId, AskState, Event, QuestionId},
     board_ui::{
-        Action, Context, Item, Layout, Model,
+        Action, Context, Item, Layout, Model, Selected,
         digest::owed_text,
         model::{AskRow, OwedKind, age, first_line},
         widgets::{self, BOLD, Cursor, DIM, DONE, SOUS, WORKING, YOU, ask_tag},
@@ -153,6 +153,7 @@ fn work_line(cx: &Context, item: &Item, selected: bool, width: usize) -> Line<'s
                 )
             }
         };
+        left.push(Span::styled(format!("{} ", crate::state::short(id)), DIM));
         let text = format!("{} · {}", ticket.cook, first_line(&ticket.text));
         left.push(Span::raw(text));
         return widgets::row(selected, left, Some(state), width);
@@ -469,8 +470,32 @@ impl Layout for Threads {
         None
     }
 
+    fn select(&mut self, item: &Item, cx: &Context) -> Selected {
+        let model = cx.model;
+        let channels = channels(model);
+        let ask = model
+            .ask_of(item)
+            .filter(|a| channels.contains(&Item::Ask(*a)));
+        let channel = ask.map_or_else(|| item.clone(), Item::Ask);
+        let Some(index) = channels.iter().position(|c| *c == channel) else {
+            return Selected::No;
+        };
+        self.channels.select(&channels, index);
+        let items = self.select_ask(model, ask);
+        if matches!(item, Item::Ask(_)) || channel == *item {
+            self.focused = false;
+            return Selected::Row;
+        }
+        let Some(index) = items.iter().position(|i| i == item) else {
+            return Selected::No;
+        };
+        self.conversation.select(&items, index);
+        self.focused = true;
+        Selected::Row
+    }
+
     fn hint(&self) -> &'static str {
-        "↑↓ · Enter open · a answer · m message"
+        "↑↓ · ↵ open · a answer · m message"
     }
 }
 

@@ -172,7 +172,7 @@ pub fn entry_text(model: &Model, row: &EntryRow) -> String {
     let ticket = |id: &str| {
         model
             .ticket(id)
-            .map(|t| first_line(&t.text).to_owned())
+            .map(|t| format!("{} {}", crate::state::short(id), first_line(&t.text)))
             .unwrap_or_else(|| format!("ticket {}", crate::state::short(id)))
     };
     let question = |id| {
@@ -507,4 +507,29 @@ pub fn ticket_state(model: &Model, ticket: &crate::state::Ticket, now: u64) -> S
         |at| format!("{state} {}", age(now, at)),
     );
     Span::styled(text, style)
+}
+
+/// An item's ID and short title together, as chat and the board name it: `Q6 Which layout to
+/// keep?`, `A3 Fix the login bug`, `3f2a1b9c eng · Check the fix`.
+pub fn label(model: &Model, item: &Item) -> String {
+    match item {
+        Item::Ask(id) => match model.ask(*id) {
+            Some(a) => format!("{id} {}", first_line(&a.ask.title)),
+            None => id.to_string(),
+        },
+        Item::Question(id) => match model.question(*id) {
+            Some(q) => format!("{id} {}", first_line(&q.text)),
+            None => id.to_string(),
+        },
+        Item::Ticket(id) => match model.ticket(id) {
+            Some(t) => format!(
+                "{} {} · {}",
+                crate::state::short(id),
+                t.cook,
+                first_line(&t.text)
+            ),
+            None => crate::state::short(id).to_owned(),
+        },
+        _ => String::new(),
+    }
 }
