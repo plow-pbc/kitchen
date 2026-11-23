@@ -16,6 +16,8 @@ use std::{
 pub struct Supervisor {
     pub home: PathBuf,
     pub state: State,
+    /// The version its state file is saved with.
+    format: u64,
     host: Box<dyn Host>,
     closing: bool,
     last_liveness: Option<std::time::Instant>,
@@ -43,18 +45,26 @@ impl Supervisor {
 
         fs::create_dir_all(home.join("notes"))?;
         let path = home.join("state.json");
-        let mut state: State = if path.exists() {
+        let (mut state, saved): (State, _) = if path.exists() {
             let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-            protocol::read(
-                serde_json::from_slice(&bytes)
-                    .with_context(|| format!("parsing {}", path.display()))?,
-                &format!("state file {}", path.display()),
-            )?
+            let value: Value = serde_json::from_slice(&bytes)
+                .with_context(|| format!("parsing {}", path.display()))?;
+            let what = format!("state file {}", path.display());
+            let saved = protocol::version_of(&value, &what)?;
+            (protocol::read(value, &what)?, saved)
         } else {
-            State::default()
+            (State::default(), 0)
         };
+        state.fold_board_times();
         // Decided once, so every board check in this supervisor agrees.
         state.board.on = settings::for_kitchen(&home).is_ok_and(|s| s.board);
+        // With the board off a kitchen keeps the format of the release before the board, so that
+        // release can still take it over. One that has saved the board's format keeps it.
+        let format = if state.board.on {
+            protocol::VERSION
+        } else {
+            saved.max(protocol::BOARD_OFF_VERSION)
+        };
         if state.board.on && state.board.history.is_empty() {
             state.board.history = uuid::Uuid::new_v4().simple().to_string();
         }
@@ -64,6 +74,7 @@ impl Supervisor {
         Ok(Self {
             home,
             state,
+            format,
             host,
             closing: false,
             last_liveness: None,
@@ -72,6 +83,15 @@ impl Supervisor {
             codex: codex::Runtime::default(),
             hub: stream::Hub::default(),
         })
+    }
+    /// The version this supervisor's answers carry: the board's only while it is on, so a CLI
+    /// from before the board can still drive a kitchen without it.
+    fn wire_version(&self) -> u64 {
+        if self.state.board.on {
+            protocol::VERSION
+        } else {
+            protocol::BOARD_OFF_VERSION
+        }
     }
     fn unknown_agent(&self, name: &str) -> String {
         format!(
@@ -153,7 +173,7 @@ impl Supervisor {
     fn save(&self) -> Result<()> {
         platform::atomic(
             &self.home.join("state.json"),
-            &serde_json::to_vec_pretty(&protocol::stamp(&self.state)?)?,
+            &serde_json::to_vec_pretty(&protocol::stamp_as(&self.state, self.format)?)?,
         )?;
         self.publish();
         Ok(())
@@ -393,12 +413,14 @@ impl Supervisor {
             }
         }
     }
-    /// Records the Rex block the sous's own terminal is; a hosted sous has none.
+    /// Records the Rex block the sous's own terminal is, for the board's jumps; a hosted sous,
+    /// or one with the board off, has none.
     fn place_sous(&mut self, rex: &Option<crate::rex::Place>) {
+        let board = self.state.board.on;
         if let Some(a) = self.state.agents.get_mut("sous") {
             a.rex = rex
                 .clone()
-                .filter(|_| matches!(a.handle, Handle::Terminal(_)));
+                .filter(|_| board && matches!(a.handle, Handle::Terminal(_)));
         }
     }
     fn opened(&mut self, result: Value) -> Result<Value> {
@@ -455,11 +477,13 @@ impl Supervisor {
     }
     pub fn command(&mut self, request: &Request) -> Result<Value> {
         match request {
-            Request::Wake => Ok(json!({
-                "ok": true,
-                "backends": ["claude", "codex"],
-                "board_revision": self.hub.revision(),
-            })),
+            Request::Wake => {
+                let mut wake = json!({"ok": true, "backends": ["claude", "codex"]});
+                if self.state.board.on {
+                    wake["board_revision"] = json!(self.hub.revision());
+                }
+                Ok(wake)
+            }
             Request::Open {
                 resume,
                 attach,
@@ -584,9 +608,17 @@ impl Supervisor {
                 request_id,
                 sender_ask: _,
                 replay_only: false,
-            } => self.retry_safe(request, request_id.as_deref(), |s| {
-                s.ticket(name, text, origin, reply_to, *ask, new_ask.as_deref())
-            }),
+            } => {
+                // Another kitchen's board may send a key; this kitchen's own sends need the board.
+                if !self.state.board.on && origin.is_none() && request_id.is_some() {
+                    bail!(
+                        "Refused: --request-id needs the board, and this kitchen's board is off. Send the ticket without --request-id."
+                    );
+                }
+                self.retry_safe(request, request_id.as_deref(), |s| {
+                    s.ticket(name, text, origin, reply_to, *ask, new_ask.as_deref())
+                })
+            }
             Request::PeerTicket { .. }
             | Request::TicketRelink { .. }
             | Request::AskCreate { .. }
@@ -684,6 +716,11 @@ impl Supervisor {
                     bail!("UNSUPPORTED: agent already runs in a user terminal");
                 };
                 Ok(json!({"attach":self.host.attach(h)?}))
+            }
+            Request::Jump { .. } | Request::SweepViews | Request::EndView { .. }
+                if !self.state.board.on =>
+            {
+                Err(self.board_off())
             }
             Request::Jump { name, viewer } => self.jump(name, viewer),
             Request::TagSous {
@@ -1461,7 +1498,7 @@ impl Supervisor {
         let (calls, incoming) = stream::channel();
         let listener = endpoint.listener.try_clone()?;
         listener.set_nonblocking(false)?;
-        stream::accept(listener, calls, kitchen)?;
+        stream::accept(listener, calls, kitchen, self.wire_version())?;
         while !self.closing && !platform::termination_requested() {
             match incoming.recv_timeout(Duration::from_millis(50)) {
                 Ok(call) => self.answer(call),
@@ -1509,8 +1546,9 @@ pub fn close_stopped(home: &Path) -> Result<Value> {
     if !home.join("project.json").exists() {
         bail!("kitchen {} was already closed", home.display());
     }
-    let response = Supervisor::new(home.to_owned(), host(home)?)?.command(&Request::Close)?;
-    protocol::stamp(&response)
+    let mut supervisor = Supervisor::new(home.to_owned(), host(home)?)?;
+    let response = supervisor.command(&Request::Close)?;
+    protocol::stamp_as(&response, supervisor.wire_version())
 }
 
 /// Takes the kitchen's lifecycle lock before the supervisor writes anything in its folder, and

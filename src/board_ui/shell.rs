@@ -2327,7 +2327,7 @@ mod tests {
             acknowledged: false,
             sent_to: None,
             screen: None,
-            created_at: None,
+            board_received_at: None,
             interim: true,
             received_at: None,
         });

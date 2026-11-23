@@ -67,11 +67,12 @@ pub(super) fn channel() -> (mpsc::SyncSender<Call>, mpsc::Receiver<Call>) {
 }
 
 /// Accepts connections on `listener` for as long as the process runs, one thread each, up to
-/// `MAX_CONNECTIONS` at once.
+/// `MAX_CONNECTIONS` at once. Answers carry format `version`.
 pub(super) fn accept(
     listener: UnixListener,
     calls: mpsc::SyncSender<Call>,
     kitchen: String,
+    version: u64,
 ) -> Result<()> {
     let open = Arc::new(AtomicUsize::new(0));
     thread::Builder::new()
@@ -90,6 +91,7 @@ pub(super) fn accept(
                     open.fetch_sub(1, Ordering::SeqCst);
                     refuse(
                         &stream,
+                        version,
                         "the supervisor is serving too many connections; retry",
                     );
                     continue;
@@ -98,7 +100,7 @@ pub(super) fn accept(
                 let worker = thread::Builder::new()
                     .name("connection".into())
                     .spawn(move || {
-                        serve(&stream, &calls, &kitchen);
+                        serve(&stream, &calls, &kitchen, version);
                         slot.fetch_sub(1, Ordering::SeqCst);
                     });
                 // The stream moved into the closure is dropped with it, closing the connection.
@@ -112,21 +114,21 @@ pub(super) fn accept(
 }
 
 /// Answers a connection that won't be served, without waiting on it.
-fn refuse(stream: &UnixStream, reason: &str) {
-    if let Ok(line) = protocol::stamp(&json!({"error": reason})) {
+fn refuse(stream: &UnixStream, version: u64, reason: &str) {
+    if let Ok(line) = protocol::stamp_as(&json!({"error": reason}), version) {
         let _ = stream.set_nonblocking(true);
         let _ = (&*stream).write_all(format!("{line}\n").as_bytes());
     }
 }
 
-fn serve(stream: &UnixStream, calls: &mpsc::SyncSender<Call>, kitchen: &str) {
+fn serve(stream: &UnixStream, calls: &mpsc::SyncSender<Call>, kitchen: &str, version: u64) {
     // An error before the answer is the client's answer; once writing starts, a failure just
     // closes the connection, so a partial answer is never followed by an error frame.
     let call = read_request(stream).and_then(|line| protocol::decode_request(&line, kitchen));
     let request = match call {
         Ok(request) => request,
         Err(error) => {
-            let _ = write_line(stream, &json!({"error": format!("{error:#}")}));
+            let _ = write_line(stream, version, &json!({"error": format!("{error:#}")}));
             return;
         }
     };
@@ -140,7 +142,11 @@ fn serve(stream: &UnixStream, calls: &mpsc::SyncSender<Call>, kitchen: &str) {
     match calls.try_send(call) {
         Ok(()) => {}
         Err(mpsc::TrySendError::Full(_)) => {
-            let _ = write_line(stream, &json!({"error": "the supervisor is busy; retry"}));
+            let _ = write_line(
+                stream,
+                version,
+                &json!({"error": "the supervisor is busy; retry"}),
+            );
             return;
         }
         // The supervisor is shutting down.
@@ -148,7 +154,7 @@ fn serve(stream: &UnixStream, calls: &mpsc::SyncSender<Call>, kitchen: &str) {
     }
     match answer.recv() {
         Ok(Reply::Answer(value)) => {
-            if write_line(stream, &value).is_ok() {
+            if write_line(stream, version, &value).is_ok() {
                 let _ = written.send(());
             }
         }
@@ -193,8 +199,8 @@ fn read_request(mut stream: &UnixStream) -> Result<String> {
     }
 }
 
-fn write_line(stream: &UnixStream, value: &Value) -> Result<()> {
-    let mut line = protocol::stamp(value)?.to_string();
+fn write_line(stream: &UnixStream, version: u64, value: &Value) -> Result<()> {
+    let mut line = protocol::stamp_as(value, version)?.to_string();
     line.push('\n');
     write_within(stream, line.as_bytes())?;
     Ok(())

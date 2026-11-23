@@ -98,9 +98,11 @@ pub struct Ticket {
     /// A message from the head chef to the sous, sent from the board.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub head_chef: bool,
+    /// When the board saw it queued, from files saved before `queued_at`; folded into
+    /// `queued_at` on load and never written.
+    #[serde(default, rename = "created_at", skip_serializing)]
+    pub board_queued_at: Option<u64>,
     /// Unix times, recorded only with the board on; older tickets have none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -126,9 +128,10 @@ pub struct Report {
     pub sent_to: Option<String>,
     #[serde(default)]
     pub screen: Option<String>,
-    /// Unix time, recorded only with the board on.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_at: Option<u64>,
+    /// When the board saw it arrive, from files saved before `received_at`; folded into
+    /// `received_at` on load and never written.
+    #[serde(default, rename = "created_at", skip_serializing)]
+    pub board_received_at: Option<u64>,
     /// A report about `ticket` while it was still running (blocked, a notice, a turn of its
     /// own), not the one that finished it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -164,6 +167,16 @@ pub struct Receipt {
     pub result: serde_json::Value,
 }
 impl State {
+    /// Moves the times the board recorded before main's onto main's fields, so each ticket and
+    /// report has one queue or arrival time.
+    pub fn fold_board_times(&mut self) {
+        for t in &mut self.tickets {
+            t.queued_at = t.queued_at.or(t.board_queued_at.take());
+        }
+        for r in &mut self.reports {
+            r.received_at = r.received_at.or(r.board_received_at.take());
+        }
+    }
     /// Queues `ticket` under a new ID and returns the ID. The caller has checked its ask link.
     pub fn queue_ticket(&mut self, ticket: Ticket) -> String {
         let id = short_id();
@@ -180,7 +193,6 @@ impl State {
         self.tickets.push(Ticket {
             id: id.clone(),
             status: "queued".into(),
-            created_at: self.board.now(),
             queued_at: Some(crate::pause::now()),
             ..ticket
         });
@@ -352,7 +364,7 @@ impl State {
             acknowledged: false,
             sent_to: None,
             screen: None,
-            created_at: self.board.now(),
+            board_received_at: None,
             received_at: Some(crate::pause::now()),
         });
     }
@@ -400,7 +412,7 @@ impl State {
                 acknowledged: false,
                 sent_to: None,
                 screen: None,
-                created_at: now,
+                board_received_at: None,
                 interim: false,
                 received_at: Some(crate::pause::now()),
             });

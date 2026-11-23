@@ -123,7 +123,9 @@ enum Action {
             allow_hyphen_values = true
         )]
         new_ask: Option<String>,
-        #[arg(long, value_name = "KEY", help = REQUEST_ID)]
+        /// Board only: makes a retry safe: the same KEY with the same request returns the first
+        /// result instead of doing it twice.
+        #[arg(long, value_name = "KEY")]
         request_id: Option<String>,
     },
     /// Keep the board's asks: what the head chef asked for, as a tree. Needs the board setting.

@@ -18,6 +18,9 @@ use std::path::PathBuf;
 /// Version 2 adds each agent's saved `permissions`; a version 1 binary would drop it on save.
 /// Version 3 adds the board's asks, questions and threads; a version 2 binary would drop them.
 pub const VERSION: u64 = 3;
+/// The format a kitchen with the board off writes, in its state file and its answers, so a
+/// release from before the board can read the one and take over from the other.
+pub const BOARD_OFF_VERSION: u64 = 2;
 
 /// The longest request line a supervisor reads, newline included; requests are small JSON
 /// objects.
@@ -287,10 +290,12 @@ struct Versioned<'a, T> {
 
 /// Serializes `body`, which must be a JSON object, with the current version stamp.
 pub fn stamp<T: Serialize>(body: &T) -> Result<Value> {
-    Ok(serde_json::to_value(Versioned {
-        version: VERSION,
-        body,
-    })?)
+    stamp_as(body, VERSION)
+}
+
+/// `stamp` with an older `version`, for a body that holds nothing newer than it.
+pub fn stamp_as<T: Serialize>(body: &T, version: u64) -> Result<Value> {
+    Ok(serde_json::to_value(Versioned { version, body })?)
 }
 
 /// `stamp`, written straight to one JSON line ending in a newline, for bodies too large to go
@@ -321,7 +326,7 @@ fn read_up_to<T: DeserializeOwned>(value: Value, what: &str, newest: u64) -> Res
     serde_json::from_value(value).with_context(|| format!("invalid {what}"))
 }
 
-fn version_of(value: &Value, what: &str) -> Result<u64> {
+pub fn version_of(value: &Value, what: &str) -> Result<u64> {
     match value.get("version") {
         None => Ok(0),
         Some(version) => version
@@ -571,18 +576,21 @@ mod tests {
     fn board_state_round_trips_and_a_version_2_build_refuses_it() {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/v3/state.json");
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(root).unwrap()).unwrap();
-        let state: crate::state::State = read(saved.clone(), "state file").unwrap();
+        let mut state: crate::state::State = read(saved.clone(), "state file").unwrap();
+        state.fold_board_times();
         assert_eq!(state.board.asks.len(), 3);
         assert_eq!(state.tickets[0].ask, Some(crate::board::AskId(2)));
         assert!(state.agents["sous"].board);
-        // The file predates queue and arrival times, which a save writes out as unknown.
+        // The file predates queue and arrival times: the board's own times become them.
         let mut expected = saved.clone();
-        for ticket in expected["tickets"].as_array_mut().unwrap() {
-            ticket["queued_at"] = Value::Null;
+        for (list, time) in [("tickets", "queued_at"), ("reports", "received_at")] {
+            for item in expected[list].as_array_mut().unwrap() {
+                let item = item.as_object_mut().unwrap();
+                let at = item.remove("created_at").unwrap_or(Value::Null);
+                item.insert(time.into(), at);
+            }
         }
-        for report in expected["reports"].as_array_mut().unwrap() {
-            report["received_at"] = Value::Null;
-        }
+        assert!(expected["tickets"][0]["queued_at"].is_u64());
         assert_eq!(stamp(&state).unwrap(), expected);
         let error = read_up_to::<Value>(saved, "state file", 2).unwrap_err();
         assert!(

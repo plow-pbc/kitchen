@@ -806,12 +806,10 @@ fn control_request_can_arrive_after_accept() {
     stream.write_all(b"{\"op\":\"wake\"}\n").unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
-    let mut response: Value = serde_json::from_str(&response).unwrap();
-    assert!(response["board_revision"].is_u64(), "{response}");
-    response.as_object_mut().unwrap().remove("board_revision");
+    let response: Value = serde_json::from_str(&response).unwrap();
     assert_eq!(
         response,
-        json!({"ok":true,"backends":["claude","codex"],"version":3})
+        json!({"ok":true,"backends":["claude","codex"],"version":2})
     );
 }
 
@@ -820,10 +818,15 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     use std::{io::Read, os::unix::net::UnixStream};
     let k = Kitchen::new();
     k.open();
-    assert_eq!(k.call(&["status"])["version"], 3);
+    assert_eq!(k.call(&["status"])["version"], 2);
     let state_path = k.instance().join("state.json");
     let state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
-    assert_eq!(state["version"], 3);
+    assert_eq!(state["version"], 2);
+    let board = board_kitchen();
+    assert_eq!(board.call(&["status"])["version"], 3);
+    let saved: Value =
+        serde_json::from_slice(&fs::read(board.instance().join("state.json")).unwrap()).unwrap();
+    assert_eq!(saved["version"], 3);
     let send = |line: &str| {
         let mut stream =
             UnixStream::connect(runtime::socket_path(&k.instance(), "control.sock").unwrap())
@@ -3833,6 +3836,54 @@ fn broken_settings_refuse_open_and_hire_naming_the_file() {
 }
 
 #[test]
+fn board_true_in_any_of_the_three_settings_files_turns_the_board_on() {
+    for file in ["global", "project", "kitchen"] {
+        let k = Kitchen::new();
+        let off = |k: &Kitchen| answer(&as_agent(k, "sous", &["ask", "list"])).is_err();
+        match file {
+            "global" => fs::write(k.home.path().join("config.toml"), "board = true\n").unwrap(),
+            "project" => {
+                fs::create_dir(k.cwd.join(".kitchen")).unwrap();
+                fs::write(k.cwd.join(".kitchen/config.toml"), "board = true\n").unwrap();
+            }
+            _ => {
+                // The kitchen's own folder exists once it has opened; it reads the file at start.
+                k.open();
+                assert!(off(&k));
+                fs::write(k.instance().join("config.toml"), "board = true\n").unwrap();
+                k.call(&["suspend"]);
+                k.wait_for_supervisor_exit();
+                k.call(&["open", "--detach", "--resume"]);
+                k.wait(|s| agent(s, "sous")["ready"] == true);
+            }
+        }
+        if file != "kitchen" {
+            k.open();
+        }
+        assert!(!off(&k), "board = true in the {file} file");
+        let saved: Value =
+            serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
+        assert_eq!(saved["version"], 3, "{file}");
+    }
+}
+
+#[test]
+fn a_kitchen_that_saved_the_boards_format_keeps_it_with_the_board_turned_off() {
+    let k = board_kitchen();
+    fs::remove_file(k.home.path().join("config.toml")).unwrap();
+    k.call(&["suspend"]);
+    k.wait_for_supervisor_exit();
+    k.call(&["open", "--detach", "--resume"]);
+    k.wait(|s| agent(s, "sous")["ready"] == true);
+    assert!(answer(&as_agent(&k, "sous", &["ask", "list"])).is_err());
+    k.call(&["hire", "worker"]);
+    let saved: Value =
+        serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
+    assert_eq!(saved["version"], 3);
+    assert_eq!(k.call(&["status"])["version"], 2);
+}
+
+#[test]
 fn the_kitchens_own_settings_file_wins_over_the_project_file() {
     let k = Kitchen::new();
     k.open();
@@ -4234,7 +4285,7 @@ fn release_state_from_version_1_resumes_its_agents_as_auto() {
     }
     let saved: Value =
         serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved["version"], 3);
+    assert_eq!(saved["version"], 2);
 }
 
 fn wait_for_exit(pid: i64) {
@@ -4389,7 +4440,7 @@ fn release_state_from_version_2_resumes_its_agents() {
     }
     let saved: Value =
         serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved["version"], 3);
+    assert_eq!(saved["version"], 2);
 }
 
 #[test]
@@ -5359,6 +5410,135 @@ fn head_chef_messages_and_board_answers_reach_the_sous_tagged_with_their_ask() {
     assert_eq!(k.call(&["ask", "list"])["asks"][0]["owed"], false);
 }
 
+/// The keys the last release before the board saves for a ticket and a report, and the times
+/// main records beside them.
+const RELEASE_TICKET_KEYS: [&str; 7] = [
+    "cook",
+    "id",
+    "origin",
+    "queued_at",
+    "reply_to",
+    "status",
+    "text",
+];
+const RELEASE_REPORT_KEYS: [&str; 12] = [
+    "acknowledged",
+    "context",
+    "cook",
+    "execution",
+    "id",
+    "outcome",
+    "prompt",
+    "received_at",
+    "screen",
+    "sent_to",
+    "text",
+    "ticket",
+];
+
+#[test]
+fn a_board_off_kitchen_saves_the_format_the_release_before_the_board_reads() {
+    let k = Kitchen::new();
+    k.open();
+    k.call(&["hire", "worker"]);
+    k.wait(|s| agent(s, "worker")["ready"] == true);
+    let id = k.call(&["ticket", "worker", "work"])["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == id)
+    });
+    let saved: Value =
+        serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
+    assert_eq!(saved["version"], 2);
+    let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(keys(&saved["tickets"][0]), RELEASE_TICKET_KEYS);
+    assert!(saved["tickets"][0]["queued_at"].is_u64());
+    for report in saved["reports"].as_array().unwrap() {
+        assert_eq!(keys(report), RELEASE_REPORT_KEYS);
+        assert!(report["received_at"].is_u64());
+    }
+    assert_eq!(
+        keys(&saved),
+        ["agents", "reports", "suspended", "tickets", "version"]
+    );
+    let answer = answer(&k.command().args(["status"]).output().unwrap()).unwrap();
+    assert_eq!(answer["version"], 2);
+}
+
+/// Rollback and an older CLI: the release before the board, built with the test host, resumes a
+/// board-off kitchen this build saved, and talks to this build's supervisor before that.
+#[test]
+#[ignore = "needs KITCHEN_OLD_RELEASE: a v0.1.0-6 kitchen built with --features test-host"]
+fn the_release_before_the_board_resumes_a_board_off_kitchen_and_talks_to_its_supervisor() {
+    let old = PathBuf::from(std::env::var_os("KITCHEN_OLD_RELEASE").unwrap());
+    let k = Kitchen::new();
+    k.open();
+    k.call(&["hire", "worker"]);
+    k.wait(|s| agent(s, "worker")["ready"] == true);
+    let old_call = |args: &[&str]| {
+        let out = k.command_with(&old).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let id = old_call(&["ticket", "worker", "from the old CLI"])["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == id)
+    });
+    let status = old_call(&["status", "--full"]);
+    assert!(
+        status["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == id)
+    );
+    k.call(&["suspend"]);
+    k.wait_for_supervisor_exit();
+    old_call(&["open", "--detach", "--resume"]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let resumed = loop {
+        let status = old_call(&["status", "--full"]);
+        if agent(&status, "worker")["ready"] == true {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "timed out: {status}");
+        thread::sleep(Duration::from_millis(30));
+    };
+    let ticket = resumed["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == id)
+        .cloned()
+        .unwrap();
+    assert_eq!(ticket["status"], "completed");
+    assert!(
+        resumed["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == id)
+    );
+    old_call(&["close"]);
+}
+
 #[test]
 fn with_the_board_off_board_commands_say_how_to_turn_it_on() {
     let k = Kitchen::new();
@@ -5384,6 +5564,27 @@ fn with_the_board_off_board_commands_say_how_to_turn_it_on() {
     ))
     .unwrap_err();
     assert!(titled.contains("--new-ask"), "{titled}");
+    let keyed = answer(&as_agent(
+        &k,
+        "sous",
+        &["ticket", "worker", "x", "--request-id", "k1"],
+    ))
+    .unwrap_err();
+    assert!(keyed.contains("--request-id needs the board"), "{keyed}");
+    for op in [
+        json!({"op": "jump", "name": "worker", "viewer": "v"}),
+        json!({"op": "sweep-views"}),
+        json!({"op": "end-view", "viewer": "v"}),
+    ] {
+        let refused = raw_request(&k.instance(), op.clone());
+        assert!(
+            refused["error"]
+                .as_str()
+                .unwrap()
+                .contains("The board is off"),
+            "{op}: {refused}"
+        );
+    }
     assert_eq!(k.call(&["status", "--full"])["tickets"], json!([]));
     let plain = answer(&as_agent(&k, "sous", &["ticket", "worker", "x"])).unwrap();
     assert_eq!(

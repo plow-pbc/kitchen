@@ -297,8 +297,8 @@ fn ticket_events_are_recorded_once_and_relinks_show_in_both_threads() {
     s.report(&id, "done".into(), "completed");
     s.report(&id, "replayed".into(), "completed");
     let t = &s.tickets[0];
-    assert!(t.created_at.is_some() && t.started_at.is_some() && t.finished_at.is_some());
-    assert!(s.reports[0].created_at.is_some());
+    assert!(t.queued_at.is_some() && t.started_at.is_some() && t.finished_at.is_some());
+    assert!(s.reports[0].received_at.is_some());
     let report = s.reports[0].id.clone();
     assert_eq!(
         events(&s, ask(1))[1..],

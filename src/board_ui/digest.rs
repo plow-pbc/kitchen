@@ -90,7 +90,7 @@ impl OwedLine {
                 line.report = Some(id.clone());
                 line.cook = report.map(|r| r.cook.clone());
                 line.ticket = report.and_then(|r| r.ticket.clone());
-                line.at = report.and_then(|r| r.created_at);
+                line.at = report.and_then(|r| r.received_at);
             }
             Item::Entry(index) => {
                 let row = model.entries.get(*index);
@@ -130,7 +130,7 @@ impl<'a> Digest<'a> {
                 .ticket(id)
                 .expect("invariant: derived lists name tickets in the model");
             let (status, since) = match t.status.as_str() {
-                "queued" => ("queued", t.created_at),
+                "queued" => ("queued", t.queued_at),
                 "delivering" | "delivered" => ("working", t.started_at),
                 outcome => (outcome, t.finished_at),
             };
