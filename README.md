@@ -97,11 +97,18 @@ opens. `on-close.sh` runs before `kitchen close`; use it to delete build output 
 ## The board
 
 The board is off by default. Turned on, it keeps what you asked the sous for as **asks**, the decisions the sous needs
-from you as **questions**, and links each ticket to the ask it serves. To turn it on, put `board = true` in
-`~/.kitchen/config.toml`, in a project's `.kitchen/config.toml`, or in one kitchen's own
-`~/.kitchen/kitchens/<id>/config.toml`, then run `kitchen suspend` and `kitchen open --resume`; a kitchen reads the
-setting when it starts. `kitchen board` then shows what waits on you, what the sous owes you and every ask with its
-work. With the board off, `kitchen ask`, `kitchen question` and `kitchen board` refuse and say how to turn it on.
+from you as **questions**, and links each ticket to the ask it serves. Turn it on by adding the line `board = true` to
+one of these files:
+
+- For all of your kitchens: `~/.kitchen/config.toml`.
+- For every kitchen of one project: the project's `.kitchen/config.toml`.
+- For one kitchen only: `~/.kitchen/kitchens/<id>/config.toml`, where `kitchen ls` shows the `<id>`.
+
+A kitchen reads the setting when it starts, so restart a running one with `kitchen suspend`, then
+`kitchen open --resume`. `kitchen config` shows whether the board is on and which file set it. `kitchen board` then
+shows what waits on you, what the sous owes you and every ask with its work. With the board off, `kitchen ask`,
+`kitchen question` and `kitchen board` refuse and say how to turn it on, and the kitchen keeps the state format of
+releases before the board. Once it has run with the board on, it keeps the board's format even if you turn it off.
 
 ## Updating
 
