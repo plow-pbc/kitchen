@@ -914,24 +914,18 @@ impl State {
     }
 
     /// Records that this kitchen sent peer ticket `ticket` to `kitchen` for its ask `ask`.
-    /// Recording the same ticket again changes nothing; recording it under another ask is
-    /// refused.
+    /// Recording the same ticket again changes nothing; one already linked to another ask stays
+    /// there, and that ask is returned.
     pub fn sent_peer_ticket(
         &mut self,
         ask: AskId,
         ticket: &str,
         kitchen: &str,
         instance: &std::path::Path,
-    ) -> Result<()> {
+    ) -> Result<Option<AskId>> {
         self.board.ask(ask)?;
         if let Some(sent) = self.board.outgoing.iter().find(|o| o.ticket == ticket) {
-            if sent.ask != ask {
-                bail!(
-                    "Refused: ticket {ticket} to {kitchen} is already linked to ask {} on your board. Use that ask ID to retry the original send.",
-                    sent.ask
-                );
-            }
-            return Ok(());
+            return Ok((sent.ask != ask).then_some(sent.ask));
         }
         self.board.outgoing.push(Outgoing {
             ticket: ticket.into(),
@@ -946,7 +940,7 @@ impl State {
                 kitchen: kitchen.into(),
             },
         );
-        Ok(())
+        Ok(None)
     }
 
     /// Records that this kitchen answered peer ticket `original`, which it received, with

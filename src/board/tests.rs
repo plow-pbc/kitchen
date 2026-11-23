@@ -381,13 +381,11 @@ fn peer_tickets_remember_their_ask_for_the_reply() {
         .unwrap();
     s.sent_peer_ticket(ask(1), "abcd1234", "other", other)
         .unwrap();
-    let error = s
-        .sent_peer_ticket(ask(2), "abcd1234", "other", other)
-        .unwrap_err()
-        .to_string();
+    // Linked to A1 already, it stays there and says so.
     assert_eq!(
-        error,
-        "Refused: ticket abcd1234 to other is already linked to ask A1 on your board. Use that ask ID to retry the original send."
+        s.sent_peer_ticket(ask(2), "abcd1234", "other", other)
+            .unwrap(),
+        Some(ask(1))
     );
     assert_eq!(s.reply_ask("abcd1234", other), Some(ask(1)));
     // The same ticket ID from a kitchen this one never sent it to is not its reply.

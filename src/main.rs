@@ -929,8 +929,14 @@ fn run(cli: Cli) -> Result<()> {
             request_id: (!kept).then_some(peer.key),
             answer_to: None,
         };
-        if let Err(error) = platform::request(&peer.own, &record) {
-            warnings.push(if kept {
+        match platform::request(&peer.own, &record) {
+            Ok(linked) if linked["linked_elsewhere"] == true => warnings.push(format!(
+                "Ticket {ticket} was queued in {} and is already linked to ask {} on your board, so it stays linked there. Nothing to retry.",
+                peer.kitchen,
+                linked["ask"].as_str().unwrap_or_default()
+            )),
+            Ok(_) => {}
+            Err(error) => warnings.push(if kept {
                 format!(
                     "Ticket {ticket} was queued in {}; only your board's link to it under {} failed: {error:#}. To record the link, run the send again with its request ID, which returns ticket {ticket} instead of queueing another: {}",
                     peer.kitchen, peer.ask, peer.retry
@@ -940,7 +946,7 @@ fn run(cli: Cli) -> Result<()> {
                     "Ticket {ticket} was queued in {}; only your board's link to it under {} failed: {error:#}. Don't send it again: {} keeps no request IDs, so a second send would queue a second ticket.",
                     peer.kitchen, peer.ask, peer.kitchen
                 )
-            });
+            }),
         }
     }
     if let (Some(answer), Some(ticket)) = (answer, response["ticket"].as_str()) {

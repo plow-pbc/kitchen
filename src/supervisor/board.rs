@@ -219,7 +219,7 @@ impl Supervisor {
                 // A request ID here is one the receiving kitchen didn't keep, so this board
                 // remembers it was used and refuses a resend that would queue the work again.
                 (Some(ask), Some(ticket)) => self.retry_safe(request, None, |s| {
-                    s.state.sent_peer_ticket(*ask, ticket, kitchen, instance)?;
+                    let elsewhere = s.state.sent_peer_ticket(*ask, ticket, kitchen, instance)?;
                     if let Some(key) = request_id {
                         s.state.receipts.insert(
                             format!("{PEER_SENT}{key}"),
@@ -229,7 +229,12 @@ impl Supervisor {
                             },
                         );
                     }
-                    Ok(json!({"board": true, "ask": ask}))
+                    Ok(match elsewhere {
+                        Some(linked) => {
+                            json!({"board": true, "ask": linked, "linked_elsewhere": true})
+                        }
+                        None => json!({"board": true, "ask": ask}),
+                    })
                 }),
                 // The ID names the ticket queued in the other kitchen, so its check is kept apart
                 // from requests to this one.

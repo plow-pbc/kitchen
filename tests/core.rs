@@ -6494,6 +6494,56 @@ fn snapshots_show_liveness_from_the_hosts_last_check() {
 }
 
 #[test]
+fn a_peer_send_already_linked_to_another_ask_reports_that_link_and_no_retry() {
+    let k = board_kitchen();
+    let main = k.instance();
+    let other = k.home.path().join("peer");
+    fs::create_dir(&other).unwrap();
+    k.command()
+        .current_dir(&other)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    let sous = |args: &[&str]| answer(&as_agent_in(&k, &main, args));
+    sous(&["ask", "create", "Get it reviewed"]).unwrap();
+    sous(&["ask", "create", "Ship it"]).unwrap();
+    let send = || {
+        sous(&[
+            "ticket",
+            "sous",
+            "Review it",
+            "--kitchen",
+            "peer",
+            "--ask",
+            "A1",
+            "--request-id",
+            "send-1",
+        ])
+    };
+    let first = send().unwrap();
+    // The link moved to A2 since, as a relink would leave it.
+    k.call(&["suspend"]);
+    let path = main.join("state.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    state["board"]["outgoing"][0]["ask"] = json!("A2");
+    fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    k.call(&["open", "--resume", "--detach"]);
+    k.wait(|s| agent(s, "sous")["ready"] == true);
+
+    let again = send().unwrap();
+    assert_eq!(again["ticket"], first["ticket"]);
+    let warnings = again["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{again}");
+    let warning = warnings[0].as_str().unwrap();
+    assert!(
+        warning.contains("already linked to ask A2 on your board")
+            && !warning.contains("request-id")
+            && !warning.contains("again"),
+        "{warning}"
+    );
+}
+
+#[test]
 fn retrying_a_linked_peer_send_repairs_its_link_after_the_ask_closed() {
     let k = board_kitchen();
     let main = k.instance();
