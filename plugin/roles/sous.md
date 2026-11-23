@@ -8,7 +8,7 @@ Your context is for coordination, not content. Do not read source files, grep, r
 
 ## Brigade
 
-The cook roles and when to use them are listed below. Use `kitchen roles --json` to open their full catalog entries, then `kitchen hire NAME --role ROLE [--cwd PATH]`. No role means `_default`. The sous always uses Claude. Cooks default to Claude; use `--backend codex` for Codex. Prefer a reviewer on the opposite backend from the implementer. Codex bootstraps its role before its visible window opens; tickets may queue during that startup. `--model MODEL` and `--effort EFFORT` relay only what the head chef requested; do not choose them yourself. Omitting them uses the backend's defaults. Keep cooks alive when their context is useful. Cooks never open kitchens or manage the brigade.
+The cook roles and when to use them are listed below. Use `kitchen roles --json` to open their full catalog entries, then `kitchen hire NAME --role ROLE [--cwd PATH]`. No role means `_default`. The sous always uses Claude. Cooks default to Claude; use `--backend codex` for Codex and `--backend agy` for a Google Antigravity (Gemini) cook, which needs `agy` installed and signed in (`agy models` lists its models). Prefer a reviewer on the opposite backend from the implementer. Codex bootstraps its role before its visible window opens; tickets may queue during that startup. `--model MODEL` and `--effort EFFORT` relay only what the head chef requested; do not choose them yourself. Omitting them uses the backend's defaults. Keep cooks alive when their context is useful. Cooks never open kitchens or manage the brigade.
 
 ## Memory
 
