@@ -354,7 +354,9 @@ fn right_item(text: &str) -> bool {
     glyph && level && parts.next().is_none()
 }
 
-pub fn install(home: &Path, binary: &Path) -> Result<()> {
+/// Writes the kitchen's plugin under `home`. The board's skill is there only while `board` is on,
+/// so no agent is taught a feature its kitchen refuses.
+pub fn install(home: &Path, binary: &Path, board: bool) -> Result<()> {
     let root = home.join("plugin");
     for (path, content) in [
         (
@@ -378,14 +380,20 @@ pub fn install(home: &Path, binary: &Path) -> Result<()> {
             "skills/using-kitchen/SKILL.md",
             include_str!("../plugin/skills/using-kitchen/SKILL.md"),
         ),
-        (
-            "skills/using-board/SKILL.md",
-            include_str!("../plugin/skills/using-board/SKILL.md"),
-        ),
     ] {
         let p = root.join(path);
         fs::create_dir_all(p.parent().unwrap())?;
         fs::write(p, content)?;
+    }
+    let board_skill = root.join("skills/using-board");
+    if board {
+        fs::create_dir_all(&board_skill)?;
+        fs::write(
+            board_skill.join("SKILL.md"),
+            include_str!("../plugin/skills/using-board/SKILL.md"),
+        )?;
+    } else if board_skill.exists() {
+        fs::remove_dir_all(&board_skill)?;
     }
     fs::write(
         root.join("roles/sous.md"),
@@ -922,6 +930,20 @@ mod tests {
         fs::create_dir_all(dir).unwrap();
         git(dir, &["init", "-q", "-b", "main"]);
         git(dir, &["commit", "-q", "--allow-empty", "-m", "seed"]);
+    }
+
+    #[test]
+    fn the_board_skill_is_installed_only_with_the_board_on() {
+        let (_dir, base, home, _) = setup();
+        let binary = base.join("kitchen-binary");
+        fs::write(&binary, "").unwrap();
+        let skill = home.join("plugin/skills/using-board/SKILL.md");
+        install(&home, &binary, true).unwrap();
+        assert!(skill.exists());
+        install(&home, &binary, false).unwrap();
+        assert!(!skill.exists() && !home.join("plugin/skills/using-board").exists());
+        assert!(home.join("plugin/skills/using-kitchen/SKILL.md").exists());
+        install(&home, &binary, false).unwrap();
     }
 
     /// A temp base folder holding a kitchen home and an account home that holds no repository.

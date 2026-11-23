@@ -1444,7 +1444,11 @@ impl Supervisor {
             .context("kitchen home has no id")?
             .to_string_lossy()
             .into_owned();
-        claude::install(&self.home, &fs::canonicalize(std::env::current_exe()?)?)?;
+        claude::install(
+            &self.home,
+            &fs::canonicalize(std::env::current_exe()?)?,
+            self.state.board.on,
+        )?;
         // Before the first drain reconnects Codex and resumes each saved thread. A broken settings
         // file is reported by the open that follows, so here it leaves the saved modes.
         if let Ok(settings) = settings::for_kitchen(&self.home) {
