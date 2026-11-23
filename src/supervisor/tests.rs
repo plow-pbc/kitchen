@@ -1128,3 +1128,32 @@ fn status_shows_how_long_the_active_ticket_has_been_open() {
     let open = v["agents"][0]["active_seconds"].as_u64().unwrap();
     assert!((90..95).contains(&open), "{open}");
 }
+#[test]
+fn a_released_codex_turn_that_ends_while_disconnected_still_reports() {
+    let (home, mut s) = active();
+    let path = home.path().join("codex.sock");
+    let _mock = codex_mock::Server::start(&path);
+    s.codex = codex::Runtime::for_test(&path);
+    let mut a = s.state.agents["eng"].clone();
+    a.backend = Backend::Codex;
+    let client = s.codex.client().unwrap();
+    a.session = Some(client.start_thread(&a, json!({})).unwrap());
+    client.start_turn(&a, "role", &[]).unwrap();
+    let turn = client.start_turn(&a, "work", &[]).unwrap();
+    (a.prompt, a.ticket_prompt) = (Some(turn.clone()), Some(turn.clone()));
+    a.last_observed_turn = Some(turn);
+    s.state.agents.insert("eng".into(), a);
+    s.command(&request(json!({"op":"release","name":"eng"})))
+        .unwrap();
+    // The turn completes while kitchen is disconnected, so only reconciliation can see it.
+    std::thread::sleep(Duration::from_millis(300));
+    s.codex
+        .reconnect_for_test(&path, home.path(), &s.state)
+        .unwrap();
+    s.drain_events().unwrap();
+    let late = s.state.reports.last().unwrap();
+    assert_eq!(
+        (late.ticket.as_deref(), late.text.as_str()),
+        (None, "DONE: work")
+    );
+}
