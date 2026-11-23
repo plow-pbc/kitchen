@@ -158,6 +158,27 @@ struct Shell {
     fetch_error: Option<(String, String)>,
 }
 
+/// Waits for the viewer's process `child` to exit. Once `stop` says the board was asked to end,
+/// `end` closes the viewer, and the process is killed if that hasn't ended it, so a signal ends
+/// the board while it shows an agent too.
+fn wait_for_viewer(
+    mut child: std::process::Child,
+    stop: impl Fn() -> bool,
+    end: impl FnOnce(),
+) -> std::io::Result<std::process::ExitStatus> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if stop() {
+            end();
+            let _ = child.kill();
+            return child.wait();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// What a failed send says: a refusal did nothing, while any other failure may have lost only
 /// the answer. `retry` is whether the panel is still open to send again.
 fn failed(error: &anyhow::Error, retry: bool) -> String {
@@ -288,7 +309,12 @@ impl Shell {
             });
             (ask, typed)
         });
-        let status = child.and_then(|mut child| child.wait());
+        let home = self.home.clone();
+        let status = child.and_then(|child| {
+            wait_for_viewer(child, crate::platform::termination_requested, || {
+                let _ = client::end_view(&home, &viewer);
+            })
+        });
         *terminal = ratatui::init();
         keys.resume();
         // The helper gives up on its own once the viewer has had time to arrive.
@@ -2037,6 +2063,33 @@ mod tests {
         shell.finish(Done::Messaged(second, AskId(1), Ok(())));
         assert!(shell.input.is_none());
         let _ = std::fs::remove_file(&socket);
+    }
+
+    #[test]
+    fn a_signal_ends_an_open_viewer_and_the_wait_for_it() {
+        let child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let ended = std::cell::Cell::new(false);
+        let start = Instant::now();
+        let polls = std::cell::Cell::new(0);
+        let stop = || {
+            polls.set(polls.get() + 1);
+            polls.get() > 2
+        };
+        let status = wait_for_viewer(child, stop, || ended.set(true)).unwrap();
+        assert!(ended.get(), "the viewer was closed");
+        assert!(!status.success());
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+        // Without a signal, the wait is for the viewer to exit on its own.
+        let child = std::process::Command::new("true").spawn().unwrap();
+        let status = wait_for_viewer(child, || false, || panic!("nothing to close")).unwrap();
+        assert!(status.success());
     }
 
     #[test]
