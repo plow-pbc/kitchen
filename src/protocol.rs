@@ -275,6 +275,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn metadata_check_wants_its_exact_top_level_fields_not_just_their_count() {
+        // Six fields, as many as the metadata view has, but two stray ones in place of kitchen_id and sous.
+        let stray = json!({"version":2,"metadata":METADATA,"agents":[],"tickets":[],"reports":[],"text":"SECRET","notes":"SECRET"});
+        assert!(check_metadata(&stray).is_err());
+    }
+
+    #[test]
+    fn a_malformed_version_stamp_is_refused_without_quoting_it() {
+        for line in [
+            r#"{"version":"SECRET","metadata":1,"kitchen_id":"k","sous":null,"agents":[],"tickets":[],"reports":[]}"#,
+            r#"{"version":{"SECRET":1},"metadata":1,"kitchen_id":"k","sous":null,"agents":[],"tickets":[],"reports":[]}"#,
+            r#"{"version":-1,"metadata":1,"kitchen_id":"k","sous":null,"agents":[],"tickets":[],"reports":[]}"#,
+        ] {
+            let err = format!("{:#}", decode_response(line).unwrap_err());
+            assert!(err.contains("invalid version"), "{err}");
+            assert!(!err.contains("SECRET") && !err.contains("-1"), "{err}");
+        }
+    }
+
     use super::*;
     use serde_json::json;
 
