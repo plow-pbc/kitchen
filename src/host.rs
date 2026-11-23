@@ -242,9 +242,6 @@ impl Host for Multiplexer {
         Ok(())
     }
     fn type_text(&self, h: &str, text: &str) -> Result<()> {
-        if text.is_empty() {
-            bail!("nothing to type");
-        }
         let target = self.target(h)?;
         // On stdin, so the text never shows in a process list.
         let mut load = Command::new("tmux")
@@ -261,20 +258,8 @@ impl Host for Multiplexer {
             bail!("tmux could not load the text");
         }
         // A bracketed paste where the agent asks for one, and newlines never become Enter.
-        let pasted = self.run(&[
-            "paste-buffer",
-            "-d",
-            "-p",
-            "-r",
-            "-b",
-            "kitchen-type",
-            "-t",
-            &target,
-        ]);
-        if pasted.is_err() {
-            let _ = self.run(&["delete-buffer", "-b", "kitchen-type"]);
-        }
-        pasted.map(drop)
+        self.run(&["paste-buffer", "-dpr", "-b", "kitchen-type", "-t", &target])?;
+        Ok(())
     }
     fn close(&mut self) -> Result<()> {
         if self.run(&["has-session", "-t", "=kitchen"]).is_ok() {
@@ -453,27 +438,18 @@ mod tests {
         let home = disposable_home("type-test-");
         let launch = Launch {
             program: "/bin/sh".into(),
-            args: vec![
-                "-c".into(),
-                "echo READY; read line; echo got:$line; read line".into(),
-            ],
+            args: vec!["-c".into(), "read line; echo got:$line; read line".into()],
             env: BTreeMap::new(),
             cwd: home.path().into(),
         };
         let mut host = Multiplexer::new(home.path()).unwrap();
         let h = host.start(&launch).unwrap();
-        wait_for("prompt", || {
-            host.screen(&h, false).unwrap().contains("READY")
-        });
+        let shows = |text| host.screen(&h, false).unwrap().contains(text);
         host.type_text(&h, "code 'a b'").unwrap();
-        wait_for("typed text", || {
-            host.screen(&h, false).unwrap().contains("code 'a b'")
-        });
-        assert!(!host.screen(&h, false).unwrap().contains("got:"));
+        wait_for("typed text", || shows("code 'a b'"));
+        assert!(!shows("got:"));
         host.press(&h, "Enter").unwrap();
-        wait_for("submit", || {
-            host.screen(&h, false).unwrap().contains("got:code 'a b'")
-        });
+        wait_for("submit", || shows("got:code 'a b'"));
         host.close().unwrap();
     }
     fn disposable_home(prefix: &str) -> tempfile::TempDir {

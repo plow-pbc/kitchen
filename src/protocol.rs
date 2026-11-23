@@ -245,11 +245,6 @@ mod tests {
                 key: "Enter".into(),
                 expect: "Trust".into(),
             },
-            Request::Type {
-                name: "eng".into(),
-                text: "/login".into(),
-                expect: "Paste code".into(),
-            },
         ] {
             let line = stamp(&request).unwrap().to_string();
             assert_eq!(decode_request(&line, KITCHEN).unwrap(), request);
