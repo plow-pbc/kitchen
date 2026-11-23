@@ -124,8 +124,31 @@ fn refuse(stream: &UnixStream, version: u64, reason: &str) {
 fn serve(stream: &UnixStream, calls: &mpsc::SyncSender<Call>, kitchen: &str, version: u64) {
     // An error before the answer is the client's answer; once writing starts, a failure just
     // closes the connection, so a partial answer is never followed by an error frame.
-    let call = read_request(stream).and_then(|line| protocol::decode_request(&line, kitchen));
-    let request = match call {
+    let line = match read_request(stream) {
+        Ok(line) => line,
+        Err(error) => {
+            let _ = write_line(stream, version, &json!({"error": format!("{error:#}")}));
+            return;
+        }
+    };
+    // A client that checks versions but predates this kitchen's can't read the answer, so it
+    // would take work that was done for a failure and send it again. It is refused before
+    // anything changes, in its own version. A client that sends none checks none.
+    let sent = serde_json::from_str::<Value>(&line)
+        .ok()
+        .and_then(|value| protocol::version_of(&value, "request").ok())
+        .unwrap_or(0);
+    if (1..version).contains(&sent) {
+        let _ = write_line(
+            stream,
+            sent,
+            &json!({"error": format!(
+                "UNSUPPORTED: this kitchen keeps a board, which this kitchen binary is too old for (it reads up to format version {sent}). Nothing was done. Run kitchen update, then send again."
+            )}),
+        );
+        return;
+    }
+    let request = match protocol::decode_request(&line, kitchen) {
         Ok(request) => request,
         Err(error) => {
             let _ = write_line(stream, version, &json!({"error": format!("{error:#}")}));

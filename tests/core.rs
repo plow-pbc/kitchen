@@ -5540,6 +5540,40 @@ fn the_release_before_the_board_resumes_a_board_off_kitchen_and_talks_to_its_sup
 }
 
 #[test]
+fn a_board_kitchen_refuses_a_client_too_old_to_read_its_answer_before_queueing() {
+    use std::{io::Read, os::unix::net::UnixStream};
+    let k = board_kitchen();
+    let send = || {
+        let mut stream =
+            UnixStream::connect(runtime::socket_path(&k.instance(), "control.sock").unwrap())
+                .unwrap();
+        writeln!(
+            stream,
+            "{}",
+            json!({"version": 2, "op": "ticket", "name": "sous", "text": "work", "origin": "/elsewhere/kitchens/peer"})
+        )
+        .unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        serde_json::from_str::<Value>(&answer).unwrap()
+    };
+    // A client that resends after an answer it couldn't read must not queue the work twice.
+    for _ in 0..2 {
+        let refused = send();
+        assert_eq!(refused["version"], 2, "{refused}");
+        assert!(
+            refused["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("UNSUPPORTED: this kitchen keeps a board"),
+            "{refused}"
+        );
+    }
+    assert_eq!(k.call(&["status", "--full"])["tickets"], json!([]));
+    assert_eq!(k.call(&["ask", "list"])["asks"], json!([]));
+}
+
+#[test]
 fn with_the_board_off_board_commands_say_how_to_turn_it_on() {
     let k = Kitchen::new();
     k.open();
