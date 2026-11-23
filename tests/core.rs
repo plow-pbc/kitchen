@@ -5703,6 +5703,48 @@ fn a_keyed_send_to_a_board_off_kitchen_is_never_queued_twice() {
 }
 
 #[test]
+fn a_peer_send_follows_the_running_supervisors_board_not_the_settings_on_disk() {
+    let (k, main, _) = board_beside_board_off_peer();
+    sous_in(&k, &main, &["ask", "create", "Get the notes reviewed"]).unwrap();
+    // Turned off on disk, the board stays on until the kitchen restarts.
+    fs::remove_file(main.join("config.toml")).unwrap();
+    let sent = sous_in(
+        &k,
+        &main,
+        &[
+            "ticket",
+            "sous",
+            "Review",
+            "--kitchen",
+            "peer",
+            "--ask",
+            "A1",
+        ],
+    )
+    .unwrap();
+    let thread = sous_in(&k, &main, &["ask", "thread", "A1"]).unwrap()["entries"].clone();
+    assert!(
+        thread
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "peer_ticket_sent" && e["ticket"] == sent["ticket"]),
+        "{thread}"
+    );
+    let unlinked = sous_in(
+        &k,
+        &main,
+        &["ticket", "sous", "Review", "--kitchen", "peer"],
+    );
+    assert!(
+        unlinked
+            .unwrap_err()
+            .contains("names the ask it serves here"),
+        "an unlinked send is refused as the running board refuses it"
+    );
+}
+
+#[test]
 fn peer_tickets_link_an_ask_on_each_board_and_the_reply_finds_the_senders() {
     let k = board_kitchen();
     let main = k.instance();
@@ -7505,8 +7547,12 @@ fn an_option_given_a_flag_as_its_value_is_refused_unless_joined_with_equals() {
 fn a_sender_with_its_board_off_sends_peer_tickets_without_asking_its_supervisor() {
     let k = Kitchen::new();
     k.open();
-    // A supervisor that refuses everything: any check with it would stop the send.
-    let _stand_in = replace_supervisor(&k, r#"{"version":2,"error":"older supervisor"}"#, None);
+    // A supervisor from before the board, which refuses every request this build sends.
+    let _stand_in = replace_supervisor(
+        &k,
+        r#"{"version":2,"error":"UNSUPPORTED: this kitchen's supervisor (pid 1) runs an older build and reads up to format version 2, but the request uses version 3."}"#,
+        None,
+    );
     let other = k.home.path().join("peer");
     fs::create_dir(&other).unwrap();
     k.command()

@@ -206,8 +206,10 @@ impl Supervisor {
     pub(super) fn board_request(&mut self, request: &Request) -> Result<Value> {
         if !self.state.board.on {
             // A peer sender with its board off sends exactly as before.
-            if let Request::PeerTicket { ask: None, .. } = request {
-                return Ok(json!({"board": false}));
+            match request {
+                Request::PeerTicket { ask: None, .. } => return Ok(json!({"board": false})),
+                Request::PeerTicket { ask: Some(_), .. } => bail!("{}", crate::BOARD_OFF_ASK),
+                _ => {}
             }
             return Err(self.board_off());
         }

@@ -205,6 +205,9 @@ enum Action {
     #[command(hide = true)]
     Supervisor,
 }
+/// The refusal of `--ask` on a ticket from a kitchen whose board is off.
+pub const BOARD_OFF_ASK: &str = "Refused: --ask names an ask on your own kitchen's board, and your kitchen's board is off. Send without --ask.";
+
 const REQUEST_ID: &str = "Makes a retry safe: the same KEY with the same request returns the first result instead of doing it twice";
 
 const ASK_EXAMPLE: &str = "\
@@ -651,18 +654,13 @@ fn run(cli: Cli) -> Result<()> {
                         request_id = Some(uuid::Uuid::new_v4().simple().to_string());
                     }
                     let mut replay_only = false;
-                    // A sender whose settings leave the board off, or can't be read, sends exactly
-                    // as it did before the board: no check with its own supervisor. Otherwise
-                    // that supervisor, which decided at start whether its board is on, says.
-                    let board = if !settings::for_kitchen(own).is_ok_and(|s| s.board) {
-                        if ask.is_some() {
-                            bail!(
-                                "Refused: --ask names an ask on your own kitchen's board, and your kitchen's board is off. Send without --ask."
-                            );
-                        }
-                        false
-                    } else if platform::answers(own) {
-                        let check = platform::request(
+                    // The sender's running supervisor decided at start whether its board is on,
+                    // whatever the settings say now, so it is asked. One too old to know the board
+                    // answers UNSUPPORTED; then, as when it is stopped, a sender whose settings
+                    // leave the board off, or can't be read, sends exactly as before the board.
+                    let off = !settings::for_kitchen(own).is_ok_and(|s| s.board);
+                    let check = platform::answers(own).then(|| {
+                        platform::request(
                             own,
                             &Request::PeerTicket {
                                 kitchen: kitchen.clone(),
@@ -673,15 +671,31 @@ fn run(cli: Cli) -> Result<()> {
                                 request_id: request_id.clone().filter(|_| ask.is_some()),
                                 answer_to: None,
                             },
-                        )?;
-                        replay_only = check["replay_only"] == true;
-                        check["board"] == true
-                    } else {
-                        let id = own.file_name().unwrap_or_default().to_string_lossy();
-                        bail!(
-                            "Refused: your kitchen may keep a board, and its supervisor isn't running to check this ticket's ask. Start it with kitchen --kitchen-id {} open --resume --detach, then send again.",
-                            platform::quote(&id)
-                        );
+                        )
+                    });
+                    let board = match check {
+                        Some(Ok(check)) => {
+                            replay_only = check["replay_only"] == true;
+                            check["board"] == true
+                        }
+                        Some(Err(error))
+                            if !(off && format!("{error:#}").starts_with("UNSUPPORTED")) =>
+                        {
+                            return Err(error);
+                        }
+                        _ if off => {
+                            if ask.is_some() {
+                                bail!("{BOARD_OFF_ASK}");
+                            }
+                            false
+                        }
+                        _ => {
+                            let id = own.file_name().unwrap_or_default().to_string_lossy();
+                            bail!(
+                                "Refused: your kitchen may keep a board, and its supervisor isn't running to check this ticket's ask. Start it with kitchen --kitchen-id {} open --resume --detach, then send again.",
+                                platform::quote(&id)
+                            );
+                        }
                     };
                     if let Some(original) = reply_to.clone().filter(|_| board) {
                         answer = Some(Answer {
