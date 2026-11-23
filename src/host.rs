@@ -217,7 +217,7 @@ impl Host for Multiplexer {
                 args.extend_from_slice(setting);
             }
             args.push(";");
-            self.run(
+            let pane = self.run(
                 &[
                     &args[..],
                     &[
@@ -240,7 +240,20 @@ impl Host for Multiplexer {
                     ],
                 ]
                 .concat(),
-            )?
+            )?;
+            // A test process can die without unwinding; its server, and agy in it, go too.
+            #[cfg(test)]
+            self.run(&[
+                "run-shell",
+                "-b",
+                &format!(
+                    "while kill -0 {} 2>/dev/null; do sleep 1; done; {} -S {} kill-server",
+                    std::process::id(),
+                    quote(&crate::platform::executable("tmux")?.to_string_lossy()),
+                    quote(&self.socket.to_string_lossy())
+                ),
+            ])?;
+            pane
         };
         self.run(&[
             "set-window-option",
@@ -407,6 +420,16 @@ impl Host for Multiplexer {
             fs::remove_file(&self.socket)?;
         }
         Ok(())
+    }
+}
+
+/// A test that panics still takes its server down.
+#[cfg(test)]
+impl Drop for Multiplexer {
+    fn drop(&mut self) {
+        if self.socket.exists() {
+            let _ = self.close();
+        }
     }
 }
 
@@ -747,5 +770,65 @@ mod tests {
             !visible.contains("OLD_POPUP"),
             "old popup remains in the press guard's screen"
         );
+    }
+
+    /// Run by `a_test_that_dies_takes_its_server_down`: starts a pane in the folder it is
+    /// given, writes its server's socket and pid there, then panics or waits to be killed.
+    #[test]
+    #[ignore = "helper: run by a_test_that_dies_takes_its_server_down"]
+    fn dying_test() {
+        let Some(dir) = std::env::var_os("KITCHEN_DYING_TEST").map(PathBuf::from) else {
+            return;
+        };
+        let mut host = Multiplexer::new(&dir).unwrap();
+        host.start(&Launch {
+            program: "/bin/sleep".into(),
+            args: vec!["60".into()],
+            env: BTreeMap::new(),
+            cwd: dir.clone(),
+        })
+        .unwrap();
+        let pid = host.run(&["display-message", "-p", "#{pid}"]).unwrap();
+        let seen = format!("{}\n{pid}", host.socket.display());
+        fs::write(dir.join("seen.tmp"), seen).unwrap();
+        fs::rename(dir.join("seen.tmp"), dir.join("seen")).unwrap();
+        if dir.ends_with("panic") {
+            panic!("dying on purpose");
+        }
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+
+    #[test]
+    #[ignore = "live host check: requires tmux"]
+    fn a_test_that_dies_takes_its_server_down() {
+        let root = disposable_home("dying-");
+        for how in ["panic", "kill"] {
+            let dir = root.path().join(how);
+            fs::create_dir_all(&dir).unwrap();
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["host::tests::dying_test", "--exact", "--ignored"])
+                .env("KITCHEN_DYING_TEST", &dir)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            wait_for("the helper's server", || dir.join("seen").exists());
+            let seen = fs::read_to_string(dir.join("seen")).unwrap();
+            let (socket, pid) = seen.split_once('\n').unwrap();
+            if how == "kill" {
+                child.kill().unwrap();
+            }
+            child.wait().unwrap();
+            let alive = || {
+                std::process::Command::new("kill")
+                    .args(["-0", pid])
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .unwrap()
+                    .success()
+            };
+            wait_for(&format!("the {how} helper's server to stop"), || !alive());
+            let _ = fs::remove_dir_all(Path::new(socket).parent().unwrap());
+        }
     }
 }

@@ -123,5 +123,5 @@ cargo build
 just test
 ```
 
-The binary is `target/debug/kitchen`. `cargo test --all-features -- --ignored` also runs the tests that need tmux.
+The binary is `target/debug/kitchen`. `cargo test --all-features -- --ignored` also runs the tests that need tmux. The live agy test runs only with `KITCHEN_LIVE_AGY=1`, because it uses your signed-in agy account.
 CI runs the same checks as `just test` on Linux and macOS for every pull request.

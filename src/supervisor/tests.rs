@@ -1054,8 +1054,13 @@ fn a_pane_that_dies_before_agy_starts_leaves_no_environment_behind() {
     assert!(!file.exists());
 }
 #[test]
-#[ignore = "live agy check (T11 and readiness): requires a signed-in agy, tmux and the built kitchen binary"]
+#[ignore = "live agy check (T11 and readiness): requires a signed-in agy, tmux, the built kitchen binary and KITCHEN_LIVE_AGY=1"]
 fn agy_hire_refuses_unmanaged_code_and_reaches_ready() {
+    // It runs the real agy on the head chef's account, so `--ignored` alone doesn't start it.
+    if std::env::var_os("KITCHEN_LIVE_AGY").is_none() {
+        println!("skipped: set KITCHEN_LIVE_AGY=1 to run agy");
+        return;
+    }
     let (home, mut s) = active();
     let (root, home) = (home.root.path().to_owned(), home.path().to_owned());
     let exe = std::env::current_exe().unwrap();

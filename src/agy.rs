@@ -206,7 +206,9 @@ fn routing(vars: &BTreeMap<String, String>) -> BTreeMap<String, String> {
 
 /// The pause for a status tap kitchen can't read any more; unpausing doesn't restart it.
 fn tap_lost(name: &str) -> String {
-    let version = program(&env::var_os("PATH").unwrap_or_default())
+    // Tests never run the real agy, which would use the head chef's account.
+    let path = env::var_os("PATH").filter(|_| !cfg!(test));
+    let version = program(&path.unwrap_or_default())
         .and_then(|p| {
             version(
                 Command::new(p)
