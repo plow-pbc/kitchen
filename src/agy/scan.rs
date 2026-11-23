@@ -43,16 +43,30 @@ fn present(path: &Path) -> Result<bool> {
 }
 
 /// A small regular file's bytes, or `None` when it is verified absent. Anything else, such as a
-/// FIFO or a huge file, can't be checked.
+/// FIFO or a huge file, can't be checked. The file is checked as opened, and opening never
+/// waits on a FIFO.
 fn read_config(path: &Path) -> Result<Option<Vec<u8>>> {
-    match fs::metadata(path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(unchecked(path, e)),
-        Ok(m) if !m.is_file() || m.len() > CONFIG_LIMIT => {
-            Err(unchecked(path, "not a regular file of at most 1 MiB"))
-        }
-        Ok(_) => fs::read(path).map(Some).map_err(|e| unchecked(path, e)),
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+    {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        file => file.map_err(|e| unchecked(path, e))?,
+    };
+    let too_big = || unchecked(path, "not a regular file of at most 1 MiB");
+    if !file.metadata().map_err(|e| unchecked(path, e))?.is_file() {
+        return Err(too_big());
     }
+    let mut bytes = Vec::new();
+    file.take(CONFIG_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| unchecked(path, e))?;
+    if bytes.len() as u64 > CONFIG_LIMIT {
+        return Err(too_big());
+    }
+    Ok(Some(bytes))
 }
 
 /// Every folder agy searches from `dirs`: each one and every ancestor up to `/`, both as given
@@ -77,17 +91,18 @@ fn roots(dirs: &[PathBuf], user: &str) -> Result<BTreeSet<PathBuf>> {
             Value::String(dir) => Path::new(dir),
             other => return Err(unchecked(&config, format!("unexpected {other}"))),
         };
-        if dir.is_absolute()
-            || dir.components().any(|c| c == Component::ParentDir)
-            || user.contains('/')
-            || user.contains("..")
+        // The folder as expanded must stay under its root, also once resolved.
+        let relative = PathBuf::from(dir.to_string_lossy().replace("{user}", user));
+        let path = root.join(&relative);
+        let real = fs::canonicalize(&path).ok();
+        let real_root = fs::canonicalize(root).map_err(|e| unchecked(root, e))?;
+        if relative.is_absolute()
+            || relative.components().any(|c| c == Component::ParentDir)
+            || real.as_ref().is_some_and(|r| !r.starts_with(&real_root))
         {
             return Err(unchecked(&config, "unsafe personal_customization_dir"));
         }
-        let path = root.join(dir.to_string_lossy().replace("{user}", user));
-        if let Ok(real) = fs::canonicalize(&path) {
-            personal.push(real);
-        }
+        personal.extend(real);
         personal.push(path);
     }
     roots.extend(personal);
@@ -371,6 +386,14 @@ mod tests {
                 "{error}"
             );
         }
+        // A personal folder that resolves outside its root.
+        fs::write(&config, json_dir("people/{user}")).unwrap();
+        std::os::unix::fs::symlink("/tmp", base.join("r/people/eve")).unwrap();
+        let error = check(&base, &["r/w"], "eve").unwrap_err().to_string();
+        assert!(
+            error.ends_with("unsafe personal_customization_dir"),
+            "{error}"
+        );
         fs::write(&config, "{").unwrap();
         let error = check(&base, &["r/w"], "bob").unwrap_err();
         assert!(

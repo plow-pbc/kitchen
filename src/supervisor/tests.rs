@@ -1122,11 +1122,6 @@ fn agy_hire_refuses_unmanaged_code_and_reaches_ready() {
         s.tick().unwrap();
         std::thread::sleep(Duration::from_millis(50));
     }
-    let ready = (
-        started.elapsed(),
-        s.host.screen(&h, false).unwrap(),
-        s.host.status(&h, 0).unwrap().records,
-    );
     let ticket = s
         .command(&request(
             json!({"op":"ticket","name":"gem-clean","text":"hello"}),
@@ -1166,26 +1161,14 @@ fn agy_hire_refuses_unmanaged_code_and_reaches_ready() {
     s.command(&request(json!({"op":"clock-out","name":"gem-clean"})))
         .unwrap();
     s.host.close().unwrap();
-    println!(
-        "ready after {:?}; tap {:?}; composer:\n{}",
-        ready.0,
-        ready.2,
-        ready
-            .1
-            .lines()
-            .skip(ready.1.lines().count() - 4)
-            .collect::<Vec<_>>()
-            .join("\n")
-    );
-    println!("ticket {ticket}: still {queued}");
     let stop = stop.expect("kitchen's Stop hook did not fire");
-    println!(
-        "Stop hook: lastUserInput {}",
-        stop["payload"]["lastUserInput"]
+    assert_eq!(
+        stop["payload"]["lastUserInput"],
+        "Reply with the single word OK."
     );
-    println!(
-        "ran.log: {:?}",
-        fs::read_to_string(&log).unwrap_or_default()
+    assert_eq!(
+        ticket["warnings"][0],
+        "Queued, but agy cooks can't take tickets in this kitchen build, so it won't be delivered."
     );
     assert_eq!(queued, "queued");
     assert!(!log.exists());

@@ -484,6 +484,10 @@ fn main() {
             let _ = statusline::run();
             return;
         }
+        Some("agy-exec") => {
+            eprintln!("kitchen: can't start agy: {:#}", agy::exec(args));
+            std::process::exit(1);
+        }
         // pipe-pane's filter; it exits on error, which tmux shows as a closed pipe.
         Some("pane-status") => {
             if let Some(path) = args.next()

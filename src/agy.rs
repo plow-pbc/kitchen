@@ -82,27 +82,58 @@ fn failure(output: &Output, what: &str) -> String {
     }
 }
 
-/// The pane's launch: agy with exactly `vars`, in `cwd`, and with the pane's own TERM. The pane
-/// starts through a login shell, which may change HOME, USER, PATH or the folder; `env -i` and
-/// `cd` undo whatever it set, so agy sees what its checks saw.
+/// The pane's launch through the hidden `kitchen agy-exec`, which runs agy with exactly `vars`
+/// in `cwd`. The pane starts through a login shell, which may change HOME, USER, PATH or the
+/// folder; agy still sees what its checks saw. The values travel in a private file, never in
+/// arguments tmux shows.
 fn pinned(
-    agy: &Path,
+    home: &Path,
+    agent: &Agent,
     vars: &BTreeMap<String, String>,
+    agy: &Path,
     args: Vec<String>,
-    cwd: &Path,
-) -> Vec<String> {
-    let mut argv: Vec<String> = [
-        "-c",
-        "cd \"$1\" || exit 1; shift; exec /usr/bin/env -i TERM=\"$TERM\" \"$@\"",
-        "agy",
-    ]
-    .map(String::from)
-    .into();
-    argv.push(cwd.display().to_string());
-    argv.extend(vars.iter().map(|(k, v)| format!("{k}={v}")));
-    argv.push(agy.display().to_string());
+) -> Result<Vec<String>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = home
+        .join("agents")
+        .join(&agent.execution)
+        .join("agy-env.json");
+    let _ = fs::remove_file(&file);
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&file)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, &serde_json::to_vec(vars)?))
+        .with_context(|| format!("can't write {}", file.display()))?;
+    let mut argv = vec!["agy-exec".to_owned()];
+    argv.extend([&file, &agent.cwd, agy].map(|p| p.display().to_string()));
     argv.extend(args);
-    argv
+    Ok(argv)
+}
+
+/// The hidden `kitchen agy-exec FILE CWD PROGRAM ARGS…`: runs PROGRAM with only the variables
+/// in FILE, which it deletes first, plus the pane's TERM.
+pub fn exec(mut args: impl Iterator<Item = String>) -> anyhow::Error {
+    use std::os::unix::process::CommandExt;
+    let result = (|| -> Result<std::io::Error> {
+        let (file, cwd, program) = (args.next(), args.next(), args.next());
+        let (Some(file), Some(cwd), Some(program)) = (file, cwd, program) else {
+            bail!("usage: kitchen agy-exec FILE CWD PROGRAM ARGS…");
+        };
+        let vars: BTreeMap<String, String> = serde_json::from_slice(&fs::read(&file)?)?;
+        fs::remove_file(&file)?;
+        let mut command = Command::new(program);
+        command.env_clear().envs(vars).current_dir(cwd).args(args);
+        if let Ok(term) = env::var("TERM") {
+            command.env("TERM", term);
+        }
+        Ok(command.exec())
+    })();
+    match result {
+        Ok(error) => error.into(),
+        Err(error) => error,
+    }
 }
 
 fn untested(version: Result<String>) -> Option<String> {
@@ -246,9 +277,8 @@ fn notice(a: &Agent, key: &str, text: String) -> (String, Lifecycle<'static>) {
 }
 
 impl Agy {
-    /// One readiness step for a starting cook. It is ready on positive evidence only: the tap's
-    /// last record is idle or done, and the pane has shown the same empty composer, with the
-    /// cursor in it, for `SETTLE` across ticks.
+    /// One readiness step for a starting cook. It reads the screen, then the cursor, then the tap,
+    /// so a status change during the screen reads still counts.
     fn starting(
         &mut self,
         a: &Agent,
@@ -256,62 +286,109 @@ impl Agy {
         handle: &str,
     ) -> Option<(String, Lifecycle<'static>)> {
         let s = self.starting.entry(a.execution.clone()).or_default();
-        let status = match host.status(handle, 0) {
-            Ok(status) => status,
-            Err(e) => {
-                let text = match (e.downcast_ref::<tap::TapError>(), &s.screen) {
-                    (Some(fault), _) => format!(
-                        "agy {fault} (agy {}; kitchen was tested with {TESTED}); check the pane, then kitchen unpause {}",
-                        program(&env::var_os("PATH").unwrap_or_default())
-                            .and_then(|p| version(Command::new(p).arg("--version").output().map_err(Into::into)))
-                            .unwrap_or_else(|e| format!("version unknown: {e:#}")),
-                        a.name
-                    ),
-                    (None, Some(screen)) => format!(
-                        "agy exited before it was ready. Its last screen lines:\n{}",
-                        screen.lines().rev().take(10).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n")
-                    ),
-                    (None, None) => "agy exited before it was ready, and tmux has already removed its pane, so there are no screen lines to show.".into(),
+        let seen = match host.screen(handle, false) {
+            Err(_) => Seen::Gone,
+            Ok(screen) => {
+                let row = empty_composer(&screen);
+                let cursor =
+                    row.is_some_and(|row| host.cursor(handle).ok() == Some((2, row as u16)));
+                let status = match host.status(handle, 0) {
+                    Ok(status) => status,
+                    Err(e) => {
+                        let fault = e.downcast_ref::<tap::TapError>()?;
+                        let version = program(&env::var_os("PATH").unwrap_or_default())
+                            .and_then(|p| {
+                                version(
+                                    Command::new(p)
+                                        .arg("--version")
+                                        .output()
+                                        .map_err(Into::into),
+                                )
+                            })
+                            .unwrap_or_else(|e| format!("version unknown: {e:#}"));
+                        let text = format!(
+                            "agy {fault} (agy {version}; kitchen was tested with {TESTED}); check the pane, then kitchen unpause {}",
+                            a.name
+                        );
+                        return Some(notice(a, "tap", text));
+                    }
                 };
-                return Some(notice(
-                    a,
-                    if text.starts_with("agy exited") {
-                        "exited"
-                    } else {
-                        "tap"
-                    },
-                    text,
-                ));
+                let last = status.records.last();
+                Seen::Pane {
+                    screen,
+                    composer: cursor
+                        && last.is_some_and(|r| {
+                            matches!(r.state, tap::State::Idle | tap::State::Done)
+                        }),
+                    signing_in: last.is_some_and(|r| {
+                        r.kind == Some(tap::Kind::Auth)
+                            && r.msg.as_deref() == Some("Sign in required")
+                    }),
+                }
             }
         };
-        let last = status.records.last();
-        if last.is_some_and(|r| r.kind == Some(tap::Kind::Auth)) {
-            if s.signing_in.get_or_insert_with(Instant::now).elapsed() >= SIGN_IN_GRACE {
-                return Some(notice(
-                    a,
-                    "auth",
-                    "agy is not signed in; run agy once and sign in, then hire again.".into(),
-                ));
+        let fact = match step(s, Instant::now(), seen) {
+            Step::Wait => return None,
+            Step::Ready => Lifecycle::UiRead,
+            Step::SignedOut => Lifecycle::Approval {
+                id: "sign-in".into(),
+                text: "agy is not signed in; run agy once and sign in, then hire again.".into(),
+            },
+            Step::Exited(text) => return Some(notice(a, "exited", text)),
+        };
+        self.starting.remove(&a.execution);
+        Some((a.name.clone(), fact))
+    }
+}
+
+/// What a readiness step read from a starting cook's pane.
+enum Seen {
+    Gone,
+    Pane {
+        screen: String,
+        composer: bool,
+        signing_in: bool,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+enum Step {
+    Wait,
+    Ready,
+    SignedOut,
+    Exited(String),
+}
+
+/// Ready needs the same empty composer, with current idle or done evidence, for `SETTLE`; a
+/// sign-in record that outlasts `SIGN_IN_GRACE` means nobody is signed in.
+fn step(s: &mut Startup, now: Instant, seen: Seen) -> Step {
+    let Seen::Pane {
+        screen,
+        composer,
+        signing_in,
+    } = seen
+    else {
+        return Step::Exited(match &s.screen {
+            Some(screen) => {
+                let lines: Vec<_> = screen.lines().collect();
+                format!("agy exited before it was ready. Its last screen lines:\n{}", lines[lines.len().saturating_sub(10)..].join("\n"))
             }
-        } else {
-            s.signing_in = None;
-        }
-        let screen = host.screen(handle, false).ok()?;
-        let composer = last.is_some_and(|r| matches!(r.state, tap::State::Idle | tap::State::Done))
-            && empty_composer(&screen)
-                .is_some_and(|row| host.cursor(handle).ok() == Some((2, row as u16)));
-        let same = s.screen.as_deref() == Some(&screen);
-        s.screen = Some(screen);
-        match s.settled {
-            Some(since) if composer && same && since.elapsed() >= SETTLE => {
-                self.starting.remove(&a.execution);
-                Some((a.name.clone(), Lifecycle::UiRead))
-            }
-            Some(_) if composer && same => None,
-            _ => {
-                s.settled = composer.then(Instant::now);
-                None
-            }
+            None => "agy exited before it was ready, and tmux has already removed its pane, so there are no screen lines to show.".into(),
+        });
+    };
+    if !signing_in {
+        s.signing_in = None;
+    } else if now - *s.signing_in.get_or_insert(now) >= SIGN_IN_GRACE {
+        return Step::SignedOut;
+    }
+    let same = s.screen.as_deref() == Some(&screen);
+    s.screen = Some(screen);
+    match s.settled {
+        Some(since) if composer && same && now - since >= SETTLE => Step::Ready,
+        Some(_) if composer && same => Step::Wait,
+        _ => {
+            s.settled = composer.then_some(now);
+            Step::Wait
         }
     }
 }
@@ -410,8 +487,8 @@ impl Adapter for Agy {
         let mut env = session::environment(home, &agent.name, &agent.execution)?;
         env.insert(tap::OSC_ENV.into(), "on".into());
         Ok(Launch {
-            program: "/bin/sh".into(),
-            args: pinned(&agy, &vars, args, &agent.cwd),
+            program: home.join("bin/kitchen").display().to_string(),
+            args: pinned(home, agent, &vars, &agy, args)?,
             env,
             cwd: agent.cwd.clone(),
         })
@@ -621,16 +698,17 @@ mod tests {
     }
 
     #[test]
-    fn the_pane_gets_the_environment_the_checks_used() {
+    fn the_checks_and_the_pane_share_one_environment() {
         let dir = tempfile::tempdir().unwrap();
         let home = fs::canonicalize(dir.path()).unwrap().join("kh/kitchens/k1");
-        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(home.join("agents/x1")).unwrap();
         fs::write(
             home.join("project.json"),
             json!({"name":"k","cwd":home}).to_string(),
         )
         .unwrap();
-        let vars = environment(&home, &agent(&home, json!({}))).unwrap();
+        let a = agent(&home, json!({}));
+        let vars = environment(&home, &a).unwrap();
         for key in ["HOME", "USER", "PATH"] {
             assert_eq!(vars.get(key).cloned(), env::var(key).ok(), "{key}");
         }
@@ -644,228 +722,200 @@ mod tests {
             assert!(!vars.contains_key(key), "{key}");
         }
         assert_eq!(vars[tap::OSC_ENV], "on");
-        let argv = pinned(
-            Path::new("/x/agy"),
-            &vars,
-            vec!["--flag".into()],
-            Path::new("/w"),
-        );
+        let argv = pinned(&home, &a, &vars, Path::new("/x/agy"), vec!["--flag".into()]).unwrap();
+        let file = home.join("agents/x1/agy-env.json");
         assert_eq!(
-            argv[..4],
+            argv,
             [
-                "-c",
-                "cd \"$1\" || exit 1; shift; exec /usr/bin/env -i TERM=\"$TERM\" \"$@\"",
-                "agy",
-                "/w"
+                "agy-exec",
+                &file.display().to_string(),
+                &home.display().to_string(),
+                "/x/agy",
+                "--flag"
             ]
         );
-        let assigned: BTreeMap<_, _> = argv[4..4 + vars.len()]
-            .iter()
-            .map(|kv| {
-                kv.split_once('=')
-                    .map(|(k, v)| (k.to_owned(), v.to_owned()))
-                    .unwrap()
-            })
-            .collect();
-        assert_eq!(assigned, vars);
-        assert_eq!(argv[4 + vars.len()..], ["/x/agy", "--flag"]);
+        let written: BTreeMap<String, String> =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(written, vars);
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[test]
-    #[ignore = "live host check: requires tmux"]
-    fn a_login_shell_cannot_change_what_agy_sees() {
-        use crate::session::Host;
+    #[ignore = "live host check: requires tmux and the built kitchen binary"]
+    fn a_login_shell_cannot_change_what_agy_sees_and_tmux_shows_no_values() {
         let root = tempfile::Builder::new()
             .prefix("env-test-")
             .tempdir_in("/tmp")
             .unwrap();
         let root = fs::canonicalize(root.path()).unwrap();
-        let (profile, work) = (root.join("profile"), root.join("work"));
-        fs::create_dir_all(&profile).unwrap();
-        fs::create_dir_all(&work).unwrap();
-        // A login profile that moves HOME, USER, PATH and the folder.
-        fs::write(
-            profile.join(".bash_profile"),
-            "export HOME=/elsewhere USER=other PATH=/nowhere; cd /\n",
+        let (home, profile, work) = (
+            root.join("kh/kitchens/k1"),
+            root.join("profile"),
+            root.join("work"),
+        );
+        for dir in [
+            home.join("agents/x1"),
+            home.join("bin"),
+            profile.clone(),
+            work.clone(),
+        ] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let exe = env::current_exe().unwrap();
+        std::os::unix::fs::symlink(
+            exe.parent().unwrap().parent().unwrap().join("kitchen"),
+            home.join("bin/kitchen"),
         )
         .unwrap();
-        let mut host = crate::host::Multiplexer::new(&root).unwrap();
-        let sleeper = Launch {
+        // A login profile that records it ran, then moves HOME, USER, PATH and the folder.
+        let marker = root.join("profile-ran");
+        fs::write(
+            profile.join(".bash_profile"),
+            format!(
+                "touch {}; export HOME=/elsewhere USER=other PATH=/nowhere; cd /\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        let mut host = crate::host::Multiplexer::new(&home).unwrap();
+        host.start(&Launch {
             program: "/bin/sleep".into(),
             args: vec!["30".into()],
             env: BTreeMap::new(),
             cwd: work.clone(),
+        })
+        .unwrap();
+        let socket = crate::runtime::socket_path(&home, "host.sock").unwrap();
+        let tmux = |args: &[&str]| {
+            Command::new("tmux")
+                .arg("-S")
+                .arg(&socket)
+                .args(args)
+                .output()
+                .unwrap()
         };
-        host.start(&sleeper).unwrap();
-        let socket = crate::runtime::socket_path(&root, "host.sock").unwrap();
-        let tmux = Command::new("tmux")
-            .arg("-S")
-            .arg(&socket)
-            .args(["set-environment", "-g", "HOME"])
-            .arg(&profile)
-            .status();
-        assert!(tmux.unwrap().success());
-        let vars: BTreeMap<_, _> = ["HOME", "USER", "PATH"]
+        assert!(
+            tmux(&["set-environment", "-g", "HOME", profile.to_str().unwrap()])
+                .status
+                .success()
+        );
+        let mut vars: BTreeMap<_, _> = ["HOME", "USER", "PATH"]
             .map(|k| (k.to_owned(), env::var(k).unwrap()))
             .into();
-        let dump = |name: &str| {
-            format!(
-                "{{ /usr/bin/env; /bin/pwd; }} > {0}.tmp && /bin/mv {0}.tmp {0}; exec /bin/sleep 30",
-                root.join(name).display()
-            )
-        };
-        let pinned_launch = Launch {
-            program: "/bin/sh".into(),
-            args: pinned(
-                Path::new("/bin/sh"),
-                &vars,
-                vec!["-c".into(), dump("pinned")],
-                &work,
-            ),
-            env: BTreeMap::new(),
-            cwd: work.clone(),
-        };
-        let plain = Launch {
-            program: "/bin/sh".into(),
-            args: vec!["-c".into(), dump("plain")],
-            env: BTreeMap::new(),
-            cwd: work.clone(),
-        };
-        host.start(&pinned_launch).unwrap();
-        host.start(&plain).unwrap();
-        let read = |name: &str| {
-            for _ in 0..250 {
-                if let Ok(text) = fs::read_to_string(root.join(name)) {
-                    return text;
-                }
-                std::thread::sleep(Duration::from_millis(20));
+        vars.insert("FAKE_TOKEN".into(), "sekrit-4711".into());
+        let out = root.join("seen");
+        let dump = format!(
+            "{{ /usr/bin/env; /bin/pwd; }} > {0}.tmp && /bin/mv {0}.tmp {0}; exec /bin/sleep 30",
+            out.display()
+        );
+        let a = agent(&work, json!({}));
+        let args = pinned(
+            &home,
+            &a,
+            &vars,
+            Path::new("/bin/sh"),
+            vec!["-c".into(), dump],
+        )
+        .unwrap();
+        let program = home.join("bin/kitchen").display().to_string();
+        let h = host
+            .start(&Launch {
+                program,
+                args,
+                env: BTreeMap::new(),
+                cwd: work.clone(),
+            })
+            .unwrap();
+        let mut seen = None;
+        for _ in 0..250 {
+            seen = fs::read_to_string(&out).ok();
+            if seen.is_some() {
+                break;
             }
-            panic!("{name} never written");
-        };
-        let (pinned_env, plain_env) = (read("pinned"), read("plain"));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let command = tmux(&[
+            "display-message",
+            "-p",
+            "-t",
+            h.split(':').next().unwrap(),
+            "#{pane_start_command}",
+        ]);
+        let command = String::from_utf8_lossy(&command.stdout).into_owned();
         host.close().unwrap();
-        let get = |text: &str, key: &str| {
-            text.lines()
+        let seen = seen.expect("the pane never ran its program");
+        let get = |key: &str| {
+            seen.lines()
                 .find_map(|l| l.strip_prefix(&format!("{key}=")))
                 .map(String::from)
         };
         println!(
-            "login shell alone: HOME={:?} USER={:?} PATH={:?} pwd={:?}",
-            get(&plain_env, "HOME"),
-            get(&plain_env, "USER"),
-            get(&plain_env, "PATH"),
-            plain_env.lines().last()
+            "profile ran: {}; child sees HOME={:?} USER={:?} FAKE_TOKEN={:?} cwd={:?}",
+            marker.exists(),
+            get("HOME"),
+            get("USER"),
+            get("FAKE_TOKEN"),
+            seen.lines().last()
         );
         println!(
-            "pinned launch:     HOME={:?} USER={:?} PATH={:?} pwd={:?}",
-            get(&pinned_env, "HOME"),
-            get(&pinned_env, "USER"),
-            get(&pinned_env, "PATH"),
-            pinned_env.lines().last()
+            "pane_start_command has the token: {}",
+            command.contains("sekrit-4711")
         );
-        assert_eq!(
-            get(&plain_env, "HOME").as_deref(),
-            Some("/elsewhere"),
-            "the profile didn't run"
-        );
+        assert!(marker.exists(), "the login profile didn't run");
         for (key, value) in &vars {
-            assert_eq!(get(&pinned_env, key).as_ref(), Some(value), "{key}");
+            assert_eq!(get(key).as_ref(), Some(value), "{key}");
         }
-        assert_eq!(pinned_env.lines().last(), Some(work.to_str().unwrap()));
-        assert!(get(&pinned_env, "TERM").is_some());
-    }
-
-    /// A pane whose tap, screen and cursor a test sets.
-    #[derive(Default)]
-    struct Pane {
-        records: std::cell::RefCell<Vec<&'static str>>,
-        screen: std::cell::RefCell<Option<String>>,
-    }
-    impl Host for Pane {
-        fn start(&mut self, _: &Launch) -> Result<String> {
-            unimplemented!()
-        }
-        fn alive(&mut self, _: &str) -> bool {
-            true
-        }
-        fn stop(&mut self, _: &str) -> Result<()> {
-            Ok(())
-        }
-        fn view(&self, _: &str) -> String {
-            String::new()
-        }
-        fn close(&mut self) -> Result<()> {
-            Ok(())
-        }
-        fn screen(&self, _: &str, _: bool) -> Result<String> {
-            self.screen.borrow().clone().context("stale session handle")
-        }
-        fn cursor(&self, _: &str) -> Result<(u16, u16)> {
-            Ok((2, 8))
-        }
-        fn status(&self, _: &str, _: u64) -> Result<tap::Tap> {
-            self.screen
-                .borrow()
-                .as_ref()
-                .context("stale session handle")?;
-            let records = self
-                .records
-                .borrow()
-                .iter()
-                .map(|r| tap::parse(r).unwrap())
-                .collect();
-            Ok(tap::Tap { records, offset: 0 })
-        }
+        assert!(get("TERM").is_some());
+        assert_eq!(seen.lines().last(), Some(work.to_str().unwrap()));
+        assert!(
+            !command.is_empty() && !command.contains("sekrit-4711"),
+            "{command}"
+        );
+        assert!(!home.join("agents/x1/agy-env.json").exists());
     }
 
     #[test]
-    fn readiness_needs_a_settled_composer_across_ticks_and_current_tap_evidence() {
-        let dir = tempfile::tempdir().unwrap();
-        let a = agent(
-            dir.path(),
-            json!({"handle":{"Hosted":"%1:1"},"startup_deadline":1}),
-        );
-        let pane = Pane::default();
-        *pane.screen.borrow_mut() = Some(START.trim_end().into());
-        *pane.records.borrow_mut() = vec![
-            "state=blocked:kind=auth:app=antigravity",
-            "state=idle:app=antigravity",
-        ];
-        let mut agy = Agy::default();
-        let step = |agy: &mut Agy| {
-            agy.starting(&a, &pane, "%1:1")
-                .map(|(_, fact)| matches!(fact, Lifecycle::UiRead))
+    fn readiness_needs_a_settled_composer_and_reports_sign_out_and_exit() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let pane = |screen: &str, composer: bool, signing_in: bool| Seen::Pane {
+            screen: screen.into(),
+            composer,
+            signing_in,
         };
-        assert_eq!(step(&mut agy), None);
-        assert_eq!(step(&mut agy), None, "ready before the screen settled");
-        std::thread::sleep(SETTLE);
-        pane.records
-            .borrow_mut()
-            .push("state=working:app=antigravity");
-        assert_eq!(step(&mut agy), None, "ready although the tap moved on");
-        pane.records.borrow_mut().push("state=idle:app=antigravity");
-        assert_eq!(step(&mut agy), None);
-        std::thread::sleep(SETTLE);
-        assert_eq!(step(&mut agy), Some(true));
-        // A sign-in record that outlasts its grace is reported, not waited on.
-        *pane.records.borrow_mut() = vec!["state=blocked:kind=auth:app=antigravity"];
-        assert_eq!(step(&mut agy), None);
-        agy.starting.get_mut("x1").unwrap().signing_in = Some(Instant::now() - SIGN_IN_GRACE);
-        let Some((_, Lifecycle::Notice { text, .. })) = agy.starting(&a, &pane, "%1:1") else {
+        let mut s = Startup::default();
+        for (ms, seen, want) in [
+            (0, pane("a", true, false), Step::Wait),
+            (200, pane("a", true, false), Step::Wait),
+            // Newer tap evidence or a changed screen starts the wait again.
+            (400, pane("a", false, false), Step::Wait),
+            (500, pane("a", true, false), Step::Wait),
+            (700, pane("b", true, false), Step::Wait),
+            (900, pane("b", true, false), Step::Wait),
+            (1000, pane("b", true, false), Step::Ready),
+        ] {
+            assert_eq!(step(&mut s, at(ms), seen), want, "at {ms} ms");
+        }
+        let mut s = Startup::default();
+        assert_eq!(step(&mut s, at(0), pane("a", false, true)), Step::Wait);
+        assert_eq!(step(&mut s, at(9_000), pane("a", false, false)), Step::Wait);
+        assert_eq!(step(&mut s, at(10_000), pane("a", false, true)), Step::Wait);
+        assert_eq!(
+            step(&mut s, at(20_000), pane("a", false, true)),
+            Step::SignedOut
+        );
+        let Step::Exited(text) = step(&mut s, at(21_000), Seen::Gone) else {
             panic!()
         };
         assert_eq!(
             text,
-            "agy is not signed in; run agy once and sign in, then hire again."
+            "agy exited before it was ready. Its last screen lines:\na"
         );
-        // A pane gone before ready shows the last screen it had.
-        *pane.screen.borrow_mut() = None;
-        let Some((_, Lifecycle::Notice { text, .. })) = agy.starting(&a, &pane, "%1:1") else {
-            panic!()
-        };
-        assert!(text.starts_with("agy exited before it was ready. Its last screen lines:\n") && text.ends_with("? for shortcuts                                                                                                auto · Gemini 3.8 Flash · low"), "{text}");
-        let Some((_, Lifecycle::Notice { text, .. })) = Agy::default().starting(&a, &pane, "%1:1")
-        else {
+        let Step::Exited(text) = step(&mut Startup::default(), at(0), Seen::Gone) else {
             panic!()
         };
         assert!(text.contains("tmux has already removed its pane"), "{text}");
