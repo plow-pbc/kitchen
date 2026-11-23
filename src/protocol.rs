@@ -26,20 +26,26 @@ pub fn check_metadata(reply: &Value) -> Result<()> {
     /// What one field may hold: no object or array anywhere but the three row lists.
     #[derive(Clone, Copy)]
     enum Kind {
+        Marker,
         Str,
         StrOrNull,
         Bool,
         UintOrNull,
+        Rows(&'static [(&'static str, Kind)]),
     }
     fn fits(v: &Value, kind: Kind) -> bool {
         match kind {
+            Kind::Marker => *v == METADATA,
             Kind::Str => v.is_string(),
             Kind::StrOrNull => v.is_string() || v.is_null(),
             Kind::Bool => v.is_boolean(),
             Kind::UintOrNull => v.is_u64() || v.is_null(),
+            Kind::Rows(schema) => v
+                .as_array()
+                .is_some_and(|rows| rows.iter().all(|r| exactly(r, schema))),
         }
     }
-    /// Exactly these fields, each of its kind.
+    /// Exactly these fields, no more and no other, each of its kind.
     fn exactly(v: &Value, schema: &[(&str, Kind)]) -> bool {
         v.as_object().is_some_and(|o| {
             o.len() == schema.len()
@@ -49,51 +55,50 @@ pub fn check_metadata(reply: &Value) -> Result<()> {
         })
     }
     use Kind::*;
-    let rows = |field: &str, schema: &[(&str, Kind)]| {
-        reply[field]
-            .as_array()
-            .is_some_and(|rows| rows.iter().all(|r| exactly(r, schema)))
-    };
-    // The top level may also carry the wire's `version` stamp; rows may not.
+    // The top level may also carry the wire's `version` stamp, which decode_response checked; rows may not.
     let mut top = reply.clone();
     if let Some(o) = top.as_object_mut() {
         o.remove("version");
     }
-    let ok = top["metadata"] == METADATA
-        && top.as_object().is_some_and(|o| o.len() == 6)
-        && fits(&top["kitchen_id"], StrOrNull)
-        && fits(&top["sous"], StrOrNull)
-        && rows(
-            "agents",
-            &[
-                ("name", Str),
-                ("role", Str),
-                ("state", Str),
-                ("busy", Bool),
-                ("sous", StrOrNull),
-            ],
-        )
-        && rows(
-            "tickets",
-            &[
-                ("id", Str),
-                ("from", StrOrNull),
-                ("to", Str),
-                ("state", Str),
-                ("first_seen", UintOrNull),
-            ],
-        )
-        && rows(
-            "reports",
-            &[
-                ("id", Str),
-                ("from", Str),
-                ("to", StrOrNull),
-                ("ticket", StrOrNull),
-                ("outcome", Str),
-                ("first_seen", UintOrNull),
-            ],
-        );
+    let ok = exactly(
+        &top,
+        &[
+            ("metadata", Marker),
+            ("kitchen_id", StrOrNull),
+            ("sous", StrOrNull),
+            (
+                "agents",
+                Rows(&[
+                    ("name", Str),
+                    ("role", Str),
+                    ("state", Str),
+                    ("busy", Bool),
+                    ("sous", StrOrNull),
+                ]),
+            ),
+            (
+                "tickets",
+                Rows(&[
+                    ("id", Str),
+                    ("from", StrOrNull),
+                    ("to", Str),
+                    ("state", Str),
+                    ("first_seen", UintOrNull),
+                ]),
+            ),
+            (
+                "reports",
+                Rows(&[
+                    ("id", Str),
+                    ("from", Str),
+                    ("to", StrOrNull),
+                    ("ticket", StrOrNull),
+                    ("outcome", Str),
+                    ("first_seen", UintOrNull),
+                ]),
+            ),
+        ],
+    );
     if !ok {
         bail!(
             "This kitchen's supervisor answered without the metadata view, so it is older than status --metadata. Nothing was printed; reopen the kitchen on this build."
@@ -212,7 +217,7 @@ fn version_of(value: &Value, what: &str) -> Result<u64> {
         None => Ok(0),
         Some(version) => version
             .as_u64()
-            .with_context(|| format!("{what} has an invalid version: {version}")),
+            .with_context(|| format!("{what} has an invalid version")),
     }
 }
 
