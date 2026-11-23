@@ -70,27 +70,16 @@ pub trait Host {
         bail!("UNSUPPORTED: host has no keyboard")
     }
     /// Pastes `text` as one bracketed paste, without pressing Enter.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no backend pastes or reads status yet")
-    )]
+    #[cfg_attr(not(test), expect(dead_code, reason = "no backend pastes yet"))]
     fn paste(&self, _handle: &str, _text: &str) -> Result<()> {
         bail!("UNSUPPORTED: host cannot paste")
     }
     /// The program status records the pane printed after byte offset `from`. A tap that can't
     /// be trusted is a `crate::tap::TapError`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no backend pastes or reads status yet")
-    )]
     fn status(&self, _handle: &str, _from: u64) -> Result<crate::tap::Tap> {
         bail!("UNSUPPORTED: host has no status tap")
     }
     /// The pane's cursor as (column, row), both from 0.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no backend pastes or reads status yet")
-    )]
     fn cursor(&self, _handle: &str) -> Result<(u16, u16)> {
         bail!("UNSUPPORTED: host has no cursor")
     }
@@ -185,13 +174,17 @@ pub enum Backend {
     #[default]
     Claude,
     Codex,
+    /// Experimental: Google's Antigravity CLI.
+    Agy,
 }
 
 impl Backend {
     pub fn model(self, model: Option<&str>) -> Result<Option<String>> {
         match (self, model) {
             (Self::Codex, Some("astra")) => Ok(Some("gpt-6-astra".into())),
-            (Self::Claude, Some("astra")) | (Self::Codex, Some("fable" | "sonnet" | "opus")) => {
+            (Self::Claude, Some("astra"))
+            | (Self::Codex, Some("fable" | "sonnet" | "opus"))
+            | (Self::Agy, Some("astra" | "fable" | "sonnet" | "opus")) => {
                 bail!("model shorthand belongs to the other backend; select the matching backend")
             }
             (_, model) => Ok(model.map(String::from)),
@@ -199,7 +192,7 @@ impl Backend {
     }
     pub fn effort(self, effort: Option<&str>) -> Option<String> {
         effort.map(|e| {
-            if self == Self::Claude && e == "ultra" {
+            if self != Self::Codex && e == "ultra" {
                 "max"
             } else {
                 e
@@ -354,4 +347,17 @@ pub trait Adapter {
     }
     /// Facts the backend reported since the last call.
     fn poll(&mut self, home: &Path, state: &crate::state::State) -> Result<Events<'static>>;
+    /// `poll`, for a backend that also reads its agents' panes.
+    fn observe(
+        &mut self,
+        home: &Path,
+        _host: &dyn Host,
+        state: &crate::state::State,
+    ) -> Result<Events<'static>> {
+        self.poll(home, state)
+    }
+    /// Warnings from the last `hire`, for its output.
+    fn warnings(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 }

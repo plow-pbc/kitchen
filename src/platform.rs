@@ -33,7 +33,7 @@ pub fn executable(name: &str) -> Result<PathBuf> {
     find_executable(name, &path)
         .with_context(|| format!("{name} not found in PATH {}", path.to_string_lossy()))
 }
-fn find_executable(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+pub fn find_executable(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     std::env::split_paths(path)
         .map(|dir| dir.join(name))

@@ -1,0 +1,3 @@
+kitchen	enabled	PreToolUse	.*	command	/bin/true kitpre
+kitchen	enabled	Stop	-	command	/bin/true kitstop
+proj	enabled	SessionStart	-	command	/bin/echo projhook

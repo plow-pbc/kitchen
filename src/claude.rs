@@ -624,7 +624,10 @@ pub fn hook() -> Result<()> {
             .open(path)?;
         writeln!(f, "export PATH={}", platform::quote(&env::var("PATH")?))?;
     }
-    let event = json!({"owned":true,"recorded_at":crate::pause::now(),"execution":execution,"payload":payload,"socket":env::var("CLAUDE_CODE_MESSAGING_SOCKET").ok()});
+    let mut event = json!({"owned":true,"recorded_at":crate::pause::now(),"execution":execution,"payload":payload,"socket":env::var("CLAUDE_CODE_MESSAGING_SOCKET").ok()});
+    if env::args().any(|a| a == "--agy") {
+        event["backend"] = json!("agy");
+    }
     let path = home.join("events").join(format!(
         "{:020}-{}.json",
         std::time::SystemTime::now()

@@ -1,3 +1,4 @@
+mod agy;
 mod claude;
 mod codex;
 mod context;
@@ -12,10 +13,6 @@ mod settings;
 mod state;
 mod statusline;
 mod supervisor;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no backend reads program status yet")
-)]
 mod tap;
 #[cfg(feature = "test-host")]
 mod test_host;
@@ -77,9 +74,9 @@ enum Action {
     Close,
     /// Stop the kitchen and save its agents’ conversations, queued tickets, and notes for `kitchen open --resume`.
     Suspend,
-    /// Launch a cook; use kitchen roles to list roles.
+    /// Launch a cook; use kitchen roles to list roles. The agy backend is experimental.
     Hire {
-        /// Agent runtime; the sous uses Claude Code.
+        /// Agent runtime; the sous uses Claude Code. agy (Antigravity CLI) is experimental.
         #[arg(long, value_enum, default_value = "claude")]
         backend: session::Backend,
         name: String,
@@ -89,10 +86,10 @@ enum Action {
         /// Working folder; defaults to the selected project.
         #[arg(long)]
         cwd: Option<PathBuf>,
-        /// Model ID or shorthand: astra for Codex; fable, sonnet, or opus for Claude Code.
+        /// Model ID or shorthand: astra for Codex; fable, sonnet, or opus for Claude Code; an agy model ID for agy.
         #[arg(long)]
         model: Option<String>,
-        /// Reasoning effort; Claude Code maps ultra to max.
+        /// Reasoning effort; Claude Code and agy map ultra to max.
         #[arg(long)]
         effort: Option<String>,
     },
@@ -316,14 +313,16 @@ fn run(cli: Cli) -> Result<()> {
             model,
             effort,
         } => {
-            if backend == session::Backend::Codex {
+            if backend != session::Backend::Claude {
                 let capabilities = platform::request(&home, &Request::Wake)?;
+                let name = serde_json::to_value(backend)?;
                 if !capabilities["backends"]
                     .as_array()
-                    .is_some_and(|backends| backends.contains(&json!("codex")))
+                    .is_some_and(|backends| backends.contains(&name))
                 {
+                    let label = if name == "codex" { "Codex" } else { "agy" };
                     bail!(
-                        "The running supervisor doesn't support Codex cooks. Restart it with this binary: kitchen close, then kitchen open. Closing forgets agents."
+                        "The running supervisor doesn't support {label} cooks. Restart it with this binary: kitchen close, then kitchen open. Closing forgets agents."
                     );
                 }
             }
