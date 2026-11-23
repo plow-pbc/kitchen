@@ -76,6 +76,8 @@ pub fn validate(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Each test thread's socket folder. It sits in `/tmp` whatever `KITCHEN_HOME` says, so a test
+/// never puts sockets in a real kitchen home, and socket paths stay short.
 #[cfg(test)]
 pub fn test_runtime() -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -83,7 +85,7 @@ pub fn test_runtime() -> PathBuf {
         static DIRECTORY: tempfile::TempDir = tempfile::Builder::new()
             .prefix("kr-")
             .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in(std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| "/tmp".into()))
+            .tempdir_in("/tmp")
             .unwrap();
     }
     DIRECTORY.with(|directory| directory.path().to_owned())
