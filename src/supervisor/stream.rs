@@ -190,7 +190,7 @@ fn serve(stream: &UnixStream, calls: &mpsc::SyncSender<Call>, kitchen: &str, ver
 /// `MAX_REQUEST` bytes.
 fn read_request(mut stream: &UnixStream) -> Result<String> {
     let deadline = Instant::now() + READ_DEADLINE;
-    let mut line = Vec::new();
+    let mut line = Line::default();
     let mut chunk = [0u8; 4096];
     loop {
         let left = deadline
@@ -208,22 +208,43 @@ fn read_request(mut stream: &UnixStream) -> Result<String> {
         if n == 0 {
             bail!("the request ended without a newline");
         }
+        if let Some(line) = line.take(&chunk[..n])? {
+            return Ok(line);
+        }
+    }
+}
+
+/// A request line as its reads arrive.
+#[derive(Default)]
+struct Line {
+    bytes: Vec<u8>,
+    /// Bytes searched for the newline so far.
+    scanned: usize,
+}
+impl Line {
+    /// Adds `chunk`, and returns the line once it has its newline.
+    fn take(&mut self, chunk: &[u8]) -> Result<Option<String>> {
         // Only the new bytes are searched: rescanning the whole line on every read would make a
         // long request take time quadratic in its length.
-        let end = chunk[..n]
+        let end = chunk
             .iter()
             .position(|b| *b == b'\n')
-            .map(|at| line.len() + at);
-        line.extend_from_slice(&chunk[..n]);
+            .map(|at| self.bytes.len() + at);
+        self.scanned += end.map_or(chunk.len(), |end| end + 1 - self.bytes.len());
+        self.bytes.extend_from_slice(chunk);
         // A read can carry the newline past the limit, so the limit applies to where the
         // line ends, not only to what has been read before it.
-        if end.map_or(line.len(), |end| end + 1) > MAX_REQUEST {
+        if end.map_or(self.bytes.len(), |end| end + 1) > MAX_REQUEST {
             bail!("the request line is longer than {MAX_REQUEST} bytes");
         }
-        if let Some(end) = end {
-            line.truncate(end + 1);
-            return String::from_utf8(line).context("the request is not UTF-8");
-        }
+        let Some(end) = end else {
+            return Ok(None);
+        };
+        let mut bytes = std::mem::take(&mut self.bytes);
+        bytes.truncate(end + 1);
+        String::from_utf8(bytes)
+            .map(Some)
+            .context("the request is not UTF-8")
     }
 }
 
@@ -390,24 +411,18 @@ mod tests {
 
     #[test]
     fn a_request_at_the_size_limit_is_read_in_time_linear_in_its_length() {
-        let (client, server) = UnixStream::pair().unwrap();
-        let writer = thread::spawn(move || {
-            let mut line = vec![b' '; MAX_REQUEST - 1];
-            line.push(b'\n');
-            // Small writes, as a client in a loaded machine delivers them.
-            for piece in line.chunks(512) {
-                (&client).write_all(piece).unwrap();
-            }
-            client
-        });
-        let start = Instant::now();
-        let line = read_request(&server).unwrap();
-        let took = start.elapsed();
-        drop(writer.join().unwrap());
-        assert_eq!(line.len(), MAX_REQUEST);
-        // Rescanning the whole line on every read takes hundreds of milliseconds here, and
-        // seconds on a loaded machine; scanning each byte once takes milliseconds.
-        assert!(took < Duration::from_millis(250), "{took:?}");
+        let mut text = vec![b' '; MAX_REQUEST - 1];
+        text.push(b'\n');
+        let mut line = Line::default();
+        // Small reads, as a client in a loaded machine delivers them.
+        let mut whole = None;
+        for piece in text.chunks(512) {
+            whole = line.take(piece).unwrap();
+        }
+        assert_eq!(whole.unwrap().len(), MAX_REQUEST);
+        // Each byte is searched once; rescanning the line on every read would search about
+        // a thousand times as many.
+        assert_eq!(line.scanned, MAX_REQUEST);
     }
 
     #[test]
