@@ -74,9 +74,9 @@ enum Action {
     Close,
     /// Stop the kitchen and save its agents’ conversations, queued tickets, and notes for `kitchen open --resume`.
     Suspend,
-    /// Launch a cook; use kitchen roles to list roles. The agy backend is experimental.
+    /// Launch a cook; use kitchen roles to list roles. agy cooks are experimental and can't resume after kitchen suspend.
     Hire {
-        /// Agent runtime; the sous uses Claude Code. agy (Antigravity CLI) is experimental.
+        /// Agent runtime: claude, codex or agy (Antigravity CLI, experimental). The sous always uses Claude Code.
         #[arg(long, value_enum, default_value = "claude")]
         backend: session::Backend,
         name: String,

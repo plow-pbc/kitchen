@@ -1215,9 +1215,8 @@ fn agy_hire_refuses_unmanaged_code_and_reaches_ready() {
         report(s, &counting).is_some()
     });
     println!("Esc: {:?}", report(&s, &counting).unwrap());
-    // In agy's default mode a command asks first; press Enter --expect approves it.
-    keys(&["BTab"]);
-    keys(&["BTab"]);
+    // An Auto cook runs in agy's default mode, where a command asks first; press Enter --expect
+    // approves it once.
     let touch = ticket(
         &mut s,
         "Use your shell tool to run exactly this command: touch perm-probe.txt",
@@ -1305,6 +1304,10 @@ impl Host for AgyPane {
             p.screen = EMPTY.replacen("\n>\n", &format!("\n> {text}\n"), 1);
         }
         p.typed.push(text.into());
+        Ok(())
+    }
+    fn newline(&self, _: &str) -> Result<()> {
+        self.0.lock().unwrap().typed.push("C-j".into());
         Ok(())
     }
     fn press(&self, _: &str, key: &str) -> Result<()> {
@@ -1500,8 +1503,8 @@ fn agy_unsettled_unconfirmed_and_unaccepted_tickets_are_never_delivered_or_resen
     // A paste that doesn't show reports the ticket and pauses the cook; one that isn't taken by
     // Enter reports it; neither is resent.
     for (deaf, stuck, want) in [
-        (true, false, "delivery not confirmed"),
-        (false, true, "not acknowledged by agy"),
+        (true, false, "agy didn't show the pasted ticket"),
+        (false, true, "agy didn't confirm it took this ticket"),
     ] {
         let (_root, mut s, pane, _) = agy_cook();
         (pane.0.lock().unwrap().deaf, pane.0.lock().unwrap().stuck) = (deaf, stuck);
@@ -1534,10 +1537,7 @@ fn agy_unsettled_unconfirmed_and_unaccepted_tickets_are_never_delivered_or_resen
     s.tick().unwrap();
     assert_eq!(
         ticket_report(&s, A1).unwrap(),
-        (
-            "interrupted".into(),
-            "not acknowledged by agy; not resent".into()
-        )
+        ("interrupted".into(), crate::agy::unacknowledged("gem"))
     );
 }
 
@@ -1555,7 +1555,7 @@ fn agy_blocks_errors_silence_interrupts_and_a_lost_tap() {
     let blocked = s.state.agents["gem"].blocked.clone().unwrap().reason;
     assert_eq!(
         blocked,
-        "agy blocked, needs approval: Approve Bash: touch x"
+        "agy is waiting for approval: Approve Bash: touch x"
     );
     pane.records(&["working"]);
     s.tick().unwrap();
@@ -1607,6 +1607,6 @@ fn agy_blocks_errors_silence_interrupts_and_a_lost_tap() {
             .paused
             .as_deref()
             .unwrap()
-            .starts_with("agy status tap lost")
+            .starts_with("Kitchen lost agy's status output")
     );
 }

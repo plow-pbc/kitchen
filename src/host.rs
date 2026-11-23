@@ -324,10 +324,7 @@ impl Host for Multiplexer {
         ])
     }
     fn press(&self, h: &str, key: &str) -> Result<()> {
-        if ![
-            "Enter", "Escape", "Up", "Down", "Left", "Right", "Tab", "C-j",
-        ]
-        .contains(&key)
+        if !["Enter", "Escape", "Up", "Down", "Left", "Right", "Tab"].contains(&key)
             && !(key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric())
         {
             bail!(
@@ -336,6 +333,10 @@ impl Host for Multiplexer {
         }
         self.run(&["send-keys", "-t", &self.target(h)?, key])?;
         Ok(())
+    }
+    fn newline(&self, h: &str) -> Result<()> {
+        self.run(&["send-keys", "-t", &self.target(h)?, "C-j"])
+            .map(drop)
     }
     fn paste(&self, h: &str, text: &str) -> Result<()> {
         let pane = self.target(h)?;

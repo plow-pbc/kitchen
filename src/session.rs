@@ -73,6 +73,10 @@ pub trait Host {
     fn paste(&self, _handle: &str, _text: &str) -> Result<()> {
         bail!("UNSUPPORTED: host cannot paste")
     }
+    /// Starts a new line in the pane's input without submitting it.
+    fn newline(&self, _handle: &str) -> Result<()> {
+        bail!("UNSUPPORTED: host has no keyboard")
+    }
     /// The program status records the pane printed after byte offset `from`. A tap that can't
     /// be trusted is a `crate::tap::TapError`.
     fn status(&self, _handle: &str, _from: u64) -> Result<crate::tap::Tap> {
@@ -230,6 +234,7 @@ pub const SESSION_VARS: &[&str] = &[
     "CODEX_SESSION_ID",
     "CODEX_THREAD_ID",
     "CODEX_TOOL_CALL_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
 ];
 
 pub fn wait_for_exit(processes: &[(String, crate::platform::Process)]) -> Vec<String> {

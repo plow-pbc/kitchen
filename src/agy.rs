@@ -5,6 +5,8 @@ mod scan;
 mod signals;
 
 pub use signals::Track;
+#[cfg(test)]
+pub use signals::unacknowledged;
 
 use crate::session::{
     self, Adapter, Backend, Delivery, Events, Handle, Host, Launch, Lifecycle, Observed,
@@ -120,21 +122,25 @@ fn pinned(
         .and_then(|mut f| std::io::Write::write_all(&mut f, &serde_json::to_vec(vars)?))
         .with_context(|| format!("can't write {}", file.display()))?;
     let mut argv = vec!["agy-exec".to_owned()];
-    argv.extend([&file, &agent.cwd, agy].map(|p| p.display().to_string()));
+    argv.extend(
+        [home, Path::new(&agent.execution), &agent.cwd, agy].map(|p| p.display().to_string()),
+    );
     argv.extend(args);
     Ok(argv)
 }
 
-/// The hidden `kitchen agy-exec FILE CWD PROGRAM ARGS…`: runs PROGRAM with only the variables
-/// in FILE, which it deletes first, plus the pane's TERM.
+/// The hidden `kitchen agy-exec HOME EXECUTION CWD PROGRAM ARGS…`: runs PROGRAM with only the
+/// variables in that execution's handoff file, which it deletes first, plus the pane's TERM.
+/// Like a Claude cook, agy gets the supervisor's whole environment.
 pub fn exec(mut args: impl Iterator<Item = String>) -> anyhow::Error {
     use std::os::unix::process::CommandExt;
     let result = (|| -> Result<std::io::Error> {
-        let (file, cwd, program) = (args.next(), args.next(), args.next());
-        let (Some(file), Some(cwd), Some(program)) = (file, cwd, program) else {
-            bail!("usage: kitchen agy-exec FILE CWD PROGRAM ARGS…");
+        let mut next = || {
+            args.next()
+                .context("usage: kitchen agy-exec HOME EXECUTION CWD PROGRAM ARGS…")
         };
-        let file = handoff(Path::new(&file))?;
+        let (home, execution, cwd, program) = (next()?, next()?, next()?, next()?);
+        let file = handoff(Path::new(&home), &execution)?;
         let vars: BTreeMap<String, String> = serde_json::from_slice(&fs::read(&file)?)?;
         fs::remove_file(&file)?;
         let mut command = Command::new(program);
@@ -150,26 +156,23 @@ pub fn exec(mut args: impl Iterator<Item = String>) -> anyhow::Error {
     }
 }
 
-/// The handoff file `path` names, resolved, if it is exactly a kitchen's
-/// `<home>/kitchens/<kitchen>/agents/<execution>/agy-env.json`; anything else is refused untouched.
-fn handoff(path: &Path) -> Result<PathBuf> {
-    let refuse = || anyhow::anyhow!("{} isn't a kitchen agy handoff file", path.display());
-    let dir = fs::canonicalize(path.parent().ok_or_else(refuse)?).map_err(|_| refuse())?;
-    let file = dir.join(path.file_name().ok_or_else(refuse)?);
-    let names: Vec<_> = dir
-        .ancestors()
-        .take(4)
-        .filter_map(Path::file_name)
-        .collect();
-    let kitchen = dir.parent().and_then(Path::parent).ok_or_else(refuse)?;
+/// `<home>/agents/<execution>/agy-env.json`, resolved, if `home` is a kitchen under
+/// `kitchens/` and the file is a regular file; anything else is refused untouched.
+fn handoff(home: &Path, execution: &str) -> Result<PathBuf> {
+    let refuse = || anyhow::anyhow!("{} has no agy handoff file for {execution}", home.display());
+    let home = fs::canonicalize(home).map_err(|_| refuse())?;
+    let single = Path::new(execution).components().count() == 1
+        && matches!(
+            Path::new(execution).components().next(),
+            Some(std::path::Component::Normal(_))
+        );
+    let file = home.join("agents").join(execution).join("agy-env.json");
+    let kitchens = home
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|n| n == "kitchens");
     let regular = fs::symlink_metadata(&file).is_ok_and(|m| m.file_type().is_file());
-    if file.file_name().is_some_and(|n| n == "agy-env.json")
-        && names.len() == 4
-        && names[1] == "agents"
-        && names[3] == "kitchens"
-        && kitchen.join("project.json").is_file()
-        && regular
-    {
+    if single && kitchens && home.join("project.json").is_file() && regular {
         Ok(file)
     } else {
         Err(refuse())
@@ -184,6 +187,23 @@ fn routing(vars: &BTreeMap<String, String>) -> BTreeMap<String, String> {
         .filter(|(k, _)| keys.contains(&k.as_str()))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
+}
+
+/// The pause for a status tap kitchen can't read any more; unpausing doesn't restart it.
+fn tap_lost(name: &str) -> String {
+    let version = program(&env::var_os("PATH").unwrap_or_default())
+        .and_then(|p| {
+            version(
+                Command::new(p)
+                    .arg("--version")
+                    .output()
+                    .map_err(Into::into),
+            )
+        })
+        .unwrap_or_else(|e| format!("version unknown: {e:#}"));
+    format!(
+        "Kitchen lost agy's status output, so it can't tell when {name}'s turns start or end (agy {version}; kitchen was tested with {TESTED}). Check kitchen peek {name}. If it happens again, clock it out and hire it again."
+    )
 }
 
 fn untested(version: Result<String>) -> Option<String> {
@@ -268,10 +288,14 @@ fn workspace(home: &Path, agent: &Agent, dirs: &[PathBuf; 3]) -> Result<Vec<Stri
         .iter()
         .flat_map(|d| [format!("read_file({d})"), format!("write_file({d})")])
         .collect();
-    let settings = json!({
+    let mut settings = json!({
         "trustedWorkspaces": [agent.cwd.display().to_string(), &dir, &notes, &wiki],
         "permissions": {"allow": allow},
     });
+    // agy's own default mode asks before risky commands; 1.5.14 names it with an empty value.
+    if agent.permissions == Permissions::Auto {
+        settings["agentMode"] = json!("");
+    }
     let path = home
         .join("agents")
         .join(&agent.execution)
@@ -314,6 +338,35 @@ fn empty_composer(screen: &str) -> Option<usize> {
     .then_some(lines.len() - 3)
 }
 
+/// The mode agy's footer names; its default mode shows none.
+fn mode_label(screen: &str) -> Option<&'static str> {
+    let right = screen
+        .lines()
+        .last()?
+        .strip_prefix("? for shortcuts")?
+        .trim_start();
+    ["auto", "plan", "accept-edits"]
+        .into_iter()
+        .find(|m| right.starts_with(&format!("{m} ·")))
+}
+
+/// Refuses `kitchen press` input that would answer agy's permission menu with anything but
+/// its one-shot "Yes": option 3 persists the approval to agy's own settings.
+pub fn check_press(screen: &str, key: &str) -> Result<()> {
+    if !screen.contains("Run this command?") {
+        return Ok(());
+    }
+    let one = screen
+        .lines()
+        .any(|l| l.trim_start().starts_with("> 1. Yes"));
+    if key.chars().all(|c| c.is_ascii_digit()) && key != "1" || key == "Enter" && !one {
+        bail!(
+            "Refused: in agy's permission menu kitchen approves only option 1, which allows this one command. Select option 1, then press Enter."
+        );
+    }
+    Ok(())
+}
+
 fn notice(a: &Agent, key: &str, text: String) -> (String, Lifecycle<'static>) {
     let key = format!("{}:{key}", a.execution);
     (
@@ -340,26 +393,24 @@ impl Agy {
             Err(_) => Seen::Gone,
             Ok(screen) => {
                 let row = empty_composer(&screen);
+                // An Auto cook runs in agy's default mode, which asks before risky commands.
+                if let Some(mode) = row
+                    .and(mode_label(&screen))
+                    .filter(|_| a.permissions == Permissions::Auto)
+                {
+                    let text = format!(
+                        "agy started {} in its {mode} mode, not its default mode, so it wouldn't ask before risky commands. Clock it out and hire it again.",
+                        a.name
+                    );
+                    return Some(notice(a, "mode", text));
+                }
                 let cursor =
                     row.is_some_and(|row| host.cursor(handle).ok() == Some((2, row as u16)));
                 let status = match host.status(handle, 0) {
                     Ok(status) => status,
                     Err(e) => {
-                        let fault = e.downcast_ref::<tap::TapError>()?;
-                        let version = program(&env::var_os("PATH").unwrap_or_default())
-                            .and_then(|p| {
-                                version(
-                                    Command::new(p)
-                                        .arg("--version")
-                                        .output()
-                                        .map_err(Into::into),
-                                )
-                            })
-                            .unwrap_or_else(|e| format!("version unknown: {e:#}"));
-                        let text = format!(
-                            "agy {fault} (agy {version}; kitchen was tested with {TESTED}); check the pane, then kitchen unpause {}",
-                            a.name
-                        );
+                        e.downcast_ref::<tap::TapError>()?;
+                        let text = tap_lost(&a.name);
                         return Some(notice(a, "tap", text));
                     }
                 };
@@ -501,6 +552,7 @@ impl Agy {
     /// hooks, then whether its composer has settled empty for a ticket.
     fn running(
         &mut self,
+        home: &Path,
         a: &Agent,
         host: &dyn Host,
         handle: &str,
@@ -527,7 +579,11 @@ impl Agy {
                 .unwrap_or_default()
                 .join(".gemini/antigravity-cli")
         });
-        let mut signals = signals::Signals::new(a, track, cli);
+        let hooks_file = home
+            .join("agents")
+            .join(&a.execution)
+            .join("agy/.agents/hooks.json");
+        let mut signals = signals::Signals::new(a, track, cli, hooks_file);
         let mut events = Vec::new();
         match host.status(handle, signals.track.offset) {
             Ok(status) => {
@@ -537,14 +593,8 @@ impl Agy {
                 signals.track.offset = status.offset;
             }
             Err(e) => {
-                if let Some(fault) = e
-                    .downcast_ref::<tap::TapError>()
-                    .filter(|_| a.paused.is_none())
-                {
-                    let text = format!(
-                        "agy {fault} (kitchen was tested with {TESTED}); check the pane, then kitchen unpause {}",
-                        a.name
-                    );
+                if e.downcast_ref::<tap::TapError>().is_some() && a.paused.is_none() {
+                    let text = tap_lost(&a.name);
                     events.push(notice(a, "tap", text));
                 }
             }
@@ -721,22 +771,17 @@ impl Adapter for Agy {
         };
         // A long body collapses into a placeholder, so the marker goes in its own paste and line.
         host.paste(h, &marker[2..])?;
-        host.press(h, "C-j")?;
+        host.newline(h)?;
         host.paste(h, &t.text)?;
         if !shows(true) {
-            let text = "delivery not confirmed; an unsent draft may remain in the pane";
-            self.pauses.insert(
-                agent.execution.clone(),
-                format!(
-                    "{text}. Check kitchen peek {0}, clear the draft, then kitchen unpause {0}.",
-                    agent.name
-                ),
+            self.pauses.insert(agent.execution.clone(), format!("The ticket wasn't sent, and an unsent draft may be left in the pane. Check kitchen peek {0}, clear the draft, run kitchen unpause {0}, then ticket the work again.", agent.name));
+            bail!(
+                "agy didn't show the pasted ticket, so it wasn't sent; an unsent draft may be left in the pane"
             );
-            bail!(text);
         }
         host.press(h, "Enter")?;
         if !shows(false) {
-            bail!("not acknowledged by agy; not resent");
+            bail!("{}", signals::unacknowledged(&agent.name));
         }
         Ok(Delivery::Pending)
     }
@@ -763,7 +808,7 @@ impl Adapter for Agy {
             }
             let hooks = hooks.remove(&a.execution).unwrap_or_default();
             receipts.extend(hooks.iter().map(|(path, _)| path.clone()));
-            events.extend(self.running(a, host, handle, hooks));
+            events.extend(self.running(home, a, host, handle, hooks));
         }
         for map in [&mut self.starting, &mut self.settling] {
             map.retain(|execution, _| seen.contains(execution));
@@ -977,7 +1022,8 @@ mod tests {
             argv,
             [
                 "agy-exec",
-                &file.display().to_string(),
+                &home.display().to_string(),
+                "x1",
                 &home.display().to_string(),
                 "/x/agy",
                 "--flag"
@@ -994,6 +1040,31 @@ mod tests {
     }
 
     #[test]
+    fn press_answers_the_permission_menu_only_with_its_one_shot_yes() {
+        let menu = fs::read_to_string("tests/agy-1.5.14/screen-permission.txt").unwrap();
+        check_press(&menu, "Enter").unwrap();
+        check_press(&menu, "1").unwrap();
+        for key in ["3", "2"] {
+            assert!(
+                check_press(&menu, key)
+                    .unwrap_err()
+                    .to_string()
+                    .starts_with("Refused: ")
+            );
+        }
+        let third = menu
+            .replace("> 1. Yes", "  1. Yes")
+            .replace("  3. Yes", "> 3. Yes");
+        assert!(check_press(&third, "Enter").is_err());
+        check_press("no menu here", "3").unwrap();
+        assert_eq!(mode_label(&menu), None);
+        assert_eq!(
+            mode_label(include_str!("../tests/agy-1.5.14/screen-start.txt").trim_end()),
+            Some("auto")
+        );
+    }
+
+    #[test]
     fn agy_exec_takes_only_a_kitchen_handoff_file_and_tmux_sees_only_routing() {
         let dir = tempfile::tempdir().unwrap();
         let base = fs::canonicalize(dir.path()).unwrap();
@@ -1002,30 +1073,33 @@ mod tests {
         fs::write(kitchen.join("project.json"), "{}").unwrap();
         let file = kitchen.join("agents/x1/agy-env.json");
         fs::write(&file, "{}").unwrap();
-        assert_eq!(handoff(&file).unwrap(), file);
-        let stray = base.join("agents/x1/agy-env.json");
+        assert_eq!(handoff(&kitchen, "x1").unwrap(), file);
+        // Only the named execution's own file, in a kitchen, as a regular file.
+        let stray = base.join("kh/agents/x1/agy-env.json");
         fs::create_dir_all(stray.parent().unwrap()).unwrap();
         fs::write(&stray, "{}").unwrap();
-        let other = kitchen.join("agents/x1/notes.json");
-        fs::write(&other, "{}").unwrap();
         let link = kitchen.join("agents/x2/agy-env.json");
         fs::create_dir_all(link.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(&other, &link).unwrap();
-        for path in [&stray, &other, &link] {
-            let error =
-                exec([path.display().to_string(), "/".into(), "/bin/true".into()].into_iter());
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        for (home, execution) in [
+            (base.join("kh"), "x1"),
+            (kitchen.clone(), "x2"),
+            (kitchen.clone(), "../k1/agents/x1"),
+            (kitchen.clone(), "x3"),
+        ] {
+            let args = [
+                home.display().to_string(),
+                execution.into(),
+                "/".into(),
+                "/bin/true".into(),
+            ];
+            let error = exec(args.into_iter());
             assert!(
-                error
-                    .to_string()
-                    .ends_with("isn't a kitchen agy handoff file"),
+                error.to_string().contains("has no agy handoff file for"),
                 "{error}"
             );
-            assert!(
-                fs::symlink_metadata(path).is_ok(),
-                "{} was touched",
-                path.display()
-            );
         }
+        assert!(file.exists() && stray.exists() && fs::symlink_metadata(&link).is_ok());
         let vars = BTreeMap::from([
             ("KITCHEN_FAKE_TOKEN", "t"),
             ("KITCHEN_EXECUTION", "x1"),

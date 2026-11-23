@@ -58,15 +58,18 @@ pub struct Signals<'a> {
     agent: &'a Agent,
     /// `~/.gemini/antigravity-cli`, where agy keeps transcripts.
     cli: PathBuf,
+    /// The cook's kitchen hooks file, for the missing-Stop notice.
+    hooks: PathBuf,
 }
 
 impl<'a> Signals<'a> {
-    pub fn new(agent: &'a Agent, track: Track, cli: PathBuf) -> Self {
+    pub fn new(agent: &'a Agent, track: Track, cli: PathBuf, hooks: PathBuf) -> Self {
         Signals {
             track,
             events: Vec::new(),
             agent,
             cli,
+            hooks,
         }
     }
     fn emit(&mut self, fact: Lifecycle<'static>) {
@@ -104,9 +107,10 @@ impl<'a> Signals<'a> {
             State::Blocked => {
                 let id = format!("{}:{records}", turn.id);
                 let text: String = match (r.kind, &r.msg) {
-                    (Some(Kind::Auth), _) => "agy is not signed in; sign in in its pane".into(),
-                    (_, Some(msg)) => format!("agy blocked, needs approval: {msg}"),
-                    _ => "agy blocked, needs approval".into(),
+                    (Some(Kind::Auth), _) => format!("agy is signed out. Ask the head chef to sign in from kitchen attach {0}, then kitchen unpause {0}.", self.agent.name),
+                    (Some(Kind::Question), Some(msg)) => format!("agy is asking a question: {msg}"),
+                    (_, Some(msg)) => format!("agy is waiting for approval: {msg}"),
+                    _ => "agy is waiting for input".into(),
                 };
                 turn.blocked = Some((id.clone(), text.clone()));
                 self.emit(Lifecycle::Approval { id, text });
@@ -122,7 +126,7 @@ impl<'a> Signals<'a> {
             // An idle after the opening with no done before it: the turn was interrupted.
             State::Idle if turn.done.is_none() && records > turn.opened => self.close(
                 "interrupted",
-                "agy's turn was interrupted before it finished".into(),
+                "agy's turn was interrupted before the cook reported. It may have left partial work, such as edits or commits: check its folder or kitchen peek it. If you didn't interrupt it, ask the head chef before ticketing the work again.".into(),
             ),
             State::Idle => {}
         }
@@ -159,6 +163,12 @@ impl<'a> Signals<'a> {
                 }
             }
             Some("Stop") if self.track.turn.is_some() => {
+                if let Some(path) = conversation
+                    .as_deref()
+                    .and_then(|c| owned_transcript(&self.cli, c, payload))
+                {
+                    self.track.turn.as_mut().unwrap().transcript = Some(path);
+                }
                 let turn = self.track.turn.as_ref().unwrap();
                 let error = payload["error"].as_str().filter(|e| !e.is_empty());
                 let text = match (error, &turn.error) {
@@ -198,7 +208,8 @@ impl<'a> Signals<'a> {
             .unwrap_or_else(|| "the current turn".into());
         let (name, execution) = (&agent.name, &agent.execution);
         let text = format!(
-            "agy reported done for ticket {ticket}, but its Stop hook didn't arrive within {STOP_WAIT} s, so kitchen is holding {name}'s queue. Check kitchen peek {name} and agents/{execution}/agy/.agents/hooks.json. Then run kitchen unpause {name} to report the ticket from the transcript and continue, or kitchen clock-out {name}."
+            "agy reported done for ticket {ticket}, but its Stop hook didn't arrive within {STOP_WAIT} s, so kitchen is holding {name}'s queue. Check kitchen peek {name} and {}. Then run kitchen unpause {name} to report the ticket from the transcript and continue, or kitchen clock-out {name}.",
+            self.hooks.display()
         );
         let key = format!("{execution}:stop:{}", turn.id);
         self.emit(Lifecycle::Notice {
@@ -215,7 +226,7 @@ impl<'a> Signals<'a> {
             .zip(turn.line.as_deref())
             .and_then(|(path, line)| reply(path, line))
             .or_else(|| turn.done.clone().filter(|d| !d.is_empty()))
-            .unwrap_or_else(|| "turn finished without a report".into())
+            .unwrap_or_else(|| format!("agy finished the turn, but kitchen found no reply in its transcript or status. Check kitchen peek {} and the cook's work before treating the ticket as done.", self.agent.name))
     }
     fn close(&mut self, outcome: &'static str, text: String) {
         let turn = self.track.turn.take().unwrap();
@@ -237,11 +248,17 @@ impl<'a> Signals<'a> {
         {
             self.emit(Lifecycle::Reported {
                 ticket: active.clone(),
-                text: "not acknowledged by agy; not resent".into(),
+                text: unacknowledged(&a.name),
                 outcome: "interrupted",
             });
         }
     }
+}
+
+pub fn unacknowledged(name: &str) -> String {
+    format!(
+        "agy didn't confirm it took this ticket, so kitchen marked it interrupted and won't resend it. agy may still run it: check kitchen peek {name} before ticketing the work again."
+    )
 }
 
 /// The ticket a turn's first line names.
@@ -249,8 +266,16 @@ fn marker(line: &str) -> Option<String> {
     line.strip_prefix("Kitchen ticket ").map(String::from)
 }
 
-/// The hook's transcript, if it is exactly agy's transcript for `conversation`.
+/// The hook's transcript, if it is exactly agy's transcript for `conversation`, a single path
+/// component.
 fn owned_transcript(cli: &Path, conversation: &str, payload: &Value) -> Option<PathBuf> {
+    let mut parts = Path::new(conversation).components();
+    if !matches!(
+        (parts.next(), parts.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    ) {
+        return None;
+    }
     let expected = cli
         .join("brain")
         .join(conversation)
@@ -263,11 +288,18 @@ fn owned_transcript(cli: &Path, conversation: &str, payload: &Value) -> Option<P
 /// after the last matching user input, and before the next user input. Reads at most the
 /// transcript's last 4 MiB.
 pub fn reply(path: &Path, line: &str) -> Option<String> {
-    let mut file = fs::File::open(path).ok()?;
-    let start = file.metadata().ok()?.len().saturating_sub(TRANSCRIPT_LIMIT);
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok().filter(|m| m.is_file())?;
+    let start = meta.len().saturating_sub(TRANSCRIPT_LIMIT);
     file.seek(SeekFrom::Start(start)).ok()?;
-    let mut text = String::new();
-    file.read_to_string(&mut text).ok()?;
+    let mut bytes = Vec::new();
+    file.take(TRANSCRIPT_LIMIT).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
     // Past the limit, the first line may be cut.
     let steps: Vec<Value> = text
         .lines()
@@ -280,7 +312,7 @@ pub fn reply(path: &Path, line: &str) -> Option<String> {
             && s["content"]
                 .as_str()
                 .and_then(|c| c.split_once("<USER_REQUEST>\n"))
-                .is_some_and(|(_, request)| request.starts_with(line))
+                .is_some_and(|(_, request)| request.lines().next() == Some(line))
     })?;
     steps[first + 1..]
         .iter()
@@ -349,7 +381,12 @@ mod hook_fixtures {
     #[test]
     fn agys_own_hook_payloads_open_and_close_a_turn() {
         let agent: Agent = serde_json::from_value(serde_json::json!({"name":"gem","role":"eng","cwd":"/","execution":"e1","backend":"agy","handle":"Starting","socket":null,"ready":true,"busy":false})).unwrap();
-        let mut signals = Signals::new(&agent, Track::default(), PathBuf::from("/nonexistent"));
+        let mut signals = Signals::new(
+            &agent,
+            Track::default(),
+            PathBuf::from("/nonexistent"),
+            PathBuf::new(),
+        );
         for line in include_str!("../../tests/agy-1.5.14/hooks.jsonl").lines() {
             signals.hook(&serde_json::from_str(line).unwrap());
         }
@@ -364,7 +401,10 @@ mod hook_fixtures {
             .collect();
         assert_eq!(
             facts,
-            ["accepted None", "completed: turn finished without a report"]
+            [
+                "accepted None",
+                "completed: agy finished the turn, but kitchen found no reply in its transcript or status. Check kitchen peek gem and the cook's work before treating the ticket as done."
+            ]
         );
         assert!(signals.track.turn.is_none());
     }

@@ -55,6 +55,26 @@ fn segment(state: &Value, name: &str) -> Result<String> {
     }
 }
 
+/// Whether a status-line call may speak for `execution`. An agy cook's counts only from its own
+/// pane's process and in its own folder; other backends keep trusting their environment.
+fn owned(home: &std::path::Path, execution: &str, payload: &Value) -> bool {
+    let state = fs::read(home.join("state.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let Some(state) =
+        state.and_then(|v| crate::protocol::read::<crate::state::State>(v, "state file").ok())
+    else {
+        return true;
+    };
+    let Some(a) = state.agents.values().find(|a| a.execution == execution) else {
+        return true;
+    };
+    a.backend != crate::session::Backend::Agy
+        || payload["cwd"].as_str().map(std::path::Path::new) == Some(a.cwd.as_path())
+            && crate::supervisor::host(home)
+                .is_ok_and(|host| a.handle.owns_hook(&*host, crate::platform::parent_pid()))
+}
+
 pub fn run() -> Result<()> {
     if env::var_os("KITCHEN_STATUSLINE_RUNNING").is_some() {
         return Ok(());
@@ -66,6 +86,7 @@ pub fn run() -> Result<()> {
     if let Ok(payload) = serde_json::from_slice::<Value>(&input)
         && let Some(percent) = payload["context_window"]["used_percentage"].as_f64()
         && let Ok(execution) = env::var("KITCHEN_EXECUTION")
+        && owned(&home, &execution, &payload)
     {
         let _ = crate::platform::atomic(
             &home.join("agents").join(execution).join("context.json"),
@@ -114,6 +135,17 @@ pub fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_agy_status_line_counts_only_from_its_own_pane_and_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let state = json!({"version":2,"agents":{"gem":{"name":"gem","role":"eng","cwd":"/w","execution":"e1","backend":"agy","handle":{"Hosted":"%1:1"},"socket":null,"ready":true,"busy":false,"prompt":null,"active":null}},"tickets":[],"reports":[]});
+        fs::write(home.join("state.json"), state.to_string()).unwrap();
+        // This test process is no pane's child, so even the right folder is refused.
+        assert!(!owned(home, "e1", &json!({"cwd":"/w"})));
+        assert!(!owned(home, "e1", &json!({"cwd":"/elsewhere"})));
+        assert!(owned(home, "other", &json!({})));
+    }
     #[test]
     fn sous_and_cook_segments() {
         let state = json!({"kitchen":{"name":"demo"},"agents":[{"alive":true,"agent":{"name":"sous"}},{"alive":true,"agent":{"name":"eng","role":"eng","busy":true,"active":"12345678-rest"}},{"alive":false,"agent":{"name":"old","busy":true}}],"reports":[{"acknowledged":false},{"acknowledged":true}]});

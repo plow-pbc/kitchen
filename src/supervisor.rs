@@ -586,6 +586,9 @@ impl Supervisor {
                         "STALE_SCREEN: expected text is no longer on screen; run kitchen peek and retry with current text"
                     );
                 }
+                if a.backend == Backend::Agy {
+                    agy::check_press(&screen, key)?;
+                }
                 if let Handle::Hosted(h) = &a.handle {
                     self.host.press(h, key)?;
                 } else {
@@ -606,6 +609,13 @@ impl Supervisor {
                 let warnings = self.codex.retire(a);
                 self.drain_events()?;
                 self.state.agents[name].handle.stop(&mut *self.host)?;
+                let execution = &self.state.agents[name].execution;
+                let _ = fs::remove_file(
+                    self.home
+                        .join("agents")
+                        .join(execution)
+                        .join("agy-env.json"),
+                );
                 self.interrupt(name, "cook clocked out");
                 self.state.agents.remove(name);
                 self.save()?;
