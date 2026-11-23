@@ -13,7 +13,8 @@
 //! - `shell`: the terminal, the event loop, and the screens over the tree: the header and
 //!   hint line, the thread view, the full-text view, the answer picker and the compose line.
 //! - `detail`: everything about one item, unabridged, for a pane beside a list.
-//! - `widgets`: styles and drawing helpers, including the thread itself.
+//! - `history`: an ask's history screen: its messages and decisions, a line per ticket.
+//! - `widgets`: styles and drawing helpers.
 //! - `jump`: showing an agent's own screen from the board, and coming back.
 //! - `keys`: the thread that reads the terminal, so a closed one can never hold up the board.
 //! - `tree`: the main screen: the ranked ask tree with questions and work under their asks,
@@ -41,6 +42,7 @@
 mod client;
 mod detail;
 mod digest;
+mod history;
 mod jump;
 mod keys;
 mod model;

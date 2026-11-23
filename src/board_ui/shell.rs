@@ -411,7 +411,7 @@ impl Shell {
     fn apply(&mut self, action: Action) {
         match action {
             Action::OpenThread(ask) | Action::OpenText(Item::Ask(ask)) => {
-                let rows = widgets::thread_rows(&self.model, ask);
+                let rows = super::history::rows(&self.model, ask);
                 let mut cursor = Cursor::default();
                 cursor.select(&rows, rows.len().saturating_sub(1));
                 self.screens.push(Screen::Thread { ask, cursor });
@@ -935,13 +935,10 @@ impl Shell {
         };
         let hint_text = match self.screens.last_mut() {
             Some(Screen::Thread { ask, cursor }) => {
-                let rows = widgets::thread_rows(cx.model, *ask);
-                let selected = cursor.resolve(&rows).map(|i| match rows[i] {
-                    Item::Entry(index) => index,
-                    _ => unreachable!("thread rows are entries"),
-                });
-                widgets::draw_thread(frame, body, &cx, *ask, selected);
-                "Enter open · m msg · a answer · c cook · s sous · Esc back"
+                let rows = super::history::rows(cx.model, *ask);
+                let selected = cursor.resolve(&rows);
+                super::history::draw(frame, body, &cx, *ask, selected);
+                "↵ open · m msg · a answer · c cook · s sous · Esc back"
             }
             Some(Screen::Text {
                 title,
@@ -1235,15 +1232,16 @@ fn window(mut rows: Vec<Vec<Line<'static>>>, keep: usize, height: usize) -> Vec<
 
 /// The keys of a thread screen.
 fn thread_key(model: &Model, ask: AskId, cursor: &mut Cursor, key: KeyEvent) -> Option<Action> {
-    let rows = widgets::thread_rows(model, ask);
+    let rows = super::history::rows(model, ask);
     match key.code {
         KeyCode::Down | KeyCode::Char('j') => cursor.step(&rows, 1),
         KeyCode::Up | KeyCode::Char('k') => cursor.step(&rows, -1),
         KeyCode::Char('g') => cursor.select(&rows, 0),
         KeyCode::Char('G') => cursor.select(&rows, rows.len().saturating_sub(1)),
-        KeyCode::Enter => {
+        KeyCode::Enter | KeyCode::Char('o') => {
             let item = cursor.selected(&rows)?;
-            // An open question's entry answers it; every other entry shows its full text.
+            // An open question's entry answers it; a ticket shows its text and latest report,
+            // and every other entry its full text.
             let open = match &item {
                 Item::Entry(index) => match model.entries.get(*index).map(|r| &r.entry.event) {
                     Some(Event::QuestionFiled { question }) => model
@@ -1287,6 +1285,7 @@ fn tail(text: &str, width: usize) -> String {
 mod tests {
     use super::super::model::tests::{model, state};
     use super::*;
+    use crate::board::Author;
     use ratatui::{Terminal, backend::TestBackend};
 
     fn shell() -> Shell {
@@ -1384,7 +1383,7 @@ mod tests {
         assert!(!narrow.contains('│'), "{narrow}");
         assert!(!narrow.contains("DONE: test is red"), "{narrow}");
         press(&mut shell, KeyCode::Enter);
-        assert!(screen(&mut shell, 60).contains("A2 Add a test"));
+        assert!(screen(&mut shell, 60).contains("A2 · Add a test · history"));
     }
 
     #[test]
@@ -2353,14 +2352,17 @@ mod tests {
         shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
         shell.apply(Action::OpenThread(AskId(2)));
         let text = screen(&mut shell, 60);
+        // The ticket's queued, started, reported and finished events are its one line.
+        let lines: Vec<_> = text
+            .lines()
+            .filter(|l| l.contains("Migrate the store"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{text}");
         assert!(
-            text.contains("eng reported (mid-ticket): #id Migrate the store"),
+            lines[0].contains("#id eng Migrate the store — completed"),
             "{text}"
         );
-        assert!(
-            text.contains("eng reported on: #id Migrate the store"),
-            "{text}"
-        );
+        assert!(!text.contains("reported"), "{text}");
         assert!(text.contains("Answer sent to billing"), "{text}");
         let entry = |interim: bool| {
             let index = shell.model.entries.iter().position(|row| {
@@ -2381,13 +2383,43 @@ mod tests {
     }
 
     #[test]
+    fn a_history_wraps_every_entry_whole_keeps_its_header_and_opens_tickets() {
+        let mut state = state();
+        let long = format!("Please check {}the end.", "each part of it ".repeat(12));
+        for n in 0..30 {
+            state
+                .post(AskId(2), Author::Sous, &format!("Note {n}"))
+                .unwrap();
+        }
+        state.post(AskId(2), Author::Sous, &long).unwrap();
+        let mut shell = shell();
+        shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
+        shell.apply(Action::OpenThread(AskId(2)));
+        let text = screen(&mut shell, 60);
+        let lines: Vec<_> = text.lines().collect();
+        // Opened at the end, under a header that stays put.
+        assert_eq!(lines[1].trim_end(), "A2 · Add a test · history", "{text}");
+        assert!(text.contains("the end."), "the newest entry, whole: {text}");
+        assert!(!text.contains('…'), "nothing is cut at the edge: {text}");
+        assert!(!text.contains("Note 0"), "{text}");
+        // Back to the top, the ticket's line opens its text and latest report.
+        press(&mut shell, KeyCode::Char('g'));
+        press(&mut shell, KeyCode::Char('j'));
+        assert!(screen(&mut shell, 60).contains("› "), "{text}");
+        press(&mut shell, KeyCode::Char('o'));
+        let text = screen(&mut shell, 60);
+        assert!(text.contains("Write a failing test"), "{text}");
+        assert!(text.contains("DONE: test is red"), "{text}");
+    }
+
+    #[test]
     fn a_thread_drills_down_to_full_text_and_back() {
         let mut shell = shell();
         shell.apply(Action::OpenThread(AskId(2)));
         let text = screen(&mut shell, 60);
-        assert!(text.contains("A2 Add a test"), "{text}");
+        assert!(text.contains("A2 · Add a test · history"), "{text}");
         assert!(
-            text.contains("eng finished (completed): #id Write a"),
+            text.contains("#id eng Write a failing test — completed"),
             "{text}"
         );
         assert!(text.contains("You: Then fix it"), "{text}");

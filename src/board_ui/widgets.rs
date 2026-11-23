@@ -1,6 +1,6 @@
 //! Drawing pieces the board reuses: the state colours, one-line rows that fit any width,
-//! a selection that survives snapshots, one-line wording for thread entries, the thread itself
-//! and a short card for any item. Colour marks state only: yellow waits on you, magenta waits on
+//! a selection that survives snapshots, one-line wording for thread entries and a short card
+//! for any item. Colour marks state only: yellow waits on you, magenta waits on
 //! the sous, cyan is working, green is done, red failed.
 
 use super::{
@@ -8,15 +8,10 @@ use super::{
     digest::{owed_text, tag},
     model::{EntryRow, Item, Model, age, first_line},
 };
-use crate::board::{
-    AskId, AskState, Author, Delivery, Event, Question, QuestionState, Source, Via,
-};
+use crate::board::{AskId, Author, Delivery, Event, Question, QuestionState, Source, Via};
 use ratatui::{
-    Frame,
-    layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::Paragraph,
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -113,14 +108,6 @@ pub fn row(
     }
     let line = Line::from(spans);
     if selected { line.style(SELECTED) } else { line }
-}
-
-/// Draws `lines` into `area`, scrolled so line `keep` is visible.
-pub fn scrolled(frame: &mut Frame, area: Rect, lines: Vec<Line<'static>>, keep: usize) {
-    let height = usize::from(area.height);
-    let skip = (keep + 1).saturating_sub(height);
-    let lines: Vec<_> = lines.into_iter().skip(skip).take(height).collect();
-    frame.render_widget(Paragraph::new(lines), area);
 }
 
 /// The colour of a finished ticket's outcome: done, a problem, the sous's to act on (a cook
@@ -238,80 +225,6 @@ pub fn entry_text(model: &Model, row: &EntryRow) -> String {
             None => format!("{id} withdrawn"),
         },
     }
-}
-
-/// Positions of `ask`'s thread entries, oldest first: the rows a thread cursor moves over.
-pub fn thread_rows(model: &Model, ask: AskId) -> Vec<Item> {
-    model.thread(ask).map(|(i, _)| Item::Entry(i)).collect()
-}
-
-/// Draws `ask`'s thread into `area`: a title, then one row per entry, `selected` highlighted
-/// and kept in view. With none selected, as when the thread is only shown beside something
-/// else, the newest entries stay in view.
-pub fn draw_thread(
-    frame: &mut Frame,
-    area: Rect,
-    cx: &Context,
-    ask: AskId,
-    selected: Option<usize>,
-) {
-    let width = usize::from(area.width);
-    let mut lines = Vec::new();
-    if let Some(a) = cx.model.ask(ask) {
-        lines.push(Line::from(Span::styled(
-            truncate(&format!("{ask} {}", a.ask.title), width),
-            BOLD,
-        )));
-        let state = match a.ask.state {
-            AskState::Open => "open",
-            AskState::Done => "done",
-            AskState::Dropped => "dropped",
-        };
-        let mut about = vec![state.to_owned()];
-        if let Source::Kitchen(kitchen) = &a.ask.source {
-            about.push(format!("from {kitchen}"));
-        }
-        about.extend(explainer_age(cx, ask));
-        lines.push(Line::from(Span::styled(
-            truncate(&about.join(" · "), width),
-            DIM,
-        )));
-        lines.push(Line::default());
-    }
-    let mut keep = 0;
-    for (index, row) in cx.model.thread(ask) {
-        let chosen = selected == Some(index);
-        if chosen {
-            keep = lines.len();
-        }
-        let style = match &row.entry.event {
-            Event::Message {
-                from: Author::HeadChef,
-                ..
-            } => Style::new(),
-            Event::Message { .. } => SOUS,
-            Event::QuestionFiled { question } if is_open(cx.model, *question) => YOU,
-            _ => DIM,
-        };
-        let left = vec![
-            Span::styled(format!("{:>4} ", age(cx.now, row.entry.at)), DIM),
-            Span::styled(entry_text(cx.model, row), style),
-        ];
-        lines.push(self::row(chosen, left, row.delivery.map(delivery), width));
-    }
-    if cx.model.thread(ask).next().is_none() {
-        lines.push(Line::from(Span::styled("  nothing yet", DIM)));
-    }
-    if selected.is_none() {
-        keep = lines.len().saturating_sub(1);
-    }
-    scrolled(frame, area, lines, keep);
-}
-
-fn is_open(model: &Model, id: crate::board::QuestionId) -> bool {
-    model
-        .question(id)
-        .is_some_and(|q| q.state == QuestionState::Open)
 }
 
 /// That `ask` has an explainer and how old it is, such as `explainer 3h old`.
