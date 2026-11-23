@@ -413,12 +413,6 @@ fn spooled_completion_survives_retirement_and_replacement() {
     }
 }
 #[test]
-fn replay_uses_recorded_reset_time() {
-    let (_home, mut s) = active();
-    s.hook(&json!({"execution":"main-session","recorded_at":1795017600u64,"payload":{"session_id":"main-session","hook_event_name":"StopFailure","prompt_id":"p1","error_details":"resets at 17:00 UTC"}}), "test-event");
-    assert_eq!(s.state.agents["eng"].pause_until, Some(1795021200));
-}
-#[test]
 fn report_prefixes_are_unambiguous_and_ids_remain_full() {
     let (_home, mut s) = active();
     s.state.report("t1", "first".into(), "completed");
@@ -515,18 +509,6 @@ fn failed_send_frees_cook_for_later_work() {
     s.tick().unwrap();
     assert!(!s.state.agents["eng"].busy);
     assert_eq!(s.state.reports[0].outcome, "interrupted");
-}
-#[test]
-fn expired_pause_releases_cook() {
-    let (_home, mut s) = active();
-    let mut value = serde_json::to_value(&s.state.agents["eng"]).unwrap();
-    value["paused"] = json!("limit");
-    value["pause_until"] = json!(1);
-    s.state
-        .agents
-        .insert("eng".into(), serde_json::from_value(value).unwrap());
-    s.tick().unwrap();
-    assert!(s.state.agents["eng"].paused.is_none());
 }
 #[test]
 fn failure_retires_ticket_after_an_unrelated_prompt() {
@@ -1016,18 +998,39 @@ fn exact_silent_is_saved_as_read_without_notifying_the_sous() {
     }
 }
 #[test]
-fn unpause_keeps_permission_block() {
+fn release_frees_the_cook_and_keeps_its_late_reply() {
     let (_home, mut s) = active();
     s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"PermissionRequest","prompt_id":"p1"}}), "test-event");
     s.state.agents.get_mut("eng").unwrap().paused = Some("rate limited".into());
-    s.state.agents.get_mut("eng").unwrap().pause_until = Some(u64::MAX);
-    s.command(&request(json!({"op":"unpause","name":"eng"})))
+    s.state.tickets.push(Ticket {
+        status: "queued".into(),
+        id: "t2".into(),
+        ..s.state.tickets[0].clone()
+    });
+    s.command(&request(json!({"op":"release","name":"eng"})))
         .unwrap();
     let a = &s.state.agents["eng"];
-    assert!(a.paused.is_none());
-    assert!(a.pause_until.is_none());
-    assert!(a.blocked.is_some());
-    assert_eq!(a.active.as_deref(), Some("t1"));
+    assert!(a.paused.is_none() && a.blocked.is_none() && a.active.is_none() && !a.busy);
+    assert_eq!(s.state.tickets[0].status, "interrupted");
+    assert_eq!(s.state.tickets[1].status, "queued");
+    // The queue moves on before the released turn's reply arrives, as a Codex delivery records it.
+    let a = s.state.agents.get_mut("eng").unwrap();
+    (a.active, a.prompt, a.ticket_prompt) =
+        (Some("t2".into()), Some("p2".into()), Some("p2".into()));
+    a.busy = true;
+    s.state.tickets[1].status = "delivered".into();
+    s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":"late reply"}}), "late");
+    let late = s.state.reports.last().unwrap();
+    assert_eq!(
+        (late.ticket.as_deref(), late.text.as_str()),
+        (None, "late reply")
+    );
+    let a = &s.state.agents["eng"];
+    assert_eq!(
+        (a.active.as_deref(), a.prompt.as_deref()),
+        (Some("t2"), Some("p2"))
+    );
+    assert!(a.busy);
 }
 #[test]
 fn reconnect_facts_never_reach_a_replacement_cook() {
@@ -1092,4 +1095,84 @@ fn codex_resume_sends_the_saved_permissions() {
         .unwrap();
     assert_eq!(resume["params"]["approvalPolicy"], "never");
     assert_eq!(resume["params"]["sandbox"], "danger-full-access");
+}
+#[test]
+fn status_shows_how_long_the_active_ticket_has_been_open() {
+    let (_home, mut s) = active();
+    s.state.tickets[0].queued_at = Some(crate::pause::now() - 90);
+    let v = s.command(&request(json!({"op":"status"}))).unwrap();
+    let open = v["agents"][0]["active_seconds"].as_u64().unwrap();
+    assert!((90..95).contains(&open), "{open}");
+}
+#[test]
+fn a_released_codex_turn_that_ends_while_disconnected_reports_once() {
+    for newer_ticket in [false, true] {
+        let (home, mut s) = active();
+        let path = home.path().join("codex.sock");
+        let _mock = codex_mock::Server::start(&path);
+        s.codex = codex::Runtime::for_test(&path);
+        let mut a = s.state.agents["eng"].clone();
+        a.backend = Backend::Codex;
+        let client = s.codex.client().unwrap();
+        a.session = Some(client.start_thread(&a, json!({})).unwrap());
+        client.start_turn(&a, "role", &[]).unwrap();
+        let p1 = client.start_turn(&a, "first", &[]).unwrap();
+        (a.prompt, a.ticket_prompt) = (Some(p1.clone()), Some(p1.clone()));
+        a.last_observed_turn = Some(p1);
+        s.state.agents.insert("eng".into(), a);
+        s.command(&request(json!({"op":"release","name":"eng"})))
+            .unwrap();
+        if newer_ticket {
+            s.state.tickets.push(Ticket {
+                id: "t2".into(),
+                ..s.state.tickets[0].clone()
+            });
+            let a = s.state.agents.get_mut("eng").unwrap();
+            let p2 = s.codex.client().unwrap().start_turn(a, "second", &[]);
+            (a.active, a.ticket_prompt) = (Some("t2".into()), Some(p2.unwrap()));
+            (a.prompt, a.busy) = (a.ticket_prompt.clone(), true);
+        }
+        // The turns complete while kitchen is disconnected; only reconciliation can see them.
+        std::thread::sleep(Duration::from_millis(300));
+        for _ in 0..2 {
+            s.codex
+                .reconnect_for_test(&path, home.path(), &s.state)
+                .unwrap();
+            s.drain_events().unwrap();
+        }
+        let count = |text: &str, ticket: Option<&str>| {
+            (s.state.reports.iter())
+                .filter(|r| r.text == text && r.ticket.as_deref() == ticket)
+                .count()
+        };
+        assert_eq!(count("DONE: first", None), 1, "{newer_ticket}");
+        let newer = usize::from(newer_ticket);
+        assert_eq!(count("DONE: second", Some("t2")), newer, "{newer_ticket}");
+        let second = s.state.reports.iter().filter(|r| r.text == "DONE: second");
+        assert_eq!(second.count(), newer, "{newer_ticket}");
+    }
+}
+#[test]
+fn a_released_turn_reported_with_its_start_leaves_the_cook_idle() {
+    let (_home, mut s) = active();
+    s.command(&request(json!({"op":"release","name":"eng"})))
+        .unwrap();
+    // agy reports a turn's start together with its end.
+    s.event("eng", Lifecycle::TurnStarted("p1".into()));
+    s.event(
+        "eng",
+        Lifecycle::TurnFinished {
+            id: "p1".into(),
+            outcome: "completed".into(),
+            text: "late reply".into(),
+            silent: false,
+        },
+    );
+    let late = s.state.reports.last().unwrap();
+    assert_eq!(
+        (late.ticket.as_deref(), late.text.as_str()),
+        (None, "late reply")
+    );
+    let a = &s.state.agents["eng"];
+    assert!(!a.busy && a.prompt.is_none(), "{:?}", a.prompt);
 }

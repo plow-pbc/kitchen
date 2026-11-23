@@ -61,12 +61,6 @@ pub fn decode<'a>(event: &'a Value, key: &'a str) -> Option<Event<'a>> {
                     .or(p["last_assistant_message"].as_str())
                     .unwrap_or("no details supplied")
             ),
-            reset: crate::pause::reset(
-                p,
-                event["recorded_at"]
-                    .as_u64()
-                    .unwrap_or_else(crate::pause::now),
-            ),
         },
         "PermissionRequest" | "Notification"
             if p["hook_event_name"] == "PermissionRequest"

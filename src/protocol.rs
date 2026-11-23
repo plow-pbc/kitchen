@@ -15,7 +15,8 @@ use std::path::PathBuf;
 
 /// The format this build writes and the newest it reads.
 /// Version 2 adds each agent's saved `permissions`; a version 1 binary would drop it on save.
-pub const VERSION: u64 = 2;
+/// Version 3 replaces the `unpause` request with `release` and drops `pause_until`.
+pub const VERSION: u64 = 3;
 /// One control-socket request. Variant and field names are the wire format; old clients send them
 /// without `version`, so fields they never sent need a default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -64,7 +65,7 @@ pub enum Request {
         ack: Option<String>,
     },
     Statusline,
-    Unpause {
+    Release {
         name: String,
     },
     Status {

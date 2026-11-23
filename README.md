@@ -64,7 +64,7 @@ You rarely need these. Each prints JSON; add `--pretty` to indent it.
 | `kitchen ticket eng "Write hello.txt"` | Gives eng a task; it waits until eng is free. |
 | `kitchen reports` | Lists unread reports. `kitchen reports --ack ID` marks one read. |
 | `kitchen peek eng` | Shows a cook's screen without switching to it. |
-| `kitchen unpause eng` | Resumes a cook paused by a rate limit. |
+| `kitchen release eng` | Frees a cook that is paused, blocked or idle but still holding a ticket. |
 | `kitchen clock-out eng` | Stops a cook and marks its unfinished tickets interrupted. |
 | `kitchen ls` | Lists your kitchens. |
 

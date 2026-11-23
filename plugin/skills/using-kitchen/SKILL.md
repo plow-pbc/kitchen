@@ -18,8 +18,8 @@ terminal unless detached; `attach` takes over the terminal without printing JSON
 - `kitchen ticket eng "Implement the assigned change and report the result."`: queue a ticket, even before the cook is ready.
 - `kitchen roles`: list roles; the default is `_default`.
 - `kitchen ls`: list known kitchens and running supervisors.
-- `kitchen status`: agent state, active tickets, unread reports, and context use. `kitchen status --full` includes history.
-- `kitchen unpause eng`: clear a pause and release queued work.
+- `kitchen status`: agent state, active tickets and how long they have been open, unread reports, and context use. `kitchen status --full` includes history.
+- `kitchen release eng`: free a paused, blocked or stuck cook; its open ticket is reported interrupted and queued work moves on.
 - `kitchen attach eng`: view a hosted agent in the user’s terminal. `kitchen attach` with no name shows every agent’s window.
 - `kitchen peek eng`: agent state and screen lines as JSON; `kitchen peek eng --full` includes scrollback.
 - `kitchen reports`: list unacknowledged reports. Acknowledge a report after reading it with `kitchen reports --ack a1b2c3d4`, using its unique displayed ID prefix.

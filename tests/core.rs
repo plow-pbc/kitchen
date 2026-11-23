@@ -357,7 +357,7 @@ fn hook_ignores_state_from_a_newer_kitchen() {
     // The test host owns a hook whose parent is the handle's process, so this cook owns the hook.
     state["agents"]["worker"]["handle"] = json!({"Hosted": std::process::id().to_string()});
     let execution = state["agents"]["worker"]["execution"].clone();
-    for (version, recorded) in [(1, true), (2, true), (3, false), (0, false)] {
+    for (version, recorded) in [(1, true), (2, true), (3, true), (4, false), (0, false)] {
         let home = k.home.path().join(format!("kitchens/v{version}"));
         fs::create_dir_all(home.join("events")).unwrap();
         state["version"] = json!(version);
@@ -807,7 +807,7 @@ fn control_request_can_arrive_after_accept() {
     stream.read_to_string(&mut response).unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&response).unwrap(),
-        json!({"ok":true,"backends":["claude","codex","agy"],"version":2})
+        json!({"ok":true,"backends":["claude","codex","agy"],"version":3})
     );
 }
 
@@ -816,10 +816,10 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     use std::{io::Read, os::unix::net::UnixStream};
     let k = Kitchen::new();
     k.open();
-    assert_eq!(k.call(&["status"])["version"], 2);
+    assert_eq!(k.call(&["status"])["version"], 3);
     let state_path = k.instance().join("state.json");
     let state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
-    assert_eq!(state["version"], 2);
+    assert_eq!(state["version"], 3);
     let send = |line: &str| {
         let mut stream =
             UnixStream::connect(runtime::socket_path(&k.instance(), "control.sock").unwrap())
@@ -838,7 +838,7 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
         r#"UNSUPPORTED: this kitchen doesn't know the request op "frobnicate"."#
     );
     let before = k.call(&["status", "--full"]);
-    let refused = send(r#"{"op":"wake","version":3}"#)["error"]
+    let refused = send(r#"{"op":"wake","version":4}"#)["error"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -847,7 +847,7 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     assert_eq!(
         refused,
         format!(
-            "UNSUPPORTED: this kitchen's supervisor (pid {pid}) runs an older build and reads up to format version 2, but the request uses version 3. Restart it with kill {pid}, then kitchen --kitchen-id {id} open --resume."
+            "UNSUPPORTED: this kitchen's supervisor (pid {pid}) runs an older build and reads up to format version 3, but the request uses version 4. Restart it with kill {pid}, then kitchen --kitchen-id {id} open --resume."
         )
     );
     // Run the two commands the refusal prints, from a folder that belongs to no kitchen.
@@ -901,13 +901,13 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     let saved = fs::read(&state_path).unwrap();
     close_keeping_record(&k);
     let mut state: Value = serde_json::from_slice(&saved).unwrap();
-    state["version"] = json!(3);
+    state["version"] = json!(4);
     fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let out = k.command().args(["open", "--detach"]).output().unwrap();
     assert!(!out.status.success());
     let log = fs::read_to_string(k.instance().join("supervisor.log")).unwrap();
     assert!(
-        log.contains("UNSUPPORTED: state file") && log.contains("uses kitchen format version 3"),
+        log.contains("UNSUPPORTED: state file") && log.contains("uses kitchen format version 4"),
         "{log}"
     );
 }
@@ -2701,14 +2701,12 @@ fn resume_preserves_claude_rate_limit_pause() {
     let path = k.instance().join("state.json");
     let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     saved["agents"]["worker"]["paused"] = json!("rate limited");
-    saved["agents"]["worker"]["pause_until"] = json!(u64::MAX);
     fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
     k.call(&["open", "--resume", "--detach"]);
     let after = k.wait(|s| agent(s, "worker")["ready"] == true);
     let worker = agent(&after, "worker");
     assert_eq!(worker["session"], agent(&before, "worker")["session"]);
     assert_eq!(worker["paused"], "rate limited");
-    assert_eq!(worker["pause_until"], u64::MAX);
 }
 
 #[test]
@@ -4200,7 +4198,7 @@ fn release_state_from_version_1_resumes_its_agents_as_auto() {
     }
     let saved: Value =
         serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved["version"], 2);
+    assert_eq!(saved["version"], 3);
 }
 
 fn wait_for_exit(pid: i64) {
@@ -4355,7 +4353,7 @@ fn release_state_from_version_2_resumes_its_agents() {
     }
     let saved: Value =
         serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved["version"], 2);
+    assert_eq!(saved["version"], 3);
 }
 
 #[test]

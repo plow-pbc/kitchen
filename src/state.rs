@@ -35,8 +35,9 @@ pub struct Agent {
     pub session: Option<String>,
     #[serde(default)]
     pub last_observed_turn: Option<String>,
+    /// The turn running when the sous released the cook; its reply becomes an untracked report.
     #[serde(default)]
-    pub pause_until: Option<u64>,
+    pub released: Option<String>,
     #[serde(default)]
     pub context: Option<crate::context::Usage>,
     #[serde(default)]
@@ -162,11 +163,16 @@ impl State {
     ) -> bool {
         let count = self.reports.len();
         let a = self.agents.get_mut(name).unwrap();
-        let tracked = a.ticket_prompt.is_some() && a.ticket_prompt.as_deref() == prompt;
-        if !tracked && a.prompt.as_deref() != prompt {
+        let released = prompt.is_some() && a.released.as_deref() == prompt;
+        if released {
+            a.released = None;
+        }
+        let tracked =
+            !released && a.ticket_prompt.is_some() && a.ticket_prompt.as_deref() == prompt;
+        if !tracked && !released && a.prompt.as_deref() != prompt {
             return false;
         }
-        if a.prompt.as_deref() == prompt {
+        if !released && a.prompt.as_deref() == prompt {
             a.busy = false;
             a.prompt = None;
             a.blocked = None;

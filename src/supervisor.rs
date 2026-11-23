@@ -99,6 +99,17 @@ impl Supervisor {
             a.ticket_prompt = None;
         }
     }
+    /// Reports the cook's open ticket as interrupted and lets its queue move. Its turn is kept
+    /// apart, so a reply that still arrives becomes an untracked report.
+    fn free(&mut self, name: &str, reason: &str) {
+        let a = self.state.agents.get_mut(name).unwrap();
+        a.busy = false;
+        a.released = a.prompt.take().or(a.released.take());
+        a.ticket_prompt = None;
+        if let Some(ticket) = a.active.take() {
+            self.state.report(&ticket, reason.into(), "interrupted");
+        }
+    }
     fn add(
         &mut self,
         name: &str,
@@ -161,7 +172,7 @@ impl Supervisor {
             ticket_prompt: None,
             session: Some(execution.clone()),
             last_observed_turn: None,
-            pause_until: None,
+            released: None,
             context: None,
             transcript: None,
             imported: false,
@@ -550,13 +561,14 @@ impl Supervisor {
                     json!({"kitchen":crate::project::read(&self.home)?,"agents":agents,"reports":self.state.reports}),
                 )
             }
-            Request::Unpause { name } => {
+            Request::Release { name } => {
                 let error = self.unknown_agent(name);
                 let a = self.state.agents.get_mut(name).context(error)?;
                 a.paused = None;
-                a.pause_until = None;
+                a.blocked = None;
+                self.free(name, "released by the sous");
                 self.save()?;
-                Ok(json!({"unpaused":name}))
+                Ok(json!({"released":name}))
             }
             Request::StatusMetadata => Ok(self.metadata()),
             Request::Status { full, .. } => {
@@ -569,7 +581,11 @@ impl Supervisor {
                 if !*full {
                     let agents:Vec<_>=self.state.agents.values().map(|a| {
                         let alive=a.handle.alive(&mut *self.host);
-                        let mut row = json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":a.state(alive),"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"pause_until":a.pause_until,"blocked":a.blocked});
+                        let mut row = json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":a.state(alive),"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"blocked":a.blocked});
+                        let queued_at = self.state.tickets.iter().find(|t| a.active.as_ref() == Some(&t.id)).and_then(|t| t.queued_at);
+                        if let Some(at) = queued_at {
+                            row["active_seconds"] = json!(crate::pause::now().saturating_sub(at));
+                        }
                         if a.permissions != Permissions::Auto {
                             row["permissions"] = json!(a.permissions);
                         }
@@ -807,7 +823,6 @@ impl Supervisor {
                 a.blocked = None;
                 a.busy = true;
                 a.paused = None;
-                a.pause_until = None;
                 a.prompt = prompt.map(String::from);
                 if let Some(id) = &a.active
                     && tickets
@@ -843,12 +858,7 @@ impl Supervisor {
                 self.state
                     .finish_turn(name, Some(prompt), text, "completed", silent);
             }
-            Lifecycle::Failed {
-                key,
-                prompt,
-                text,
-                reset,
-            } => {
+            Lifecycle::Failed { key, prompt, text } => {
                 if self
                     .state
                     .reports
@@ -862,7 +872,6 @@ impl Supervisor {
                 if prompt.is_some() && !tracked && prompt != a.prompt.as_deref() {
                     return;
                 }
-                a.pause_until = reset;
                 a.paused = Some(text.clone());
                 if prompt.is_none() || prompt == a.prompt.as_deref() {
                     a.busy = false;
@@ -890,6 +899,8 @@ impl Supervisor {
                 a.ready = !matches!(a.handle, Handle::Starting) && a.startup_deadline.is_none()
             }
             Lifecycle::Ready(false) | Lifecycle::Ended => a.ready = false,
+            // A released turn stays released; only its end is reported.
+            Lifecycle::TurnStarted(id) if a.released.as_ref() == Some(&id) => {}
             Lifecycle::TurnStarted(id) => {
                 a.busy = true;
                 a.prompt = Some(id.clone());
@@ -931,6 +942,8 @@ impl Supervisor {
                 text,
                 silent,
             } => {
+                // A released turn may end after newer turns, so it never moves the history marker.
+                let released = a.released.as_deref() == Some(&id);
                 if !self
                     .state
                     .finish_turn(name, Some(&id), text.clone(), &outcome, silent)
@@ -938,7 +951,9 @@ impl Supervisor {
                     return;
                 }
                 let a = self.state.agents.get_mut(name).unwrap();
-                a.last_observed_turn = Some(id);
+                if !released {
+                    a.last_observed_turn = Some(id);
+                }
                 if matches!(a.handle, Handle::Starting) {
                     let failure = if outcome == "completed" {
                         match adapter(&mut self.claude, &mut self.codex, &mut self.agy, a.backend)
@@ -1034,7 +1049,7 @@ impl Supervisor {
             })
             .map(|a| a.name.clone())
             .collect();
-        let mut changed = !overdue.is_empty();
+        let changed = !overdue.is_empty();
         for name in overdue {
             self.state.block(
                 &name,
@@ -1042,15 +1057,6 @@ impl Supervisor {
                 "No startup check-in within 30 seconds; the agent may be waiting at a popup."
                     .into(),
             );
-        }
-        for a in self.state.agents.values_mut() {
-            if a.pause_until
-                .is_some_and(|until| until <= crate::pause::now())
-            {
-                a.paused = None;
-                a.pause_until = None;
-                changed = true;
-            }
         }
         if changed {
             self.save()?;
@@ -1084,13 +1090,7 @@ impl Supervisor {
                         continue;
                     }
                     if !a.ready && a.session.is_some() {
-                        if let Some(ticket) = a.active.clone() {
-                            self.state.report(
-                                &ticket,
-                                "agent process exited".into(),
-                                "interrupted",
-                            );
-                        }
+                        self.free(name, "agent process exited");
                     } else {
                         self.interrupt(name, "agent process exited");
                     }
@@ -1098,9 +1098,7 @@ impl Supervisor {
                     a.ready = false;
                     a.startup_deadline = None;
                     a.busy = false;
-                    a.active = None;
                     a.prompt = None;
-                    a.ticket_prompt = None;
                     a.socket = None;
                     self.save()?;
                 }
