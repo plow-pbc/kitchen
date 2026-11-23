@@ -310,12 +310,7 @@ impl Supervisor {
             .home
             .file_name()
             .map(|s| s.to_string_lossy().into_owned());
-        let sous = self
-            .state
-            .agents
-            .values()
-            .find(|a| a.role == "sous")
-            .map(|a| a.name.clone());
+        let sous = self.state.agents.get("sous").map(|a| a.name.clone());
         let other = |path: &Option<PathBuf>| {
             path.as_ref()
                 .and_then(|p| p.file_name())
@@ -327,7 +322,7 @@ impl Supervisor {
             .values()
             .map(|a| {
                 let state = a.state(a.handle.alive(&mut *self.host));
-                let own_sous = if a.role == "sous" { None } else { sous.clone() };
+                let own_sous = if a.name == "sous" { None } else { sous.clone() };
                 json!({"name": a.name, "role": a.role, "state": state, "busy": state == "busy", "sous": own_sous})
             })
             .collect();
@@ -352,7 +347,7 @@ impl Supervisor {
                 json!({"id": r.prefix(&self.state.reports), "from": r.cook, "to": to, "ticket": r.ticket.as_deref().map(crate::state::short), "outcome": r.outcome, "first_seen": r.received_at})
             })
             .collect();
-        json!({"metadata": crate::protocol::METADATA, "kitchen_id": kitchen, "sous": sous, "agents": agents, "tickets": tickets, "reports": reports})
+        json!({"kitchen_id": kitchen, "sous": sous, "agents": agents, "tickets": tickets, "reports": reports})
     }
     pub fn command(&mut self, request: &Request) -> Result<Value> {
         match request {
@@ -557,7 +552,7 @@ impl Supervisor {
                 self.save()?;
                 Ok(json!({"unpaused":name}))
             }
-            Request::Status { metadata: true, .. } => Ok(self.metadata()),
+            Request::StatusMetadata => Ok(self.metadata()),
             Request::Status { full, .. } => {
                 let attach = self.host.attach_kitchen().ok().map(|args| {
                     args.iter()

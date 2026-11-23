@@ -65,7 +65,7 @@ fn status_metadata_has_names_states_ids_and_times_but_no_text() {
     s.state
         .report("t1", "SECRET REPORT TEXT".into(), "completed");
     let v = s
-        .command(&request(json!({"op":"status","metadata":true})))
+        .command(&request(json!({"op":"status-metadata"})))
         .unwrap();
     let text = v.to_string();
     for secret in ["SECRET", "work", "prompt", "screen", "text"] {
@@ -74,14 +74,7 @@ fn status_metadata_has_names_states_ids_and_times_but_no_text() {
     let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
     assert_eq!(
         keys(&v),
-        [
-            "agents",
-            "kitchen_id",
-            "metadata",
-            "reports",
-            "sous",
-            "tickets"
-        ]
+        ["agents", "kitchen_id", "reports", "sous", "tickets"]
     );
     assert_eq!(
         keys(&v["agents"][0]),

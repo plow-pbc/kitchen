@@ -16,97 +16,6 @@ use std::path::PathBuf;
 /// The format this build writes and the newest it reads.
 /// Version 2 adds each agent's saved `permissions`; a version 1 binary would drop it on save.
 pub const VERSION: u64 = 2;
-/// The `status --metadata` reply's schema version, carried in its `metadata` field. A supervisor
-/// older than the flag ignores it and answers with the full status, which has no such field.
-pub const METADATA: u64 = 1;
-
-/// Checks that a `status --metadata` reply is exactly the metadata shape, so a full status (from a
-/// supervisor that predates the flag, with its ticket, report and blocked text) is never printed.
-pub fn check_metadata(reply: &Value) -> Result<()> {
-    /// What one field may hold: no object or array anywhere but the three row lists.
-    #[derive(Clone, Copy)]
-    enum Kind {
-        Marker,
-        Str,
-        StrOrNull,
-        Bool,
-        UintOrNull,
-        Rows(&'static [(&'static str, Kind)]),
-    }
-    fn fits(v: &Value, kind: Kind) -> bool {
-        match kind {
-            Kind::Marker => *v == METADATA,
-            Kind::Str => v.is_string(),
-            Kind::StrOrNull => v.is_string() || v.is_null(),
-            Kind::Bool => v.is_boolean(),
-            Kind::UintOrNull => v.is_u64() || v.is_null(),
-            Kind::Rows(schema) => v
-                .as_array()
-                .is_some_and(|rows| rows.iter().all(|r| exactly(r, schema))),
-        }
-    }
-    /// Exactly these fields, no more and no other, each of its kind.
-    fn exactly(v: &Value, schema: &[(&str, Kind)]) -> bool {
-        v.as_object().is_some_and(|o| {
-            o.len() == schema.len()
-                && schema
-                    .iter()
-                    .all(|(k, kind)| o.get(*k).is_some_and(|f| fits(f, *kind)))
-        })
-    }
-    use Kind::*;
-    // The top level may also carry the wire's `version` stamp, which decode_response checked; rows may not.
-    let mut top = reply.clone();
-    if let Some(o) = top.as_object_mut() {
-        o.remove("version");
-    }
-    let ok = exactly(
-        &top,
-        &[
-            ("metadata", Marker),
-            ("kitchen_id", StrOrNull),
-            ("sous", StrOrNull),
-            (
-                "agents",
-                Rows(&[
-                    ("name", Str),
-                    ("role", Str),
-                    ("state", Str),
-                    ("busy", Bool),
-                    ("sous", StrOrNull),
-                ]),
-            ),
-            (
-                "tickets",
-                Rows(&[
-                    ("id", Str),
-                    ("from", StrOrNull),
-                    ("to", Str),
-                    ("state", Str),
-                    ("first_seen", UintOrNull),
-                ]),
-            ),
-            (
-                "reports",
-                Rows(&[
-                    ("id", Str),
-                    ("from", Str),
-                    ("to", StrOrNull),
-                    ("ticket", StrOrNull),
-                    ("outcome", Str),
-                    ("first_seen", UintOrNull),
-                ]),
-            ),
-        ],
-    );
-    if !ok {
-        bail!(
-            "This kitchen's supervisor answered without the metadata view, so it is older than status --metadata. Nothing was printed; reopen the kitchen on this build."
-        );
-    }
-    Ok(())
-}
-
 /// One control-socket request. Variant and field names are the wire format; old clients send them
 /// without `version`, so fields they never sent need a default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -161,10 +70,10 @@ pub enum Request {
     Status {
         #[serde(default)]
         full: bool,
-        // Left out when false, so a plain status request is unchanged on the wire.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        metadata: bool,
     },
+    /// Names, states, ids and times only (`status --metadata`). A supervisor that predates it
+    /// refuses it as an unknown op, so the CLI never gets a full status in its place.
+    StatusMetadata,
     Attach {
         #[serde(default)]
         name: Option<String>,
@@ -257,37 +166,6 @@ pub fn decode_response(line: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn metadata_check_refuses_a_full_status_from_an_older_supervisor() {
-        let legacy = json!({"version":2,"kitchen":{"name":"k"},"agents":[{"name":"eng","state":"blocked","blocked":{"id":"b1","reason":"SECRET BLOCKED REASON","since":1,"reported":false}}],"unread":0});
-        let err = check_metadata(&legacy).unwrap_err().to_string();
-        assert!(err.contains("older than status --metadata") && !err.contains("SECRET"));
-        let good = json!({"version":2,"metadata":METADATA,"kitchen_id":"k","sous":"sous","agents":[{"name":"sous","role":"sous","state":"idle","busy":false,"sous":null}],"tickets":[],"reports":[]});
-        check_metadata(&good).unwrap();
-        for bad in [
-            json!({"version":2,"metadata":2,"kitchen_id":"k","sous":null,"agents":[],"tickets":[],"reports":[]}),
-            json!({"version":2,"metadata":METADATA,"kitchen_id":"k","sous":null,"agents":[],"tickets":[],"reports":[],"text":"x"}),
-            json!({"version":2,"metadata":METADATA,"kitchen_id":"k","sous":null,"agents":[{"name":"eng","role":"eng","state":"idle","busy":false,"sous":"sous","blocked":{}}],"tickets":[],"reports":[]}),
-            // a version stamp belongs only at the top level
-            json!({"version":2,"metadata":METADATA,"kitchen_id":"k","sous":null,"agents":[{"version":2,"name":"eng","role":"eng","state":"idle","busy":false,"sous":"sous"}],"tickets":[],"reports":[]}),
-            // no object or array in any field
-            json!({"version":2,"metadata":METADATA,"kitchen_id":"k","sous":null,"agents":[{"name":"eng","role":{"text":"SECRET"},"state":"idle","busy":false,"sous":"sous"}],"tickets":[],"reports":[]}),
-            json!({"version":2,"metadata":METADATA,"kitchen_id":"k","sous":null,"agents":[],"tickets":[{"id":"t","from":["x"],"to":"eng","state":"queued","first_seen":1}],"reports":[]}),
-            json!({"version":2,"metadata":METADATA,"kitchen_id":{"id":"k"},"sous":null,"agents":[],"tickets":[],"reports":[]}),
-            json!({"version":2,"metadata":METADATA,"kitchen_id":"k","sous":null,"agents":[{"name":"eng","role":"eng","state":"idle","busy":"yes","sous":"sous"}],"tickets":[],"reports":[]}),
-            json!({"version":2,"metadata":METADATA,"kitchen_id":"k","sous":null,"agents":[],"tickets":[],"reports":[{"id":"r","from":"eng","to":"sous","ticket":null,"outcome":"done","first_seen":-1}]}),
-        ] {
-            assert!(check_metadata(&bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn metadata_check_wants_its_exact_top_level_fields_not_just_their_count() {
-        // Six fields, as many as the metadata view has, but two stray ones in place of kitchen_id and sous.
-        let stray = json!({"version":2,"metadata":METADATA,"agents":[],"tickets":[],"reports":[],"text":"SECRET","notes":"SECRET"});
-        assert!(check_metadata(&stray).is_err());
-    }
-
-    #[test]
     fn a_malformed_version_stamp_is_refused_without_quoting_it() {
         for line in [
             r#"{"version":"SECRET","metadata":1,"kitchen_id":"k","sous":null,"agents":[],"tickets":[],"reports":[]}"#,
@@ -354,10 +232,8 @@ mod tests {
                 cwd: "/w".into(),
                 terminal_pid: Some(42),
             },
-            Request::Status {
-                full: true,
-                metadata: false,
-            },
+            Request::Status { full: true },
+            Request::StatusMetadata,
             Request::Attach { name: None },
             Request::Press {
                 name: "eng".into(),

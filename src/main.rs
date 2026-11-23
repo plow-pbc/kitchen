@@ -377,7 +377,8 @@ fn run(cli: Cli) -> Result<()> {
         }
         Action::Reports { ack } => Request::Reports { ack },
         Action::Attach { name } => Request::Attach { name },
-        Action::Status { full, metadata } => Request::Status { full, metadata },
+        Action::Status { metadata: true, .. } => Request::StatusMetadata,
+        Action::Status { full, .. } => Request::Status { full },
         Action::Unpause { name } => Request::Unpause { name },
         Action::Peek { name, full } => Request::Peek { name, full },
         Action::Press { name, key, expect } => Request::Press { name, key, expect },
@@ -397,9 +398,6 @@ fn run(cli: Cli) -> Result<()> {
         Some(_locks) => supervisor::close_stopped(&home)?,
         None => platform::request(&home, &request)?,
     };
-    if matches!(request, Request::Status { metadata: true, .. }) {
-        protocol::check_metadata(&response)?;
-    }
     // A supervisor from an older build closes without deleting the kitchen or saying whether it did.
     if response["closed"] == true
         && response.get("deleted").is_none()
