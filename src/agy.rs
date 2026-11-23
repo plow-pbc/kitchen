@@ -5,8 +5,6 @@ mod scan;
 mod signals;
 
 pub use signals::Track;
-#[cfg(test)]
-pub use signals::unacknowledged;
 
 use crate::session::{
     self, Adapter, Backend, Delivery, Events, Handle, Host, Launch, Lifecycle, Observed,
@@ -35,6 +33,8 @@ const HOOK_EVENTS: [&str; 3] = ["SessionStart", "PreInvocation", "Stop"];
 const SETTLE: Duration = Duration::from_millis(300);
 /// How long agy's startup sign-in record may last before it means nobody is signed in.
 const SIGN_IN_GRACE: Duration = Duration::from_secs(10);
+/// How long agy may take to show a paste, or to take a ticket on Enter.
+const CONFIRM: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub struct Agy {
@@ -46,8 +46,20 @@ pub struct Agy {
     submittable: std::collections::HashSet<String>,
     /// Pauses a failed submit raised, by execution.
     pauses: HashMap<String, String>,
+    /// The tickets being typed into composers, by execution.
+    typing: HashMap<String, Typing>,
+    /// The agy hooks the supervisor read from the spool this tick, in spool order.
+    pub spool: Vec<(PathBuf, serde_json::Value)>,
     /// agy's folder for transcripts, when not `~/.gemini/antigravity-cli`.
     pub cli: Option<PathBuf>,
+}
+
+/// A ticket kitchen has pasted, confirmed one step per tick: the composer shows its marker, then
+/// Enter clears it.
+struct Typing {
+    marker: String,
+    entered: bool,
+    since: Instant,
 }
 
 /// What readiness has seen of a starting cook's pane, across supervisor ticks.
@@ -463,22 +475,10 @@ fn composer_line(screen: &str) -> Option<String> {
 /// The spooled agy hooks, by execution and in spool order, and the files of hooks no agy cook
 /// owns any more.
 type Spool = HashMap<String, Vec<(PathBuf, serde_json::Value)>>;
-fn spooled(home: &Path, state: &State) -> Result<(Spool, Vec<PathBuf>)> {
-    let mut paths: Vec<_> = fs::read_dir(home.join("events"))?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        .collect();
-    paths.sort();
+fn spooled(events: Vec<(PathBuf, serde_json::Value)>, state: &State) -> (Spool, Vec<PathBuf>) {
     let (mut hooks, mut stale) = (Spool::new(), Vec::new());
-    for path in paths {
-        let Ok(event) = serde_json::from_slice::<serde_json::Value>(&fs::read(&path)?) else {
-            continue;
-        };
+    for (path, event) in events {
         let execution = event["execution"].as_str().unwrap_or_default();
-        if event["backend"] != "agy" {
-            continue;
-        }
         let owner = state
             .agents
             .values()
@@ -492,7 +492,7 @@ fn spooled(home: &Path, state: &State) -> Result<(Spool, Vec<PathBuf>)> {
             _ => stale.push(path),
         }
     }
-    Ok((hooks, stale))
+    (hooks, stale)
 }
 
 /// What a readiness step read from a starting cook's pane.
@@ -549,7 +549,8 @@ fn step(s: &mut Startup, now: Instant, seen: Seen) -> Step {
 
 impl Agy {
     /// One step for a ready cook: the screen and cursor first, then its new status records and
-    /// hooks, then whether its composer has settled empty for a ticket.
+    /// hooks, then the ticket being typed, then whether its composer has settled empty for a
+    /// ticket. Returns the facts and the spooled hooks they consumed.
     fn running(
         &mut self,
         home: &Path,
@@ -557,7 +558,7 @@ impl Agy {
         host: &dyn Host,
         handle: &str,
         hooks: Vec<(PathBuf, serde_json::Value)>,
-    ) -> Events<'static> {
+    ) -> (Events<'static>, Vec<PathBuf>) {
         let now = crate::pause::now();
         let screen = host.screen(handle, false).ok();
         let cursor = screen
@@ -585,28 +586,31 @@ impl Agy {
             .join("agy/.agents/hooks.json");
         let mut signals = signals::Signals::new(a, track, cli, hooks_file);
         let mut events = Vec::new();
-        match host.status(handle, signals.track.offset) {
+        let records = match host.status(handle, signals.track.offset) {
             Ok(status) => {
-                for record in &status.records {
-                    signals.record(record, now);
-                }
                 signals.track.offset = status.offset;
+                status.records
             }
             Err(e) => {
                 if e.downcast_ref::<tap::TapError>().is_some() && a.paused.is_none() {
                     let text = tap_lost(&a.name);
                     events.push(notice(a, "tap", text));
                 }
+                Vec::new()
             }
-        }
-        for (path, payload) in hooks {
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-            if name > signals.track.spool {
-                signals.hook(&payload);
-                signals.track.spool = name;
-            }
-        }
+        };
+        let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+        let (old, new): (Vec<_>, Vec<_>) = hooks
+            .into_iter()
+            .partition(|(p, _)| name(p) <= signals.track.spool);
+        let payloads: Vec<_> = new.iter().map(|(_, v)| v.clone()).collect();
+        signals.batch(&records, &payloads, now);
         signals.tick(now);
+        let mut receipts: Vec<_> = old.into_iter().map(|(p, _)| p).collect();
+        for (path, _) in new.into_iter().take(signals.used) {
+            signals.track.spool = name(&path);
+            receipts.push(path);
+        }
         let idle = signals.track.idle
             && signals.track.turn.is_none()
             && a.active.is_none()
@@ -618,6 +622,7 @@ impl Agy {
         if let Some(text) = self.pauses.remove(&a.execution) {
             events.push(notice(a, "submit", text));
         }
+        events.extend(self.typed(a, host, handle, screen.as_deref(), &track));
         let settle = self.settling.entry(a.execution.clone()).or_default();
         let ready = screen.is_some_and(|screen| {
             step(
@@ -638,8 +643,64 @@ impl Agy {
         if track != saved || a.agy.is_none() {
             events.push((a.name.clone(), Lifecycle::AgyCheckpoint(Box::new(track))));
         }
+        (events, receipts)
+    }
+    /// The next step of the ticket being typed into `a`'s composer: Enter once the composer shows
+    /// the ticket's marker, then done once it clears or agy opens the ticket's turn. A step that
+    /// doesn't happen within `CONFIRM` reports the ticket interrupted.
+    fn typed(
+        &mut self,
+        a: &Agent,
+        host: &dyn Host,
+        handle: &str,
+        screen: Option<&str>,
+        track: &Track,
+    ) -> Events<'static> {
+        let Some(typing) = self.typing.get_mut(&a.execution) else {
+            return Vec::new();
+        };
+        let shown = screen.and_then(composer_line).as_deref() == Some(typing.marker.as_str());
+        let accepted =
+            track.turn.as_ref().and_then(|t| t.line.as_deref()) == Some(&typing.marker[2..]);
+        let late = typing.since.elapsed() >= CONFIRM;
+        let failure = match (typing.entered, shown) {
+            _ if a.active.is_none() || accepted => None,
+            (false, true) => match host.press(handle, "Enter") {
+                Ok(()) => {
+                    (typing.entered, typing.since) = (true, Instant::now());
+                    return Vec::new();
+                }
+                Err(e) => Some((format!("kitchen couldn't press Enter in agy ({e:#}), so the ticket wasn't sent; an unsent draft may be left in the pane"), true)),
+            },
+            (false, false) if late => Some(("agy didn't show the pasted ticket, so it wasn't sent; an unsent draft may be left in the pane".into(), true)),
+            (true, true) if late => Some((signals::unacknowledged(&a.name), false)),
+            (true, false) => None,
+            _ => return Vec::new(),
+        };
+        self.typing.remove(&a.execution);
+        let Some((text, draft)) = failure else {
+            return Vec::new();
+        };
+        let mut events = vec![(
+            a.name.clone(),
+            Lifecycle::Reported {
+                ticket: a.active.clone().unwrap(),
+                text: format!("delivery interrupted: {text}"),
+                outcome: "interrupted",
+            },
+        )];
+        if draft {
+            events.push(notice(a, "submit", unsent(&a.name)));
+        }
         events
     }
+}
+
+/// The pause after kitchen may have left part of a ticket in a cook's composer.
+fn unsent(name: &str) -> String {
+    format!(
+        "The ticket wasn't sent, and an unsent draft may be left in the pane. Check kitchen peek {name}, clear the draft, run kitchen unpause {name}, then ticket the work again."
+    )
 }
 
 fn program(path: &std::ffi::OsStr) -> Result<PathBuf> {
@@ -751,38 +812,50 @@ impl Adapter for Agy {
         bail!("invariant: agy tickets are submitted through the pane")
     }
     /// Pastes the ticket under its marker line into the empty composer that `observe` saw
-    /// settle, checks the composer shows the marker, then presses Enter. The ticket is
-    /// delivered once agy's turn opens with that marker.
+    /// settle, if the screen, cursor and tap still show it; `observe` then presses Enter once
+    /// the composer shows the marker. The ticket is delivered once agy's turn opens with it.
     fn submit(&mut self, _: &Path, host: &dyn Host, agent: &Agent, t: &Ticket) -> Result<Delivery> {
         let Handle::Hosted(h) = &agent.handle else {
             bail!("invariant: agy cooks run in a hosted pane");
         };
         self.submittable.remove(&agent.execution);
-        let marker = format!("> Kitchen ticket {}", crate::state::short(&t.id));
-        let shows = |want: bool| {
-            (0..50).any(|_| {
-                let shown = host.screen(h, false).ok().and_then(|s| composer_line(&s))
-                    == Some(marker.clone());
-                shown == want || {
-                    std::thread::sleep(Duration::from_millis(20));
-                    false
-                }
-            })
-        };
+        let settled = self
+            .settling
+            .get(&agent.execution)
+            .and_then(|s| s.screen.as_ref());
+        let track = agent.agy.clone().unwrap_or_default();
+        let ready = (|| -> Result<bool> {
+            let screen = host.screen(h, false)?;
+            let row = empty_composer(&screen).map(|row| (2, row as u16));
+            Ok(settled == Some(&screen)
+                && row.is_some()
+                && Some(host.cursor(h)?) == row
+                && track.pane == *h
+                && track.idle
+                && host.status(h, track.offset)?.records.is_empty())
+        })();
+        if !matches!(ready, Ok(true)) {
+            return Ok(Delivery::NotReady);
+        }
+        let marker = format!("Kitchen ticket {}", crate::state::short(&t.id));
         // A long body collapses into a placeholder, so the marker goes in its own paste and line.
-        host.paste(h, &marker[2..])?;
-        host.newline(h)?;
-        host.paste(h, &t.text)?;
-        if !shows(true) {
-            self.pauses.insert(agent.execution.clone(), format!("The ticket wasn't sent, and an unsent draft may be left in the pane. Check kitchen peek {0}, clear the draft, run kitchen unpause {0}, then ticket the work again.", agent.name));
+        let typed = host
+            .paste(h, &marker)
+            .and_then(|()| host.newline(h))
+            .and_then(|()| host.paste(h, &t.text));
+        if let Err(e) = typed {
+            self.pauses
+                .insert(agent.execution.clone(), unsent(&agent.name));
             bail!(
-                "agy didn't show the pasted ticket, so it wasn't sent; an unsent draft may be left in the pane"
+                "kitchen couldn't paste the ticket into agy ({e:#}), so it wasn't sent; an unsent draft may be left in the pane"
             );
         }
-        host.press(h, "Enter")?;
-        if !shows(false) {
-            bail!("{}", signals::unacknowledged(&agent.name));
-        }
+        let typing = Typing {
+            marker: format!("> {marker}"),
+            entered: false,
+            since: Instant::now(),
+        };
+        self.typing.insert(agent.execution.clone(), typing);
         Ok(Delivery::Pending)
     }
     fn poll(&mut self, _: &Path, _: &State) -> Result<Events<'static>> {
@@ -791,7 +864,7 @@ impl Adapter for Agy {
     fn observe(&mut self, home: &Path, host: &dyn Host, state: &State) -> Result<Observed> {
         let mut events = Vec::new();
         let mut seen = Vec::new();
-        let (mut hooks, mut receipts) = spooled(home, state)?;
+        let (mut hooks, mut receipts) = spooled(std::mem::take(&mut self.spool), state);
         for a in state.agents.values() {
             let Handle::Hosted(handle) = &a.handle else {
                 continue;
@@ -807,12 +880,14 @@ impl Adapter for Agy {
                 continue;
             }
             let hooks = hooks.remove(&a.execution).unwrap_or_default();
-            receipts.extend(hooks.iter().map(|(path, _)| path.clone()));
-            events.extend(self.running(home, a, host, handle, hooks));
+            let (facts, consumed) = self.running(home, a, host, handle, hooks);
+            events.extend(facts);
+            receipts.extend(consumed);
         }
         for map in [&mut self.starting, &mut self.settling] {
             map.retain(|execution, _| seen.contains(execution));
         }
+        self.typing.retain(|execution, _| seen.contains(execution));
         self.submittable
             .retain(|execution| seen.contains(execution));
         Ok(Observed { events, receipts })

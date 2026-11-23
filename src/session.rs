@@ -335,6 +335,8 @@ pub enum Delivery {
     Sent(Option<String>),
     /// Sent but not yet accepted: the ticket stays delivering until `Lifecycle::Accepted`.
     Pending,
+    /// Nothing was sent, because the agent turned out not to be ready: the ticket stays queued.
+    NotReady,
 }
 
 /// A backend's facts, and the spooled event files they came from, which the supervisor deletes

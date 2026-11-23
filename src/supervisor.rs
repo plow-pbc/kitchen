@@ -959,15 +959,15 @@ impl Supervisor {
             let path = entry?.path();
             if path.extension().is_some_and(|x| x == "json") {
                 let bytes = fs::read(&path)?;
-                let v: Value = serde_json::from_slice(&bytes)?;
-                // The agy backend reads its own hooks.
-                if v["backend"] != "agy" {
-                    events.push((path, v));
-                }
+                events.push((path, serde_json::from_slice::<Value>(&bytes)?));
             }
         }
         // Files may be enumerated out of order. Hooks carry their submission order in the spool name.
         events.sort_by(|(a, _), (b, _)| a.cmp(b));
+        // The agy backend reconciles its own hooks with its panes' status records.
+        let (spool, events): (Vec<_>, Vec<_>) =
+            events.into_iter().partition(|(_, v)| v["backend"] == "agy");
+        self.agy.spool = spool;
         for (path, e) in events {
             self.hook(
                 &e,
@@ -1178,6 +1178,12 @@ impl Supervisor {
             match delivered {
                 // The ticket stays delivering until the backend accepts it.
                 Ok(Delivery::Pending) => {}
+                Ok(Delivery::NotReady) => {
+                    self.state.tickets[index].status = "queued".into();
+                    let a = self.state.agents.get_mut(&name).unwrap();
+                    a.active = None;
+                    a.busy = false;
+                }
                 Ok(Delivery::Sent(prompt)) => {
                     if let Some(turn) = prompt {
                         let a = self.state.agents.get_mut(&name).unwrap();

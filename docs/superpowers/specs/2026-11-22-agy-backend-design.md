@@ -153,12 +153,16 @@ transcripts, the negative discovery lists and the screen captures. It builds on
     - the last spool name consumed;
     - the current turn: marker, conversation, opening offset and phase.
   - **Scope:** a hook counts only if its execution matches, `owns_hook` holds, and its
-    `conversationId` equals `Agent.session` (or the session is still unset at hire). Tap records
-    count only from the current tap file.
+    `conversationId` equals the cook's bound conversation. Only the active ticket's own
+    `PreInvocation` (marker match) binds it, once. A `Stop` counts only if its `lastUserInput`
+    starts with the open turn's line. Tap records count only from the current tap file.
+  - **One batch:** each `observe` applies the new records and hooks together. A hook joins the turn
+    its records belong to, because agy may spool `PreInvocation` after `working` or even `idle`,
+    and `Stop` before `done` or `error`. A later turn's `PreInvocation` waits in the spool.
   - **Opening:** a turn opens on the first `PreInvocation` (`invocationNum == 0`) or on `working`,
     whichever arrives first. It closes exactly once.
-  - **`Stop` closes the turn:** `completed`, or `failed` if its `error` is set. A `done` or `error`
-    arriving afterwards is absorbed.
+  - **`Stop` closes the turn** once agy's `done` or `error` has also arrived: `completed`, or
+    `failed` with the OSC message if either says so, in either order.
   - **`done` with no `Stop` yet: the turn enters `finishing` and waits at most 10 s.** In every
     spike turn, Stop followed done within the same second.
     - If the matching `Stop` arrives in time, the turn closes normally.
@@ -168,8 +172,8 @@ transcripts, the negative discovery lists and the screen captures. It builds on
       hooks.json. Then run kitchen unpause NAME to report the ticket from the transcript and
       continue, or kitchen clock-out NAME."
     - If a matching `Stop` arrives during that pause, the turn closes and the pause lifts.
-  - **Interrupt:** an `idle` with no `done` closes the turn `interrupted`, but only when that record
-    comes after the turn's opening offset. A stale `idle` therefore can't close the next turn.
+  - **Interrupt:** an `idle` with no `done` or `Stop` closes the turn `interrupted`, but only after
+    the turn's own `working`. A stale `idle` therefore can't close the next turn.
   - **Checkpoint:**
     - `observe` returns its facts together with `Lifecycle::AgyCheckpoint(AgyTrack)`;
     - the supervisor saves both;
