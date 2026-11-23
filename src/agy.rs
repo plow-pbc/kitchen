@@ -2,8 +2,13 @@
 //! role reaches it as an always-on rule in a kitchen folder added to its workspace, and turn state
 //! comes from the pane's OSC 7501 status tap.
 mod scan;
+mod signals;
 
-use crate::session::{self, Adapter, Backend, Events, Handle, Host, Launch, Lifecycle};
+pub use signals::Track;
+
+use crate::session::{
+    self, Adapter, Backend, Delivery, Events, Handle, Host, Launch, Lifecycle, Observed,
+};
 use crate::state::{Agent, State, Ticket};
 use crate::{platform, settings::Permissions, tap};
 use anyhow::{Context, Result, bail};
@@ -33,6 +38,14 @@ const SIGN_IN_GRACE: Duration = Duration::from_secs(10);
 pub struct Agy {
     warnings: Vec<String>,
     starting: HashMap<String, Startup>,
+    /// The composer each ready cook has shown, sampled across ticks like readiness.
+    settling: HashMap<String, Startup>,
+    /// Cooks whose empty composer has settled, so a ticket can be pasted.
+    submittable: std::collections::HashSet<String>,
+    /// Pauses a failed submit raised, by execution.
+    pauses: HashMap<String, String>,
+    /// agy's folder for transcripts, when not `~/.gemini/antigravity-cli`.
+    pub cli: Option<PathBuf>,
 }
 
 /// What readiness has seen of a starting cook's pane, across supervisor ticks.
@@ -378,6 +391,59 @@ impl Agy {
     }
 }
 
+/// The composer's first line: a `>` line below a full-width rule. Narrower rules head the
+/// prompts echoed in the conversation above it.
+fn composer_line(screen: &str) -> Option<String> {
+    let lines: Vec<_> = screen.lines().collect();
+    let rule = |line: &str| !line.is_empty() && line.chars().all(|c| c == '─');
+    let width = lines
+        .iter()
+        .filter(|l| rule(l))
+        .map(|l| l.chars().count())
+        .max()?;
+    (1..lines.len())
+        .rev()
+        .find(|&i| {
+            rule(lines[i - 1]) && lines[i - 1].chars().count() == width && lines[i].starts_with('>')
+        })
+        .map(|i| lines[i].trim_end().to_owned())
+}
+
+/// The spooled agy hooks, by execution and in spool order, and the files of hooks no agy cook
+/// owns any more.
+type Spool = HashMap<String, Vec<(PathBuf, serde_json::Value)>>;
+fn spooled(home: &Path, state: &State) -> Result<(Spool, Vec<PathBuf>)> {
+    let mut paths: Vec<_> = fs::read_dir(home.join("events"))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    paths.sort();
+    let (mut hooks, mut stale) = (Spool::new(), Vec::new());
+    for path in paths {
+        let Ok(event) = serde_json::from_slice::<serde_json::Value>(&fs::read(&path)?) else {
+            continue;
+        };
+        let execution = event["execution"].as_str().unwrap_or_default();
+        if event["backend"] != "agy" {
+            continue;
+        }
+        let owner = state
+            .agents
+            .values()
+            .find(|a| a.backend == Backend::Agy && a.execution == execution);
+        match owner {
+            Some(a) if a.startup_deadline.is_some() => {}
+            Some(_) if event["owned"] == true => hooks
+                .entry(execution.to_owned())
+                .or_default()
+                .push((path, event["payload"].clone())),
+            _ => stale.push(path),
+        }
+    }
+    Ok((hooks, stale))
+}
+
 /// What a readiness step read from a starting cook's pane.
 enum Seen {
     Gone,
@@ -427,6 +493,102 @@ fn step(s: &mut Startup, now: Instant, seen: Seen) -> Step {
             s.settled = composer.then_some(now);
             Step::Wait
         }
+    }
+}
+
+impl Agy {
+    /// One step for a ready cook: the screen and cursor first, then its new status records and
+    /// hooks, then whether its composer has settled empty for a ticket.
+    fn running(
+        &mut self,
+        a: &Agent,
+        host: &dyn Host,
+        handle: &str,
+        hooks: Vec<(PathBuf, serde_json::Value)>,
+    ) -> Events<'static> {
+        let now = crate::pause::now();
+        let screen = host.screen(handle, false).ok();
+        let cursor = screen
+            .as_deref()
+            .and_then(empty_composer)
+            .is_some_and(|row| host.cursor(handle).ok() == Some((2, row as u16)));
+        let saved = a.agy.clone().unwrap_or_default();
+        let mut track = saved.clone();
+        if track.pane != handle {
+            track = Track {
+                pane: handle.into(),
+                spool: track.spool,
+                ..Track::default()
+            };
+        }
+        let cli = self.cli.clone().unwrap_or_else(|| {
+            env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_default()
+                .join(".gemini/antigravity-cli")
+        });
+        let mut signals = signals::Signals::new(a, track, cli);
+        let mut events = Vec::new();
+        match host.status(handle, signals.track.offset) {
+            Ok(status) => {
+                for record in &status.records {
+                    signals.record(record, now);
+                }
+                signals.track.offset = status.offset;
+            }
+            Err(e) => {
+                if let Some(fault) = e
+                    .downcast_ref::<tap::TapError>()
+                    .filter(|_| a.paused.is_none())
+                {
+                    let text = format!(
+                        "agy {fault} (kitchen was tested with {TESTED}); check the pane, then kitchen unpause {}",
+                        a.name
+                    );
+                    events.push(notice(a, "tap", text));
+                }
+            }
+        }
+        for (path, payload) in hooks {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+            if name > signals.track.spool {
+                signals.hook(&payload);
+                signals.track.spool = name;
+            }
+        }
+        signals.tick(now);
+        let idle = signals.track.idle
+            && signals.track.turn.is_none()
+            && a.active.is_none()
+            && !a.busy
+            && a.paused.is_none()
+            && a.blocked.is_none();
+        let track = std::mem::take(&mut signals.track);
+        events.extend(signals.events);
+        if let Some(text) = self.pauses.remove(&a.execution) {
+            events.push(notice(a, "submit", text));
+        }
+        let settle = self.settling.entry(a.execution.clone()).or_default();
+        let ready = screen.is_some_and(|screen| {
+            step(
+                settle,
+                Instant::now(),
+                Seen::Pane {
+                    screen,
+                    composer: idle && cursor,
+                    signing_in: false,
+                },
+            ) == Step::Ready
+        });
+        if ready {
+            self.submittable.insert(a.execution.clone());
+        } else {
+            self.submittable.remove(&a.execution);
+        }
+        if track != saved || a.agy.is_none() {
+            events.push((a.name.clone(), Lifecycle::AgyCheckpoint(Box::new(track))));
+        }
+        events
     }
 }
 
@@ -532,30 +694,83 @@ impl Adapter for Agy {
     fn turns_outlive_ui(&self) -> bool {
         false
     }
-    fn accepts_tickets(&self, _: &Agent) -> bool {
-        false
+    fn accepts_tickets(&self, agent: &Agent) -> bool {
+        self.submittable.contains(&agent.execution)
     }
     fn deliver(&mut self, _: &Path, _: &Agent, _: &Ticket) -> Result<Option<String>> {
-        bail!("invariant: agy cooks don't accept tickets yet")
+        bail!("invariant: agy tickets are submitted through the pane")
+    }
+    /// Pastes the ticket under its marker line into the empty composer that `observe` saw
+    /// settle, checks the composer shows the marker, then presses Enter. The ticket is
+    /// delivered once agy's turn opens with that marker.
+    fn submit(&mut self, _: &Path, host: &dyn Host, agent: &Agent, t: &Ticket) -> Result<Delivery> {
+        let Handle::Hosted(h) = &agent.handle else {
+            bail!("invariant: agy cooks run in a hosted pane");
+        };
+        self.submittable.remove(&agent.execution);
+        let marker = format!("> Kitchen ticket {}", crate::state::short(&t.id));
+        let shows = |want: bool| {
+            (0..50).any(|_| {
+                let shown = host.screen(h, false).ok().and_then(|s| composer_line(&s))
+                    == Some(marker.clone());
+                shown == want || {
+                    std::thread::sleep(Duration::from_millis(20));
+                    false
+                }
+            })
+        };
+        // A long body collapses into a placeholder, so the marker goes in its own paste and line.
+        host.paste(h, &marker[2..])?;
+        host.press(h, "C-j")?;
+        host.paste(h, &t.text)?;
+        if !shows(true) {
+            let text = "delivery not confirmed; an unsent draft may remain in the pane";
+            self.pauses.insert(
+                agent.execution.clone(),
+                format!(
+                    "{text}. Check kitchen peek {0}, clear the draft, then kitchen unpause {0}.",
+                    agent.name
+                ),
+            );
+            bail!(text);
+        }
+        host.press(h, "Enter")?;
+        if !shows(false) {
+            bail!("not acknowledged by agy; not resent");
+        }
+        Ok(Delivery::Pending)
     }
     fn poll(&mut self, _: &Path, _: &State) -> Result<Events<'static>> {
         Ok(vec![])
     }
-    fn observe(&mut self, _: &Path, host: &dyn Host, state: &State) -> Result<Events<'static>> {
+    fn observe(&mut self, home: &Path, host: &dyn Host, state: &State) -> Result<Observed> {
         let mut events = Vec::new();
         let mut seen = Vec::new();
+        let (mut hooks, mut receipts) = spooled(home, state)?;
         for a in state.agents.values() {
             let Handle::Hosted(handle) = &a.handle else {
                 continue;
             };
-            if a.backend == Backend::Agy && a.startup_deadline.is_some() && a.paused.is_none() {
-                seen.push(a.execution.clone());
-                events.extend(self.starting(a, host, handle));
+            if a.backend != Backend::Agy {
+                continue;
             }
+            seen.push(a.execution.clone());
+            if a.startup_deadline.is_some() {
+                if a.paused.is_none() {
+                    events.extend(self.starting(a, host, handle));
+                }
+                continue;
+            }
+            let hooks = hooks.remove(&a.execution).unwrap_or_default();
+            receipts.extend(hooks.iter().map(|(path, _)| path.clone()));
+            events.extend(self.running(a, host, handle, hooks));
         }
-        self.starting
-            .retain(|execution, _| seen.contains(execution));
-        Ok(events)
+        for map in [&mut self.starting, &mut self.settling] {
+            map.retain(|execution, _| seen.contains(execution));
+        }
+        self.submittable
+            .retain(|execution| seen.contains(execution));
+        Ok(Observed { events, receipts })
     }
     fn warnings(&mut self) -> Vec<String> {
         std::mem::take(&mut self.warnings)
@@ -568,8 +783,6 @@ mod tests {
     use std::os::unix::process::ExitStatusExt;
 
     const START: &str = include_str!("../tests/agy-1.5.14/screen-start.txt");
-    const EMPTY: &str = include_str!("../tests/agy-1.5.14/screen-empty.txt");
-    const DRAFT: &str = include_str!("../tests/agy-1.5.14/screen-draft.txt");
 
     fn agent(home: &Path, json: serde_json::Value) -> Agent {
         let mut base = json!({"name":"gem","role":"eng","cwd":home,"execution":"x1","backend":"agy","handle":"Starting","socket":null,"ready":false,"busy":false});
@@ -1025,9 +1238,29 @@ mod tests {
 
     #[test]
     fn only_the_empty_composer_counts_as_ready() {
-        assert_eq!(empty_composer(START.trim_end()), Some(8));
-        assert_eq!(empty_composer(EMPTY.trim_end()), Some(8));
-        assert_eq!(empty_composer(DRAFT.trim_end()), None);
+        let fixture =
+            |name: &str| fs::read_to_string(format!("tests/agy-1.5.14/screen-{name}.txt")).unwrap();
+        for (name, empty, line) in [
+            ("start", Some(8), Some(START_HINT)),
+            ("empty", Some(8), Some(">")),
+            ("draft", None, Some("> abc draft")),
+            ("multiline", None, Some("> line one")),
+            (
+                "collapsed",
+                None,
+                Some("> Kitchen ticket abc12345[Pasted text #1 4000 chars]"),
+            ),
+            ("help", None, None),
+            ("permission", None, None),
+        ] {
+            let screen = fixture(name);
+            assert_eq!(
+                empty_composer(screen.trim_end()).is_some(),
+                empty.is_some(),
+                "{name}"
+            );
+            assert_eq!(composer_line(&screen).as_deref(), line, "{name}");
+        }
         assert_eq!(
             empty_composer(&START.replace("? for shortcuts", "esc to cancel")),
             None

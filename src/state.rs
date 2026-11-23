@@ -46,6 +46,9 @@ pub struct Agent {
     /// was cut off, so the marker tells resume this conversation is already set up.
     #[serde(default)]
     pub imported: bool,
+    /// The agy backend's turn tracker, saved so a restarted supervisor continues from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agy: Option<crate::agy::Track>,
 }
 impl Agent {
     /// The lifecycle label shown by `status` and `peek`; `alive` is the host's
@@ -119,6 +122,30 @@ impl State {
         a.startup_deadline = None;
         if a.blocked.as_ref().is_some_and(|b| b.id == "startup") {
             a.blocked = None;
+        }
+    }
+    /// A turn started with `prompt`; a ticket marker in `tickets` that names the active ticket
+    /// marks it delivered.
+    pub fn prompted(&mut self, name: &str, prompt: Option<&str>, tickets: &[&str]) {
+        let a = self.agents.get_mut(name).unwrap();
+        a.blocked = None;
+        a.busy = true;
+        a.paused = None;
+        a.pause_until = None;
+        a.prompt = prompt.map(String::from);
+        if let Some(id) = &a.active
+            && tickets
+                .iter()
+                .any(|marker| *marker == id || *marker == short(id))
+            && let Some(t) = self.tickets.iter_mut().find(|t| t.id == *id)
+        {
+            if name == "sous" {
+                t.status = "completed".into();
+                a.active = None;
+            } else {
+                t.status = "delivered".into();
+                a.ticket_prompt = a.prompt.clone();
+            }
         }
     }
     pub fn block(&mut self, name: &str, id: String, reason: String) {

@@ -324,7 +324,10 @@ impl Host for Multiplexer {
         ])
     }
     fn press(&self, h: &str, key: &str) -> Result<()> {
-        if !["Enter", "Escape", "Up", "Down", "Left", "Right", "Tab"].contains(&key)
+        if ![
+            "Enter", "Escape", "Up", "Down", "Left", "Right", "Tab", "C-j",
+        ]
+        .contains(&key)
             && !(key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric())
         {
             bail!(

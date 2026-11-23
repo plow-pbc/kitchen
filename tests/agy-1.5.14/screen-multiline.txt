@@ -1,0 +1,20 @@
+────────────────────────────────────────────────────────────
+> Kitchen ticket abc12345
+
+● Ran 2 commands (ls -la · git status 2>&1 || true) (ctrl+o to expand)
+
+  Could you please provide more context or details on what you would like done with kitchen ticket abc12345?
+
+  For example, do you want to:
+
+  • Generate a sample restaurant/kitchen order ticket layout (print format, JSON, markdown)?
+  • Design a data schema or database model for kitchen tickets?
+  • Build a kitchen display system (KDS) component or script?
+  • Look up or process a specific ticket format or order payload?
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> line one
+  line two
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                               auto · Gemini 3.8 Flash · low

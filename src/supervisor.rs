@@ -1,7 +1,7 @@
 use crate::{
     agy, claude, codex, platform,
     protocol::{self, Request},
-    session::{Adapter, Backend, Handle, Host, Lifecycle},
+    session::{Adapter, Backend, Delivery, Handle, Host, Lifecycle},
     settings::{self, Permissions},
     state::{Agent, State, Ticket},
 };
@@ -165,6 +165,7 @@ impl Supervisor {
             context: None,
             transcript: None,
             imported: false,
+            agy: None,
         };
         let mut foreground = None;
         let backends = adapter(&mut self.claude, &mut self.codex, &mut self.agy, backend);
@@ -469,13 +470,7 @@ impl Supervisor {
                     reply_to: reply_to.clone(),
                 });
                 self.save()?;
-                let mut response = json!({"ticket":id,"status":"queued"});
-                if self.state.agents[name].backend == Backend::Agy {
-                    response["warnings"] = json!([
-                        "Queued, but agy cooks can't take tickets in this kitchen build, so it won't be delivered."
-                    ]);
-                }
-                Ok(response)
+                Ok(json!({"ticket":id,"status":"queued"}))
             }
             Request::Reports { ack } => {
                 if let Some(id) = ack {
@@ -754,27 +749,28 @@ impl Supervisor {
                 }
                 self.state.check_in(name);
             }
-            Lifecycle::Prompt { prompt, tickets } => {
-                a.blocked = None;
-                a.busy = true;
+            Lifecycle::Prompt { prompt, tickets } => self.state.prompted(name, prompt, &tickets),
+            Lifecycle::Accepted { prompt, ticket } => {
+                let tickets: Vec<_> = ticket.iter().map(String::as_str).collect();
+                self.state.prompted(name, Some(&prompt), &tickets)
+            }
+            Lifecycle::Reported {
+                ticket,
+                text,
+                outcome,
+            } => {
+                if a.active.as_deref() == Some(&ticket) {
+                    a.active = None;
+                    a.ticket_prompt = None;
+                    a.busy = a.prompt.is_some();
+                }
+                self.state.report(&ticket, text, outcome);
+            }
+            Lifecycle::Unpaused => {
                 a.paused = None;
                 a.pause_until = None;
-                a.prompt = prompt.map(String::from);
-                if let Some(id) = &a.active
-                    && tickets
-                        .iter()
-                        .any(|marker| *marker == id || *marker == crate::state::short(id))
-                    && let Some(t) = self.state.tickets.iter_mut().find(|t| t.id == *id)
-                {
-                    if name == "sous" {
-                        t.status = "completed".into();
-                        a.active = None;
-                    } else {
-                        t.status = "delivered".into();
-                        a.ticket_prompt = a.prompt.clone();
-                    }
-                }
             }
+            Lifecycle::AgyCheckpoint(track) => a.agy = Some(*track),
             Lifecycle::Blocked { prompt, text } => {
                 if Some(prompt) == a.prompt.as_deref() {
                     self.state.block(name, prompt.into(), text);
@@ -974,13 +970,17 @@ impl Supervisor {
             fs::remove_file(path)?;
         }
         for &backend in <Backend as clap::ValueEnum>::value_variants() {
-            let events = adapter(&mut self.claude, &mut self.codex, &mut self.agy, backend)
+            let observed = adapter(&mut self.claude, &mut self.codex, &mut self.agy, backend)
                 .observe(&self.home, &*self.host, &self.state)?;
-            if !events.is_empty() {
-                for (name, fact) in events {
+            if !observed.events.is_empty() || !observed.receipts.is_empty() {
+                for (name, fact) in observed.events {
                     self.event(&name, fact);
                 }
                 self.save()?;
+                // Spooled events the backend read are deleted only once their facts are saved.
+                for receipt in observed.receipts {
+                    let _ = fs::remove_file(receipt);
+                }
             }
         }
         Ok(())
@@ -1164,9 +1164,11 @@ impl Supervisor {
             self.state.agents.get_mut(&name).unwrap().busy = true;
             self.save()?;
             let delivered = adapter(&mut self.claude, &mut self.codex, &mut self.agy, a.backend)
-                .deliver(&self.home, &a, &t);
+                .submit(&self.home, &*self.host, &a, &t);
             match delivered {
-                Ok(prompt) => {
+                // The ticket stays delivering until the backend accepts it.
+                Ok(Delivery::Pending) => {}
+                Ok(Delivery::Sent(prompt)) => {
                     if let Some(turn) = prompt {
                         let a = self.state.agents.get_mut(&name).unwrap();
                         a.prompt = Some(turn.clone());

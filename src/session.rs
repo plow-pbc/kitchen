@@ -70,7 +70,6 @@ pub trait Host {
         bail!("UNSUPPORTED: host has no keyboard")
     }
     /// Pastes `text` as one bracketed paste, without pressing Enter.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no backend pastes yet"))]
     fn paste(&self, _handle: &str, _text: &str) -> Result<()> {
         bail!("UNSUPPORTED: host cannot paste")
     }
@@ -309,6 +308,35 @@ pub enum Lifecycle<'a> {
     Context(crate::context::Usage),
     /// Where the backend keeps the conversation it can resume from.
     Transcript(&'a str),
+    /// A turn `prompt` started; it delivers `ticket` when that is the active ticket's marker.
+    Accepted {
+        prompt: String,
+        ticket: Option<String>,
+    },
+    /// The active ticket ended without a turn report, for example because it was never accepted.
+    Reported {
+        ticket: String,
+        text: String,
+        outcome: &'static str,
+    },
+    /// Lifts a pause the backend raised.
+    Unpaused,
+    AgyCheckpoint(Box<crate::agy::Track>),
+}
+
+/// What sending a ticket did.
+pub enum Delivery {
+    /// Sent, with the prompt id when the backend assigns one at send time.
+    Sent(Option<String>),
+    /// Sent but not yet accepted: the ticket stays delivering until `Lifecycle::Accepted`.
+    Pending,
+}
+
+/// A backend's facts, and the spooled event files they came from, which the supervisor deletes
+/// once the facts are saved.
+pub struct Observed {
+    pub events: Events<'static>,
+    pub receipts: Vec<PathBuf>,
 }
 
 pub type Events<'a> = Vec<(String, Lifecycle<'a>)>;
@@ -347,14 +375,27 @@ pub trait Adapter {
     }
     /// Facts the backend reported since the last call.
     fn poll(&mut self, home: &Path, state: &crate::state::State) -> Result<Events<'static>>;
-    /// `poll`, for a backend that also reads its agents' panes.
+    /// `poll`, for a backend that also reads its agents' panes or its own spooled hooks.
     fn observe(
         &mut self,
         home: &Path,
         _host: &dyn Host,
         state: &crate::state::State,
-    ) -> Result<Events<'static>> {
-        self.poll(home, state)
+    ) -> Result<Observed> {
+        Ok(Observed {
+            events: self.poll(home, state)?,
+            receipts: Vec::new(),
+        })
+    }
+    /// `deliver`, for a backend that sends through the agent's pane.
+    fn submit(
+        &mut self,
+        home: &Path,
+        _host: &dyn Host,
+        agent: &Agent,
+        ticket: &Ticket,
+    ) -> Result<Delivery> {
+        self.deliver(home, agent, ticket).map(Delivery::Sent)
     }
     /// Warnings from the last `hire`, for its output.
     fn warnings(&mut self) -> Vec<String> {

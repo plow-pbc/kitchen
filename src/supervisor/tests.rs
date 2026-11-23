@@ -1134,54 +1134,479 @@ fn agy_hire_refuses_unmanaged_code_and_reaches_ready() {
         s.tick().unwrap();
         std::thread::sleep(Duration::from_millis(50));
     }
-    let ticket = s
-        .command(&request(
-            json!({"op":"ticket","name":"gem-clean","text":"hello"}),
-        ))
-        .unwrap();
-    // A turn typed into the pane, as a person would, fires kitchen's own Stop hook.
-    s.host.paste(&h, "Reply with the single word OK.").unwrap();
-    std::thread::sleep(Duration::from_millis(300));
-    s.host.press(&h, "Enter").unwrap();
-    let execution = s.state.agents["gem-clean"].execution.clone();
-    let deadline = std::time::Instant::now() + Duration::from_secs(90);
-    let stop = loop {
-        s.tick().unwrap();
-        let stop = fs::read_dir(home.join("events"))
-            .unwrap()
-            .flatten()
-            .find_map(|e| {
-                let v: Value = serde_json::from_slice(&fs::read(e.path()).ok()?).ok()?;
-                (v["backend"] == "agy"
-                    && v["execution"] == execution.as_str()
-                    && v["payload"]["hookEventName"] == "Stop")
-                    .then_some(v)
-            });
-        if stop.is_some() || std::time::Instant::now() > deadline {
-            break stop;
-        }
-        std::thread::sleep(Duration::from_millis(500));
+    let socket = crate::runtime::socket_path(&home, "host.sock").unwrap();
+    let pane = h.split(':').next().unwrap().to_owned();
+    let keys = |keys: &[&str]| {
+        let status = std::process::Command::new("tmux")
+            .arg("-S")
+            .arg(&socket)
+            .args(["send-keys", "-t", &pane])
+            .args(keys)
+            .status();
+        assert!(status.unwrap().success());
     };
-    let queued = s
-        .state
-        .tickets
-        .iter()
-        .find(|t| json!(t.id) == ticket["ticket"])
-        .unwrap()
-        .status
-        .clone();
+    let until = |s: &mut Supervisor, what: &str, done: &dyn Fn(&Supervisor) -> bool| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(90);
+        while !done(s) {
+            if std::time::Instant::now() > deadline {
+                let screen = s.host.screen(&h, false).unwrap_or_default();
+                s.host.close().unwrap();
+                panic!("timed out waiting for {what}\n{screen}");
+            }
+            s.tick().unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let ticket = |s: &mut Supervisor, text: &str| {
+        let response = s
+            .command(&request(
+                json!({"op":"ticket","name":"gem-clean","text":text}),
+            ))
+            .unwrap();
+        response["ticket"].as_str().unwrap().to_owned()
+    };
+    let status = |s: &Supervisor, id: &str| {
+        s.state
+            .tickets
+            .iter()
+            .find(|t| t.id == id)
+            .unwrap()
+            .status
+            .clone()
+    };
+    let report = |s: &Supervisor, id: &str| {
+        s.state
+            .reports
+            .iter()
+            .find(|r| r.ticket.as_deref() == Some(id))
+            .map(|r| (r.outcome.clone(), r.text.clone()))
+    };
+    // A ticket runs and reports its reply.
+    let pong = ticket(&mut s, "Reply with the single word PONG.");
+    until(&mut s, "the PONG report", &|s| report(s, &pong).is_some());
+    println!("ticket: {:?}", report(&s, &pong).unwrap());
+    // A draft in the composer holds the queue; clearing it releases the ticket.
+    s.host.paste(&h, "a draft the cook is typing").unwrap();
+    let held = ticket(&mut s, "Reply with the single word DRAFTOK.");
+    for _ in 0..30 {
+        s.tick().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let while_draft = status(&s, &held);
+    keys(&["C-u"]);
+    until(&mut s, "the DRAFTOK report", &|s| {
+        report(s, &held).is_some()
+    });
+    println!(
+        "draft: {while_draft} while the draft was there, then {:?}",
+        report(&s, &held).unwrap()
+    );
+    // Esc interrupts the turn.
+    let counting = ticket(&mut s, "Count from 1 to 400 in words, one number per line.");
+    until(&mut s, "the counting turn", &|s| {
+        status(s, &counting) == "delivered"
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    s.command(&request(
+        json!({"op":"press","name":"gem-clean","key":"Escape","expect":"esc to cancel"}),
+    ))
+    .unwrap();
+    until(&mut s, "the interrupted report", &|s| {
+        report(s, &counting).is_some()
+    });
+    println!("Esc: {:?}", report(&s, &counting).unwrap());
+    // In agy's default mode a command asks first; press Enter --expect approves it.
+    keys(&["BTab"]);
+    keys(&["BTab"]);
+    let touch = ticket(
+        &mut s,
+        "Use your shell tool to run exactly this command: touch perm-probe.txt",
+    );
+    until(&mut s, "the permission prompt", &|s| {
+        s.state.agents["gem-clean"].blocked.is_some()
+    });
+    let blocked = s.state.agents["gem-clean"].blocked.clone().unwrap().reason;
+    s.command(&request(
+        json!({"op":"press","name":"gem-clean","key":"Enter","expect":"Run this command?"}),
+    ))
+    .unwrap();
+    until(&mut s, "the approved report", &|s| {
+        report(s, &touch).is_some()
+    });
+    println!("blocked: {blocked}; then {:?}", report(&s, &touch).unwrap());
+    let stops = fs::read_dir(home.join("events")).unwrap().count();
     s.command(&request(json!({"op":"clock-out","name":"gem-clean"})))
         .unwrap();
     s.host.close().unwrap();
-    let stop = stop.expect("kitchen's Stop hook did not fire");
-    assert_eq!(
-        stop["payload"]["lastUserInput"],
-        "Reply with the single word OK."
-    );
-    assert_eq!(
-        ticket["warnings"][0],
-        "Queued, but agy cooks can't take tickets in this kitchen build, so it won't be delivered."
-    );
-    assert_eq!(queued, "queued");
+    assert!(report(&s, &pong).unwrap().1.contains("PONG"));
+    assert_eq!(while_draft, "queued");
+    assert!(report(&s, &held).unwrap().1.contains("DRAFTOK"));
+    assert_eq!(report(&s, &counting).unwrap().0, "interrupted");
+    assert!(blocked.contains("touch perm-probe.txt"), "{blocked}");
+    assert_eq!(report(&s, &touch).unwrap().0, "completed");
+    assert!(root.join("clean/perm-probe.txt").exists());
+    assert_eq!(stops, 0, "spooled hooks were left behind");
     assert!(!log.exists());
+}
+
+/// An agy pane a test drives: its status records, its screen, and what kitchen typed into it.
+#[derive(Clone, Default)]
+struct AgyPane(std::sync::Arc<std::sync::Mutex<PaneState>>);
+#[derive(Default)]
+struct PaneState {
+    records: Vec<String>,
+    screen: String,
+    typed: Vec<String>,
+    lost: bool,
+    /// The pane ignores pastes, or still shows the ticket after Enter.
+    deaf: bool,
+    stuck: bool,
+}
+const EMPTY: &str = include_str!("../../tests/agy-1.5.14/screen-empty.txt");
+impl Host for AgyPane {
+    fn start(&mut self, _: &crate::session::Launch) -> Result<String> {
+        unimplemented!()
+    }
+    fn alive(&mut self, _: &str) -> bool {
+        true
+    }
+    fn stop(&mut self, _: &str) -> Result<()> {
+        Ok(())
+    }
+    fn view(&self, _: &str) -> String {
+        String::new()
+    }
+    fn close(&mut self) -> Result<()> {
+        Ok(())
+    }
+    fn screen(&self, _: &str, _: bool) -> Result<String> {
+        Ok(self.0.lock().unwrap().screen.clone())
+    }
+    fn cursor(&self, _: &str) -> Result<(u16, u16)> {
+        Ok((2, 8))
+    }
+    fn status(&self, _: &str, from: u64) -> Result<crate::tap::Tap> {
+        let p = self.0.lock().unwrap();
+        if p.lost {
+            return Err(crate::tap::TapError::Lost.into());
+        }
+        let records = p.records[from as usize..]
+            .iter()
+            .map(|r| crate::tap::parse(r).unwrap())
+            .collect();
+        Ok(crate::tap::Tap {
+            records,
+            offset: p.records.len() as u64,
+        })
+    }
+    fn paste(&self, _: &str, text: &str) -> Result<()> {
+        let mut p = self.0.lock().unwrap();
+        if !p.deaf && text.starts_with("Kitchen ticket ") {
+            p.screen = EMPTY.replacen("\n>\n", &format!("\n> {text}\n"), 1);
+        }
+        p.typed.push(text.into());
+        Ok(())
+    }
+    fn press(&self, _: &str, key: &str) -> Result<()> {
+        let mut p = self.0.lock().unwrap();
+        if key == "Enter" && !p.stuck {
+            p.screen = EMPTY.into();
+        }
+        p.typed.push(key.into());
+        Ok(())
+    }
+}
+impl AgyPane {
+    /// Appends status records written without their `app` field, such as `done:msg=…`.
+    fn records(&self, records: &[&str]) {
+        let mut p = self.0.lock().unwrap();
+        p.records
+            .extend(records.iter().map(|r| match r.split_once(":msg=") {
+                Some((head, msg)) => format!("state={head}:app=antigravity:msg={msg}"),
+                None => format!("state={r}:app=antigravity"),
+            }));
+    }
+}
+
+/// A ready agy cook "gem" on a test pane, with agy's transcripts under the returned folder.
+fn agy_cook() -> (tempfile::TempDir, Supervisor, AgyPane, PathBuf) {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("kitchens/test");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join("project.json"),
+        json!({"name":"test","cwd":home}).to_string(),
+    )
+    .unwrap();
+    let pane = AgyPane::default();
+    pane.0.lock().unwrap().screen = EMPTY.into();
+    pane.records(&["idle"]);
+    let mut s = Supervisor::new(home.clone(), Box::new(pane.clone())).unwrap();
+    let cli = fs::canonicalize(root.path()).unwrap().join("cli");
+    s.agy.cli = Some(cli.clone());
+    s.state.agents.insert("gem".into(), serde_json::from_value(json!({"name":"gem","role":"eng","cwd":home,"execution":"e1","backend":"agy","handle":{"Hosted":"%1:1"},"socket":null,"ready":true,"busy":false})).unwrap());
+    let logs = cli.join("brain/c1/.system_generated/logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(
+        logs.join("transcript_full.jsonl"),
+        include_str!("../../tests/agy-1.5.14/transcript_full.jsonl"),
+    )
+    .unwrap();
+    (root, s, pane, logs.join("transcript_full.jsonl"))
+}
+
+/// Spools one of kitchen's agy hooks for "gem".
+fn agy_hook(s: &Supervisor, event: &str, extra: Value) {
+    let transcript = s
+        .agy
+        .cli
+        .as_ref()
+        .unwrap()
+        .join("brain/c1/.system_generated/logs/transcript_full.jsonl");
+    let mut payload = json!({"hookEventName":event,"conversationId":"c1","transcriptPath":transcript,"invocationNum":0,"error":""});
+    payload
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    let name = format!(
+        "{:020}-x.json",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    fs::write(
+        s.home.join("events").join(name),
+        json!({"backend":"agy","owned":true,"execution":"e1","payload":payload}).to_string(),
+    )
+    .unwrap();
+}
+
+/// Ticks until the composer has settled and the ticket `id` is pasted.
+fn agy_submit(s: &mut Supervisor, id: &str) {
+    s.state.tickets.push(Ticket {
+        id: id.into(),
+        cook: "gem".into(),
+        text: "work".into(),
+        status: "queued".into(),
+        origin: None,
+        reply_to: None,
+    });
+    for _ in 0..4 {
+        s.tick().unwrap();
+        std::thread::sleep(Duration::from_millis(160));
+    }
+}
+
+fn ticket_report(s: &Supervisor, id: &str) -> Option<(String, String)> {
+    s.state
+        .reports
+        .iter()
+        .find(|r| r.ticket.as_deref() == Some(id))
+        .map(|r| (r.outcome.clone(), r.text.clone()))
+}
+
+const A1: &str = "a1a1a1a1-0000";
+const A1_INPUT: &str = "Kitchen ticket a1a1a1a1\nwork";
+
+#[test]
+fn agy_ticket_is_delivered_on_acceptance_and_reported_from_its_transcript() {
+    for stop_first in [false, true] {
+        let (_root, mut s, pane, _) = agy_cook();
+        agy_submit(&mut s, A1);
+        assert_eq!(
+            pane.0.lock().unwrap().typed,
+            ["Kitchen ticket a1a1a1a1", "C-j", "work", "Enter"]
+        );
+        assert_eq!(s.state.tickets[0].status, "delivering");
+        agy_hook(&s, "PreInvocation", json!({"lastUserInput":A1_INPUT}));
+        pane.records(&["working"]);
+        s.tick().unwrap();
+        assert_eq!(s.state.tickets[0].status, "delivered");
+        if stop_first {
+            agy_hook(&s, "Stop", json!({}));
+            s.tick().unwrap();
+        }
+        pane.records(&["done:msg=VGhl", "idle"]);
+        s.tick().unwrap();
+        // A Stop that comes a little after done still reports the turn, with no pause.
+        assert_eq!(ticket_report(&s, A1).is_some(), stop_first);
+        assert!(s.state.agents["gem"].paused.is_none());
+        agy_hook(&s, "Stop", json!({}));
+        s.tick().unwrap();
+        let (outcome, text) = ticket_report(&s, A1).unwrap();
+        assert_eq!(outcome, "completed");
+        assert!(
+            text.starts_with("The `viaadddir` echo tool returned:"),
+            "{text}"
+        );
+        assert_eq!(s.state.reports.len(), 1, "{:?}", s.state.reports);
+        let a = &s.state.agents["gem"];
+        assert!(!a.busy && a.active.is_none() && a.paused.is_none());
+        assert_eq!(fs::read_dir(s.home.join("events")).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn agy_missing_stop_holds_the_queue_until_unpause_or_a_late_stop() {
+    for late_stop in [false, true] {
+        let (_root, mut s, pane, transcript) = agy_cook();
+        agy_submit(&mut s, A1);
+        agy_hook(&s, "PreInvocation", json!({"lastUserInput":A1_INPUT}));
+        pane.records(&["working", "done:msg=VGhl", "idle"]);
+        s.tick().unwrap();
+        // Within the wait nothing happens; past it the cook pauses with the ticket still active.
+        assert!(s.state.agents["gem"].paused.is_none());
+        let track = s.state.agents.get_mut("gem").unwrap().agy.as_mut().unwrap();
+        *track.turn.as_mut().unwrap().finishing.as_mut().unwrap() -= 10;
+        s.tick().unwrap();
+        let a = &s.state.agents["gem"];
+        assert!(
+            a.paused
+                .as_deref()
+                .unwrap()
+                .contains("Stop hook didn't arrive within 10 s"),
+            "{:?}",
+            a.paused
+        );
+        assert_eq!(a.active.as_deref(), Some(A1));
+        // A later manual turn in the transcript doesn't change which reply the ticket gets.
+        fs::write(&transcript, format!("{}{}\n", fs::read_to_string(&transcript).unwrap(), json!({"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nhello\n</USER_REQUEST>"}))).unwrap();
+        if late_stop {
+            agy_hook(&s, "Stop", json!({}));
+        } else {
+            s.command(&request(json!({"op":"unpause","name":"gem"})))
+                .unwrap();
+        }
+        s.tick().unwrap();
+        let (outcome, text) = ticket_report(&s, A1).unwrap();
+        assert_eq!(outcome, "completed");
+        assert!(
+            text.starts_with("The `viaadddir` echo tool returned:"),
+            "{text}"
+        );
+        assert!(s.state.agents["gem"].paused.is_none());
+    }
+}
+
+#[test]
+fn agy_unsettled_unconfirmed_and_unaccepted_tickets_are_never_delivered_or_resent() {
+    // A draft in the composer keeps the ticket queued.
+    let (_root, mut s, pane, _) = agy_cook();
+    pane.0.lock().unwrap().screen = include_str!("../../tests/agy-1.5.14/screen-draft.txt").into();
+    agy_submit(&mut s, A1);
+    assert_eq!(s.state.tickets[0].status, "queued");
+    assert!(pane.0.lock().unwrap().typed.is_empty());
+    // A paste that doesn't show reports the ticket and pauses the cook; one that isn't taken by
+    // Enter reports it; neither is resent.
+    for (deaf, stuck, want) in [
+        (true, false, "delivery not confirmed"),
+        (false, true, "not acknowledged by agy"),
+    ] {
+        let (_root, mut s, pane, _) = agy_cook();
+        (pane.0.lock().unwrap().deaf, pane.0.lock().unwrap().stuck) = (deaf, stuck);
+        agy_submit(&mut s, A1);
+        let (outcome, text) = ticket_report(&s, A1).unwrap();
+        assert_eq!(outcome, "interrupted");
+        assert!(text.contains(want), "{text}");
+        assert_eq!(s.state.agents["gem"].paused.is_some(), deaf);
+        assert_eq!(
+            pane.0
+                .lock()
+                .unwrap()
+                .typed
+                .iter()
+                .filter(|t| *t == "work")
+                .count(),
+            1
+        );
+    }
+    // A turn that opens without the ticket's marker leaves it unacknowledged.
+    let (_root, mut s, pane, _) = agy_cook();
+    agy_submit(&mut s, A1);
+    agy_hook(
+        &s,
+        "PreInvocation",
+        json!({"lastUserInput":"something the cook typed"}),
+    );
+    pane.records(&["working", "done", "idle"]);
+    agy_hook(&s, "Stop", json!({}));
+    s.tick().unwrap();
+    assert_eq!(
+        ticket_report(&s, A1).unwrap(),
+        (
+            "interrupted".into(),
+            "not acknowledged by agy; not resent".into()
+        )
+    );
+}
+
+#[test]
+fn agy_blocks_errors_silence_interrupts_and_a_lost_tap() {
+    let (_root, mut s, pane, transcript) = agy_cook();
+    agy_submit(&mut s, A1);
+    agy_hook(&s, "PreInvocation", json!({"lastUserInput":A1_INPUT}));
+    // "Approve Bash: touch x"
+    pane.records(&[
+        "working",
+        "blocked:kind=permission:msg=QXBwcm92ZSBCYXNoOiB0b3VjaCB4",
+    ]);
+    s.tick().unwrap();
+    let blocked = s.state.agents["gem"].blocked.clone().unwrap().reason;
+    assert_eq!(
+        blocked,
+        "agy blocked, needs approval: Approve Bash: touch x"
+    );
+    pane.records(&["working"]);
+    s.tick().unwrap();
+    assert!(s.state.agents["gem"].blocked.is_none());
+    // agy fails the turn: reported failed with agy's message; the cook stays ready.
+    pane.records(&["error:msg=Ym9vbQ=="]);
+    agy_hook(&s, "Stop", json!({"error":"agent executor error"}));
+    s.tick().unwrap();
+    assert_eq!(
+        ticket_report(&s, A1).unwrap(),
+        ("failed".into(), "boom".into())
+    );
+    assert!(s.state.agents["gem"].paused.is_none());
+    // A SILENT reply is saved without notifying anyone.
+    let line = json!({"type":"PLANNER_RESPONSE","status":"DONE","content":"SILENT"});
+    fs::write(&transcript, format!("{}\n{line}\n", json!({"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nKitchen ticket b2b2b2b2\n"}))).unwrap();
+    pane.records(&["idle"]);
+    agy_submit(&mut s, "b2b2b2b2-0000");
+    agy_hook(
+        &s,
+        "PreInvocation",
+        json!({"lastUserInput":"Kitchen ticket b2b2b2b2\nwork"}),
+    );
+    pane.records(&["working", "done", "idle"]);
+    agy_hook(&s, "Stop", json!({}));
+    s.tick().unwrap();
+    let silent = s
+        .state
+        .reports
+        .iter()
+        .find(|r| r.ticket.as_deref() == Some("b2b2b2b2-0000"))
+        .unwrap();
+    assert!(silent.acknowledged && silent.text == "SILENT", "{silent:?}");
+    // Esc: an idle with no done after the turn opened interrupts it.
+    agy_submit(&mut s, "c3c3c3c3-0000");
+    agy_hook(
+        &s,
+        "PreInvocation",
+        json!({"lastUserInput":"Kitchen ticket c3c3c3c3\nwork"}),
+    );
+    pane.records(&["working", "idle"]);
+    s.tick().unwrap();
+    assert_eq!(ticket_report(&s, "c3c3c3c3-0000").unwrap().0, "interrupted");
+    // A lost tap pauses the cook.
+    pane.0.lock().unwrap().lost = true;
+    s.tick().unwrap();
+    assert!(
+        s.state.agents["gem"]
+            .paused
+            .as_deref()
+            .unwrap()
+            .starts_with("agy status tap lost")
+    );
 }
