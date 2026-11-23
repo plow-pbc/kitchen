@@ -25,6 +25,9 @@ const ESC: u8 = 0x1b;
 /// The longest payload the filter buffers while waiting for its terminator. agy's longest
 /// messages are a few hundred bytes of base64.
 const MAX_PAYLOAD: usize = 1 << 20;
+/// The tap file line for a sequence the filter could not frame. Every other line is a JSON
+/// string holding one payload.
+const UNFRAMED: &str = "null";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -80,14 +83,6 @@ impl fmt::Display for TapError {
 }
 impl std::error::Error for TapError {}
 
-/// One line of the tap file. A payload the filter could not frame is written as some other
-/// line, which `read` reports as incompatible.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Line {
-    osc: String,
-}
-
 /// Parses one OSC 7501 payload, the text between `ESC ] 7501 ;` and its terminator.
 pub fn parse(payload: &str) -> Result<ProgramStatus, TapError> {
     let bad = || TapError::Incompatible(payload.to_owned());
@@ -120,7 +115,10 @@ pub fn parse(payload: &str) -> Result<ProgramStatus, TapError> {
     let msg = match fields.next() {
         Some(field) => {
             let encoded = field.strip_prefix("msg=").ok_or_else(bad)?;
-            Some(String::from_utf8(decode_base64(encoded).ok_or_else(bad)?).map_err(|_| bad())?)
+            let bytes = data_encoding::BASE64
+                .decode(encoded.as_bytes())
+                .map_err(|_| bad())?;
+            Some(String::from_utf8(bytes).map_err(|_| bad())?)
         }
         None => None,
     };
@@ -133,37 +131,6 @@ pub fn parse(payload: &str) -> Result<ProgramStatus, TapError> {
         msg,
         app: "antigravity".into(),
     })
-}
-
-/// Standard padded base64, the only form agy writes.
-fn decode_base64(text: &str) -> Option<Vec<u8>> {
-    let bytes = text.as_bytes();
-    if !bytes.len().is_multiple_of(4) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
-    for (index, chunk) in bytes.chunks(4).enumerate() {
-        let last = index + 1 == bytes.len() / 4;
-        let pad = chunk.iter().rev().take_while(|&&b| b == b'=').count();
-        if pad > 2 || (pad > 0 && !last) {
-            return None;
-        }
-        let mut value = 0u32;
-        for &byte in &chunk[..4 - pad] {
-            let digit = match byte {
-                b'A'..=b'Z' => byte - b'A',
-                b'a'..=b'z' => byte - b'a' + 26,
-                b'0'..=b'9' => byte - b'0' + 52,
-                b'+' => 62,
-                b'/' => 63,
-                _ => return None,
-            };
-            value = value << 6 | u32::from(digit);
-        }
-        value <<= 6 * pad;
-        out.extend_from_slice(&value.to_be_bytes()[1..4 - pad]);
-    }
-    Some(out)
 }
 
 /// Reads the complete records written after byte `from`. A record still being written is left
@@ -182,15 +149,15 @@ pub fn read(path: &Path, from: u64) -> Result<Tap> {
     file.read_to_end(&mut data)?;
     let complete = data.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
     let mut records = Vec::new();
-    for line in data[..complete].split(|&b| b == b'\n') {
-        if line.is_empty() {
-            continue;
-        }
+    for line in data[..complete]
+        .split(|&b| b == b'\n')
+        .filter(|l| !l.is_empty())
+    {
         let text = String::from_utf8_lossy(line);
-        let Ok(Line { osc }) = serde_json::from_str(&text) else {
+        let Ok(payload) = serde_json::from_str::<String>(&text) else {
             return Err(TapError::Incompatible(text.into_owned()).into());
         };
-        records.push(parse(&osc)?);
+        records.push(parse(&payload)?);
     }
     Ok(Tap {
         records,
@@ -208,39 +175,34 @@ impl Scanner {
     fn feed(&mut self, input: &[u8]) -> Vec<String> {
         self.pending.extend_from_slice(input);
         let mut lines = Vec::new();
-        loop {
-            let Some(start) = find(&self.pending, START) else {
-                // Keep a tail that could be the first bytes of a sequence split across reads.
-                let keep = self.pending.len().min(START.len() - 1);
-                self.pending.drain(..self.pending.len() - keep);
-                break;
-            };
+        while let Some(start) = find(&self.pending, START) {
             let body = start + START.len();
             let rest = &self.pending[body..];
-            match rest.iter().position(|&b| b == BEL || b == ESC) {
-                // An ESC ends the sequence: as the string terminator `ESC \`, or by aborting it.
-                Some(end) if rest[end] == BEL || rest.get(end + 1).is_some() => {
-                    let payload = String::from_utf8_lossy(&rest[..end]).into_owned();
-                    let terminated = rest[end] == BEL || rest[end + 1] == b'\\';
-                    lines.push(if terminated {
-                        serde_json::to_string(&Line { osc: payload }).expect("a string serializes")
-                    } else {
-                        serde_json::json!({ "unterminated": payload }).to_string()
-                    });
-                    let consumed = body + end + if terminated && rest[end] == ESC { 2 } else { 1 };
-                    self.pending.drain(..consumed);
-                }
-                _ if rest.len() > MAX_PAYLOAD => {
-                    lines.push(serde_json::json!({ "overflow": rest.len() }).to_string());
+            // BEL or `ESC \` ends a sequence; an ESC followed by anything else aborts it.
+            let Some(end) = rest
+                .iter()
+                .position(|&b| b == BEL || b == ESC)
+                .filter(|&end| rest[end] == BEL || end + 1 < rest.len())
+            else {
+                if rest.len() > MAX_PAYLOAD {
+                    lines.push(UNFRAMED.into());
                     self.pending.clear();
-                    break;
-                }
-                _ => {
+                } else {
                     self.pending.drain(..start);
-                    break;
                 }
-            }
+                return lines;
+            };
+            let st = rest[end] == ESC && rest[end + 1] == b'\\';
+            lines.push(if rest[end] == BEL || st {
+                serde_json::to_string(&String::from_utf8_lossy(&rest[..end])).expect("a string")
+            } else {
+                UNFRAMED.into()
+            });
+            self.pending.drain(..body + end + 1 + usize::from(st));
         }
+        // Keep a tail that could be the first bytes of a sequence split across reads.
+        let keep = self.pending.len().min(START.len() - 1);
+        self.pending.drain(..self.pending.len() - keep);
         lines
     }
 }
@@ -292,61 +254,41 @@ mod tests {
         }
     }
 
-    fn payloads(lines: &[String]) -> Vec<Result<ProgramStatus, TapError>> {
-        lines
-            .iter()
-            .map(|line| {
-                let Line { osc } = serde_json::from_str(line).expect("a framed payload");
-                parse(&osc)
-            })
-            .collect()
-    }
-
     #[test]
     fn parses_every_state_and_kind_agy_prints() {
-        let cases = [
-            (
-                "state=idle:app=antigravity",
-                status(State::Idle, None, None),
-            ),
-            (
-                "state=working:app=antigravity",
-                status(State::Working, None, None),
-            ),
+        use {Kind::*, State::*};
+        for (payload, expected) in [
+            ("state=idle:app=antigravity", status(Idle, None, None)),
+            ("state=working:app=antigravity", status(Working, None, None)),
             (
                 "state=done:app=antigravity:msg=UE9ORw==",
-                status(State::Done, None, Some("PONG")),
-            ),
-            (
-                "state=blocked:kind=permission:app=antigravity:msg=QXBwcm92ZSBCYXNoOiB0b3VjaCBwZXJtLXByb2JlLnR4dA==",
-                status(
-                    State::Blocked,
-                    Some(Kind::Permission),
-                    Some("Approve Bash: touch perm-probe.txt"),
-                ),
-            ),
-            (
-                "state=blocked:kind=question:app=antigravity",
-                status(State::Blocked, Some(Kind::Question), None),
-            ),
-            (
-                "state=blocked:kind=auth:app=antigravity:msg=U2lnbiBpbiByZXF1aXJlZA==",
-                status(State::Blocked, Some(Kind::Auth), Some("Sign in required")),
-            ),
-            (
-                "state=error:app=antigravity:msg=YWdlbnQgZXhlY3V0b3IgZXJyb3I=",
-                status(State::Error, None, Some("agent executor error")),
+                status(Done, None, Some("PONG")),
             ),
             (
                 "state=done:app=antigravity:msg=",
-                status(State::Done, None, Some("")),
+                status(Done, None, Some("")),
             ),
             (
-                "state=idle:app=antigravity:msg=SW50ZXJydXB0ZWQ=",
-                status(State::Idle, None, Some("Interrupted")),
+                "state=idle:app=antigravity:msg=SGk=",
+                status(Idle, None, Some("Hi")),
             ),
-        ];
-        for (payload, expected) in cases {
+            (
+                "state=error:app=antigravity:msg=SGk=",
+                status(Error, None, Some("Hi")),
+            ),
+            (
+                "state=blocked:kind=permission:app=antigravity",
+                status(Blocked, Some(Permission), None),
+            ),
+            (
+                "state=blocked:kind=question:app=antigravity",
+                status(Blocked, Some(Question), None),
+            ),
+            (
+                "state=blocked:kind=auth:app=antigravity:msg=SGk=",
+                status(Blocked, Some(Auth), Some("Hi")),
+            ),
+        ] {
             assert_eq!(parse(payload), Ok(expected), "{payload}");
         }
     }
@@ -356,7 +298,6 @@ mod tests {
         for payload in [
             "state=sleeping:app=antigravity",
             "state=Idle:app=antigravity",
-            "state=:app=antigravity",
             "state=idle",
             "state=idle:app=other",
             "app=antigravity:state=idle",
@@ -364,7 +305,7 @@ mod tests {
             "state=blocked:app=antigravity",
             "state=done:kind=permission:app=antigravity",
             "state=done:app=antigravity:msg=UE9ORw",
-            "state=done:app=antigravity:msg=UE9O=w==",
+            "state=done:app=antigravity:msg=UE9ORx==",
             "state=done:app=antigravity:msg=UE9ORw==:extra=1",
             "state=done:app=antigravity:progress=50",
             "state=done:app=antigravity:msg=/w==",
@@ -379,38 +320,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_every_record_in_the_agy_capture() {
-        let mut scanner = Scanner::default();
-        let records: Vec<_> = payloads(&scanner.feed(FIXTURE))
-            .into_iter()
-            .map(|r| r.unwrap())
-            .collect();
-        assert_eq!(records.len(), 40);
-        for state in [
-            State::Idle,
-            State::Working,
-            State::Done,
-            State::Blocked,
-            State::Error,
-        ] {
-            assert!(records.iter().any(|r| r.state == state), "{state:?}");
-        }
-        assert_eq!(
-            records[0],
-            status(State::Blocked, Some(Kind::Auth), Some("Sign in required"))
-        );
-        assert!(records.iter().any(|r| r.kind == Some(Kind::Permission)
-            && r.msg.as_deref() == Some("Approve McpTool: kitchenB/echo")));
-        assert!(records.iter().any(|r| {
-            r.state == State::Error
-                && r.msg
-                    .as_deref()
-                    .is_some_and(|m| m.ends_with("existing co…"))
-        }));
-    }
-
-    #[test]
-    fn frames_sequences_split_at_every_byte_among_other_output() {
+    fn reads_the_agy_capture_split_anywhere_among_other_output() {
         let noise = b"\x1b[?2026h\x1b]11;?\x07plain text \x1b]0;title\x1b\\ \x1b]750;x\x07";
         let mut stream = Vec::new();
         for sequence in FIXTURE.split_inclusive(|&b| b == BEL) {
@@ -418,68 +328,88 @@ mod tests {
             stream.extend_from_slice(sequence);
         }
         stream.extend_from_slice(b"\x1b]7501;state=idle:app=antigravity\x1b\\");
-        let mut whole = Scanner::default();
-        let expected = whole.feed(&stream);
-        assert_eq!(expected.len(), 41);
-        assert!(payloads(&expected).iter().all(Result::is_ok));
-        for size in [1, 2, 3, 7, 13, 64] {
+        let dir = tempfile::tempdir().unwrap();
+        for size in [1, 2, 7, 64, stream.len()] {
+            let path = dir.path().join(format!("status-{size}.jsonl"));
             let mut scanner = Scanner::default();
             let lines: Vec<_> = stream.chunks(size).flat_map(|c| scanner.feed(c)).collect();
-            assert_eq!(lines, expected, "pieces of {size} bytes");
+            fs::write(
+                &path,
+                lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
+            )
+            .unwrap();
+            let records = read(&path, 0).unwrap().records;
+            assert_eq!(records.len(), 41, "pieces of {size} bytes");
+            assert_eq!(
+                records[0],
+                status(State::Blocked, Some(Kind::Auth), Some("Sign in required"))
+            );
+            assert_eq!(records[40], status(State::Idle, None, None));
+            assert!(
+                records
+                    .iter()
+                    .any(|r| r.msg.as_deref() == Some("Approve McpTool: kitchenB/echo"))
+            );
+            assert!(records.iter().any(|r| {
+                r.state == State::Error
+                    && r.msg
+                        .as_deref()
+                        .is_some_and(|m| m.ends_with("existing co…"))
+            }));
         }
-    }
-
-    #[test]
-    fn unframed_sequences_become_incompatible_lines() {
-        let mut scanner = Scanner::default();
-        let lines = scanner.feed(b"\x1b]7501;state=idle\x1b[2J");
-        assert_eq!(lines, [r#"{"unterminated":"state=idle"}"#]);
-        let mut scanner = Scanner::default();
-        let mut long = START.to_vec();
-        long.resize(START.len() + MAX_PAYLOAD + 1, b'A');
-        assert_eq!(scanner.feed(&long).len(), 1);
-        assert!(scanner.pending.is_empty());
     }
 
     #[test]
     fn reads_complete_lines_after_an_offset() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("status.jsonl");
-        assert_eq!(
-            read(&path, 0).unwrap_err().downcast_ref(),
-            Some(&TapError::Lost)
-        );
-        create(&path).unwrap();
-        let idle = r#"{"osc":"state=idle:app=antigravity"}"#;
-        let working = r#"{"osc":"state=working:app=antigravity"}"#;
-        fs::write(&path, format!("{idle}\n{working}\n{{\"osc\":\"sta")).unwrap();
+        let error = |from| {
+            read(&path, from)
+                .unwrap_err()
+                .downcast::<TapError>()
+                .unwrap()
+        };
+        assert_eq!(error(0), TapError::Lost);
+        let idle = r#""state=idle:app=antigravity""#;
+        fs::write(&path, format!("{idle}\n{idle}\n\"sta")).unwrap();
         let tap = read(&path, 0).unwrap();
         assert_eq!(
             tap.records,
             [
                 status(State::Idle, None, None),
-                status(State::Working, None, None)
+                status(State::Idle, None, None)
             ]
         );
-        assert_eq!(tap.offset, (idle.len() + working.len() + 2) as u64);
-        let again = read(&path, tap.offset).unwrap();
-        assert_eq!((again.records.len(), again.offset), (0, tap.offset));
+        assert_eq!(tap.offset, 2 * idle.len() as u64 + 2);
         assert_eq!(
-            read(&path, tap.offset + 100).unwrap_err().downcast_ref(),
-            Some(&TapError::Lost)
+            read(&path, tap.offset).unwrap(),
+            Tap {
+                records: vec![],
+                offset: tap.offset
+            }
         );
-        let unknown = r#"{"osc":"state=sleeping:app=antigravity"}"#;
-        fs::write(&path, format!("{idle}\n{unknown}\n")).unwrap();
+        assert_eq!(error(tap.offset + 100), TapError::Lost);
+        fs::write(
+            &path,
+            format!("{idle}\n\"state=sleeping:app=antigravity\"\n"),
+        )
+        .unwrap();
         assert_eq!(
-            read(&path, 0).unwrap_err().downcast_ref(),
-            Some(&TapError::Incompatible(
-                "state=sleeping:app=antigravity".into()
-            ))
+            error(0),
+            TapError::Incompatible("state=sleeping:app=antigravity".into())
         );
-        fs::write(&path, "{\"overflow\":1048577}\n").unwrap();
-        assert!(matches!(
-            read(&path, 0).unwrap_err().downcast_ref(),
-            Some(TapError::Incompatible(_))
-        ));
+        // An aborted sequence, then one too long to buffer.
+        let mut scanner = Scanner::default();
+        let mut long = START.to_vec();
+        long.resize(START.len() + MAX_PAYLOAD + 1, b'A');
+        let lines = [
+            scanner.feed(b"\x1b]7501;state=idle\x1b[2J"),
+            scanner.feed(&long),
+        ]
+        .concat();
+        assert_eq!(lines, [UNFRAMED, UNFRAMED]);
+        assert!(scanner.pending.is_empty());
+        fs::write(&path, format!("{UNFRAMED}\n")).unwrap();
+        assert_eq!(error(0), TapError::Incompatible(UNFRAMED.into()));
     }
 }

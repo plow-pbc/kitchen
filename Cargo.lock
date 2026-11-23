@@ -494,6 +494,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "clap",
+ "data-encoding",
  "libc",
  "minisign",
  "minisign-verify",
