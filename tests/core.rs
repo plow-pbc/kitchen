@@ -6494,6 +6494,73 @@ fn snapshots_show_liveness_from_the_hosts_last_check() {
 }
 
 #[test]
+fn a_ticket_queued_elsewhere_whose_link_failed_says_dont_send_again() {
+    let k = Kitchen::new();
+    k.open();
+    let main = k.instance();
+    fs::write(main.join("config.toml"), "board = true\n").unwrap();
+    let other = k.home.path().join("peer");
+    fs::create_dir_all(other.join(".kitchen")).unwrap();
+    fs::write(other.join(".kitchen/config.toml"), "board = true\n").unwrap();
+    k.command()
+        .current_dir(&other)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    let peer = fs::read_dir(k.home.path().join("kitchens"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| *p != main)
+        .unwrap();
+    // The sender's board passes the check, then fails to record the link.
+    let _stand_in = replace_supervisor(
+        &k,
+        r#"{"version":3,"board":true}"#,
+        Some((
+            "KITCHEN_TEST_SUPERVISOR_RECORD_REPLY",
+            r#"{"version":3,"error":"could not save the board"}"#,
+        )),
+    );
+    let sent = sous_in(
+        &k,
+        &main,
+        &[
+            "ticket",
+            "sous",
+            "Review it",
+            "--kitchen",
+            "peer",
+            "--ask",
+            "A1",
+            "--request-id",
+            "k1",
+        ],
+    )
+    .unwrap();
+    let id = sent["ticket"].as_str().unwrap();
+    let warnings = sent["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{sent}");
+    let warning = warnings[0].as_str().unwrap();
+    assert_eq!(
+        warning,
+        format!(
+            "Ticket {id} was queued in peer; only your board's link to it under A1 failed: could not save the board. Don't send it again."
+        )
+    );
+    // The receiver turning its board off and restarting changes nothing: there was no resend.
+    fs::write(other.join(".kitchen/config.toml"), "board = false\n").unwrap();
+    sous_in(&k, &peer, &["suspend"]).ok();
+    k.command()
+        .current_dir(&other)
+        .args(["open", "--detach", "--resume"])
+        .output()
+        .unwrap();
+    let theirs = k.call(&["status", "--full", "--kitchen", "peer"])["tickets"].clone();
+    assert_eq!(theirs.as_array().unwrap().len(), 1, "{theirs}");
+}
+
+#[test]
 fn a_peer_send_already_linked_to_another_ask_reports_that_link_and_no_retry() {
     let k = board_kitchen();
     let main = k.instance();

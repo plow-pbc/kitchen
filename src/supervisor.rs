@@ -1608,6 +1608,16 @@ fn stand_in(home: &Path, reply: &str) -> Result<()> {
                 stream.set_nonblocking(false)?;
                 let mut line = String::new();
                 BufReader::new(&stream).read_line(&mut line)?;
+                // A request that records a sent ticket can get a reply of its own.
+                let reply = match std::env::var("KITCHEN_TEST_SUPERVISOR_RECORD_REPLY") {
+                    Ok(record)
+                        if line.contains(r#""op":"peer-ticket""#)
+                            && line.contains(r#""ticket":""#) =>
+                    {
+                        record
+                    }
+                    _ => reply.to_owned(),
+                };
                 writeln!(stream, "{reply}")?;
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {

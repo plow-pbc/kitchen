@@ -381,9 +381,8 @@ struct Peer {
     ask: board::AskId,
     kitchen: String,
     instance: PathBuf,
-    /// The send's request ID, and the command that retries it under that ID.
+    /// The send's request ID.
     key: String,
-    retry: String,
 }
 
 /// An explainer link as the supervisor stores it: a URL as given, a path made absolute
@@ -665,12 +664,11 @@ fn run(cli: Cli) -> Result<()> {
                 Some(own) => {
                     let kitchen = project::read(&home)?.name;
                     let instance = fs::canonicalize(&home)?;
-                    // A linked send records its link in a second request, so a retry must reuse
-                    // the key or it would queue the ticket twice. The check uses it too, so a
-                    // retry passes it after the ask has closed.
-                    let given = request_id.is_some();
+                    // A linked send records its link in a second request, so the receiver keeps
+                    // its answer under a key. The check uses it too, so a retry passes it after
+                    // the ask has closed.
                     let mut request_id = request_id;
-                    if ask.is_some() && !given {
+                    if ask.is_some() && request_id.is_none() {
                         request_id = Some(uuid::Uuid::new_v4().simple().to_string());
                     }
                     let mut replay_only = false;
@@ -730,23 +728,12 @@ fn run(cli: Cli) -> Result<()> {
                         let key = request_id
                             .clone()
                             .expect("invariant: a linked send has a request ID");
-                        let mut retry: Vec<String> = env::args().collect();
-                        retry[0] = "kitchen".into();
-                        if !given {
-                            retry.extend(["--request-id".into(), key.clone()]);
-                        }
-                        let retry = retry
-                            .iter()
-                            .map(|a| platform::quote(a))
-                            .collect::<Vec<_>>()
-                            .join(" ");
                         peer = Some(Peer {
                             own: own.clone(),
                             ask,
                             kitchen,
                             instance,
                             key,
-                            retry,
                         });
                     }
                     Request::Ticket {
@@ -933,17 +920,11 @@ fn run(cli: Cli) -> Result<()> {
                 linked["ask"].as_str().unwrap_or_default()
             )),
             Ok(_) => {}
-            Err(error) => warnings.push(if kept {
-                format!(
-                    "Ticket {ticket} was queued in {}; only your board's link to it under {} failed: {error:#}. To record the link, run the send again with its request ID, which returns ticket {ticket} instead of queueing another: {}",
-                    peer.kitchen, peer.ask, peer.retry
-                )
-            } else {
-                format!(
-                    "Ticket {ticket} was queued in {}; only your board's link to it under {} failed: {error:#}. Don't send it again: {} keeps no request IDs, so a second send would queue a second ticket.",
-                    peer.kitchen, peer.ask, peer.kitchen
-                )
-            }),
+            // The receiver may not keep the key by the time a resend arrives, so none is advised.
+            Err(error) => warnings.push(format!(
+                "Ticket {ticket} was queued in {}; only your board's link to it under {} failed: {error:#}. Don't send it again.",
+                peer.kitchen, peer.ask
+            )),
         }
     }
     if let (Some(answer), Some(ticket)) = (answer, response["ticket"].as_str()) {
