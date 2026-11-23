@@ -929,6 +929,8 @@ impl Supervisor {
                 text,
                 silent,
             } => {
+                // A released turn may end after newer turns, so it never moves the history marker.
+                let released = a.released.as_deref() == Some(&id);
                 if !self
                     .state
                     .finish_turn(name, Some(&id), text.clone(), &outcome, silent)
@@ -936,7 +938,9 @@ impl Supervisor {
                     return;
                 }
                 let a = self.state.agents.get_mut(name).unwrap();
-                a.last_observed_turn = Some(id);
+                if !released {
+                    a.last_observed_turn = Some(id);
+                }
                 if matches!(a.handle, Handle::Starting) {
                     let failure = if outcome == "completed" {
                         match adapter(&mut self.claude, &mut self.codex, a.backend)
