@@ -7367,7 +7367,9 @@ fn the_live_board_ends_every_time_its_terminal_goes_away_mid_typing() {
         }
         drop(master);
         board.hang_up();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // On the way out the board asks its supervisor to sweep viewers, which may take its
+        // whole 2s timeout when the suite loads the machine; a board that stays has no end.
+        let deadline = Instant::now() + Duration::from_secs(20);
         while board.child.try_wait().unwrap().is_none() {
             assert!(
                 Instant::now() < deadline,
