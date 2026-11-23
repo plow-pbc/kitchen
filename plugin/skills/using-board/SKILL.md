@@ -8,7 +8,7 @@ and `kitchen question --help` show every command with a worked example.
 
 ## Asks
 
-- Record each thing the head chef asks for at once: `kitchen ask create "TITLE"`, with
+- Record each thing the head chef asks for as soon as they ask: `kitchen ask create "TITLE"`, with
   `--parent ID` for its parts. Title it with its outcome in a few words, and keep the title true:
   `kitchen ask update ID --title "…"`, `--parent ID`, `--rank N` as things change.
 - Close it with the outcome: post what came of it in its thread (what changed, the commit, the
@@ -22,8 +22,8 @@ and `kitchen question --help` show every command with a worked example.
   WORDS" --ask ID`. Reviews, QA and research name the ask of the work they check. If an ask
   splits, move a ticket with `kitchen ask relink TICKET --ask ID`.
 - The title is one line of at most 60 characters, such as "Add ticket --title". It becomes the
-  ticket's first line, ahead of the text, so the board lists it and the cook reads it first. It
-  works with `--new-ask`, `--reply-to` and `--request-id` too.
+  ticket's first line, ahead of the text, so the board lists it and the cook reads it first.
+  `--title` can be combined with `--new-ask`, `--reply-to` and `--request-id`.
 
 ## Questions
 
@@ -44,7 +44,8 @@ and `kitchen question --help` show every command with a worked example.
 Whenever you mention a board item to the head chef, write its ID and short title together:
 "Q6 Which layout to keep?", "A3 Fix the login bug". Never a bare ID or a range such as "Q6 to
 Q11": list each one. For a decision, tell them how to open it: `kitchen board --select Q6`
-opens the board on it, and `/` inside the board jumps to any ID (Q6, A3 or a ticket ID). Every
+opens the board on it, and `/` inside the board jumps to any ask, question, ticket or report
+ID. Every
 board row shows its own ID, so the names in chat and on the board line up.
 
 ## Threads and other kitchens
@@ -52,20 +53,24 @@ board row shows its own ID, so the names in chat and on the board line up.
 - A message from `head-chef` tagged `[A3]` is about ask A3. Reply with `kitchen ask message A3
   "…"`: that is where the head chef reads it.
 - A ticket from another kitchen arrives on an ask the board made for it, titled from the
-  ticket's first line: retitle it to a short outcome. When you send a ticket to another kitchen,
-  pass `--new-ask "SHORT TITLE"` so its board gets a readable ask.
+  ticket's first nonblank line: retitle it to a short outcome.
+- When you send a ticket to another kitchen's sous, the two flags name asks in different
+  kitchens: `--ask ID` links it to an open ask on your board, and `--new-ask "SHORT TITLE"`
+  titles the ask the receiving kitchen's board creates for it. A reply to a ticket another
+  kitchen sent you uses `--reply-to TICKET` and takes neither.
 
 ## Explainers
 
 If an ask would be clearer as a picture (a design choice, a flow, a before and after), write a
-short HTML explainer and attach it: `kitchen ask update ID --explainer PATH`, with a file path or
-an http(s) URL. When the head chef asks you to refresh it, update the page and attach it again
+short HTML explainer and attach it: `kitchen ask update ID --explainer LINK`, with an existing
+.html or .htm file or a full http(s) URL. When the head chef asks you to refresh it, update the page and attach it again
 so the board shows its new age. `--no-explainer` detaches one that no longer applies.
 
 ## Catching up
 
 After a compaction, or when you're unsure what you owe, run `kitchen board --digest`: what waits
 on the head chef, what you owe (unread reports, blocked cooks, head-chef messages without a
-reply), the cooks' work and the asks, each with its ID. `kitchen question list` gives a
-question's whole text and options; `kitchen board --json` gives everything as JSON. If you owe
-the head chef a decision the board doesn't show, file it now.
+reply), the cooks' work and the asks, each with its ID. `kitchen question list` gives open
+questions' whole text and options, and `kitchen question list --state all` closed ones too;
+`kitchen board --json` prints the digest as JSON; `kitchen ask thread ID` gives an ask's history.
+If you owe the head chef a decision the board doesn't show, file it now.
