@@ -127,8 +127,9 @@ enum Action {
     Config,
     /// List known kitchens and running supervisors.
     Ls,
-    /// Clear a cook’s pause and release queued tickets.
-    Unpause { name: String },
+    /// Free a cook that is idle on screen but still holds a ticket, is paused or is blocked:
+    /// its open ticket is reported interrupted and its queue moves on.
+    Release { name: String },
     /// Watch an agent, or every agent when no name is given. Press Ctrl-b, then d, to leave.
     Attach { name: Option<String> },
     /// Show agent state and screen lines as JSON.
@@ -385,7 +386,7 @@ fn run(cli: Cli) -> Result<()> {
         Action::Attach { name } => Request::Attach { name },
         Action::Status { metadata: true, .. } => Request::StatusMetadata,
         Action::Status { full, .. } => Request::Status { full },
-        Action::Unpause { name } => Request::Unpause { name },
+        Action::Release { name } => Request::Release { name },
         Action::Peek { name, full } => Request::Peek { name, full },
         Action::Press { name, key, expect } => Request::Press { name, key, expect },
         Action::Hook

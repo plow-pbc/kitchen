@@ -64,7 +64,7 @@ pub enum Request {
         ack: Option<String>,
     },
     Statusline,
-    Unpause {
+    Release {
         name: String,
     },
     Status {

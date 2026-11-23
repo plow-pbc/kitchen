@@ -413,12 +413,6 @@ fn spooled_completion_survives_retirement_and_replacement() {
     }
 }
 #[test]
-fn replay_uses_recorded_reset_time() {
-    let (_home, mut s) = active();
-    s.hook(&json!({"execution":"main-session","recorded_at":1795017600u64,"payload":{"session_id":"main-session","hook_event_name":"StopFailure","prompt_id":"p1","error_details":"resets at 17:00 UTC"}}), "test-event");
-    assert_eq!(s.state.agents["eng"].pause_until, Some(1795021200));
-}
-#[test]
 fn report_prefixes_are_unambiguous_and_ids_remain_full() {
     let (_home, mut s) = active();
     s.state.report("t1", "first".into(), "completed");
@@ -515,18 +509,6 @@ fn failed_send_frees_cook_for_later_work() {
     s.tick().unwrap();
     assert!(!s.state.agents["eng"].busy);
     assert_eq!(s.state.reports[0].outcome, "interrupted");
-}
-#[test]
-fn expired_pause_releases_cook() {
-    let (_home, mut s) = active();
-    let mut value = serde_json::to_value(&s.state.agents["eng"]).unwrap();
-    value["paused"] = json!("limit");
-    value["pause_until"] = json!(1);
-    s.state
-        .agents
-        .insert("eng".into(), serde_json::from_value(value).unwrap());
-    s.tick().unwrap();
-    assert!(s.state.agents["eng"].paused.is_none());
 }
 #[test]
 fn failure_retires_ticket_after_an_unrelated_prompt() {
@@ -1040,20 +1022,27 @@ fn exact_silent_is_saved_as_read_without_notifying_the_sous() {
     }
 }
 #[test]
-fn unpause_keeps_permission_block_until_native_progress() {
+fn release_frees_the_cook_and_keeps_its_late_reply() {
     let (_home, mut s) = active();
     s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"PermissionRequest","prompt_id":"p1"}}), "test-event");
     s.state.agents.get_mut("eng").unwrap().paused = Some("rate limited".into());
-    s.state.agents.get_mut("eng").unwrap().pause_until = Some(u64::MAX);
-    s.command(&request(json!({"op":"unpause","name":"eng"})))
+    s.state.tickets.push(Ticket {
+        status: "queued".into(),
+        id: "t2".into(),
+        ..s.state.tickets[0].clone()
+    });
+    s.command(&request(json!({"op":"release","name":"eng"})))
         .unwrap();
     let a = &s.state.agents["eng"];
-    assert!(a.paused.is_none());
-    assert!(a.pause_until.is_none());
-    assert!(a.blocked.is_some());
-    assert_eq!(a.active.as_deref(), Some("t1"));
-    s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"PostToolUse","prompt_id":"p1"}}), "test-event");
-    assert!(s.state.agents["eng"].blocked.is_none());
+    assert!(a.paused.is_none() && a.blocked.is_none() && a.active.is_none() && !a.busy);
+    assert_eq!(s.state.tickets[0].status, "interrupted");
+    assert_eq!(s.state.tickets[1].status, "queued");
+    s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":"late reply"}}), "late");
+    let late = s.state.reports.last().unwrap();
+    assert_eq!(
+        (late.ticket.as_deref(), late.text.as_str()),
+        (None, "late reply")
+    );
 }
 #[test]
 fn reconnect_facts_never_reach_a_replacement_cook() {
@@ -1118,4 +1107,12 @@ fn codex_resume_sends_the_saved_permissions() {
         .unwrap();
     assert_eq!(resume["params"]["approvalPolicy"], "never");
     assert_eq!(resume["params"]["sandbox"], "danger-full-access");
+}
+#[test]
+fn status_shows_how_long_the_active_ticket_has_been_open() {
+    let (_home, mut s) = active();
+    s.state.tickets[0].queued_at = Some(crate::pause::now() - 90);
+    let v = s.command(&request(json!({"op":"status"}))).unwrap();
+    let open = v["agents"][0]["active_seconds"].as_u64().unwrap();
+    assert!((90..95).contains(&open), "{open}");
 }

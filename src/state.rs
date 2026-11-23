@@ -36,8 +36,6 @@ pub struct Agent {
     #[serde(default)]
     pub last_observed_turn: Option<String>,
     #[serde(default)]
-    pub pause_until: Option<u64>,
-    #[serde(default)]
     pub context: Option<crate::context::Usage>,
     #[serde(default)]
     pub transcript: Option<PathBuf>,

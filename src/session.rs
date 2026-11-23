@@ -255,7 +255,6 @@ pub enum Lifecycle<'a> {
         key: &'a str,
         prompt: Option<&'a str>,
         text: String,
-        reset: Option<u64>,
     },
     Blocked {
         prompt: &'a str,

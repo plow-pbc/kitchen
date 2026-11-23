@@ -2708,14 +2708,12 @@ fn resume_preserves_claude_rate_limit_pause() {
     let path = k.instance().join("state.json");
     let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     saved["agents"]["worker"]["paused"] = json!("rate limited");
-    saved["agents"]["worker"]["pause_until"] = json!(u64::MAX);
     fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
     k.call(&["open", "--resume", "--detach"]);
     let after = k.wait(|s| agent(s, "worker")["ready"] == true);
     let worker = agent(&after, "worker");
     assert_eq!(worker["session"], agent(&before, "worker")["session"]);
     assert_eq!(worker["paused"], "rate limited");
-    assert_eq!(worker["pause_until"], u64::MAX);
 }
 
 #[test]
