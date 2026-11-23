@@ -158,6 +158,20 @@ struct Shell {
     fetch_error: Option<(String, String)>,
 }
 
+/// What a failed send says: a refusal did nothing, while any other failure may have lost only
+/// the answer. `retry` is whether the panel is still open to send again.
+fn failed(error: &anyhow::Error, retry: bool) -> String {
+    match error.downcast_ref::<crate::protocol::Refusal>() {
+        Some(refusal) => {
+            let why = refusal.0.strip_prefix("Refused: ").unwrap_or(&refusal.0);
+            let then = if retry { "; Enter tries again" } else { "" };
+            format!("Not sent: {why}{then}")
+        }
+        None if retry => format!("Could not confirm the send: {error:#}. Press Enter to retry."),
+        None => format!("Could not confirm the send: {error:#}. Check the ask's thread."),
+    }
+}
+
 impl Shell {
     fn new(home: &Path, by: Caller, kitchen: String, model: Model, rex: Option<String>) -> Shell {
         Shell {
@@ -633,11 +647,16 @@ impl Shell {
     fn finish(&mut self, done: Done) {
         match done {
             Done::Answered(op, question, result) => {
-                self.sent(op, result, format!("Answer to {question} sent to the sous"));
+                self.sent(
+                    op,
+                    result,
+                    format!("Answer to {question} saved and queued for the sous"),
+                );
             }
             Done::Messaged(op, ask, result) => {
-                let done =
-                    format!("Message queued for the sous; its delivery shows in {ask}'s thread");
+                let done = format!(
+                    "Message saved and queued for the sous; its delivery shows in {ask}'s thread"
+                );
                 self.sent(op, result, done);
             }
             Done::Jumped(Ok(inline @ Jumped::Inline { .. })) => self.inline = Some(inline),
@@ -647,9 +666,9 @@ impl Shell {
             Done::Opened(Ok(())) => self.say("The explainer is open in your browser"),
             Done::Opened(Err(error)) => self.say(format!("Can't open the explainer: {error:#}")),
             Done::Refreshed(ask, Ok(())) => {
-                self.say(format!("Asked the sous to refresh {ask}'s explainer"))
+                self.say(format!("Refresh of {ask}'s explainer queued for the sous"))
             }
-            Done::Refreshed(_, Err(error)) => self.say(format!("Not sent: {error:#}")),
+            Done::Refreshed(_, Err(error)) => self.say(failed(&error, false)),
             Done::Report {
                 ticket,
                 report,
@@ -782,8 +801,7 @@ impl Shell {
                 }
                 self.say(done);
             }
-            Err(error) if ours => self.say(format!("Not sent: {error:#}; Enter tries again")),
-            Err(error) => self.say(format!("Not sent: {error:#}")),
+            Err(error) => self.say(failed(&error, ours)),
         }
     }
 
@@ -1995,7 +2013,7 @@ mod tests {
                 .toast
                 .as_deref()
                 .unwrap()
-                .starts_with("Message queued")
+                .starts_with("Message saved and queued")
         );
         shell.finish(Done::Messaged(
             first,
@@ -2016,6 +2034,31 @@ mod tests {
         shell.finish(Done::Messaged(second, AskId(1), Ok(())));
         assert!(shell.input.is_none());
         let _ = std::fs::remove_file(&socket);
+    }
+
+    #[test]
+    fn a_send_says_queued_not_sent_and_tells_a_refusal_from_a_lost_answer() {
+        let mut shell = shell();
+        shell.finish(Done::Messaged(1, AskId(1), Ok(())));
+        let toast = shell.toast.clone().unwrap();
+        assert!(
+            toast.contains("queued") && !toast.contains("sent"),
+            "{toast}"
+        );
+        shell.finish(Done::Answered(2, QuestionId(1), Ok(())));
+        let toast = shell.toast.clone().unwrap();
+        assert!(
+            toast.contains("queued") && !toast.contains("sent"),
+            "{toast}"
+        );
+        let refusal = crate::protocol::Refusal("Refused: ask A1 is done".into());
+        shell.finish(Done::Refreshed(AskId(1), Err(refusal.into())));
+        assert_eq!(shell.toast.as_deref(), Some("Not sent: ask A1 is done"));
+        shell.finish(Done::Refreshed(AskId(1), Err(anyhow::anyhow!("timed out"))));
+        assert_eq!(
+            shell.toast.as_deref(),
+            Some("Could not confirm the send: timed out. Check the ask's thread.")
+        );
     }
 
     #[test]
@@ -2297,7 +2340,8 @@ mod tests {
             shell.finish(done);
         }
         assert_eq!(compose_id(&shell), (id.clone(), false));
-        assert!(shell.toast.as_deref().unwrap().starts_with("Not sent:"));
+        let toast = shell.toast.as_deref().unwrap();
+        assert!(toast.ends_with("Press Enter to retry."), "{toast}");
         press(&mut shell, KeyCode::Enter);
         assert_eq!(
             compose_id(&shell),
