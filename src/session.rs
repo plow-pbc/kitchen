@@ -264,11 +264,7 @@ pub enum Lifecycle<'a> {
         prompt: &'a str,
         text: String,
     },
-    Progress {
-        prompt: &'a str,
-    },
     UiRead,
-    RequestResolved(String),
     Approval {
         id: String,
         text: String,

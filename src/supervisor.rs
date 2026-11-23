@@ -823,19 +823,9 @@ impl Supervisor {
                     self.state.block(name, prompt.into(), text);
                 }
             }
-            Lifecycle::Progress { prompt } => {
-                if Some(prompt) == a.prompt.as_deref() {
-                    a.blocked = None;
-                }
-            }
             Lifecycle::UiRead => {
                 if matches!(a.handle, Handle::Hosted(_)) && a.startup_deadline.is_some() {
                     self.state.check_in(name);
-                }
-            }
-            Lifecycle::RequestResolved(id) => {
-                if a.blocked.as_ref().is_some_and(|b| b.id == id) {
-                    a.blocked = None;
                 }
             }
             Lifecycle::Approval { id, text } => self.state.block(name, id, text),
@@ -1037,7 +1027,7 @@ impl Supervisor {
             })
             .map(|a| a.name.clone())
             .collect();
-        let startup_changed = !overdue.is_empty();
+        let mut changed = !overdue.is_empty();
         for name in overdue {
             self.state.block(
                 &name,
@@ -1045,69 +1035,6 @@ impl Supervisor {
                 "No startup check-in within 30 seconds; the agent may be waiting at a popup."
                     .into(),
             );
-        }
-        let pending: Vec<_> = self
-            .state
-            .agents
-            .values()
-            .filter_map(|a| {
-                a.blocked
-                    .as_ref()
-                    .filter(|b| !b.reported && now > b.since)
-                    .map(|b| (a.name.clone(), b.reason.clone()))
-            })
-            .collect();
-        let attention_changed = !pending.is_empty();
-        for (name, reason) in pending {
-            let a = &self.state.agents[&name];
-            let queued: Vec<_> = self
-                .state
-                .tickets
-                .iter()
-                .filter(|t| t.cook == name && t.status == "queued")
-                .map(|t| t.id.as_str())
-                .collect();
-            let text = format!(
-                "{reason}\nActive ticket: {}. Queued tickets: {} ({}). Use kitchen peek {name} and kitchen press {name} KEY --expect TEXT, or ask the head chef.",
-                a.active.as_deref().unwrap_or("none"),
-                queued.len(),
-                if queued.is_empty() {
-                    "none".into()
-                } else {
-                    queued.join(", ")
-                }
-            );
-            self.state.untracked(
-                &name,
-                format!("attention:{}", uuid::Uuid::new_v4()),
-                text,
-                "blocked",
-            );
-            self.state
-                .agents
-                .get_mut(&name)
-                .unwrap()
-                .blocked
-                .as_mut()
-                .unwrap()
-                .reported = true;
-        }
-        let mut changed = attention_changed || startup_changed;
-        for report in &mut self.state.reports {
-            if report.outcome == "blocked" && report.screen.is_none() {
-                report.screen = Some(
-                    self.state
-                        .agents
-                        .get(&report.cook)
-                        .map(|a| {
-                            a.handle
-                                .screen(&*self.host, false)
-                                .unwrap_or_else(|e| format!("Screen unavailable: {e:#}"))
-                        })
-                        .unwrap_or_else(|| "Screen unavailable: agent no longer exists".into()),
-                );
-                changed = true;
-            }
         }
         for a in self.state.agents.values_mut() {
             if a.pause_until
@@ -1250,14 +1177,7 @@ impl Supervisor {
                 ctx,
                 r.prefix(&self.state.reports),
                 r.outcome,
-                format_args!(
-                    "{}{}",
-                    r.text,
-                    r.screen
-                        .as_ref()
-                        .map(|s| format!("\nScreen snapshot:\n{s}"))
-                        .unwrap_or_default()
-                ),
+                r.text,
                 r.prefix(&self.state.reports)
             );
             if platform::send(reply, &claude::frame("kitchen-supervisor", &text)).is_ok() {
