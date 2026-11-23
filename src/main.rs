@@ -1005,6 +1005,43 @@ fn one_line(text: &str) -> String {
 /// Free-text options take values that start with a hyphen, so `ask update A1 --title --done`
 /// would title the ask "--done" and never mark it done. A value that is exactly one of the
 /// command's own flags is refused instead; `--title=--done` still sets that text.
+/// A standalone word of `kitchen ticket` that looks like a flag but is none, as a typo such as
+/// `--titel` does: without `--` before it, it would be queued as the ticket's text.
+fn flag_shaped_text(command: &clap::Command, flags: &[String], words: &[String]) -> Option<String> {
+    let mut name = None;
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        if word == "--" {
+            return None;
+        }
+        let long = word
+            .strip_prefix("--")
+            .map(|rest| rest.split_once('=').map_or(rest, |(name, _)| name))
+            .and_then(|long| command.get_arguments().find(|a| a.get_long() == Some(long)));
+        if let Some(arg) = long {
+            if !word.contains('=') && arg.get_action().takes_values() {
+                let count = arg.get_num_args().map_or(1, |n| n.min_values().max(1));
+                words.nth(count - 1);
+            }
+            continue;
+        }
+        if word.len() > 1
+            && word.starts_with('-')
+            && !word.contains(char::is_whitespace)
+            && !flags.contains(word)
+        {
+            let name = name.unwrap_or("NAME");
+            return Some(format!(
+                "{word} is not an option of kitchen ticket. To send it as the ticket's text, put -- before it: kitchen ticket {name} -- {word}"
+            ));
+        }
+        if !word.starts_with('-') {
+            name = name.or(Some(word.as_str()));
+        }
+    }
+    None
+}
+
 fn swallowed_flag(args: &[String]) -> Option<String> {
     use clap::CommandFactory;
     let mut command = Cli::command();
@@ -1037,6 +1074,11 @@ fn swallowed_flag(args: &[String]) -> Option<String> {
         .map(|long| format!("--{long}"))
         .chain(["--help".into(), "-h".into()])
         .collect();
+    if command.get_name() == "ticket"
+        && let Some(problem) = flag_shaped_text(&command, &flags, &args[at.min(args.len())..])
+    {
+        return Some(problem);
+    }
     for (i, word) in args.iter().enumerate().skip(at) {
         let Some(arg) = word.strip_prefix("--").and_then(|name| {
             command

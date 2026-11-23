@@ -7506,6 +7506,41 @@ fn a_ticket_for_a_done_ask_is_told_the_reopen_command_first() {
 }
 
 #[test]
+fn ticket_text_that_looks_like_a_flag_needs_a_double_dash() {
+    let k = Kitchen::new();
+    k.open();
+    k.call(&["hire", "worker"]);
+    let out = k
+        .command()
+        .args(["ticket", "worker", "--titel"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        error.starts_with("ERR_USAGE --titel is not an option of kitchen ticket")
+            && error.contains("kitchen ticket worker -- --titel"),
+        "{error}"
+    );
+    assert_eq!(k.call(&["status", "--full"])["tickets"], json!([]));
+    let dashed = k.call(&["ticket", "worker", "--", "--titel"]);
+    let worded = k.call(&["ticket", "worker", "-x is broken"]);
+    let texts: Vec<_> = k.call(&["status", "--full"])["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["id"].clone(), t["text"].clone()))
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            (dashed["ticket"].clone(), json!("--titel")),
+            (worded["ticket"].clone(), json!("-x is broken"))
+        ]
+    );
+}
+
+#[test]
 fn an_option_given_a_flag_as_its_value_is_refused_unless_joined_with_equals() {
     let k = board_kitchen();
     let sous = |args: &[&str]| answer(&as_agent(&k, "sous", args));
