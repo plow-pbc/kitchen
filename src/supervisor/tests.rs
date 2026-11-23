@@ -1047,8 +1047,11 @@ fn codex_resume_sends_the_saved_permissions() {
 #[test]
 #[ignore = "live agy check (T11 and readiness): requires a signed-in agy, tmux and the built kitchen binary"]
 fn agy_hire_refuses_unmanaged_code_and_reaches_ready() {
-    let root =
-        fs::canonicalize(std::env::var_os("KITCHEN_HOME").expect("set KITCHEN_HOME")).unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("kh-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
     let home = root.join("kitchens/k1");
     let work = root.join("work");
     fs::create_dir_all(&home).unwrap();

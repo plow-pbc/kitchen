@@ -532,10 +532,10 @@ mod tests {
         }
     }
     fn disposable_home(prefix: &str) -> tempfile::TempDir {
-        let root = PathBuf::from(std::env::var_os("KITCHEN_HOME").expect("set KITCHEN_HOME"));
+        // Under /tmp, whatever KITCHEN_HOME says, so the socket path stays short.
         let home = tempfile::Builder::new()
             .prefix(prefix)
-            .tempdir_in(root)
+            .tempdir_in("/tmp")
             .unwrap();
         fs::create_dir_all(home.path().join("agents/test")).unwrap();
         home
