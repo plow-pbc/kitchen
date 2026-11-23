@@ -265,16 +265,30 @@ impl Tail {
     }
 }
 /// The prompt a transcript line records as interrupted by the user, if it is such a line.
-/// Only a line naming the interrupted message counts. Claude Code writes some markers, such as
-/// one for an interrupted tool call, without that id; they can't be told apart from a prompt
-/// that types the same words, so those turns still need a clock-out.
+/// A line naming the interrupted message counts. Claude Code writes some markers, such as the
+/// one for an interrupted tool call, without that id, so a user line whose whole text is a
+/// marker counts too. Nothing else tells those apart from a prompt: a person who types exactly
+/// a marker into a cook ends its ticket as interrupted, a risk accepted to release real ones.
 fn interrupted(line: &[u8]) -> Option<String> {
     let v: Value = serde_json::from_slice(line).ok()?;
-    let marked = v["type"] == "user"
-        && v["interruptedMessageId"]
-            .as_str()
-            .is_some_and(|id| !id.is_empty());
-    marked.then(|| v["promptId"].as_str().map(String::from))?
+    if v["type"] != "user" {
+        return None;
+    }
+    let named = v["interruptedMessageId"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty());
+    let content = &v["message"]["content"];
+    let text = content
+        .as_str()
+        .or_else(|| match content.as_array()?.as_slice() {
+            [block] if block["type"] == "text" => block["text"].as_str(),
+            _ => None,
+        });
+    let marker = matches!(
+        text,
+        Some("[Request interrupted by user]" | "[Request interrupted by user for tool use]")
+    );
+    (named || marker).then(|| v["promptId"].as_str().map(String::from))?
 }
 
 impl Adapter for Claude {
@@ -369,7 +383,12 @@ impl Adapter for Claude {
                 self.transcripts.insert(a.name.clone(), tail);
             }
             let tail = self.transcripts.get_mut(&a.name).unwrap();
-            for prompt in tail.interrupts(&mut budget) {
+            let offset = tail.offset;
+            let marked = tail.interrupts(&mut budget);
+            if tail.offset != offset {
+                facts.push((a.name.clone(), Lifecycle::Wrote));
+            }
+            for prompt in marked {
                 if open.contains(&Some(prompt.as_str())) {
                     facts.push((a.name.clone(), Lifecycle::Interrupted { prompt }));
                 }
@@ -902,6 +921,7 @@ mod tests {
     use super::*;
     const INTERRUPTED: &str = include_str!("../tests/transcripts/claude-interrupted.jsonl");
     const INTERRUPTED_PROMPT: &str = "47568338-8645-4a16-846e-29608d9c2b1a";
+    const TOOL_USE: &str = include_str!("../tests/transcripts/claude-interrupted-tool-use.jsonl");
 
     #[test]
     fn only_a_real_interrupt_marker_names_its_prompt() {
@@ -910,13 +930,18 @@ mod tests {
             interrupted(INTERRUPTED.trim_end().as_bytes()).as_deref(),
             Some(INTERRUPTED_PROMPT)
         );
+        // Interrupting a tool call writes the marker without an id.
+        assert_eq!(
+            interrupted(TOOL_USE.trim_end().as_bytes()).as_deref(),
+            Some("9d3f2c1e-5b7a-4e8d-a1c2-3f4e5d6c7b8a")
+        );
+        let plain = json!({"type":"user","promptId":"p3","message":{"content":"[Request interrupted by user]"}});
+        assert_eq!(interrupted(&line(plain)).as_deref(), Some("p3"));
         for v in [
-            // Claude Code writes this one without an id, like a prompt typing the same words.
-            json!({"type":"user","promptId":"p2","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}),
-            json!({"type":"user","promptId":"p3","message":{"content":"[Request interrupted by user]"}}),
             json!({"type":"user","promptId":"p3","message":{"content":"[Request interrupted by user] is what the pane said; carry on"}}),
+            json!({"type":"user","promptId":"p3","message":{"content":" [Request interrupted by user]"}}),
             json!({"type":"user","promptId":"p3","message":{"content":[{"type":"text","text":"Kitchen ticket t1"},{"type":"text","text":"[Request interrupted by user]"}]}}),
-            json!({"type":"user","promptId":"p3","interruptedMessageId":false,"message":{"content":"[Request interrupted by user]"}}),
+            json!({"type":"user","promptId":"p3","interruptedMessageId":false,"message":{"content":"hello"}}),
             json!({"type":"user","promptId":"p3","interruptedMessageId":"","message":{"content":"hello"}}),
             json!({"type":"assistant","promptId":"p4","interruptedMessageId":"msg_1","message":{"content":"[Request interrupted by user]"}}),
         ] {
@@ -1038,7 +1063,11 @@ mod tests {
         }
         let mut claude = Claude::reading(dir.path().into());
         let names = |facts: Events<'static>| -> Vec<String> {
-            facts.into_iter().map(|(name, _)| name).collect()
+            facts
+                .into_iter()
+                .filter(|(_, fact)| matches!(fact, Lifecycle::Interrupted { .. }))
+                .map(|(name, _)| name)
+                .collect()
         };
         assert_eq!(
             names(claude.poll(dir.path(), &state).unwrap()),
@@ -1062,12 +1091,16 @@ mod tests {
         state.agents.insert("eng".into(), agent);
         let fresh = || Claude::reading(dir.path().into());
         let mut claude = fresh();
-        assert!(claude.poll(dir.path(), &state).unwrap().is_empty());
+        let facts = claude.poll(dir.path(), &state).unwrap();
+        assert!(
+            matches!(facts.as_slice(), [(name, Lifecycle::Wrote)] if name == "eng"),
+            "a new line shows the session is writing, whatever it marks"
+        );
         let mut claude = fresh();
         state.agents.get_mut("eng").unwrap().ticket_prompt = Some(INTERRUPTED_PROMPT.into());
         let facts = claude.poll(dir.path(), &state).unwrap();
         assert!(
-            matches!(facts.as_slice(), [(name, Lifecycle::Interrupted { prompt })] if name == "eng" && prompt == INTERRUPTED_PROMPT)
+            matches!(facts.as_slice(), [(_, Lifecycle::Wrote), (name, Lifecycle::Interrupted { prompt })] if name == "eng" && prompt == INTERRUPTED_PROMPT)
         );
         assert!(
             claude.poll(dir.path(), &state).unwrap().is_empty(),

@@ -8,6 +8,7 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     fs,
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
@@ -22,6 +23,28 @@ pub struct Supervisor {
     last_liveness: Option<std::time::Instant>,
     claude: claude::Claude,
     codex: codex::Runtime,
+    /// When each cook's session last showed activity, in seconds; not saved, so a restarted
+    /// supervisor waits a full quiet period again.
+    activity: HashMap<String, u64>,
+}
+/// How long a cook may sit idle with its ticket still open, with no word from its session,
+/// before kitchen reports it blocked: the turn likely ended without a report.
+const QUIET_IDLE: u64 = 10 * 60;
+/// How long a busy cook may go with no word from its session before kitchen reports it
+/// blocked. Longer than `QUIET_IDLE` because one tool call can be silent for its whole run:
+/// Claude's foreground Bash runs up to 10 minutes and its only hook comes when it ends.
+const QUIET_BUSY: u64 = 30 * 60;
+/// The id of the block a quiet cook gets, cleared by its next activity.
+const QUIET: &str = "quiet";
+fn quiet_limits() -> (u64, u64) {
+    #[cfg(feature = "test-host")]
+    if let Some(idle) = std::env::var("KITCHEN_TEST_QUIET_SECS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        return (idle, idle * 3);
+    }
+    (QUIET_IDLE, QUIET_BUSY)
 }
 /// The one place core picks a backend.
 fn adapter<'a>(
@@ -58,6 +81,7 @@ impl Supervisor {
             last_liveness: None,
             claude: claude::Claude::default(),
             codex: codex::Runtime::default(),
+            activity: HashMap::new(),
         })
     }
     fn unknown_agent(&self, name: &str) -> String {
@@ -717,6 +741,15 @@ impl Supervisor {
         let Some(a) = self.state.agents.get_mut(name) else {
             return;
         };
+        // Transcript writes show a busy turn is alive, but an idle session also writes, when it
+        // compacts, so they neither count for an idle cook nor end the report of a quiet one.
+        let wrote = matches!(kind, Lifecycle::Wrote);
+        if !wrote || a.busy {
+            self.activity.insert(name.into(), crate::pause::now());
+        }
+        if !wrote && a.blocked.as_ref().is_some_and(|b| b.id == QUIET) {
+            a.blocked = None;
+        }
         match kind {
             Lifecycle::Started { session, socket } => {
                 let changed = a.session.as_deref().unwrap_or(&a.execution) != session;
@@ -837,6 +870,7 @@ impl Supervisor {
                 a.last_observed_turn = Some(id);
             }
             Lifecycle::Context(usage) => a.context = Some(usage),
+            Lifecycle::Wrote => {}
             Lifecycle::Transcript(path) => a.transcript = Some(path.into()),
             Lifecycle::Interrupted { prompt } => {
                 self.state.finish_turn(
@@ -962,10 +996,12 @@ impl Supervisor {
         for &backend in <Backend as clap::ValueEnum>::value_variants() {
             let events = adapter(&mut self.claude, &mut self.codex, backend)
                 .poll(&self.home, &self.state)?;
-            if !events.is_empty() {
-                for (name, fact) in events {
-                    self.event(&name, fact);
-                }
+            // Activity times aren't saved, so transcript writes alone change nothing on disk.
+            let changed = events.iter().any(|(_, f)| !matches!(f, Lifecycle::Wrote));
+            for (name, fact) in events {
+                self.event(&name, fact);
+            }
+            if changed {
                 self.save()?;
             }
         }
@@ -991,6 +1027,35 @@ impl Supervisor {
                 "No startup check-in within 30 seconds; the agent may be waiting at a popup."
                     .into(),
             );
+        }
+        let (idle_limit, busy_limit) = quiet_limits();
+        let mut quiet = Vec::new();
+        for a in self.state.agents.values() {
+            if a.name == "sous"
+                || !a.ready
+                || a.blocked.is_some()
+                || a.paused.is_some()
+                || matches!(a.handle, Handle::Starting)
+            {
+                continue;
+            }
+            let since = *self.activity.entry(a.name.clone()).or_insert(now);
+            let silent = now.saturating_sub(since);
+            if a.busy && silent >= busy_limit {
+                quiet.push((
+                    a.name.clone(),
+                    format!(
+                        "Busy for {} minutes with no activity from its session; it may be stuck.",
+                        busy_limit / 60
+                    ),
+                ));
+            } else if !a.busy && a.active.is_some() && silent >= idle_limit {
+                quiet.push((a.name.clone(), format!("Idle for {} minutes with its ticket still open; the turn may have ended without a report.", idle_limit / 60)));
+            }
+        }
+        let startup_changed = startup_changed || !quiet.is_empty();
+        for (name, reason) in quiet {
+            self.state.block(&name, QUIET.into(), reason);
         }
         let pending: Vec<_> = self
             .state
@@ -1137,6 +1202,7 @@ impl Supervisor {
             self.state.tickets[index].status = "delivering".into();
             self.state.agents.get_mut(&name).unwrap().active = Some(t.id.clone());
             self.state.agents.get_mut(&name).unwrap().busy = true;
+            self.activity.insert(name.clone(), crate::pause::now());
             self.save()?;
             let delivered =
                 adapter(&mut self.claude, &mut self.codex, a.backend).deliver(&self.home, &a, &t);

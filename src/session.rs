@@ -295,6 +295,9 @@ pub enum Lifecycle<'a> {
     Interrupted {
         prompt: String,
     },
+    /// The session wrote to its transcript, which Claude Code does all through a turn while
+    /// sending hooks only at its edges.
+    Wrote,
 }
 
 pub type Events<'a> = Vec<(String, Lifecycle<'a>)>;

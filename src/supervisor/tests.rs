@@ -1147,3 +1147,148 @@ fn a_turn_that_both_stops_and_is_interrupted_finishes_once() {
         assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t2"));
     }
 }
+fn quiet_for(s: &mut Supervisor, secs: u64) {
+    s.activity.insert("eng".into(), crate::pause::now() - secs);
+}
+fn hook_event(s: &mut Supervisor, event: &str, prompt: &str, extra: Value) {
+    let mut payload =
+        json!({"session_id":"main-session","hook_event_name":event,"prompt_id":prompt});
+    payload
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    s.hook(
+        &json!({"execution":"main-session","payload":payload}),
+        "test-event",
+    );
+}
+#[test]
+fn a_cook_left_idle_with_its_ticket_open_is_reported_blocked() {
+    let (_home, mut s) = active();
+    // A typed prompt replaced the ticket's turn, so its Stop leaves the ticket open.
+    hook_event(&mut s, "UserPromptSubmit", "typed", json!({"prompt":"hi"}));
+    hook_event(
+        &mut s,
+        "Stop",
+        "typed",
+        json!({"last_assistant_message":"hello"}),
+    );
+    assert!(!s.state.agents["eng"].busy);
+    assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t1"));
+    quiet_for(&mut s, QUIET_IDLE - 5);
+    s.tick().unwrap();
+    assert!(s.state.agents["eng"].blocked.is_none());
+    quiet_for(&mut s, QUIET_IDLE);
+    s.tick().unwrap();
+    let blocked = s.state.agents["eng"].blocked.clone().unwrap();
+    assert_eq!(blocked.id, QUIET);
+    s.state
+        .agents
+        .get_mut("eng")
+        .unwrap()
+        .blocked
+        .as_mut()
+        .unwrap()
+        .since -= 1;
+    s.tick().unwrap();
+    let report = s
+        .state
+        .reports
+        .iter()
+        .find(|r| r.outcome == "blocked")
+        .unwrap();
+    assert!(
+        report
+            .text
+            .starts_with("Idle for 10 minutes with its ticket still open"),
+        "{}",
+        report.text
+    );
+    assert!(
+        report.text.contains("Active ticket: t1."),
+        "{}",
+        report.text
+    );
+    hook_event(
+        &mut s,
+        "Notification",
+        "typed",
+        json!({"notification_type":"idle_prompt"}),
+    );
+    assert!(s.state.agents["eng"].blocked.is_none());
+    assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t1"));
+    assert_eq!(s.state.tickets[0].status, "delivered");
+}
+#[test]
+fn a_busy_cook_is_reported_only_after_the_longer_quiet() {
+    let (_home, mut s) = active();
+    // One foreground Bash call can run for 10 minutes with no hook.
+    quiet_for(&mut s, QUIET_IDLE + 60);
+    s.tick().unwrap();
+    assert!(s.state.agents["eng"].blocked.is_none());
+    quiet_for(&mut s, QUIET_BUSY);
+    s.tick().unwrap();
+    let blocked = s.state.agents["eng"].blocked.clone().unwrap();
+    assert_eq!(blocked.id, QUIET);
+    assert!(
+        blocked.reason.starts_with("Busy for 30 minutes"),
+        "{}",
+        blocked.reason
+    );
+    hook_event(&mut s, "PostToolUse", "p1", json!({}));
+    let a = &s.state.agents["eng"];
+    assert!(a.blocked.is_none() && a.busy);
+    assert_eq!(a.active.as_deref(), Some("t1"));
+}
+#[test]
+fn an_idle_cook_without_a_ticket_is_never_reported_quiet() {
+    let (_home, mut s) = active();
+    let a = s.state.agents.get_mut("eng").unwrap();
+    a.busy = false;
+    a.active = None;
+    a.prompt = None;
+    a.ticket_prompt = None;
+    s.state.tickets[0].status = "completed".into();
+    quiet_for(&mut s, QUIET_BUSY * 2);
+    s.tick().unwrap();
+    assert!(s.state.agents["eng"].blocked.is_none());
+}
+#[test]
+fn transcript_writes_keep_a_busy_cook_unreported_but_not_an_idle_one() {
+    let (home, mut s) = active();
+    let transcript = home.path().join("transcript.jsonl");
+    let write = |line: &str| {
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&transcript)
+            .unwrap();
+        writeln!(f, "{line}").unwrap();
+    };
+    write(r#"{"type":"user","promptId":"p1","message":{"content":"Kitchen ticket t1"}}"#);
+    s.claude = claude::Claude::reading(home.path().into());
+    s.state.agents.get_mut("eng").unwrap().transcript = Some(transcript.clone());
+    s.tick().unwrap();
+    // A long turn: no hooks, but Claude Code keeps writing its transcript.
+    quiet_for(&mut s, QUIET_BUSY);
+    write(r#"{"type":"assistant","promptId":"p1"}"#);
+    s.tick().unwrap();
+    assert!(s.state.agents["eng"].blocked.is_none());
+    // An idle session compacting its context writes too, and still gets reported.
+    let a = s.state.agents.get_mut("eng").unwrap();
+    a.busy = false;
+    a.prompt = None;
+    quiet_for(&mut s, QUIET_IDLE);
+    write(r#"{"type":"system","subtype":"compact_boundary"}"#);
+    s.tick().unwrap();
+    assert_eq!(
+        s.state.agents["eng"]
+            .blocked
+            .as_ref()
+            .map(|b| b.id.as_str()),
+        Some(QUIET)
+    );
+    write(r#"{"type":"user","promptId":"p1","isCompactSummary":true}"#);
+    s.tick().unwrap();
+    assert!(s.state.agents["eng"].blocked.is_some());
+}
