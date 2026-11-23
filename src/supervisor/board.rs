@@ -16,6 +16,8 @@ use std::path::Path;
 const TITLE_LIMIT: usize = 80;
 /// Where a sender's board keeps a request ID it sent to a kitchen that keeps none.
 const PEER_SENT: &str = "peer-sent:";
+/// The refusal of `--new-ask` on a ticket that stays in this kitchen.
+const NEW_ASK_HERE: &str = "Refused: --new-ask titles the ask the receiving kitchen's board creates, so it is only for a ticket to another kitchen's sous. For this kitchen, link the ticket with --ask, creating the ask first with kitchen ask create \"TITLE\" if the board is on.";
 
 impl Supervisor {
     /// Runs `run` once per request ID: a retry with the same ID and payload gets the saved answer.
@@ -158,11 +160,13 @@ impl Supervisor {
                 return Err(self.board_off());
             }
             if origin.is_none() && new_ask.is_some() {
+                bail!("{NEW_ASK_HERE}");
+            }
+            if new_ask.is_some() {
                 bail!(
-                    "Refused: --new-ask titles the ask another kitchen's board creates for a ticket sent to its sous. This ticket stays in this kitchen, so send it without --new-ask."
+                    "Refused: --new-ask titles the ask the receiving kitchen's board creates, and this kitchen's board is off. Nothing was queued; send without --new-ask."
                 );
             }
-            // A peer may title an ask for a receiving board; without one there is nothing to title.
             return Ok(None);
         }
         if let Some(origin) = origin {
@@ -189,9 +193,7 @@ impl Supervisor {
                 .map(Some);
         }
         if new_ask.is_some() {
-            bail!(
-                "Refused: --new-ask titles the ask another kitchen creates for your ticket. For this kitchen, run kitchen ask create \"TITLE\" and pass --ask with the new ID."
-            );
+            bail!("{NEW_ASK_HERE}");
         }
         match ask {
             Some(id) => self.state.board.open_ask(id).map(|a| Some(a.id)),

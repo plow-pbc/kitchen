@@ -5745,6 +5745,40 @@ fn a_peer_send_follows_the_running_supervisors_board_not_the_settings_on_disk() 
 }
 
 #[test]
+fn new_ask_to_a_kitchen_whose_board_is_off_is_refused_and_queues_nothing() {
+    let k = Kitchen::new();
+    k.open();
+    let other = k.home.path().join("peer");
+    fs::create_dir(&other).unwrap();
+    k.command()
+        .current_dir(&other)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    let refused = answer(
+        &k.command()
+            .args([
+                "ticket",
+                "sous",
+                "Review",
+                "--kitchen",
+                "peer",
+                "--new-ask",
+                "Review",
+            ])
+            .output()
+            .unwrap(),
+    )
+    .unwrap_err();
+    assert!(
+        refused.contains("--new-ask") && refused.contains("board is off"),
+        "{refused}"
+    );
+    let theirs = k.call(&["status", "--full", "--kitchen", "peer"])["tickets"].clone();
+    assert_eq!(theirs, json!([]));
+}
+
+#[test]
 fn peer_tickets_link_an_ask_on_each_board_and_the_reply_finds_the_senders() {
     let k = board_kitchen();
     let main = k.instance();
