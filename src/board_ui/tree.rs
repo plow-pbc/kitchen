@@ -818,7 +818,7 @@ impl Tree {
         if self.wide {
             "↵ open · J/K scroll detail · o read · a answer · m msg · c/s jump"
         } else {
-            "↵ open · o read · a answer · m msg"
+            "↵ open · o read · a ans · m msg · c/s jump"
         }
     }
 

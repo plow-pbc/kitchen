@@ -1333,7 +1333,7 @@ mod tests {
             "›   ? Q1 Ship today, or wait for review?",
             "#id qa Check the fix",
             "▾ A2 Add a test",
-            "↵ open · o read · a answer · m msg · / id · q quit",
+            "↵ open · o read · a ans · m msg · c/s jump · / id · q quit",
         ] {
             assert!(text.contains(want), "missing {want:?} in\n{text}");
         }
@@ -1721,10 +1721,13 @@ mod tests {
     }
 
     #[test]
-    fn the_hint_keeps_jump_and_quit_at_sixty_columns() {
+    fn the_hint_keeps_cook_sous_jump_and_quit_at_sixty_columns() {
         let text = screen(&mut shell(), 60);
         let hint = text.lines().last().unwrap().trim_end();
-        assert!(hint.ends_with("/ id · q quit"), "{hint:?}");
+        assert_eq!(
+            hint,
+            "↵ open · o read · a ans · m msg · c/s jump · / id · q quit"
+        );
     }
 
     #[test]
