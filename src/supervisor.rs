@@ -131,7 +131,7 @@ impl Supervisor {
             effort,
             permissions,
         } = profile;
-        if role != "sous" && !claude::ROLES.iter().any(|(r, _)| *r == role) {
+        if role != "sous" && !claude::has_role(role)? {
             bail!("unknown role: {role}; choose eng, reviewer, qa or _default (kitchen roles)");
         }
         let execution = uuid::Uuid::new_v4().to_string();

@@ -2,6 +2,7 @@ use crate::session::{Adapter, Events, Lifecycle};
 use crate::state::{Agent, State, Ticket};
 use crate::{platform, session::Launch, settings::Permissions};
 use anyhow::{Context, Result, bail};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -213,7 +214,6 @@ pub fn install(home: &Path, binary: &Path) -> Result<()> {
             include_str!("../plugin/hooks/hooks.json"),
         ),
         ("roles/cook.md", include_str!("../plugin/roles/cook.md")),
-        ("roles/sous.md", include_str!("../plugin/roles/sous.md")),
         (
             "skills/using-kitchen/SKILL.md",
             include_str!("../plugin/skills/using-kitchen/SKILL.md"),
@@ -223,12 +223,24 @@ pub fn install(home: &Path, binary: &Path) -> Result<()> {
         fs::create_dir_all(p.parent().unwrap())?;
         fs::write(p, content)?;
     }
-    for (role, extra) in ROLES {
+    fs::write(
+        root.join("roles/sous.md"),
+        format!(
+            "{}\n\n{}",
+            include_str!("../plugin/roles/sous.md"),
+            role_lines()?
+        ),
+    )?;
+    for role in roles()? {
         fs::write(
-            root.join(format!("roles/{role}.md")),
-            format!("{}\n{}", include_str!("../plugin/roles/cook.md"), extra),
+            root.join(format!("roles/{}.md", role.name)),
+            format!("{}\n{}", include_str!("../plugin/roles/cook.md"), role.body),
         )?;
     }
+    fs::write(
+        root.join("ai-catalog.json"),
+        serde_json::to_vec_pretty(&catalog()?)?,
+    )?;
     if root.join("roles/review.md").exists() {
         fs::remove_file(root.join("roles/review.md"))?;
     }
@@ -622,12 +634,84 @@ pub fn hook() -> Result<()> {
     Ok(())
 }
 
-pub const ROLES: &[(&str, &str)] = &[
-    ("eng", include_str!("../plugin/roles/eng.md")),
-    ("reviewer", include_str!("../plugin/roles/reviewer.md")),
-    ("qa", include_str!("../plugin/roles/qa.md")),
-    ("_default", include_str!("../plugin/roles/_default.md")),
+const ROLE_SOURCES: &[&str] = &[
+    include_str!("../plugin/roles/eng.md"),
+    include_str!("../plugin/roles/reviewer.md"),
+    include_str!("../plugin/roles/qa.md"),
+    include_str!("../plugin/roles/_default.md"),
 ];
+
+#[derive(Deserialize)]
+struct RoleMetadata {
+    name: String,
+    description: String,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+struct Role<'a> {
+    name: String,
+    description: String,
+    tags: Vec<String>,
+    body: &'a str,
+}
+
+fn roles() -> Result<Vec<Role<'static>>> {
+    ROLE_SOURCES
+        .iter()
+        .map(|source| {
+            let source = source
+                .strip_prefix("+++\n")
+                .context("role is missing frontmatter")?;
+            let (frontmatter, body) = source
+                .split_once("\n+++\n")
+                .context("role frontmatter is not closed")?;
+            let metadata: RoleMetadata = toml::from_str(frontmatter)?;
+            Ok(Role {
+                name: metadata.name,
+                description: metadata.description,
+                tags: metadata.tags,
+                body,
+            })
+        })
+        .collect()
+}
+
+pub fn role_names() -> Result<Vec<String>> {
+    Ok(roles()?.into_iter().map(|role| role.name).collect())
+}
+
+pub fn has_role(name: &str) -> Result<bool> {
+    Ok(roles()?.iter().any(|role| role.name == name))
+}
+
+fn role_lines() -> Result<String> {
+    Ok(format!(
+        "## Available cook roles\n\n{}",
+        roles()?
+            .into_iter()
+            .map(|role| format!("- `{}`: {}", role.name, role.description))
+            .collect::<Vec<_>>()
+            .join("\n")
+    ))
+}
+
+pub fn catalog() -> Result<Value> {
+    let entries = roles()?
+        .into_iter()
+        .map(|role| {
+            json!({
+                "identifier": format!("urn:air:plow.co:kitchen.{}:role", role.name),
+                "displayName": role.name,
+                "type": "text/markdown",
+                "data": role.body,
+                "description": role.description,
+                "tags": role.tags,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({"specVersion":"0.9","entries":entries}))
+}
 
 pub fn can_resume(agent: &crate::state::Agent) -> bool {
     agent.session.is_some() && agent.transcript.as_ref().is_some_and(|path| path.is_file())

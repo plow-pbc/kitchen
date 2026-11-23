@@ -946,6 +946,56 @@ fn clear_manual_reports_compact_status_and_project_memory() {
 }
 
 #[test]
+fn role_catalog_is_installed_and_listed_for_the_sous() {
+    let k = Kitchen::new();
+    let catalog = k.call(&["roles", "--json"]);
+    assert_eq!(catalog["specVersion"], "0.9");
+    let entries = catalog["entries"].as_array().unwrap();
+    let expected = [
+        (
+            "urn:air:plow.co:kitchen.eng:role",
+            "eng",
+            "Use when a ticket requires implementation or technical research; not for read-only review or behavior verification.",
+        ),
+        (
+            "urn:air:plow.co:kitchen.reviewer:role",
+            "reviewer",
+            "Use when code or specs need read-only compliance and quality review; not for editing or implementing fixes.",
+        ),
+        (
+            "urn:air:plow.co:kitchen.qa:role",
+            "qa",
+            "Use when requirements need independent testing or reproduction; not for implementation or code review.",
+        ),
+        (
+            "urn:air:plow.co:kitchen._default:role",
+            "_default",
+            "Use when work needs no engineering, review, or QA specialization; not for tasks covered by those roles.",
+        ),
+    ];
+    assert_eq!(entries.len(), expected.len());
+    for (entry, (identifier, name, description)) in entries.iter().zip(expected) {
+        assert_eq!(entry["identifier"], identifier);
+        assert_eq!(entry["displayName"], name);
+        assert_eq!(entry["description"], description);
+        assert_eq!(entry["type"], "text/markdown");
+        assert!(entry.get("data").is_some() && entry.get("url").is_none());
+    }
+
+    k.open();
+    let plugin = k.instance().join("plugin");
+    let installed: Value =
+        serde_json::from_slice(&fs::read(plugin.join("ai-catalog.json")).unwrap()).unwrap();
+    assert_eq!(installed, catalog);
+    let sous = fs::read_to_string(plugin.join("roles/sous.md")).unwrap();
+    for (_, name, description) in expected {
+        assert!(sous.contains(&format!("- `{name}`: {description}")));
+    }
+    let qa = fs::read_to_string(plugin.join("roles/qa.md")).unwrap();
+    assert!(qa.starts_with("You are a kitchen cook.") && !qa.contains("name: qa"));
+}
+
+#[test]
 fn agent_routes_by_instance_from_subfolder_and_custom_cwd() {
     let k = Kitchen::new();
     let opened = k
