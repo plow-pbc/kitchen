@@ -1,5 +1,5 @@
 use crate::{
-    claude, codex, platform,
+    claude, platform,
     protocol::{self, Request},
     session::{Adapter, Backend, Handle, Host, Lifecycle},
     settings::{self, Permissions},
@@ -20,19 +20,14 @@ pub struct Supervisor {
     host: Box<dyn Host>,
     closing: bool,
     last_liveness: Option<std::time::Instant>,
-    claude: claude::Claude,
-    codex: codex::Runtime,
+    adapters: Adapters,
 }
-/// The one place core picks a backend.
-fn adapter<'a>(
-    claude: &'a mut claude::Claude,
-    codex: &'a mut codex::Runtime,
-    backend: Backend,
-) -> &'a mut dyn Adapter {
-    match backend {
-        Backend::Claude => claude,
-        Backend::Codex => codex,
-    }
+type Adapters = std::collections::BTreeMap<Backend, Box<dyn Adapter>>;
+fn adapter(adapters: &mut Adapters, backend: Backend) -> &mut dyn Adapter {
+    adapters
+        .get_mut(&backend)
+        .expect("invariant: every backend has an adapter")
+        .as_mut()
 }
 impl Supervisor {
     pub fn new(home: PathBuf, host: Box<dyn Host>) -> Result<Self> {
@@ -56,8 +51,7 @@ impl Supervisor {
             host,
             closing: false,
             last_liveness: None,
-            claude: claude::Claude,
-            codex: codex::Runtime::default(),
+            adapters: crate::session::adapters(),
         })
     }
     fn unknown_agent(&self, name: &str) -> String {
@@ -112,7 +106,7 @@ impl Supervisor {
         }
         self.drain_events()?;
         if let Some(a) = self.state.agents.get(name) {
-            let outlives = adapter(&mut self.claude, &mut self.codex, a.backend).turns_outlive_ui();
+            let outlives = adapter(&mut self.adapters, a.backend).turns_outlive_ui();
             if (outlives && a.prompt.is_some()) || a.handle.alive(&mut *self.host) {
                 bail!(
                     "agent already running: {name}; send a ticket or clock it out before rehiring"
@@ -141,8 +135,8 @@ impl Supervisor {
             cwd: cwd.clone(),
             execution: execution.clone(),
             backend,
-            model: backend.model(model.as_deref())?,
-            effort: backend.effort(effort.as_deref()),
+            model: adapter(&mut self.adapters, backend).model(model.as_deref())?,
+            effort: adapter(&mut self.adapters, backend).effort(effort.as_deref()),
             permissions,
             handle: Handle::Starting,
             socket: None,
@@ -162,11 +156,8 @@ impl Supervisor {
             imported: false,
         };
         let mut foreground = None;
-        let hired = adapter(&mut self.claude, &mut self.codex, backend).hire(
-            &self.home,
-            &self.state,
-            &mut agent,
-        )?;
+        let hired =
+            adapter(&mut self.adapters, backend).hire(&self.home, &self.state, &mut agent)?;
         if let Some(launch) = hired {
             agent.handle = match terminal {
                 Some(pid) => Handle::Terminal(platform::Process::capture(pid)?),
@@ -179,8 +170,7 @@ impl Supervisor {
             // The conversation already exists outside kitchen, so save it before its first turn.
             self.state.agents.insert(name.into(), agent.clone());
             self.save()?;
-            let turn = adapter(&mut self.claude, &mut self.codex, backend)
-                .bootstrap(&self.home, &agent)?;
+            let turn = adapter(&mut self.adapters, backend).bootstrap(&self.home, &agent)?;
             agent.last_observed_turn = Some(turn.clone());
             agent.prompt = Some(turn);
             agent.busy = true;
@@ -203,11 +193,7 @@ impl Supervisor {
         self.drain_events()?;
         let saved = &self.state.agents[name];
         let backend = saved.backend;
-        let reopened = adapter(&mut self.claude, &mut self.codex, backend).reopen(
-            &self.home,
-            &self.state,
-            saved,
-        );
+        let reopened = adapter(&mut self.adapters, backend).reopen(&self.home, &self.state, saved);
         if let Err(error) = reopened {
             return self.fresh_after_resume_failure(name, terminal, &format!("{error:#}"));
         }
@@ -219,7 +205,7 @@ impl Supervisor {
         a.ready = false;
         a.blocked = None;
         a.startup_deadline = Some(crate::pause::now() + 30);
-        let adapter = adapter(&mut self.claude, &mut self.codex, backend);
+        let adapter = adapter(&mut self.adapters, backend);
         let launch = adapter.launch(&self.home, &a, true)?;
         if !adapter.turns_outlive_ui() {
             if let Some(ticket) = &a.active {
@@ -258,7 +244,7 @@ impl Supervisor {
     ) -> Result<Value> {
         self.drain_events()?;
         let old = self.state.agents[name].clone();
-        self.codex.retire(&old);
+        adapter(&mut self.adapters, old.backend).retire(&old);
         self.drain_events()?;
         let old = self.state.agents[name].clone();
         old.handle.stop(&mut *self.host)?;
@@ -351,7 +337,10 @@ impl Supervisor {
     }
     pub fn command(&mut self, request: &Request) -> Result<Value> {
         match request {
-            Request::Wake => Ok(json!({"ok":true,"backends":["claude","codex"]})),
+            Request::Wake => {
+                let backends: Vec<_> = self.adapters.keys().collect();
+                Ok(json!({"ok":true,"backends":backends}))
+            }
             Request::Open {
                 resume,
                 attach,
@@ -637,7 +626,7 @@ impl Supervisor {
                     .agents
                     .get(name)
                     .with_context(|| self.unknown_agent(name))?;
-                let warnings = self.codex.retire(a);
+                let warnings = adapter(&mut self.adapters, a.backend).retire(a);
                 self.drain_events()?;
                 self.state.agents[name].handle.stop(&mut *self.host)?;
                 self.interrupt(name, "cook clocked out");
@@ -655,9 +644,9 @@ impl Supervisor {
                 let mut unconfirmed = std::collections::BTreeSet::new();
                 for a in self.state.agents.values() {
                     if suspend {
-                        warnings.extend(self.codex.interrupt(a));
+                        warnings.extend(adapter(&mut self.adapters, a.backend).interrupt(a));
                     } else {
-                        let failures = self.codex.retire(a);
+                        let failures = adapter(&mut self.adapters, a.backend).retire(a);
                         if !failures.is_empty() {
                             unconfirmed.insert(a.name.clone());
                         }
@@ -758,7 +747,12 @@ impl Supervisor {
         }
     }
     fn hook(&mut self, e: &Value, key: &str) {
-        for (name, fact) in claude::signals(&self.state, e, key) {
+        let facts: Vec<_> = self
+            .adapters
+            .values()
+            .flat_map(|adapter| adapter.signals(&self.state, e, key))
+            .collect();
+        for (name, fact) in facts {
             self.event(&name, fact);
         }
     }
@@ -930,7 +924,7 @@ impl Supervisor {
                 a.last_observed_turn = Some(id);
                 if matches!(a.handle, Handle::Starting) {
                     let failure = if outcome == "completed" {
-                        match adapter(&mut self.claude, &mut self.codex, a.backend)
+                        match adapter(&mut self.adapters, a.backend)
                             .launch(&self.home, a, false)
                             .and_then(|launch| self.host.start(&launch))
                         {
@@ -948,7 +942,7 @@ impl Supervisor {
                         Some(format!("Codex role bootstrap {outcome}: {text}"))
                     };
                     if let Some(text) = failure {
-                        let fact = self.codex.failed(a, text);
+                        let fact = adapter(&mut self.adapters, a.backend).failed(a, text);
                         self.event(name, fact);
                     }
                 } else if outcome == "failed" {
@@ -960,7 +954,7 @@ impl Supervisor {
     fn drain_events(&mut self) -> Result<()> {
         let mut filled_context = false;
         for a in self.state.agents.values_mut() {
-            let adapter = adapter(&mut self.claude, &mut self.codex, a.backend);
+            let adapter = adapter(&mut self.adapters, a.backend);
             if let Some(usage) = adapter.context(&self.home, a) {
                 a.context = Some(usage);
                 for report in self.state.reports.iter_mut().filter(|r| {
@@ -999,9 +993,13 @@ impl Supervisor {
             self.save()?;
             fs::remove_file(path)?;
         }
-        for &backend in <Backend as clap::ValueEnum>::value_variants() {
-            let events = adapter(&mut self.claude, &mut self.codex, backend)
-                .poll(&self.home, &self.state)?;
+        let backends: Vec<_> = self.adapters.keys().copied().collect();
+        for backend in backends {
+            let events = adapter(&mut self.adapters, backend).observe(
+                &self.home,
+                &*self.host,
+                &self.state,
+            )?;
             if !events.is_empty() {
                 for (name, fact) in events {
                     self.event(&name, fact);
@@ -1126,7 +1124,7 @@ impl Supervisor {
                     && !a.handle.alive(&mut *self.host)
                 {
                     // The turn keeps running in the backend; only its UI is gone.
-                    if adapter(&mut self.claude, &mut self.codex, a.backend).turns_outlive_ui() {
+                    if adapter(&mut self.adapters, a.backend).turns_outlive_ui() {
                         let a = self.state.agents.get_mut(name).unwrap();
                         a.ready = false;
                         a.startup_deadline = None;
@@ -1162,7 +1160,7 @@ impl Supervisor {
             {
                 continue;
             }
-            if !adapter(&mut self.claude, &mut self.codex, a.backend).accepts_tickets(&a) {
+            if !adapter(&mut self.adapters, a.backend).accepts_tickets(&a) {
                 continue;
             }
             let Some(index) = self
@@ -1179,7 +1177,7 @@ impl Supervisor {
             self.state.agents.get_mut(&name).unwrap().busy = true;
             self.save()?;
             let delivered =
-                adapter(&mut self.claude, &mut self.codex, a.backend).deliver(&self.home, &a, &t);
+                adapter(&mut self.adapters, a.backend).submit(&self.home, &*self.host, &a, &t);
             match delivered {
                 Ok(prompt) => {
                     if let Some(turn) = prompt {

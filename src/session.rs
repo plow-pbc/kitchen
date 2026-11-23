@@ -154,7 +154,19 @@ pub fn shared_dirs(home: &Path) -> Result<[PathBuf; 2]> {
     Ok([home.join("notes"), crate::project::wiki(home)?.0])
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    clap::ValueEnum,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Backend {
     #[default]
@@ -162,26 +174,15 @@ pub enum Backend {
     Codex,
 }
 
-impl Backend {
-    pub fn model(self, model: Option<&str>) -> Result<Option<String>> {
-        match (self, model) {
-            (Self::Codex, Some("astra")) => Ok(Some("gpt-6-astra".into())),
-            (Self::Claude, Some("astra")) | (Self::Codex, Some("fable" | "sonnet" | "opus")) => {
-                bail!("model shorthand belongs to the other backend; select the matching backend")
-            }
-            (_, model) => Ok(model.map(String::from)),
-        }
-    }
-    pub fn effort(self, effort: Option<&str>) -> Option<String> {
-        effort.map(|e| {
-            if self == Self::Claude && e == "ultra" {
-                "max"
-            } else {
-                e
-            }
-            .into()
-        })
-    }
+/// Every backend's adapter. The one place core picks a backend.
+pub fn adapters() -> std::collections::BTreeMap<Backend, Box<dyn Adapter>> {
+    std::collections::BTreeMap::from([
+        (
+            Backend::Claude,
+            Box::new(crate::claude::Claude) as Box<dyn Adapter>,
+        ),
+        (Backend::Codex, Box::new(crate::codex::Runtime::default())),
+    ])
 }
 
 pub const SESSION_VARS: &[&str] = &[
@@ -298,7 +299,15 @@ pub type Events<'a> = Vec<(String, Lifecycle<'a>)>;
 /// One agent backend as core sees it: launch, ticket delivery and backend signals turned into
 /// `Lifecycle` facts. Adapters report what happened; the supervisor decides what it means for
 /// tickets, readiness and state, and only it writes state.
-pub trait Adapter {
+pub trait Adapter: std::any::Any {
+    /// The model to launch with, from an ID or a shorthand.
+    fn model(&self, model: Option<&str>) -> Result<Option<String>> {
+        Ok(model.map(String::from))
+    }
+    /// The backend's name for a reasoning effort.
+    fn effort(&self, effort: Option<&str>) -> Option<String> {
+        effort.map(String::from)
+    }
     /// Checks a new agent can start and opens its conversation. Returns the UI launch, or `None`
     /// when the conversation lives outside the UI: the supervisor then saves the agent and calls
     /// `bootstrap`, and the UI opens once that first turn finishes.
@@ -322,11 +331,47 @@ pub trait Adapter {
     /// Whether a ready agent has a channel a ticket can be sent through yet.
     fn accepts_tickets(&self, agent: &Agent) -> bool;
     /// Sends a ticket. Returns the prompt id when the backend assigns one at send time.
-    fn deliver(&mut self, home: &Path, agent: &Agent, ticket: &Ticket) -> Result<Option<String>>;
+    fn submit(
+        &mut self,
+        home: &Path,
+        host: &dyn Host,
+        agent: &Agent,
+        ticket: &Ticket,
+    ) -> Result<Option<String>>;
     /// The agent's latest context usage, for backends that report it outside their events.
     fn context(&self, _home: &Path, _agent: &Agent) -> Option<crate::context::Usage> {
         None
     }
     /// Facts the backend reported since the last call.
-    fn poll(&mut self, home: &Path, state: &crate::state::State) -> Result<Events<'static>>;
+    fn observe(
+        &mut self,
+        home: &Path,
+        host: &dyn Host,
+        state: &crate::state::State,
+    ) -> Result<Events<'static>>;
+    /// Facts in one spooled `kitchen hook` event, for the backends whose agents send them.
+    fn signals<'a>(
+        &self,
+        _state: &crate::state::State,
+        _event: &'a serde_json::Value,
+        _key: &'a str,
+    ) -> Events<'a> {
+        vec![]
+    }
+    /// Stops the agent's running turn in the backend, for a kitchen suspend. Returns warnings.
+    fn interrupt(&mut self, _agent: &Agent) -> Vec<String> {
+        vec![]
+    }
+    /// Stops the agent's turn and releases its conversation, for a clock-out or close. Returns
+    /// failures to confirm that.
+    fn retire(&mut self, _agent: &Agent) -> Vec<String> {
+        vec![]
+    }
+    /// The fact that ends a turn the supervisor gave up on, stopping it in the backend if it can.
+    fn failed(&mut self, _agent: &Agent, text: String) -> Lifecycle<'static> {
+        Lifecycle::RecoveryFailed {
+            text,
+            interrupted: false,
+        }
+    }
 }

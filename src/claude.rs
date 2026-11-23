@@ -1,4 +1,4 @@
-use crate::session::{Adapter, Events, Lifecycle};
+use crate::session::{Adapter, Events, Host, Lifecycle};
 use crate::state::{Agent, State, Ticket};
 use crate::{platform, session::Launch, settings::Permissions};
 use anyhow::{Context, Result, bail};
@@ -133,6 +133,15 @@ pub fn signals<'a>(state: &State, event: &'a Value, key: &'a str) -> Events<'a> 
 
 pub struct Claude;
 impl Adapter for Claude {
+    fn model(&self, model: Option<&str>) -> Result<Option<String>> {
+        if model == Some("astra") {
+            bail!("model shorthand belongs to the other backend; select the matching backend")
+        }
+        Ok(model.map(String::from))
+    }
+    fn effort(&self, effort: Option<&str>) -> Option<String> {
+        effort.map(|e| if e == "ultra" { "max" } else { e }.into())
+    }
     fn hire(&mut self, home: &Path, _: &State, agent: &mut Agent) -> Result<Option<Launch>> {
         self.launch(home, agent, false).map(Some)
     }
@@ -152,7 +161,13 @@ impl Adapter for Claude {
     fn accepts_tickets(&self, agent: &Agent) -> bool {
         agent.socket.is_some()
     }
-    fn deliver(&mut self, _: &Path, agent: &Agent, t: &Ticket) -> Result<Option<String>> {
+    fn submit(
+        &mut self,
+        _: &Path,
+        _: &dyn Host,
+        agent: &Agent,
+        t: &Ticket,
+    ) -> Result<Option<String>> {
         let sender = t.origin.as_ref().and_then(|p| crate::project::read(p).ok());
         let selector = t
             .origin
@@ -197,8 +212,11 @@ impl Adapter for Claude {
     fn context(&self, home: &Path, agent: &Agent) -> Option<crate::context::Usage> {
         crate::context::read(home, &agent.execution)
     }
-    fn poll(&mut self, _: &Path, _: &State) -> Result<Events<'static>> {
+    fn observe(&mut self, _: &Path, _: &dyn Host, _: &State) -> Result<Events<'static>> {
         Ok(vec![])
+    }
+    fn signals<'a>(&self, state: &State, event: &'a Value, key: &'a str) -> Events<'a> {
+        signals(state, event, key)
     }
 }
 

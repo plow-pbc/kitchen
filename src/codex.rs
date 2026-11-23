@@ -1,6 +1,6 @@
 use crate::{
     platform,
-    session::{self, Adapter, Events, Launch, Lifecycle},
+    session::{self, Adapter, Events, Host, Launch, Lifecycle},
     settings::Permissions,
     state::{Agent, State, Ticket},
 };
@@ -642,6 +642,15 @@ impl Runtime {
 }
 
 impl Adapter for Runtime {
+    fn model(&self, model: Option<&str>) -> Result<Option<String>> {
+        match model {
+            Some("astra") => Ok(Some("gpt-6-astra".into())),
+            Some("fable" | "sonnet" | "opus") => {
+                bail!("model shorthand belongs to the other backend; select the matching backend")
+            }
+            model => Ok(model.map(String::from)),
+        }
+    }
     fn hire(&mut self, home: &Path, state: &State, agent: &mut Agent) -> Result<Option<Launch>> {
         if agent.name == "sous" {
             bail!("the sous must use Claude");
@@ -678,13 +687,28 @@ impl Adapter for Runtime {
     fn accepts_tickets(&self, _: &Agent) -> bool {
         true
     }
-    fn deliver(&mut self, home: &Path, agent: &Agent, t: &Ticket) -> Result<Option<String>> {
+    fn submit(
+        &mut self,
+        home: &Path,
+        _: &dyn Host,
+        agent: &Agent,
+        t: &Ticket,
+    ) -> Result<Option<String>> {
         let dirs = session::shared_dirs(home)?;
         let text = format!("Kitchen ticket {}\n{}", t.id, t.text);
         self.client()?.start_turn(agent, &text, &dirs).map(Some)
     }
-    fn poll(&mut self, home: &Path, state: &State) -> Result<Events<'static>> {
+    fn observe(&mut self, home: &Path, _: &dyn Host, state: &State) -> Result<Events<'static>> {
         self.tick(home, state)
+    }
+    fn interrupt(&mut self, agent: &Agent) -> Vec<String> {
+        Runtime::interrupt(self, agent)
+    }
+    fn retire(&mut self, agent: &Agent) -> Vec<String> {
+        Runtime::retire(self, agent)
+    }
+    fn failed(&mut self, agent: &Agent, text: String) -> Lifecycle<'static> {
+        Runtime::failed(self, agent, text)
     }
 }
 

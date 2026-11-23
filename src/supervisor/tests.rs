@@ -1,4 +1,5 @@
 use super::*;
+use crate::codex;
 fn request(value: Value) -> Request {
     serde_json::from_value(value).unwrap()
 }
@@ -10,6 +11,10 @@ impl TestHome {
     fn path(&self) -> &Path {
         &self.home
     }
+}
+fn codex_of(adapters: &mut Adapters) -> &mut codex::Runtime {
+    let adapter: &mut dyn std::any::Any = adapter(adapters, Backend::Codex);
+    adapter.downcast_mut().unwrap()
 }
 fn active() -> (TestHome, Supervisor) {
     let root = tempfile::tempdir_in(
@@ -133,7 +138,8 @@ fn close_is_not_stopped_when_codex_retirement_fails() {
         if !archived {
             mock.reject(&["thread/archive"]);
         }
-        s.codex = codex::Runtime::for_test(&path);
+        s.adapters
+            .insert(Backend::Codex, Box::new(codex::Runtime::for_test(&path)));
         let a = s.state.agents.get_mut("eng").unwrap();
         a.backend = Backend::Codex;
         a.handle = Handle::Starting;
@@ -181,10 +187,10 @@ fn clock_out_stops_the_ui_created_by_buffered_bootstrap() {
         serde_json::to_vec(&json!({"name":"test","cwd":home.path()})).unwrap(),
     )
     .unwrap();
-    s.codex = codex::Runtime::for_test(&path);
+    s.adapters
+        .insert(Backend::Codex, Box::new(codex::Runtime::for_test(&path)));
     let eng = s.state.agents["eng"].clone();
-    let thread = s
-        .codex
+    let thread = codex_of(&mut s.adapters)
         .client()
         .unwrap()
         .start_thread(&eng, json!({}))
@@ -195,8 +201,7 @@ fn clock_out_stops_the_ui_created_by_buffered_bootstrap() {
     a.session = Some(thread);
     a.active = None;
     a.ticket_prompt = None;
-    let turn = s
-        .codex
+    let turn = codex_of(&mut s.adapters)
         .client()
         .unwrap()
         .start_turn(a, "bootstrap", &[])
@@ -1068,13 +1073,14 @@ fn reconnect_facts_never_reach_a_replacement_cook() {
         serde_json::to_vec(&json!({"name":"test","cwd":home.path()})).unwrap(),
     )
     .unwrap();
-    s.codex = codex::Runtime::for_test(&path);
+    s.adapters
+        .insert(Backend::Codex, Box::new(codex::Runtime::for_test(&path)));
     let old = s.state.agents.get_mut("eng").unwrap();
     old.backend = Backend::Codex;
     old.session = Some("old-thread".into());
     // Hiring over a stopped cook reconnects while the old conversation is still saved.
     mock.reject(&["thread/resume"]);
-    s.codex
+    codex_of(&mut s.adapters)
         .reconnect_for_test(&path, home.path(), &s.state)
         .unwrap();
     let new = s.state.agents.get_mut("eng").unwrap();
@@ -1108,10 +1114,11 @@ fn codex_resume_sends_the_saved_permissions() {
         serde_json::to_vec(&json!({"name":"test","cwd":home.path()})).unwrap(),
     )
     .unwrap();
-    s.codex = codex::Runtime::for_test(&path);
+    s.adapters
+        .insert(Backend::Codex, Box::new(codex::Runtime::for_test(&path)));
     let mut eng = s.state.agents["eng"].clone();
     eng.permissions = Permissions::Yolo;
-    let client = s.codex.client().unwrap();
+    let client = codex_of(&mut s.adapters).client().unwrap();
     eng.session = Some(client.start_thread(&eng, json!({})).unwrap());
     client.resume(&eng, &s.home).unwrap();
     let requests = mock.requests();
@@ -1121,4 +1128,22 @@ fn codex_resume_sends_the_saved_permissions() {
         .unwrap();
     assert_eq!(resume["params"]["approvalPolicy"], "never");
     assert_eq!(resume["params"]["sandbox"], "danger-full-access");
+}
+#[test]
+fn every_backend_has_an_adapter_that_maps_its_own_shorthands() {
+    let mut adapters = crate::session::adapters();
+    for backend in <Backend as clap::ValueEnum>::value_variants() {
+        assert!(adapters.contains_key(backend), "{backend:?}");
+    }
+    let claude = adapter(&mut adapters, Backend::Claude);
+    assert!(claude.model(Some("astra")).is_err());
+    assert_eq!(claude.model(Some("opus")).unwrap().as_deref(), Some("opus"));
+    assert_eq!(claude.effort(Some("ultra")).as_deref(), Some("max"));
+    let codex = adapter(&mut adapters, Backend::Codex);
+    assert_eq!(
+        codex.model(Some("astra")).unwrap().as_deref(),
+        Some("gpt-6-astra")
+    );
+    assert!(codex.model(Some("opus")).is_err());
+    assert_eq!(codex.effort(Some("ultra")).as_deref(), Some("ultra"));
 }
