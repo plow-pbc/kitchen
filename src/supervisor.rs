@@ -317,6 +317,53 @@ impl Supervisor {
         self.save()?;
         Ok(result)
     }
+    /// `status --metadata`: who is busy, and who ticketed or reported to whom and when.
+    /// Names, states, ids and times only: never a ticket, report, prompt or screen text,
+    /// so a dashboard can read it without seeing the work.
+    fn metadata(&mut self) -> Value {
+        let kitchen = self
+            .home
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned());
+        let sous = self.state.agents.get("sous").map(|a| a.name.clone());
+        let other = |path: &Option<PathBuf>| {
+            path.as_ref()
+                .and_then(|p| p.file_name())
+                .map(|k| format!("kitchen:{}", k.to_string_lossy()))
+        };
+        let agents: Vec<_> = self
+            .state
+            .agents
+            .values()
+            .map(|a| {
+                let state = a.state(a.handle.alive(&mut *self.host));
+                let own_sous = if a.name == "sous" { None } else { sous.clone() };
+                json!({"name": a.name, "role": a.role, "state": state, "busy": state == "busy", "sous": own_sous})
+            })
+            .collect();
+        let tickets: Vec<_> = self
+            .state
+            .tickets
+            .iter()
+            .map(|t| {
+                // From another kitchen when it names one; else the sous, unless the ticket is to the sous itself.
+                let from = other(&t.origin).or_else(|| sous.clone().filter(|s| *s != t.cook));
+                json!({"id": crate::state::short(&t.id), "from": from, "to": t.cook, "state": t.status, "first_seen": t.queued_at})
+            })
+            .collect();
+        let reports: Vec<_> = self
+            .state
+            .reports
+            .iter()
+            .map(|r| {
+                // To whoever sent its ticket: another kitchen, or the sous.
+                let origin = r.ticket.as_ref().and_then(|id| self.state.tickets.iter().find(|t| &t.id == id)).and_then(|t| other(&t.origin));
+                let to = origin.or_else(|| sous.clone().filter(|s| *s != r.cook));
+                json!({"id": r.prefix(&self.state.reports), "from": r.cook, "to": to, "ticket": r.ticket.as_deref().map(crate::state::short), "outcome": r.outcome, "first_seen": r.received_at})
+            })
+            .collect();
+        json!({"kitchen_id": kitchen, "sous": sous, "agents": agents, "tickets": tickets, "reports": reports})
+    }
     pub fn command(&mut self, request: &Request) -> Result<Value> {
         match request {
             Request::Wake => Ok(json!({"ok":true,"backends":["claude","codex","agy"]})),
@@ -468,6 +515,7 @@ impl Supervisor {
                     status: "queued".into(),
                     origin: origin.clone(),
                     reply_to: reply_to.clone(),
+                    queued_at: Some(crate::pause::now()),
                 });
                 self.save()?;
                 Ok(json!({"ticket":id,"status":"queued"}))
@@ -519,7 +567,8 @@ impl Supervisor {
                 self.save()?;
                 Ok(json!({"unpaused":name}))
             }
-            Request::Status { full } => {
+            Request::StatusMetadata => Ok(self.metadata()),
+            Request::Status { full, .. } => {
                 let attach = self.host.attach_kitchen().ok().map(|args| {
                     args.iter()
                         .map(|a| crate::platform::quote(a))

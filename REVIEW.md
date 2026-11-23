@@ -5,6 +5,10 @@ architectural commitments, the limits it accepts, and where the bar is high.
 Universal review policy (voice, decline rules, review-loop rules) is not here;
 the reviewer supplies its own.
 
+## Cause-first bug fixes
+
+Fix at the cause; never with a workaround that leaves the cause in place. A guard or check at the boundary where the cause lives is a cause-level fix. If a fix adds a maintained path or net complexity, explain why removing the cause directly is insufficient. No stopgaps: they promote brittle, confusing, unreliable code. Ship the fix at the cause. Required rollout sequencing (staged removals, compatibility windows) and authorized incident containment, labeled with when it's removed, are not stopgaps. When the bug comes from a duplicated source or identity, remove the duplicate rather than bridging the two. Limits a REVIEW.md already records as accepted stay out of review unless the diff widens them.
+
 ## Product context
 
 **What it is.** `kitchen`, one Rust binary that runs a team of coding agents

@@ -115,6 +115,9 @@ enum Action {
         /// Include ticket and report history.
         #[arg(long)]
         full: bool,
+        /// Only names, states and ids: who is busy, and who ticketed or reported to whom and when. No text.
+        #[arg(long, conflicts_with = "full")]
+        metadata: bool,
     },
     /// List cook roles.
     Roles {
@@ -384,7 +387,8 @@ fn run(cli: Cli) -> Result<()> {
         }
         Action::Reports { ack } => Request::Reports { ack },
         Action::Attach { name } => Request::Attach { name },
-        Action::Status { full } => Request::Status { full },
+        Action::Status { metadata: true, .. } => Request::StatusMetadata,
+        Action::Status { full, .. } => Request::Status { full },
         Action::Unpause { name } => Request::Unpause { name },
         Action::Peek { name, full } => Request::Peek { name, full },
         Action::Press { name, key, expect } => Request::Press { name, key, expect },

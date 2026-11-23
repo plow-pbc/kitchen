@@ -88,6 +88,9 @@ pub struct Ticket {
     pub origin: Option<PathBuf>,
     #[serde(default)]
     pub reply_to: Option<String>,
+    /// When the ticket was queued, unix seconds; absent on tickets saved before it was recorded.
+    #[serde(default)]
+    pub queued_at: Option<u64>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Report {
@@ -106,6 +109,9 @@ pub struct Report {
     pub sent_to: Option<String>,
     #[serde(default)]
     pub screen: Option<String>,
+    /// When the report arrived, unix seconds; absent on reports saved before it was recorded.
+    #[serde(default)]
+    pub received_at: Option<u64>,
 }
 #[derive(Default, Debug, Serialize, Deserialize)]
 pub struct State {
@@ -221,6 +227,7 @@ impl State {
             acknowledged: false,
             sent_to: None,
             screen: None,
+            received_at: Some(crate::pause::now()),
         });
     }
     pub fn report(&mut self, ticket: &str, text: String, outcome: &str) {
@@ -245,6 +252,7 @@ impl State {
                 acknowledged: false,
                 sent_to: None,
                 screen: None,
+                received_at: Some(crate::pause::now()),
             });
         }
     }
