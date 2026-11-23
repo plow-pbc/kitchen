@@ -899,6 +899,8 @@ impl Supervisor {
                 a.ready = !matches!(a.handle, Handle::Starting) && a.startup_deadline.is_none()
             }
             Lifecycle::Ready(false) | Lifecycle::Ended => a.ready = false,
+            // A released turn stays released; only its end is reported.
+            Lifecycle::TurnStarted(id) if a.released.as_ref() == Some(&id) => {}
             Lifecycle::TurnStarted(id) => {
                 a.busy = true;
                 a.prompt = Some(id.clone());

@@ -1152,3 +1152,27 @@ fn a_released_codex_turn_that_ends_while_disconnected_reports_once() {
         assert_eq!(second.count(), newer, "{newer_ticket}");
     }
 }
+#[test]
+fn a_released_turn_reported_with_its_start_leaves_the_cook_idle() {
+    let (_home, mut s) = active();
+    s.command(&request(json!({"op":"release","name":"eng"})))
+        .unwrap();
+    // agy reports a turn's start together with its end.
+    s.event("eng", Lifecycle::TurnStarted("p1".into()));
+    s.event(
+        "eng",
+        Lifecycle::TurnFinished {
+            id: "p1".into(),
+            outcome: "completed".into(),
+            text: "late reply".into(),
+            silent: false,
+        },
+    );
+    let late = s.state.reports.last().unwrap();
+    assert_eq!(
+        (late.ticket.as_deref(), late.text.as_str()),
+        (None, "late reply")
+    );
+    let a = &s.state.agents["eng"];
+    assert!(!a.busy && a.prompt.is_none(), "{:?}", a.prompt);
+}
