@@ -1099,6 +1099,13 @@ impl Supervisor {
                 if (a.ready || outstanding || a.startup_deadline.is_some())
                     && !a.handle.alive(&mut *self.host)
                 {
+                    // A pane that died before agy-exec ran leaves agy's environment behind.
+                    let _ = fs::remove_file(
+                        self.home
+                            .join("agents")
+                            .join(&a.execution)
+                            .join("agy-env.json"),
+                    );
                     // The turn keeps running in the backend; only its UI is gone.
                     if adapter(&mut self.claude, &mut self.codex, &mut self.agy, a.backend)
                         .turns_outlive_ui()

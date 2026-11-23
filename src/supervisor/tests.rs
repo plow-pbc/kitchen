@@ -1042,6 +1042,18 @@ fn codex_resume_sends_the_saved_permissions() {
     assert_eq!(resume["params"]["sandbox"], "danger-full-access");
 }
 #[test]
+fn a_pane_that_dies_before_agy_starts_leaves_no_environment_behind() {
+    let (home, mut s) = active();
+    let a = s.state.agents.get_mut("eng").unwrap();
+    a.handle = Handle::Hosted("%999:1".into());
+    a.backend = Backend::Agy;
+    let file = home.path().join("agents/main-session/agy-env.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "{}").unwrap();
+    s.tick().unwrap();
+    assert!(!file.exists());
+}
+#[test]
 #[ignore = "live agy check (T11 and readiness): requires a signed-in agy, tmux and the built kitchen binary"]
 fn agy_hire_refuses_unmanaged_code_and_reaches_ready() {
     let (home, mut s) = active();

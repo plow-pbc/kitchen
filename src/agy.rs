@@ -121,6 +121,7 @@ pub fn exec(mut args: impl Iterator<Item = String>) -> anyhow::Error {
         let (Some(file), Some(cwd), Some(program)) = (file, cwd, program) else {
             bail!("usage: kitchen agy-exec FILE CWD PROGRAM ARGS…");
         };
+        let file = handoff(Path::new(&file))?;
         let vars: BTreeMap<String, String> = serde_json::from_slice(&fs::read(&file)?)?;
         fs::remove_file(&file)?;
         let mut command = Command::new(program);
@@ -134,6 +135,42 @@ pub fn exec(mut args: impl Iterator<Item = String>) -> anyhow::Error {
         Ok(error) => error.into(),
         Err(error) => error,
     }
+}
+
+/// The handoff file `path` names, resolved, if it is exactly a kitchen's
+/// `<home>/kitchens/<kitchen>/agents/<execution>/agy-env.json`; anything else is refused untouched.
+fn handoff(path: &Path) -> Result<PathBuf> {
+    let refuse = || anyhow::anyhow!("{} isn't a kitchen agy handoff file", path.display());
+    let dir = fs::canonicalize(path.parent().ok_or_else(refuse)?).map_err(|_| refuse())?;
+    let file = dir.join(path.file_name().ok_or_else(refuse)?);
+    let names: Vec<_> = dir
+        .ancestors()
+        .take(4)
+        .filter_map(Path::file_name)
+        .collect();
+    let kitchen = dir.parent().and_then(Path::parent).ok_or_else(refuse)?;
+    let regular = fs::symlink_metadata(&file).is_ok_and(|m| m.file_type().is_file());
+    if file.file_name().is_some_and(|n| n == "agy-env.json")
+        && names.len() == 4
+        && names[1] == "agents"
+        && names[3] == "kitchens"
+        && kitchen.join("project.json").is_file()
+        && regular
+    {
+        Ok(file)
+    } else {
+        Err(refuse())
+    }
+}
+
+/// The variables the host itself reads from a launch: where the tap goes, the window's name and
+/// whether to tap. Every other value reaches agy through the handoff file only.
+fn routing(vars: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let keys = ["KITCHEN_EXECUTION", "KITCHEN_AGENT", tap::OSC_ENV];
+    vars.iter()
+        .filter(|(k, _)| keys.contains(&k.as_str()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
 }
 
 fn untested(version: Result<String>) -> Option<String> {
@@ -484,8 +521,7 @@ impl Adapter for Agy {
             .collect();
         scan::hooks(&String::from_utf8_lossy(&listing.stdout), &expected)?;
         args.extend(options(agent));
-        let mut env = session::environment(home, &agent.name, &agent.execution)?;
-        env.insert(tap::OSC_ENV.into(), "on".into());
+        let env = routing(&vars);
         Ok(Launch {
             program: home.join("bin/kitchen").display().to_string(),
             args: pinned(home, agent, &vars, &agy, args)?,
@@ -745,6 +781,56 @@ mod tests {
     }
 
     #[test]
+    fn agy_exec_takes_only_a_kitchen_handoff_file_and_tmux_sees_only_routing() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let kitchen = base.join("kh/kitchens/k1");
+        fs::create_dir_all(kitchen.join("agents/x1")).unwrap();
+        fs::write(kitchen.join("project.json"), "{}").unwrap();
+        let file = kitchen.join("agents/x1/agy-env.json");
+        fs::write(&file, "{}").unwrap();
+        assert_eq!(handoff(&file).unwrap(), file);
+        let stray = base.join("agents/x1/agy-env.json");
+        fs::create_dir_all(stray.parent().unwrap()).unwrap();
+        fs::write(&stray, "{}").unwrap();
+        let other = kitchen.join("agents/x1/notes.json");
+        fs::write(&other, "{}").unwrap();
+        let link = kitchen.join("agents/x2/agy-env.json");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        for path in [&stray, &other, &link] {
+            let error =
+                exec([path.display().to_string(), "/".into(), "/bin/true".into()].into_iter());
+            assert!(
+                error
+                    .to_string()
+                    .ends_with("isn't a kitchen agy handoff file"),
+                "{error}"
+            );
+            assert!(
+                fs::symlink_metadata(path).is_ok(),
+                "{} was touched",
+                path.display()
+            );
+        }
+        let vars = BTreeMap::from([
+            ("KITCHEN_FAKE_TOKEN", "t"),
+            ("KITCHEN_EXECUTION", "x1"),
+            ("KITCHEN_AGENT", "gem"),
+            (tap::OSC_ENV, "on"),
+            ("HOME", "/h"),
+        ]);
+        let vars: BTreeMap<String, String> = vars
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect();
+        assert_eq!(
+            routing(&vars).keys().collect::<Vec<_>>(),
+            [tap::OSC_ENV, "KITCHEN_AGENT", "KITCHEN_EXECUTION"]
+        );
+    }
+
+    #[test]
     #[ignore = "live host check: requires tmux and the built kitchen binary"]
     fn a_login_shell_cannot_change_what_agy_sees_and_tmux_shows_no_values() {
         let root = tempfile::Builder::new()
@@ -765,6 +851,7 @@ mod tests {
         ] {
             fs::create_dir_all(dir).unwrap();
         }
+        fs::write(home.join("project.json"), "{}").unwrap();
         let exe = env::current_exe().unwrap();
         std::os::unix::fs::symlink(
             exe.parent().unwrap().parent().unwrap().join("kitchen"),
@@ -806,7 +893,8 @@ mod tests {
         let mut vars: BTreeMap<_, _> = ["HOME", "USER", "PATH"]
             .map(|k| (k.to_owned(), env::var(k).unwrap()))
             .into();
-        vars.insert("FAKE_TOKEN".into(), "sekrit-4711".into());
+        vars.insert("KITCHEN_FAKE_TOKEN".into(), "sekrit-4711".into());
+        vars.insert("KITCHEN_EXECUTION".into(), "x1".into());
         let out = root.join("seen");
         let dump = format!(
             "{{ /usr/bin/env; /bin/pwd; }} > {0}.tmp && /bin/mv {0}.tmp {0}; exec /bin/sleep 30",
@@ -826,7 +914,7 @@ mod tests {
             .start(&Launch {
                 program,
                 args,
-                env: BTreeMap::new(),
+                env: routing(&vars),
                 cwd: work.clone(),
             })
             .unwrap();
@@ -854,11 +942,11 @@ mod tests {
                 .map(String::from)
         };
         println!(
-            "profile ran: {}; child sees HOME={:?} USER={:?} FAKE_TOKEN={:?} cwd={:?}",
+            "profile ran: {}; child sees HOME={:?} USER={:?} KITCHEN_FAKE_TOKEN={:?} cwd={:?}",
             marker.exists(),
             get("HOME"),
             get("USER"),
-            get("FAKE_TOKEN"),
+            get("KITCHEN_FAKE_TOKEN"),
             seen.lines().last()
         );
         println!(
