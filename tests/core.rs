@@ -5597,6 +5597,38 @@ fn the_release_before_the_board_resumes_a_board_off_kitchen_and_talks_to_its_sup
     old_call(&["close"]);
 }
 
+/// The README's rollback steps: the release before the board refuses any board line, even
+/// `board = false`, and resumes a board-off kitchen once the line is gone.
+#[test]
+#[ignore = "needs KITCHEN_OLD_RELEASE: a v0.1.0-6 kitchen built with --features test-host"]
+fn going_back_to_the_release_before_the_board_needs_the_board_line_removed() {
+    let old = PathBuf::from(std::env::var_os("KITCHEN_OLD_RELEASE").unwrap());
+    let k = Kitchen::new();
+    let global = k.home.path().join("config.toml");
+    fs::write(&global, "board = false\n").unwrap();
+    k.open();
+    k.call(&["suspend"]);
+    k.wait_for_supervisor_exit();
+    let resume = || {
+        k.command_with(&old)
+            .args(["open", "--detach", "--resume"])
+            .output()
+            .unwrap()
+    };
+    let refused = resume();
+    assert!(!refused.status.success());
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(error.contains("board"), "{error}");
+    fs::remove_file(&global).unwrap();
+    let resumed = resume();
+    assert!(
+        resumed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    k.command_with(&old).arg("close").output().unwrap();
+}
+
 #[test]
 fn a_board_kitchen_refuses_a_client_too_old_to_read_its_answer_before_queueing() {
     use std::{io::Read, os::unix::net::UnixStream};

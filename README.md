@@ -110,8 +110,12 @@ A kitchen reads the setting when it starts, so restart a running one with `kitch
 `kitchen open --resume`. `kitchen config` shows the setting in these files now and which file set it; a running
 kitchen keeps the value it read when it started. `kitchen board` then shows what waits on you, what the sous owes you
 and every ask with its work. With the board off, `kitchen ask`, `kitchen question` and `kitchen board` refuse and say
-how to turn it on, and an older release of kitchen can still resume the kitchen. Once a kitchen has run with the board
-on, an older release can't resume it, even after you turn the board off.
+how to turn it on.
+
+To go back to a release of kitchen from before the board, first remove the `board` line, even `board = false`, from
+every settings file above: those releases refuse to start when a settings file has it. A kitchen that has never run
+with the board on can then be resumed by such a release. Once a kitchen has run with the board on, an older release
+can't resume it, even after you turn the board off.
 
 ## Updating
 
