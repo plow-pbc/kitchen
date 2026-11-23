@@ -88,6 +88,11 @@ pub enum Request {
         key: String,
         expect: String,
     },
+    Type {
+        name: String,
+        text: String,
+        expect: String,
+    },
     /// An `op` this build does not know; `decode_request` refuses it, so the supervisor never sees it.
     #[serde(other)]
     Unknown,
@@ -239,6 +244,11 @@ mod tests {
                 name: "eng".into(),
                 key: "Enter".into(),
                 expect: "Trust".into(),
+            },
+            Request::Type {
+                name: "eng".into(),
+                text: "/login".into(),
+                expect: "Paste code".into(),
             },
         ] {
             let line = stamp(&request).unwrap().to_string();

@@ -757,6 +757,10 @@ impl Host for ScreenHost {
         self.presses.set(self.presses.get() + 1);
         Ok(())
     }
+    fn type_text(&self, _: &str, _: &str) -> Result<()> {
+        self.presses.set(self.presses.get() + 1);
+        Ok(())
+    }
     fn close(&mut self) -> Result<()> {
         Ok(())
     }
@@ -807,6 +811,14 @@ fn startup_attention_captures_once_and_stale_press_never_sends_a_key() {
         .unwrap_err();
     assert!(error.to_string().contains("STALE_SCREEN"));
     assert_eq!(presses.get(), 1);
+    let typing = |expect| json!({"op":"type","name":"eng","text":"s3cret","expect":expect});
+    let error = s
+        .command(&request(typing("Trust this folder?")))
+        .unwrap_err();
+    assert!(error.to_string().contains("STALE_SCREEN"));
+    let typed = s.command(&request(typing("Ready"))).unwrap();
+    assert!(!typed.to_string().contains("s3cret"), "{typed}");
+    assert_eq!(presses.get(), 2);
     s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"SessionStart"}}), "test-event");
     assert!(s.state.agents["eng"].ready);
     assert!(s.state.agents["eng"].blocked.is_none());

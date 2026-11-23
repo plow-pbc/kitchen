@@ -69,6 +69,9 @@ pub trait Host {
     fn press(&self, _handle: &str, _key: &str) -> Result<()> {
         bail!("UNSUPPORTED: host has no keyboard")
     }
+    fn type_text(&self, _handle: &str, _text: &str) -> Result<()> {
+        bail!("UNSUPPORTED: host has no keyboard")
+    }
     fn close(&mut self) -> Result<()>;
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -3,11 +3,12 @@ use crate::{
     platform::quote,
     session::{Host, Launch},
 };
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 /// Kitchen's own tmux look and feel, set on its private server before the first window opens
@@ -240,6 +241,41 @@ impl Host for Multiplexer {
         self.run(&["send-keys", "-t", &self.target(h)?, key])?;
         Ok(())
     }
+    fn type_text(&self, h: &str, text: &str) -> Result<()> {
+        if text.is_empty() {
+            bail!("nothing to type");
+        }
+        let target = self.target(h)?;
+        // On stdin, so the text never shows in a process list.
+        let mut load = Command::new("tmux")
+            .arg("-S")
+            .arg(&self.socket)
+            .args(["load-buffer", "-b", "kitchen-type", "-"])
+            .stdin(Stdio::piped())
+            .spawn()?;
+        load.stdin
+            .take()
+            .context("tmux stdin")?
+            .write_all(text.as_bytes())?;
+        if !load.wait()?.success() {
+            bail!("tmux could not load the text");
+        }
+        // A bracketed paste where the agent asks for one, and newlines never become Enter.
+        let pasted = self.run(&[
+            "paste-buffer",
+            "-d",
+            "-p",
+            "-r",
+            "-b",
+            "kitchen-type",
+            "-t",
+            &target,
+        ]);
+        if pasted.is_err() {
+            let _ = self.run(&["delete-buffer", "-b", "kitchen-type"]);
+        }
+        pasted.map(drop)
+    }
     fn close(&mut self) -> Result<()> {
         if self.run(&["has-session", "-t", "=kitchen"]).is_ok() {
             self.run(&["kill-server"])?;
@@ -411,6 +447,35 @@ mod tests {
         );
     }
 
+    #[test]
+    #[ignore = "live host check: requires tmux"]
+    fn typed_text_waits_for_enter() {
+        let home = disposable_home("type-test-");
+        let launch = Launch {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "echo READY; read line; echo got:$line; read line".into(),
+            ],
+            env: BTreeMap::new(),
+            cwd: home.path().into(),
+        };
+        let mut host = Multiplexer::new(home.path()).unwrap();
+        let h = host.start(&launch).unwrap();
+        wait_for("prompt", || {
+            host.screen(&h, false).unwrap().contains("READY")
+        });
+        host.type_text(&h, "code 'a b'").unwrap();
+        wait_for("typed text", || {
+            host.screen(&h, false).unwrap().contains("code 'a b'")
+        });
+        assert!(!host.screen(&h, false).unwrap().contains("got:"));
+        host.press(&h, "Enter").unwrap();
+        wait_for("submit", || {
+            host.screen(&h, false).unwrap().contains("got:code 'a b'")
+        });
+        host.close().unwrap();
+    }
     fn disposable_home(prefix: &str) -> tempfile::TempDir {
         // Under /tmp, whatever KITCHEN_HOME says, so the socket path stays short.
         let home = tempfile::Builder::new()

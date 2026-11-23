@@ -147,6 +147,15 @@ enum Action {
         #[arg(long)]
         expect: String,
     },
+    /// Type text into an agent, without pressing Enter, when the expected text is present.
+    Type {
+        name: String,
+        /// The text to type, such as a sign-in code or a slash command.
+        text: String,
+        /// Text that must be present in the visible pane before typing.
+        #[arg(long)]
+        expect: String,
+    },
     /// Update kitchen to the newest release. Running kitchens restart on it and their agents keep running.
     Update,
     #[command(hide = true)]
@@ -388,6 +397,7 @@ fn run(cli: Cli) -> Result<()> {
         Action::Unpause { name } => Request::Unpause { name },
         Action::Peek { name, full } => Request::Peek { name, full },
         Action::Press { name, key, expect } => Request::Press { name, key, expect },
+        Action::Type { name, text, expect } => Request::Type { name, text, expect },
         Action::Hook
         | Action::Supervisor
         | Action::Roles { .. }
