@@ -163,6 +163,7 @@ pub enum Backend {
     #[default]
     Claude,
     Codex,
+    Agy,
 }
 
 impl Backend {
@@ -290,6 +291,8 @@ pub enum Lifecycle<'a> {
     Context(crate::context::Usage),
     /// Where the backend keeps the conversation it can resume from.
     Transcript(&'a str),
+    /// How many of the conversation's finished turns have been reported, saved with those reports.
+    Checkpoint(u64),
 }
 
 pub type Events<'a> = Vec<(String, Lifecycle<'a>)>;

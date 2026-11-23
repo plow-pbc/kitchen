@@ -807,7 +807,7 @@ fn control_request_can_arrive_after_accept() {
     stream.read_to_string(&mut response).unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&response).unwrap(),
-        json!({"ok":true,"backends":["claude","codex"],"version":2})
+        json!({"ok":true,"backends":["claude","codex","agy"],"version":2})
     );
 }
 

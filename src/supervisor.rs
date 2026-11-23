@@ -1,5 +1,5 @@
 use crate::{
-    claude, codex, platform,
+    agy, claude, codex, platform,
     protocol::{self, Request},
     session::{Adapter, Backend, Handle, Host, Lifecycle},
     settings::{self, Permissions},
@@ -22,16 +22,19 @@ pub struct Supervisor {
     last_liveness: Option<std::time::Instant>,
     claude: claude::Claude,
     codex: codex::Runtime,
+    agy: agy::Agy,
 }
 /// The one place core picks a backend.
 fn adapter<'a>(
     claude: &'a mut claude::Claude,
     codex: &'a mut codex::Runtime,
+    agy: &'a mut agy::Agy,
     backend: Backend,
 ) -> &'a mut dyn Adapter {
     match backend {
         Backend::Claude => claude,
         Backend::Codex => codex,
+        Backend::Agy => agy,
     }
 }
 impl Supervisor {
@@ -58,6 +61,7 @@ impl Supervisor {
             last_liveness: None,
             claude: claude::Claude,
             codex: codex::Runtime::default(),
+            agy: agy::Agy::default(),
         })
     }
     fn unknown_agent(&self, name: &str) -> String {
@@ -112,7 +116,8 @@ impl Supervisor {
         }
         self.drain_events()?;
         if let Some(a) = self.state.agents.get(name) {
-            let outlives = adapter(&mut self.claude, &mut self.codex, a.backend).turns_outlive_ui();
+            let outlives = adapter(&mut self.claude, &mut self.codex, &mut self.agy, a.backend)
+                .turns_outlive_ui();
             if (outlives && a.prompt.is_some()) || a.handle.alive(&mut *self.host) {
                 bail!(
                     "agent already running: {name}; send a ticket or clock it out before rehiring"
@@ -160,9 +165,10 @@ impl Supervisor {
             context: None,
             transcript: None,
             imported: false,
+            reported_turns: None,
         };
         let mut foreground = None;
-        let hired = adapter(&mut self.claude, &mut self.codex, backend).hire(
+        let hired = adapter(&mut self.claude, &mut self.codex, &mut self.agy, backend).hire(
             &self.home,
             &self.state,
             &mut agent,
@@ -179,7 +185,7 @@ impl Supervisor {
             // The conversation already exists outside kitchen, so save it before its first turn.
             self.state.agents.insert(name.into(), agent.clone());
             self.save()?;
-            let turn = adapter(&mut self.claude, &mut self.codex, backend)
+            let turn = adapter(&mut self.claude, &mut self.codex, &mut self.agy, backend)
                 .bootstrap(&self.home, &agent)?;
             agent.last_observed_turn = Some(turn.clone());
             agent.prompt = Some(turn);
@@ -203,7 +209,7 @@ impl Supervisor {
         self.drain_events()?;
         let saved = &self.state.agents[name];
         let backend = saved.backend;
-        let reopened = adapter(&mut self.claude, &mut self.codex, backend).reopen(
+        let reopened = adapter(&mut self.claude, &mut self.codex, &mut self.agy, backend).reopen(
             &self.home,
             &self.state,
             saved,
@@ -219,7 +225,7 @@ impl Supervisor {
         a.ready = false;
         a.blocked = None;
         a.startup_deadline = Some(crate::pause::now() + 30);
-        let adapter = adapter(&mut self.claude, &mut self.codex, backend);
+        let adapter = adapter(&mut self.claude, &mut self.codex, &mut self.agy, backend);
         let launch = adapter.launch(&self.home, &a, true)?;
         if !adapter.turns_outlive_ui() {
             if let Some(ticket) = &a.active {
@@ -351,7 +357,7 @@ impl Supervisor {
     }
     pub fn command(&mut self, request: &Request) -> Result<Value> {
         match request {
-            Request::Wake => Ok(json!({"ok":true,"backends":["claude","codex"]})),
+            Request::Wake => Ok(json!({"ok":true,"backends":["claude","codex","agy"]})),
             Request::Open {
                 resume,
                 attach,
@@ -891,6 +897,7 @@ impl Supervisor {
             }
             Lifecycle::Context(usage) => a.context = Some(usage),
             Lifecycle::Transcript(path) => a.transcript = Some(path.into()),
+            Lifecycle::Checkpoint(turns) => a.reported_turns = Some(turns),
             Lifecycle::Notice { key, text, outcome } => {
                 if outcome == "blocked" {
                     a.paused = Some(text.clone());
@@ -934,7 +941,7 @@ impl Supervisor {
                 a.last_observed_turn = Some(id);
                 if matches!(a.handle, Handle::Starting) {
                     let failure = if outcome == "completed" {
-                        match adapter(&mut self.claude, &mut self.codex, a.backend)
+                        match adapter(&mut self.claude, &mut self.codex, &mut self.agy, a.backend)
                             .launch(&self.home, a, false)
                             .and_then(|launch| self.host.start(&launch))
                         {
@@ -964,7 +971,7 @@ impl Supervisor {
     fn drain_events(&mut self) -> Result<()> {
         let mut filled_context = false;
         for a in self.state.agents.values_mut() {
-            let adapter = adapter(&mut self.claude, &mut self.codex, a.backend);
+            let adapter = adapter(&mut self.claude, &mut self.codex, &mut self.agy, a.backend);
             if let Some(usage) = adapter.context(&self.home, a) {
                 a.context = Some(usage);
                 for report in self.state.reports.iter_mut().filter(|r| {
@@ -1004,7 +1011,7 @@ impl Supervisor {
             fs::remove_file(path)?;
         }
         for &backend in <Backend as clap::ValueEnum>::value_variants() {
-            let events = adapter(&mut self.claude, &mut self.codex, backend)
+            let events = adapter(&mut self.claude, &mut self.codex, &mut self.agy, backend)
                 .poll(&self.home, &self.state)?;
             if !events.is_empty() {
                 for (name, fact) in events {
@@ -1067,7 +1074,9 @@ impl Supervisor {
                     && !a.handle.alive(&mut *self.host)
                 {
                     // The turn keeps running in the backend; only its UI is gone.
-                    if adapter(&mut self.claude, &mut self.codex, a.backend).turns_outlive_ui() {
+                    if adapter(&mut self.claude, &mut self.codex, &mut self.agy, a.backend)
+                        .turns_outlive_ui()
+                    {
                         let a = self.state.agents.get_mut(name).unwrap();
                         a.ready = false;
                         a.startup_deadline = None;
@@ -1103,7 +1112,9 @@ impl Supervisor {
             {
                 continue;
             }
-            if !adapter(&mut self.claude, &mut self.codex, a.backend).accepts_tickets(&a) {
+            if !adapter(&mut self.claude, &mut self.codex, &mut self.agy, a.backend)
+                .accepts_tickets(&a)
+            {
                 continue;
             }
             let Some(index) = self
@@ -1119,8 +1130,8 @@ impl Supervisor {
             self.state.agents.get_mut(&name).unwrap().active = Some(t.id.clone());
             self.state.agents.get_mut(&name).unwrap().busy = true;
             self.save()?;
-            let delivered =
-                adapter(&mut self.claude, &mut self.codex, a.backend).deliver(&self.home, &a, &t);
+            let delivered = adapter(&mut self.claude, &mut self.codex, &mut self.agy, a.backend)
+                .deliver(&self.home, &a, &t);
             match delivered {
                 Ok(prompt) => {
                     if let Some(turn) = prompt {

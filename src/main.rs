@@ -1,3 +1,4 @@
+mod agy;
 mod claude;
 mod codex;
 mod context;
@@ -323,14 +324,14 @@ fn run(cli: Cli) -> Result<()> {
             model,
             effort,
         } => {
-            if backend == session::Backend::Codex {
+            if backend != session::Backend::Claude {
                 let capabilities = platform::request(&home, &Request::Wake)?;
                 if !capabilities["backends"]
                     .as_array()
-                    .is_some_and(|backends| backends.contains(&json!("codex")))
+                    .is_some_and(|backends| backends.contains(&json!(backend)))
                 {
                     bail!(
-                        "The running supervisor doesn't support Codex cooks. Restart it with this binary: kitchen close, then kitchen open. Closing forgets agents."
+                        "The running supervisor doesn't support {backend:?} cooks. Restart it with this binary: kitchen close, then kitchen open. Closing forgets agents."
                     );
                 }
             }
