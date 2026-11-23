@@ -3,11 +3,12 @@ use crate::{
     platform::quote,
     session::{Host, Launch},
 };
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 /// Kitchen's own tmux look and feel, set on its private server before the first window opens
@@ -32,13 +33,21 @@ const SETTINGS: &[&[&str]] = &[
     &["-g", "window-status-current-format", "#[bold,fg=cyan] #W "],
 ];
 
+/// The pane option that names a pane's status tap file.
+const TAP_OPTION: &str = "@kitchen_tap";
+/// How many 50 ms checks a tapped pane makes for its tap before exiting without starting its
+/// program.
+const TAP_GATE_TRIES: u32 = 200;
+
 pub struct Multiplexer {
     socket: PathBuf,
+    home: PathBuf,
 }
 impl Multiplexer {
     pub fn new(home: &Path) -> Result<Self> {
         Ok(Self {
             socket: crate::runtime::socket_path(home, "host.sock")?,
+            home: fs::canonicalize(home)?,
         })
     }
     fn attach_args(&self, h: &str) -> Vec<String> {
@@ -73,11 +82,27 @@ impl Multiplexer {
         Ok(pane.to_owned())
     }
     fn run(&self, args: &[&str]) -> Result<String> {
-        let output = Command::new("tmux")
-            .args(["-S"])
-            .arg(&self.socket)
-            .args(args)
-            .output()?;
+        self.run_with_input(args, None)
+    }
+    fn run_with_input(&self, args: &[&str], input: Option<&str>) -> Result<String> {
+        let mut command = Command::new("tmux");
+        command.args(["-S"]).arg(&self.socket).args(args);
+        let output = match input {
+            None => command.output()?,
+            Some(input) => {
+                let mut child = command
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()?;
+                child
+                    .stdin
+                    .take()
+                    .expect("stdin is piped")
+                    .write_all(input.as_bytes())?;
+                child.wait_with_output()?
+            }
+        };
         if !output.status.success() {
             bail!("tmux: {}", String::from_utf8_lossy(&output.stderr).trim());
         }
@@ -85,14 +110,57 @@ impl Multiplexer {
             .trim_end()
             .to_owned())
     }
+    /// Pipes a new pane's output to the `kitchen pane-status` filter, records the tap file on
+    /// the pane, then opens the pane's gate.
+    fn tap(&self, handle: &str, dir: &Path, gate: &Path) -> Result<()> {
+        let (pane, pid) = handle.split_once(':').context("invalid pane handle")?;
+        // tmux expands formats and strftime escapes in the filter command, so the file name
+        // keeps no `%`, and the command escapes both.
+        let id = pane.trim_start_matches('%');
+        let file = dir.join(format!("status-{id}-{pid}.jsonl"));
+        crate::tap::create(&file)?;
+        let filter = format!(
+            "exec {} pane-status {}",
+            quote(&self.home.join("bin/kitchen").to_string_lossy()),
+            quote(&file.to_string_lossy())
+        )
+        .replace('%', "%%")
+        .replace('#', "##");
+        let file = file.to_string_lossy();
+        self.run(&["pipe-pane", "-o", "-t", pane, &filter])?;
+        self.run(&["set-option", "-p", "-t", pane, TAP_OPTION, &file])?;
+        fs::write(gate, "")?;
+        Ok(())
+    }
 }
 impl Host for Multiplexer {
     fn process(&self, handle: &str) -> Option<crate::platform::Process> {
         self.target(handle).ok()?;
         crate::platform::Process::capture(handle.split_once(':')?.1.parse().ok()?).ok()
     }
+    /// Starts the launch in a new window. A launch that asks its program for OSC 7501 status
+    /// (`crate::tap::OSC_ENV`) also gets a status tap, and its program starts only once the tap
+    /// is in place, so no early record is missed.
     fn start(&mut self, launch: &Launch) -> Result<String> {
-        let script = format!("unset TMUX TMUX_PANE; {}", launch.shell());
+        let tap = match launch.env.get("KITCHEN_EXECUTION") {
+            _ if !launch.env.contains_key(crate::tap::OSC_ENV) => None,
+            Some(execution) => {
+                let dir = self.home.join("agents").join(execution);
+                let gate = dir.join(format!("tap-gate-{}", uuid::Uuid::new_v4()));
+                Some((dir, gate))
+            }
+            None => bail!("a tapped launch needs KITCHEN_EXECUTION"),
+        };
+        let wait = match &tap {
+            Some((_, gate)) => format!(
+                "gate={}; i=0; while [ ! -e \"$gate\" ]; do i=$((i + 1)); \
+                 if [ $i -gt {TAP_GATE_TRIES} ]; then echo 'kitchen: status tap did not start' >&2; exit 1; fi; \
+                 sleep 0.05; done; rm -f \"$gate\"; ",
+                quote(&gate.to_string_lossy())
+            ),
+            None => String::new(),
+        };
+        let script = format!("unset TMUX TMUX_PANE; {wait}{}", launch.shell());
         let command = format!("exec bash -lc {}", quote(&script));
         let cwd = launch.cwd.to_string_lossy();
         let name = launch
@@ -155,6 +223,12 @@ impl Host for Multiplexer {
             "automatic-rename",
             "off",
         ])?;
+        if let Some((dir, gate)) = tap
+            && let Err(e) = self.tap(&result, &dir, &gate)
+        {
+            let _ = self.run(&["kill-pane", "-t", result.split(':').next().unwrap()]);
+            return Err(e.context("cannot tap the agent's pane"));
+        }
         Ok(result)
     }
     fn alive(&mut self, h: &str) -> bool {
@@ -227,6 +301,62 @@ impl Host for Multiplexer {
         }
         self.run(&["send-keys", "-t", &self.target(h)?, key])?;
         Ok(())
+    }
+    fn paste(&self, h: &str, text: &str) -> Result<()> {
+        let pane = self.target(h)?;
+        // Without bracketed paste, a newline in the text would press Enter.
+        if self.run(&[
+            "display-message",
+            "-p",
+            "-t",
+            &pane,
+            "#{bracket_paste_flag}",
+        ])? != "1"
+        {
+            bail!("the agent's pane has not turned on bracketed paste");
+        }
+        let buffer = format!("kitchen-paste-{}", uuid::Uuid::new_v4());
+        self.run_with_input(&["load-buffer", "-b", &buffer, "-"], Some(text))?;
+        let pasted = self.run(&["paste-buffer", "-d", "-p", "-b", &buffer, "-t", &pane]);
+        if pasted.is_err() {
+            let _ = self.run(&["delete-buffer", "-b", &buffer]);
+        }
+        pasted.map(drop)
+    }
+    fn status(&self, h: &str, from: u64) -> Result<crate::tap::Tap> {
+        let pane = self.target(h)?;
+        let info = self.run(&[
+            "display-message",
+            "-p",
+            "-t",
+            &pane,
+            &format!("#{{pane_pipe}}:#{{pane_pipe_pid}}:#{{{TAP_OPTION}}}"),
+        ])?;
+        let mut fields = info.splitn(3, ':');
+        let (pipe, pid, file) = (fields.next(), fields.next(), fields.next().unwrap_or(""));
+        if file.is_empty() {
+            bail!("the agent's pane has no status tap");
+        }
+        // tmux notices a dead filter only when the pane next prints, so check the process too.
+        let running = pid
+            .and_then(|pid| pid.parse().ok())
+            .is_some_and(crate::platform::alive);
+        if pipe != Some("1") || !running {
+            return Err(crate::tap::TapError::Lost.into());
+        }
+        crate::tap::read(Path::new(file), from)
+    }
+    fn cursor(&self, h: &str) -> Result<(u16, u16)> {
+        let pane = self.target(h)?;
+        let reply = self.run(&[
+            "display-message",
+            "-p",
+            "-t",
+            &pane,
+            "#{cursor_x}:#{cursor_y}",
+        ])?;
+        let (x, y) = reply.split_once(':').context("unexpected tmux reply")?;
+        Ok((x.parse()?, y.parse()?))
     }
     fn close(&mut self) -> Result<()> {
         if self.run(&["has-session", "-t", "=kitchen"]).is_ok() {
@@ -353,6 +483,160 @@ mod tests {
         assert_eq!(window_name, "cook-name");
         assert_eq!(automatic, "off");
         assert!(!old_alive, "a recycled pane must not revive an old handle");
+    }
+    #[test]
+    #[ignore = "live host check: requires tmux and the built kitchen binary"]
+    fn status_tap_paste_and_cursor() {
+        // The filter runs as <home>/bin/kitchen, as the supervisor installs it.
+        let exe = std::env::current_exe().unwrap();
+        let kitchen = exe.parent().unwrap().parent().unwrap().join("kitchen");
+        assert!(kitchen.exists(), "build the kitchen binary first");
+        let root = PathBuf::from(
+            std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| std::env::temp_dir().into()),
+        );
+        fs::create_dir_all(&root).unwrap();
+        let home = tempfile::Builder::new()
+            .prefix("tap-test-")
+            .tempdir_in(root)
+            .unwrap();
+        fs::create_dir_all(home.path().join("agents/test")).unwrap();
+        fs::create_dir_all(home.path().join("bin")).unwrap();
+        std::os::unix::fs::symlink(&kitchen, home.path().join("bin/kitchen")).unwrap();
+        // The first record is printed at once, so it reaches the tap only if the program waits
+        // for it. The second is split across writes. Like a TUI, the program doesn't take a
+        // carriage return as the end of a line, so only a line feed submits it.
+        let script = r#"
+            printf '\033]7501;state=blocked:kind=auth:app=antigravity:msg=U2lnbiBpbiByZXF1aXJlZA==\007'
+            printf '\033]7501;state=wor'; sleep 0.2; printf 'king:app=antigravity\007'
+            printf '\033]7501;state=done:app=antigravity:msg=UE9ORw==\033\\'
+            stty -icrnl
+            printf '\033[?2004hready>'
+            IFS= read -r line
+            printf '\033]7501;state=sleeping:app=antigravity\007'
+            exec sleep 60
+        "#;
+        let launch = Launch {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            env: BTreeMap::from([
+                ("KITCHEN_EXECUTION".into(), "test".into()),
+                (crate::tap::OSC_ENV.into(), "on".into()),
+            ]),
+            cwd: home.path().into(),
+        };
+        let mut host = Multiplexer::new(home.path()).unwrap();
+        let h = host.start(&launch).unwrap();
+        let wait = |what: &str, done: &dyn Fn() -> bool| {
+            for _ in 0..250 {
+                if done() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("timed out waiting for {what}");
+        };
+        let records = std::cell::RefCell::new(Vec::new());
+        let offset = std::cell::Cell::new(0);
+        wait("three records", &|| {
+            let tap = host.status(&h, offset.get()).unwrap();
+            records.borrow_mut().extend(tap.records);
+            offset.set(tap.offset);
+            records.borrow().len() == 3
+        });
+        wait("the prompt", &|| {
+            host.screen(&h, false).unwrap().contains("ready>")
+        });
+        let screen = host.screen(&h, false).unwrap();
+        let row = screen.lines().position(|l| l.contains("ready>")).unwrap();
+        let cursor = host.cursor(&h).unwrap();
+        host.paste(&h, "hello\nkitchen").unwrap();
+        wait("the paste", &|| {
+            host.screen(&h, false).unwrap().contains("^[[200~hello")
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let pasted = host.screen(&h, false).unwrap();
+        let unsubmitted = host.status(&h, offset.get()).unwrap();
+        host.run(&["send-keys", "-t", h.split(':').next().unwrap(), "C-j"])
+            .unwrap();
+        let incompatible = std::cell::RefCell::new(None);
+        wait("the unknown state", &|| {
+            match host.status(&h, offset.get()) {
+                Ok(tap) => assert!(tap.records.is_empty(), "{tap:?}"),
+                Err(e) => *incompatible.borrow_mut() = Some(e.to_string()),
+            }
+            incompatible.borrow().is_some()
+        });
+        let pipe = host
+            .run(&[
+                "display-message",
+                "-p",
+                "-t",
+                h.split(':').next().unwrap(),
+                "#{pane_pipe_pid}",
+            ])
+            .unwrap();
+        crate::platform::stop(pipe.parse().unwrap());
+        let lost = std::cell::RefCell::new(None);
+        wait("the lost tap", &|| {
+            *lost.borrow_mut() = host
+                .status(&h, offset.get())
+                .err()
+                .and_then(|e| e.downcast_ref::<crate::tap::TapError>().cloned());
+            lost.borrow().as_ref() == Some(&crate::tap::TapError::Lost)
+        });
+        let file = home
+            .path()
+            .join("agents/test")
+            .join(format!("status-{}.jsonl", h[1..].replace(':', "-")));
+        let gates: Vec<_> = fs::read_dir(home.path().join("agents/test"))
+            .unwrap()
+            .filter_map(|e| e.unwrap().file_name().into_string().ok())
+            .filter(|n| n.starts_with("tap-gate-"))
+            .collect();
+        host.close().unwrap();
+        use crate::tap::{Kind, ProgramStatus, State};
+        let record = |state, kind, msg: Option<&str>| ProgramStatus {
+            state,
+            kind,
+            msg: msg.map(String::from),
+            app: "antigravity".into(),
+        };
+        assert_eq!(
+            *records.borrow(),
+            [
+                record(State::Blocked, Some(Kind::Auth), Some("Sign in required")),
+                record(State::Working, None, None),
+                record(State::Done, None, Some("PONG")),
+            ]
+        );
+        let written = fs::read_to_string(&file).unwrap();
+        assert_eq!(
+            offset.get() as usize,
+            written.find(r#"{"osc":"state=sleeping"#).unwrap(),
+            "{written}"
+        );
+        assert_eq!(cursor, (6, row as u16), "{screen}");
+        // tmux turns each newline into a carriage return inside the brackets, which the
+        // terminal echoes as ^M, and the paste submitted nothing.
+        assert!(
+            pasted.contains("ready>^[[200~hello^Mkitchen^[[201~"),
+            "{pasted}"
+        );
+        assert!(unsubmitted.records.is_empty());
+        let incompatible = incompatible.into_inner().unwrap();
+        assert_eq!(
+            incompatible,
+            "status tap incompatible: state=sleeping:app=antigravity"
+        );
+        assert!(gates.is_empty(), "{gates:?}");
+        println!("records: {:?}", records.borrow());
+        println!("cursor before paste: {cursor:?}; prompt row {row}");
+        println!(
+            "pasted line: {}",
+            pasted.lines().find(|l| l.contains("ready>")).unwrap()
+        );
+        println!("after the line feed: {incompatible}");
+        println!("after killing pipe pid {pipe}: {:?}", lost.borrow());
     }
     #[test]
     #[ignore = "live screen regression: uses a disposable host"]
