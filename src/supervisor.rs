@@ -32,6 +32,8 @@ fn adapter<'a>(
     match backend {
         Backend::Claude => claude,
         Backend::Codex => codex,
+        // Agy keeps no state in memory, so a fresh zero-sized adapter (never allocated) serves.
+        Backend::Agy => Box::leak(Box::new(crate::agy::Agy)),
     }
 }
 impl Supervisor {
@@ -351,7 +353,7 @@ impl Supervisor {
     }
     pub fn command(&mut self, request: &Request) -> Result<Value> {
         match request {
-            Request::Wake => Ok(json!({"ok":true,"backends":["claude","codex"]})),
+            Request::Wake => Ok(json!({"ok":true,"backends":["claude","codex","agy"]})),
             Request::Open {
                 resume,
                 attach,

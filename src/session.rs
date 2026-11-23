@@ -160,6 +160,7 @@ pub enum Backend {
     #[default]
     Claude,
     Codex,
+    Agy,
 }
 
 impl Backend {
