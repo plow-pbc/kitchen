@@ -5793,6 +5793,32 @@ fn sous_in(k: &Kitchen, home: &Path, args: &[&str]) -> Result<Value, String> {
 }
 
 #[test]
+fn request_ids_a_board_keeps_for_peer_sends_never_meet_the_callers_own() {
+    let (k, main, _) = board_beside_board_off_peer();
+    for key in ["peer-sent:k1", "peer-ticket:k2"] {
+        sous_in(&k, &main, &["ask", "create", key, "--request-id", key]).unwrap();
+    }
+    for key in ["k1", "k2"] {
+        let sent = sous_in(
+            &k,
+            &main,
+            &[
+                "ticket",
+                "sous",
+                "Review",
+                "--kitchen",
+                "peer",
+                "--ask",
+                "A1",
+                "--request-id",
+                key,
+            ],
+        );
+        assert_eq!(sent.unwrap()["status"], "queued", "{key}");
+    }
+}
+
+#[test]
 fn a_keyed_send_to_a_board_off_kitchen_is_never_queued_twice() {
     let (k, main, peer) = board_beside_board_off_peer();
     sous_in(&k, &main, &["ask", "create", "Get the notes reviewed"]).unwrap();

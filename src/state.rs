@@ -158,6 +158,10 @@ pub struct State {
     /// Results of retry-safe requests by request ID, saved with the change they made.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub receipts: BTreeMap<String, Receipt>,
+    /// The receipts this board keeps for its own peer sends, by scope and request ID: apart
+    /// from `receipts`, so no ID a caller picks can name one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub peer_receipts: BTreeMap<String, Receipt>,
 }
 /// A retry-safe request's payload and the answer it got; the same ID and payload get the same
 /// answer again.

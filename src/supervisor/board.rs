@@ -46,7 +46,12 @@ impl Supervisor {
         let key = key.map(|key| format!("{scope}{key}"));
         let key = key.as_deref();
         let payload = receipt_payload(request)?;
-        if let Some(receipt) = key.and_then(|key| self.state.receipts.get(key)) {
+        let kept = if scope.is_empty() {
+            &self.state.receipts
+        } else {
+            &self.state.peer_receipts
+        };
+        if let Some(receipt) = key.and_then(|key| kept.get(key)) {
             if receipt.payload == payload {
                 return Ok(receipt.result.clone());
             }
@@ -58,7 +63,12 @@ impl Supervisor {
         let before = self.state.clone();
         let staged = run(self).and_then(|result| {
             if let Some(key) = key {
-                self.state.receipts.insert(
+                let receipts = if scope.is_empty() {
+                    &mut self.state.receipts
+                } else {
+                    &mut self.state.peer_receipts
+                };
+                receipts.insert(
                     key.into(),
                     Receipt {
                         payload,
@@ -221,7 +231,7 @@ impl Supervisor {
                 (Some(ask), Some(ticket)) => self.retry_safe(request, None, |s| {
                     let elsewhere = s.state.sent_peer_ticket(*ask, ticket, kitchen, instance)?;
                     if let Some(key) = request_id {
-                        s.state.receipts.insert(
+                        s.state.peer_receipts.insert(
                             format!("{PEER_SENT}{key}"),
                             Receipt {
                                 payload: Value::Null,
@@ -243,7 +253,7 @@ impl Supervisor {
                 (Some(ask), None) => {
                     if let Some(sent) = request_id
                         .as_deref()
-                        .and_then(|key| self.state.receipts.get(&format!("{PEER_SENT}{key}")))
+                        .and_then(|key| self.state.peer_receipts.get(&format!("{PEER_SENT}{key}")))
                     {
                         bail!(
                             "Refused: request ID {} already sent ticket {} to {}, which keeps no request IDs, so sending it again would queue a second ticket. Nothing was sent.",
