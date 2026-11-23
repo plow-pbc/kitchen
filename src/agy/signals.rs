@@ -73,19 +73,12 @@ impl<'a> Signals<'a> {
         self.events.push((self.agent.name.clone(), fact));
     }
     fn open(&mut self) -> &mut Turn {
-        if self.track.turn.is_none() {
-            let id = uuid::Uuid::new_v4().to_string();
-            self.emit(Lifecycle::Accepted {
-                prompt: id.clone(),
-                ticket: None,
-            });
-            self.track.turn = Some(Turn {
-                id,
-                opened: self.track.records,
-                ..Turn::default()
-            });
-        }
-        self.track.turn.as_mut().unwrap()
+        let opened = self.track.records;
+        self.track.turn.get_or_insert_with(|| Turn {
+            id: uuid::Uuid::new_v4().to_string(),
+            opened,
+            ..Turn::default()
+        })
     }
     fn resolve(&mut self) {
         if let Some((id, _)) = self.track.turn.as_mut().and_then(|t| t.blocked.take()) {
@@ -98,7 +91,11 @@ impl<'a> Signals<'a> {
         let records = self.track.records;
         let Some(turn) = &mut self.track.turn else {
             if r.state == State::Working {
-                self.open();
+                let prompt = self.open().id.clone();
+                self.emit(Lifecycle::Accepted {
+                    prompt,
+                    ticket: None,
+                });
             }
             return;
         };
@@ -342,5 +339,33 @@ mod tests {
             owned_transcript(&cli, "c1", &hook(&cli.join("other.jsonl"))),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod hook_fixtures {
+    use super::*;
+
+    #[test]
+    fn agys_own_hook_payloads_open_and_close_a_turn() {
+        let agent: Agent = serde_json::from_value(serde_json::json!({"name":"gem","role":"eng","cwd":"/","execution":"e1","backend":"agy","handle":"Starting","socket":null,"ready":true,"busy":false})).unwrap();
+        let mut signals = Signals::new(&agent, Track::default(), PathBuf::from("/nonexistent"));
+        for line in include_str!("../../tests/agy-1.5.14/hooks.jsonl").lines() {
+            signals.hook(&serde_json::from_str(line).unwrap());
+        }
+        let facts: Vec<_> = signals
+            .events
+            .iter()
+            .map(|(_, f)| match f {
+                Lifecycle::Accepted { ticket, .. } => format!("accepted {ticket:?}"),
+                Lifecycle::TurnFinished { outcome, text, .. } => format!("{outcome}: {text}"),
+                _ => "other".into(),
+            })
+            .collect();
+        assert_eq!(
+            facts,
+            ["accepted None", "completed: turn finished without a report"]
+        );
+        assert!(signals.track.turn.is_none());
     }
 }
