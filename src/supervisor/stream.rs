@@ -208,8 +208,13 @@ fn read_request(mut stream: &UnixStream) -> Result<String> {
         if n == 0 {
             bail!("the request ended without a newline");
         }
+        // Only the new bytes are searched: rescanning the whole line on every read would make a
+        // long request take time quadratic in its length.
+        let end = chunk[..n]
+            .iter()
+            .position(|b| *b == b'\n')
+            .map(|at| line.len() + at);
         line.extend_from_slice(&chunk[..n]);
-        let end = line.iter().position(|b| *b == b'\n');
         // A read can carry the newline past the limit, so the limit applies to where the
         // line ends, not only to what has been read before it.
         if end.map_or(line.len(), |end| end + 1) > MAX_REQUEST {
@@ -381,6 +386,28 @@ mod tests {
 
     fn snapshot(revision: u64) -> Result<String> {
         protocol::stamped_line(&json!({"revision": revision}))
+    }
+
+    #[test]
+    fn a_request_at_the_size_limit_is_read_in_time_linear_in_its_length() {
+        let (client, server) = UnixStream::pair().unwrap();
+        let writer = thread::spawn(move || {
+            let mut line = vec![b' '; MAX_REQUEST - 1];
+            line.push(b'\n');
+            // Small writes, as a client in a loaded machine delivers them.
+            for piece in line.chunks(512) {
+                (&client).write_all(piece).unwrap();
+            }
+            client
+        });
+        let start = Instant::now();
+        let line = read_request(&server).unwrap();
+        let took = start.elapsed();
+        drop(writer.join().unwrap());
+        assert_eq!(line.len(), MAX_REQUEST);
+        // Rescanning the whole line on every read takes hundreds of milliseconds here, and
+        // seconds on a loaded machine; scanning each byte once takes milliseconds.
+        assert!(took < Duration::from_millis(250), "{took:?}");
     }
 
     #[test]

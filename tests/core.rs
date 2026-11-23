@@ -5960,6 +5960,8 @@ fn silent_half_sent_and_non_reading_clients_never_delay_status() {
     let socket = runtime::socket_path(&k.instance(), "control.sock").unwrap();
     let _idle = UnixStream::connect(&socket).unwrap();
     let mut half = UnixStream::connect(&socket).unwrap();
+    // Set before sending: macOS refuses socket options once the peer has closed.
+    half.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     half.write_all(br#"{"op":"sta"#).unwrap();
     // A subscriber that never reads: its writes back up until one misses the deadline.
     let mut stuck = subscribe(&k.instance()).into_inner();
@@ -5997,7 +5999,6 @@ fn silent_half_sent_and_non_reading_clients_never_delay_status() {
     );
 
     // The half-sent request still gets an answer: its own thread's read deadline.
-    half.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let mut answer = String::new();
     half.read_to_string(&mut answer).unwrap();
     assert!(answer.contains("error"), "{answer}");
