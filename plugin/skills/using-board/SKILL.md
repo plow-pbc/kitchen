@@ -56,8 +56,10 @@ board row shows its own ID, so the names in chat and on the board line up.
   ticket's first nonblank line: retitle it to a short outcome.
 - When you send a ticket to another kitchen's sous, the two flags name asks in different
   kitchens: `--ask ID` links it to an open ask on your board, and `--new-ask "SHORT TITLE"`
-  titles the ask the receiving kitchen's board creates for it. A reply to a ticket another
-  kitchen sent you uses `--reply-to TICKET` and takes neither.
+  titles the ask the receiving kitchen's board creates for it. Pass `--new-ask` only when the
+  receiving kitchen's board is on; if the send is refused because that board is off, send it
+  again without `--new-ask`. A reply to a ticket another kitchen sent you uses `--reply-to
+  TICKET` and takes neither.
 
 ## Explainers
 
