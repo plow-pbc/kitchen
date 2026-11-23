@@ -179,19 +179,16 @@ fn wait_for_viewer(
     }
 }
 
-/// What a failed send says: a refusal did nothing, while any other failure may have lost only
-/// the answer. `retry` is whether the panel is still open to send again.
+/// What a failed send says: a refusal did nothing and would be refused again, so it gives the
+/// reason first and no retry; any other failure may have lost only the answer, so what to do
+/// comes before the cause, where a narrow board's toast still shows it. `retry` is whether the
+/// panel is still open to send again.
 fn failed(error: &anyhow::Error, retry: bool) -> String {
     match error.downcast_ref::<crate::protocol::Refusal>() {
         Some(refusal) => {
             let why = refusal.0.strip_prefix("Refused: ").unwrap_or(&refusal.0);
-            if retry {
-                format!("Not sent. Enter tries again. {why}")
-            } else {
-                format!("Not sent: {why}")
-            }
+            format!("Not sent: {why}")
         }
-        // What to do comes before the cause, so a narrow board's toast still shows it.
         None if retry => {
             format!("Could not confirm the send. Press Enter to retry. Cause: {error:#}")
         }
@@ -2126,6 +2123,33 @@ mod tests {
         shell.finish(Done::Refreshed(AskId(1), Err(anyhow::anyhow!(long))));
         let text = screen(&mut shell, 60);
         assert!(text.contains("Check the ask's thread."), "{text}");
+    }
+
+    #[test]
+    fn an_answer_the_kitchen_refused_says_why_first_and_offers_no_retry() {
+        let mut shell = shell();
+        press(&mut shell, KeyCode::Enter);
+        // The picker sends only an option it has shown.
+        screen(&mut shell, 60);
+        press(&mut shell, KeyCode::Enter);
+        let Some(Input::Answer {
+            pending: Some(op), ..
+        }) = shell.input
+        else {
+            panic!("the answer is not on its way")
+        };
+        // Answered meanwhile from another session: the kitchen refuses this one.
+        let refusal = crate::protocol::Refusal(
+            "Refused: question Q1 was already answered with option 1. File a new question if the decision changed.".into(),
+        );
+        shell.finish(Done::Answered(op, QuestionId(1), Err(refusal.into())));
+        let text = screen(&mut shell, 60);
+        let hint = text.lines().last().unwrap();
+        assert!(
+            hint.starts_with("Not sent: question Q1 was already answered"),
+            "{hint}"
+        );
+        assert!(!shell.toast.as_deref().unwrap().contains("tries again"));
     }
 
     #[test]
