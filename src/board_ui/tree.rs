@@ -87,6 +87,8 @@ enum Node {
     Done(Option<AskId>),
     /// The group of work whose ask is not in the tree.
     Other,
+    /// The older finished tickets a done row holds but does not list.
+    More(Option<AskId>),
 }
 
 struct Row {
@@ -212,7 +214,7 @@ impl<'m> Shape<'m> {
 
     fn done_count(&self, ask: Option<AskId>) -> usize {
         let (asks, tickets) = self.done_of(ask);
-        asks.len() + tickets.len().min(DONE_SHOWN)
+        asks.len() + tickets.len()
     }
 
     fn work_of(&mut self, ask: Option<AskId>) -> &mut Work {
@@ -453,6 +455,13 @@ impl Tree {
             depth,
             tagged: ask.is_none(),
         }));
+        if tickets.len() > DONE_SHOWN {
+            rows.push(Row {
+                node: Node::More(ask),
+                depth,
+                tagged: false,
+            });
+        }
     }
 
     /// The selected row after a snapshot may have moved or removed it: the same node, else its
@@ -534,7 +543,8 @@ fn line(
             };
             let open = tree.open(shape, &row.node);
             if shape.is_empty(*id) {
-                left.push(Span::raw("  "));
+                // A leaf ask keeps the arrow column, so asks of one depth line up.
+                left.push(Span::styled("· ", DIM));
             } else {
                 left.push(fold(open));
             }
@@ -598,6 +608,11 @@ fn line(
                 format!("done ({})", shape.done_count(*ask)),
                 DIM,
             ));
+            None
+        }
+        Node::More(ask) => {
+            let listed = shape.done_of(*ask).1.len().saturating_sub(DONE_SHOWN);
+            left.push(Span::styled(format!("… {listed} more"), DIM));
             None
         }
         Node::Other => {
@@ -673,6 +688,13 @@ fn card(cx: &Context, node: &Node) -> Vec<Line<'static>> {
             )),
             Line::from(Span::styled("Enter or Space to show or fold them", DIM)),
         ],
+        Node::More(_) => vec![
+            Line::from(Span::styled("Older finished tickets", BOLD)),
+            Line::from(Span::styled(
+                "Not listed here; / with a ticket ID opens any of them",
+                DIM,
+            )),
+        ],
         Node::Other => vec![
             Line::from(Span::styled("Other work", BOLD)),
             Line::from(Span::styled(
@@ -688,6 +710,7 @@ fn ask_of(model: &Model, node: &Node) -> Option<AskId> {
     match node {
         Node::Item(item) => model.ask_of(item),
         Node::Done(ask) => *ask,
+        Node::More(ask) => *ask,
         Node::Other => None,
     }
 }
@@ -799,7 +822,11 @@ impl Tree {
         self.driven = true;
         let node = rows[index].node.clone();
         let ask = ask_of(cx.model, &node);
-        let foldable = !matches!(node, Node::Item(ref item) if !matches!(item, Item::Ask(_)));
+        let foldable = match &node {
+            Node::Item(item) => matches!(item, Item::Ask(_)),
+            Node::More(_) => false,
+            _ => true,
+        };
         match key.code {
             KeyCode::Down | KeyCode::Char('j') => {
                 self.select(&rows, (index + 1).min(rows.len() - 1));
@@ -830,6 +857,7 @@ impl Tree {
                         Some(ask) => Some(Action::OpenThread(ask)),
                         None => Some(Action::OpenText(item)),
                     },
+                    Node::More(_) => None,
                     fold => {
                         self.toggle(&shape, fold);
                         None
@@ -1224,7 +1252,7 @@ mod tests {
             &text,
             &[
                 "  ▾ done (1)",
-                "›     A3 Old idea",
+                "›   · A3 Old idea",
                 "│  A3 Old idea",
                 "Dropped: not needed",
             ],
@@ -1293,6 +1321,51 @@ mod tests {
             ..Default::default()
         };
         state.update_ask(ask, &changes).unwrap();
+    }
+
+    #[test]
+    fn top_level_asks_line_up_with_or_without_anything_under_them() {
+        let mut state = two_roots();
+        state
+            .create_ask("Leaf", None, None, Source::HeadChef)
+            .unwrap();
+        let text = screen(&mut Tree::default(), &model(&state), 60, 20);
+        let column = |id: &str| {
+            let line = text.lines().find(|l| l.contains(id)).unwrap();
+            line[..line.find(id).unwrap()].chars().count()
+        };
+        assert_eq!(column("A2 Second"), column("A3 Leaf"), "{text}");
+        assert_has(&text, &["▾ A2 Second by rank", "· A3 Leaf"]);
+    }
+
+    #[test]
+    fn a_done_row_counts_everything_it_holds_and_says_how_many_it_does_not_list() {
+        let mut state = two_roots();
+        for n in 0..(DONE_SHOWN + 3) {
+            let id = state.queue_ticket(crate::state::Ticket {
+                cook: "eng".into(),
+                text: format!("Old task {n}"),
+                ..crate::state::Ticket::default()
+            });
+            let t = state.tickets.iter_mut().find(|t| t.id == id).unwrap();
+            t.status = "completed".into();
+            t.finished_at = Some(u64::try_from(n).unwrap() + 1);
+        }
+        let model = model(&state);
+        let mut tree = Tree::default();
+        assert!(
+            screen(&mut tree, &model, 60, 30).contains(&format!("▸ done ({})", DONE_SHOWN + 3))
+        );
+        press(&mut tree, &model, KeyCode::Char('G'));
+        press(&mut tree, &model, KeyCode::Enter);
+        let text = screen(&mut tree, &model, 60, 30);
+        assert_has(&text, &["… 3 more", "Old task 10"]);
+        assert!(!text.contains("Old task 0 "), "{text}");
+        // The More row neither folds nor opens anything.
+        press(&mut tree, &model, KeyCode::Char('G'));
+        assert_eq!(tree.selected, Some(Node::More(None)));
+        assert_eq!(press(&mut tree, &model, KeyCode::Enter), None);
+        assert!(screen(&mut tree, &model, 60, 30).contains("… 3 more"));
     }
 
     #[test]
@@ -1423,7 +1496,7 @@ mod tests {
         assert_has(&text, &["Level 8"]);
         let deepest = text.lines().find(|l| l.contains("Level 8")).unwrap();
         assert!(
-            deepest.find("A11").unwrap() <= 2 + 2 * MAX_INDENT + 2,
+            deepest[..deepest.find("A11").unwrap()].chars().count() <= 2 + 2 * MAX_INDENT + 2,
             "{deepest}"
         );
     }
