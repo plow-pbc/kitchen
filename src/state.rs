@@ -73,6 +73,7 @@ pub struct Blocked {
     pub id: String,
     pub reason: String,
     pub since: u64,
+    /// Always true: a block is reported when it starts. Version 2 readers require the field.
     pub reported: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -104,8 +105,6 @@ pub struct Report {
     pub outcome: String,
     pub acknowledged: bool,
     pub sent_to: Option<String>,
-    #[serde(default)]
-    pub screen: Option<String>,
     /// When the report arrived, unix seconds; absent on reports saved before it was recorded.
     #[serde(default)]
     pub received_at: Option<u64>,
@@ -137,10 +136,17 @@ impl State {
         }
         a.blocked = Some(Blocked {
             id,
-            reason,
+            reason: reason.clone(),
             since: crate::pause::now(),
-            reported: false,
+            reported: true,
         });
+        let text = format!("{reason}\nLook at its screen with kitchen peek {name}.");
+        self.untracked(
+            name,
+            format!("attention:{}", uuid::Uuid::new_v4()),
+            text,
+            "blocked",
+        );
     }
 
     pub fn finish_turn(
@@ -199,7 +205,6 @@ impl State {
             outcome: outcome.into(),
             acknowledged: false,
             sent_to: None,
-            screen: None,
             received_at: Some(crate::pause::now()),
         });
     }
@@ -224,7 +229,6 @@ impl State {
                 outcome: outcome.into(),
                 acknowledged: false,
                 sent_to: None,
-                screen: None,
                 received_at: Some(crate::pause::now()),
             });
         }

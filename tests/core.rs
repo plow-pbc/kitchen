@@ -2001,16 +2001,16 @@ fn silent_reports_do_not_count_as_unread() {
 }
 
 #[test]
-fn post_tool_use_only_writes_when_blocked_and_never_reads_context() {
+fn a_permission_prompt_is_reported_once_and_clears_when_the_turn_ends() {
     let k = Kitchen::new();
     k.open();
     k.call(&["hire", "worker"]);
-    let before = k.wait(|s| agent(s, "worker")["ready"] == true);
+    k.wait(|s| agent(s, "worker")["ready"] == true);
     let hooks: Value =
         serde_json::from_slice(&fs::read(k.instance().join("plugin/hooks/hooks.json")).unwrap())
             .unwrap();
-    assert!(hooks["hooks"]["PostToolUse"].is_array());
-    k.call(&["ticket", "worker", "CHECK_PERMISSION_PROGRESS"]);
+    assert!(hooks["hooks"]["PostToolUse"].is_null());
+    k.call(&["ticket", "worker", "CHECK_PERMISSION"]);
     let after = k.wait(|s| {
         s["reports"]
             .as_array()
@@ -2018,27 +2018,20 @@ fn post_tool_use_only_writes_when_blocked_and_never_reads_context() {
             .iter()
             .any(|r| r["outcome"] == "completed")
     });
-    assert_eq!(
-        after["reports"]
-            .as_array()
+    let blocked: Vec<_> = after["reports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["outcome"] == "blocked")
+        .collect();
+    assert_eq!(blocked.len(), 1, "{after}");
+    assert!(
+        blocked[0]["text"]
+            .as_str()
             .unwrap()
-            .iter()
-            .filter(|r| r["outcome"] == "blocked")
-            .count(),
-        2
+            .contains("kitchen peek worker")
     );
-    let checks: Value = serde_json::from_slice(
-        &fs::read(
-            k.instance()
-                .join("agents")
-                .join(agent(&before, "worker")["execution"].as_str().unwrap())
-                .join("progress-check.json"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(checks["unblocked_no_write"], true);
-    assert!(checks["context"].is_null());
+    assert!(agent(&after, "worker")["blocked"].is_null());
 }
 
 fn kill_hosted_agents(state: &Value, names: &[&str]) {

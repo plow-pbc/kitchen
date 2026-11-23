@@ -684,7 +684,7 @@ fn accepted_promptless_failure_clears_the_prompt_and_block() {
     assert!(s.state.agents["eng"].prompt.is_none());
     assert!(s.state.agents["eng"].blocked.is_none());
     assert!(s.state.agents["eng"].paused.is_some());
-    assert_eq!(s.state.reports[0].outcome, "paused");
+    assert_eq!(s.state.reports.last().unwrap().outcome, "paused");
     s.state
         .block("eng", "new-permission".into(), "another approval".into());
     s.hook(&failure, "promptless-failure");
@@ -762,7 +762,7 @@ impl Host for ScreenHost {
     }
 }
 #[test]
-fn startup_attention_captures_once_and_stale_press_never_sends_a_key() {
+fn startup_attention_reports_once_without_reading_the_screen_and_stale_press_never_sends_a_key() {
     let (_home, mut s) = active();
     let screen = std::rc::Rc::new(std::cell::RefCell::new("Trust this folder?".into()));
     let reads = std::rc::Rc::new(std::cell::Cell::new(0));
@@ -777,22 +777,15 @@ fn startup_attention_captures_once_and_stale_press_never_sends_a_key() {
     a.handle = Handle::Hosted("popup".into());
     a.startup_deadline = Some(crate::pause::now() - 31);
     s.tick().unwrap();
-    s.state
-        .agents
-        .get_mut("eng")
-        .unwrap()
-        .blocked
-        .as_mut()
-        .unwrap()
-        .since -= 2;
-    s.tick().unwrap();
     s.tick().unwrap();
     assert_eq!(s.state.reports.len(), 1);
-    assert_eq!(reads.get(), 1);
-    assert_eq!(
-        s.state.reports[0].screen.as_deref(),
-        Some("Trust this folder?")
+    assert_eq!(s.state.reports[0].outcome, "blocked");
+    assert!(
+        s.state.reports[0].text.contains("kitchen peek eng"),
+        "{}",
+        s.state.reports[0].text
     );
+    assert_eq!(reads.get(), 0);
     assert!(s.state.agents["eng"].busy);
     assert!(s.state.agents["eng"].active.is_some());
     s.command(&request(
@@ -868,37 +861,6 @@ fn peek_reports_an_exited_hosted_cook_without_reading_its_screen() {
     assert_eq!(peek["lines"], json!([]), "{peek}");
 }
 #[test]
-fn startup_attention_includes_only_this_cooks_queued_tickets() {
-    let (_home, mut s) = active();
-    let a = s.state.agents.get_mut("eng").unwrap();
-    a.ready = false;
-    a.active = None;
-    a.startup_deadline = None;
-    s.state.tickets[0].status = "queued".into();
-    let mut second = s.state.tickets[0].clone();
-    second.id = "t2".into();
-    s.state.tickets.push(second.clone());
-    second.id = "other-cook".into();
-    second.cook = "other".into();
-    s.state.tickets.push(second);
-    s.state
-        .block("eng", "startup".into(), "Waiting for startup".into());
-    s.state
-        .agents
-        .get_mut("eng")
-        .unwrap()
-        .blocked
-        .as_mut()
-        .unwrap()
-        .since -= 2;
-    s.tick().unwrap();
-    let text = &s.state.reports[0].text;
-    println!("{text}");
-    assert!(text.contains("Active ticket: none"));
-    assert!(text.contains("Queued tickets: 2 (t1, t2)"));
-    assert!(!text.contains("other-cook"));
-}
-#[test]
 fn sous_never_gets_self_directed_blocked_reports() {
     for startup in [false, true] {
         let (_home, mut s) = active();
@@ -912,10 +874,6 @@ fn sous_never_gets_self_directed_blocked_reports() {
         s.state.tickets.clear();
         if !startup {
             s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"PermissionRequest","prompt_id":"p1"}}), "test-event");
-        }
-        s.tick().unwrap();
-        if let Some(blocked) = &mut s.state.agents.get_mut("sous").unwrap().blocked {
-            blocked.since -= 2;
         }
         s.tick().unwrap();
         assert!(
@@ -940,41 +898,28 @@ fn permission_hooks_match_the_current_turn_and_idle_is_not_blocked() {
     for event in ["PermissionRequest", "Notification"] {
         s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":event,"prompt_id":"p1","notification_type":"permission_prompt"}}), "test-event");
     }
-    assert!(s.state.reports.is_empty());
+    assert_eq!(s.state.reports.len(), 1);
+    assert_eq!(s.state.reports[0].outcome, "blocked");
+    assert!(s.state.reports[0].text.contains("kitchen peek eng"));
     assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t1"));
-    s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Notification","notification_type":"idle_prompt","prompt_id":"old"}}), "test-event");
-    assert!(s.state.agents["eng"].blocked.is_some());
-    s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Notification","notification_type":"idle_prompt","prompt_id":"p1"}}), "test-event");
-    assert!(s.state.agents["eng"].blocked.is_none());
-    s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"PermissionRequest","prompt_id":"p1"}}), "test-event");
-    assert!(s.state.reports.is_empty());
     s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":"finished"}}), "test-event");
     assert!(s.state.agents["eng"].blocked.is_none());
-    assert_eq!(s.state.reports.len(), 1);
-    assert_eq!(s.state.reports[0].ticket.as_deref(), Some("t1"));
+    assert_eq!(s.state.reports.len(), 2);
+    assert_eq!(s.state.reports[1].ticket.as_deref(), Some("t1"));
 }
 #[test]
-fn tool_progress_allows_another_permission_alert_in_the_same_turn() {
+fn a_block_stays_through_tool_and_idle_hooks_until_the_turn_ends() {
     let (_home, mut s) = active();
-    for count in 1..=2 {
-        s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"PermissionRequest","prompt_id":"p1"}}), "test-event");
-        s.state
-            .agents
-            .get_mut("eng")
-            .unwrap()
-            .blocked
-            .as_mut()
-            .unwrap()
-            .since -= 2;
-        s.tick().unwrap();
-        assert_eq!(s.state.reports.len(), count);
-        assert_eq!(s.state.reports[count - 1].outcome, "blocked");
-        s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"PostToolUse","prompt_id":"old"}}), "test-event");
-        assert!(s.state.agents["eng"].blocked.is_some());
-        s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"PostToolUse","prompt_id":"p1"}}), "test-event");
-        assert!(s.state.agents["eng"].blocked.is_none());
+    s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"PermissionRequest","prompt_id":"p1"}}), "test-event");
+    for (event, kind) in [("PostToolUse", ""), ("Notification", "idle_prompt")] {
+        s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":event,"prompt_id":"p1","notification_type":kind}}), "test-event");
+        assert!(s.state.agents["eng"].blocked.is_some(), "{event}");
     }
-    assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t1"));
+    s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"PermissionRequest","prompt_id":"p1"}}), "test-event");
+    s.tick().unwrap();
+    assert_eq!(s.state.reports.len(), 1);
+    s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":"finished"}}), "test-event");
+    assert!(s.state.agents["eng"].blocked.is_none());
 }
 #[test]
 fn silent_turn_only_acknowledges_successful_completion() {
@@ -1040,7 +985,7 @@ fn exact_silent_is_saved_as_read_without_notifying_the_sous() {
     }
 }
 #[test]
-fn unpause_keeps_permission_block_until_native_progress() {
+fn unpause_keeps_permission_block() {
     let (_home, mut s) = active();
     s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"PermissionRequest","prompt_id":"p1"}}), "test-event");
     s.state.agents.get_mut("eng").unwrap().paused = Some("rate limited".into());
@@ -1052,8 +997,6 @@ fn unpause_keeps_permission_block_until_native_progress() {
     assert!(a.pause_until.is_none());
     assert!(a.blocked.is_some());
     assert_eq!(a.active.as_deref(), Some("t1"));
-    s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"PostToolUse","prompt_id":"p1"}}), "test-event");
-    assert!(s.state.agents["eng"].blocked.is_none());
 }
 #[test]
 fn reconnect_facts_never_reach_a_replacement_cook() {

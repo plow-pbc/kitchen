@@ -80,8 +80,8 @@ runs it.
 **Accepted limits — known, not new findings.** Flag a diff that *widens* one,
 not the limit itself:
 - **Popups are detected after the fact.** An agent that hasn't checked in
-  within its window gets its screen captured (where the host supports it) and
-  sent to the sous; a known popup is answered under the policy file, an
+  within its window is reported to the sous, who reads its screen with
+  `kitchen peek`; a known popup is answered under the policy file, an
   unknown one escalates. No code tries to predict screens. Where a backend
   gives no mid-turn blocked signal (likely Codex), that gap is stated, not
   detected.
