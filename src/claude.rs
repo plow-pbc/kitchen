@@ -383,6 +383,7 @@ impl Adapter for Claude {
                 self.transcripts.insert(a.name.clone(), tail);
             }
             let tail = self.transcripts.get_mut(&a.name).unwrap();
+            // Any read counts, including a backlog the tail had not reached yet.
             let offset = tail.offset;
             let marked = tail.interrupts(&mut budget);
             if tail.offset != offset {
@@ -924,7 +925,7 @@ mod tests {
     const TOOL_USE: &str = include_str!("../tests/transcripts/claude-interrupted-tool-use.jsonl");
 
     #[test]
-    fn only_a_real_interrupt_marker_names_its_prompt() {
+    fn a_whole_line_interrupt_marker_names_its_prompt() {
         let line = |v: Value| v.to_string().into_bytes();
         assert_eq!(
             interrupted(INTERRUPTED.trim_end().as_bytes()).as_deref(),

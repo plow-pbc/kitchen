@@ -1148,7 +1148,10 @@ fn a_turn_that_both_stops_and_is_interrupted_finishes_once() {
     }
 }
 fn quiet_for(s: &mut Supervisor, secs: u64) {
-    s.activity.insert("eng".into(), crate::pause::now() - secs);
+    let since = std::time::Instant::now()
+        .checked_sub(Duration::from_secs(secs))
+        .unwrap();
+    s.activity.insert("eng".into(), since);
 }
 fn hook_event(s: &mut Supervisor, event: &str, prompt: &str, extra: Value) {
     let mut payload =
@@ -1197,17 +1200,9 @@ fn a_cook_left_idle_with_its_ticket_open_is_reported_blocked() {
         .iter()
         .find(|r| r.outcome == "blocked")
         .unwrap();
-    assert!(
-        report
-            .text
-            .starts_with("Idle for 10 minutes with its ticket still open"),
-        "{}",
-        report.text
-    );
-    assert!(
-        report.text.contains("Active ticket: t1."),
-        "{}",
-        report.text
+    assert_eq!(
+        report.text,
+        "Idle for 10 minutes with its ticket still open, so the turn may have ended without a report, and its queued tickets are held. Peek it: if it is waiting for an answer, ask the head chef; if the work is done or abandoned, check what it left and clock it out to release the queue.\nActive ticket: t1. Queued tickets: 0 (none). Use kitchen peek eng, or ask the head chef."
     );
     hook_event(
         &mut s,
@@ -1230,10 +1225,9 @@ fn a_busy_cook_is_reported_only_after_the_longer_quiet() {
     s.tick().unwrap();
     let blocked = s.state.agents["eng"].blocked.clone().unwrap();
     assert_eq!(blocked.id, QUIET);
-    assert!(
-        blocked.reason.starts_with("Busy for 30 minutes"),
-        "{}",
-        blocked.reason
+    assert_eq!(
+        blocked.reason,
+        "Busy for 30 minutes with no activity from its session. It may be running a long command or subagent, or it may be stuck. Peek it: if it is still working, wait; if it is stuck, ask the head chef or clock it out. This clears when the session is active again."
     );
     hook_event(&mut s, "PostToolUse", "p1", json!({}));
     let a = &s.state.agents["eng"];
@@ -1291,4 +1285,34 @@ fn transcript_writes_keep_a_busy_cook_unreported_but_not_an_idle_one() {
     write(r#"{"type":"user","promptId":"p1","isCompactSummary":true}"#);
     s.tick().unwrap();
     assert!(s.state.agents["eng"].blocked.is_some());
+}
+#[test]
+fn unpause_clears_a_quiet_block_and_restarts_its_timer() {
+    let (_home, mut s) = active();
+    quiet_for(&mut s, QUIET_BUSY);
+    s.tick().unwrap();
+    assert_eq!(
+        s.state.agents["eng"]
+            .blocked
+            .as_ref()
+            .map(|b| b.id.as_str()),
+        Some(QUIET)
+    );
+    s.command(&request(json!({"op":"unpause","name":"eng"})))
+        .unwrap();
+    s.tick().unwrap();
+    let a = &s.state.agents["eng"];
+    assert!(a.blocked.is_none() && a.busy);
+    assert_eq!(a.active.as_deref(), Some("t1"));
+    assert_eq!(s.state.tickets[0].status, "delivered");
+    // Unpause leaves any other block for its own prompt to clear.
+    s.state.block("eng", "p1".into(), "needs approval".into());
+    s.command(&request(json!({"op":"unpause","name":"eng"})))
+        .unwrap();
+    assert!(s.state.agents["eng"].blocked.is_some());
+}
+#[test]
+fn quiet_reasons_name_the_overridden_duration() {
+    assert_eq!(minutes(60), "1 minute");
+    assert_eq!(minutes(180), "3 minutes");
 }

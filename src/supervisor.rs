@@ -23,16 +23,18 @@ pub struct Supervisor {
     last_liveness: Option<std::time::Instant>,
     claude: claude::Claude,
     codex: codex::Runtime,
-    /// When each cook's session last showed activity, in seconds; not saved, so a restarted
-    /// supervisor waits a full quiet period again.
-    activity: HashMap<String, u64>,
+    /// When each cook's session last showed activity. Not saved: after a restart every cook
+    /// that isn't blocked waits a full quiet period again, while a saved quiet block stays
+    /// until the cook's next hook or an unpause.
+    activity: HashMap<String, std::time::Instant>,
 }
 /// How long a cook may sit idle with its ticket still open, with no word from its session,
 /// before kitchen reports it blocked: the turn likely ended without a report.
 const QUIET_IDLE: u64 = 10 * 60;
 /// How long a busy cook may go with no word from its session before kitchen reports it
-/// blocked. Longer than `QUIET_IDLE` because one tool call can be silent for its whole run:
-/// Claude's foreground Bash runs up to 10 minutes and its only hook comes when it ends.
+/// blocked. Longer than `QUIET_IDLE` because a turn can be silent for a long stretch: Claude's
+/// foreground Bash runs up to 10 minutes and writes nothing until it ends, and a subagent
+/// writes to its own transcript, not the cook's.
 const QUIET_BUSY: u64 = 30 * 60;
 /// The id of the block a quiet cook gets, cleared by its next activity.
 const QUIET: &str = "quiet";
@@ -45,6 +47,12 @@ fn quiet_limits() -> (u64, u64) {
         return (idle, idle * 3);
     }
     (QUIET_IDLE, QUIET_BUSY)
+}
+fn minutes(secs: u64) -> String {
+    match secs / 60 {
+        1 => "1 minute".into(),
+        n => format!("{n} minutes"),
+    }
 }
 /// The one place core picks a backend.
 fn adapter<'a>(
@@ -525,6 +533,13 @@ impl Supervisor {
                 let a = self.state.agents.get_mut(name).context(error)?;
                 a.paused = None;
                 a.pause_until = None;
+                // A resumed session may write without sending a hook, so its quiet block
+                // would otherwise stay.
+                if a.blocked.as_ref().is_some_and(|b| b.id == QUIET) {
+                    a.blocked = None;
+                }
+                self.activity
+                    .insert(name.clone(), std::time::Instant::now());
                 self.save()?;
                 Ok(json!({"unpaused":name}))
             }
@@ -745,7 +760,7 @@ impl Supervisor {
         // compacts, so they neither count for an idle cook nor end the report of a quiet one.
         let wrote = matches!(kind, Lifecycle::Wrote);
         if !wrote || a.busy {
-            self.activity.insert(name.into(), crate::pause::now());
+            self.activity.insert(name.into(), std::time::Instant::now());
         }
         if !wrote && a.blocked.as_ref().is_some_and(|b| b.id == QUIET) {
             a.blocked = None;
@@ -1039,18 +1054,16 @@ impl Supervisor {
             {
                 continue;
             }
-            let since = *self.activity.entry(a.name.clone()).or_insert(now);
-            let silent = now.saturating_sub(since);
+            let silent = self
+                .activity
+                .entry(a.name.clone())
+                .or_insert_with(std::time::Instant::now)
+                .elapsed()
+                .as_secs();
             if a.busy && silent >= busy_limit {
-                quiet.push((
-                    a.name.clone(),
-                    format!(
-                        "Busy for {} minutes with no activity from its session; it may be stuck.",
-                        busy_limit / 60
-                    ),
-                ));
+                quiet.push((a.name.clone(), format!("Busy for {} with no activity from its session. It may be running a long command or subagent, or it may be stuck. Peek it: if it is still working, wait; if it is stuck, ask the head chef or clock it out. This clears when the session is active again.", minutes(busy_limit))));
             } else if !a.busy && a.active.is_some() && silent >= idle_limit {
-                quiet.push((a.name.clone(), format!("Idle for {} minutes with its ticket still open; the turn may have ended without a report.", idle_limit / 60)));
+                quiet.push((a.name.clone(), format!("Idle for {} with its ticket still open, so the turn may have ended without a report, and its queued tickets are held. Peek it: if it is waiting for an answer, ask the head chef; if the work is done or abandoned, check what it left and clock it out to release the queue.", minutes(idle_limit))));
             }
         }
         let startup_changed = startup_changed || !quiet.is_empty();
@@ -1065,11 +1078,11 @@ impl Supervisor {
                 a.blocked
                     .as_ref()
                     .filter(|b| !b.reported && now > b.since)
-                    .map(|b| (a.name.clone(), b.reason.clone()))
+                    .map(|b| (a.name.clone(), b.reason.clone(), b.id == QUIET))
             })
             .collect();
         let attention_changed = !pending.is_empty();
-        for (name, reason) in pending {
+        for (name, reason, quiet) in pending {
             let a = &self.state.agents[&name];
             let queued: Vec<_> = self
                 .state
@@ -1078,8 +1091,16 @@ impl Supervisor {
                 .filter(|t| t.cook == name && t.status == "queued")
                 .map(|t| t.id.as_str())
                 .collect();
+            // Only a prompt on screen can be answered with a key press.
+            let advice = if quiet {
+                format!("Use kitchen peek {name}, or ask the head chef.")
+            } else {
+                format!(
+                    "Use kitchen peek {name} and kitchen press {name} KEY --expect TEXT, or ask the head chef."
+                )
+            };
             let text = format!(
-                "{reason}\nActive ticket: {}. Queued tickets: {} ({}). Use kitchen peek {name} and kitchen press {name} KEY --expect TEXT, or ask the head chef.",
+                "{reason}\nActive ticket: {}. Queued tickets: {} ({}). {advice}",
                 a.active.as_deref().unwrap_or("none"),
                 queued.len(),
                 if queued.is_empty() {
@@ -1202,7 +1223,8 @@ impl Supervisor {
             self.state.tickets[index].status = "delivering".into();
             self.state.agents.get_mut(&name).unwrap().active = Some(t.id.clone());
             self.state.agents.get_mut(&name).unwrap().busy = true;
-            self.activity.insert(name.clone(), crate::pause::now());
+            self.activity
+                .insert(name.clone(), std::time::Instant::now());
             self.save()?;
             let delivered =
                 adapter(&mut self.claude, &mut self.codex, a.backend).deliver(&self.home, &a, &t);
