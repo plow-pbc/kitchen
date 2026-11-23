@@ -36,7 +36,7 @@
 //!
 //! What the board shows, and the house taste, are in the board spec (§6): waiting on you,
 //! owed by the sous, cooks working and queued, done newest first with age, asks with their
-//! tickets; every row names its ask (`widgets::ask_tag`); done and dropped asks folded into one Done section; usable at 60
+//! tickets; every row names its ask (`widgets::ask_tag`); done and dropped asks folded into a done row under their parent; usable at 60
 //! columns; colour only on state; no counts or meters.
 
 mod client;
