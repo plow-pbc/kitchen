@@ -909,12 +909,12 @@ fn run(cli: Cli) -> Result<()> {
         if let Err(error) = platform::request(&peer.own, &record) {
             warnings.push(if kept {
                 format!(
-                    "Ticket {ticket} was queued in {}, but your board couldn't record it under {}: {error:#}. Send the same command again to record it; its request ID returns the same ticket instead of queueing another: {}",
+                    "Ticket {ticket} was queued in {}; only your board's link to it under {} failed: {error:#}. To record the link, run the send again with its request ID, which returns ticket {ticket} instead of queueing another: {}",
                     peer.kitchen, peer.ask, peer.retry
                 )
             } else {
                 format!(
-                    "Ticket {ticket} was queued in {}, but your board couldn't record it under {}: {error:#}. Don't send it again: {} keeps no request IDs, so a second send would queue a second ticket.",
+                    "Ticket {ticket} was queued in {}; only your board's link to it under {} failed: {error:#}. Don't send it again: {} keeps no request IDs, so a second send would queue a second ticket.",
                     peer.kitchen, peer.ask, peer.kitchen
                 )
             });

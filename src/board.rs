@@ -913,7 +913,6 @@ impl State {
     }
 
     /// Records that this kitchen sent peer ticket `ticket` to `kitchen` for its ask `ask`.
-    /// Recording the same ticket again changes nothing.
     /// Recording the same ticket again changes nothing; recording it under another ask is
     /// refused.
     pub fn sent_peer_ticket(
@@ -927,7 +926,7 @@ impl State {
         if let Some(sent) = self.board.outgoing.iter().find(|o| o.ticket == ticket) {
             if sent.ask != ask {
                 bail!(
-                    "Refused: ticket {ticket} to {kitchen} is already recorded under ask {}. Move it with kitchen ask relink if it belongs to {ask}.",
+                    "Refused: ticket {ticket} to {kitchen} is already linked to ask {} on your board. Use that ask ID to retry the original send.",
                     sent.ask
                 );
             }
