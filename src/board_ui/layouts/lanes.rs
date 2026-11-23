@@ -1,11 +1,10 @@
 //! The lanes show whose move comes next: questions for you, what the sous owes, the cooks'
-//! work, what finished, and the open asks. On a wide screen everything about the selected row
-//! sits beside them; on a narrow one a short card sits below and Enter drills down. Enter on an
-//! ask's row, or on any row but a question, opens the ask's thread.
+//! work and what finished. On a wide screen everything about the selected row sits beside them;
+//! on a narrow one a short card sits below and Enter drills down. The ranked ask tree is the
+//! Tree layout's.
 
-use crate::board::AskState;
 use crate::board_ui::{
-    Action, Context, detail,
+    Action, Context, Layout, Selected, detail,
     digest::owed_text,
     model::{Item, first_line},
     widgets::{self, BOLD, Cursor, DIM, SOUS, YOU, ask_tag},
@@ -22,19 +21,12 @@ use ratatui::{
 const WIDE: u16 = 100;
 const DONE_SHOWN: usize = 5;
 
-/// What the lanes made of a jump to an item.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Selected {
-    /// No lane has a row for the item.
-    No,
-    /// Its row is selected.
-    Row,
-    /// Its row is selected and everything about it shows beside the row.
-    WithDetail,
+pub fn new() -> Box<dyn Layout> {
+    Box::new(Lanes::default())
 }
 
 #[derive(Default)]
-pub struct Lanes {
+struct Lanes {
     lanes: Cursor,
     /// The item the detail pane showed last frame, and how far it is scrolled.
     shown: Option<Item>,
@@ -67,19 +59,12 @@ fn lane_rows(cx: &Context) -> Vec<Row> {
         .cloned()
         .map(Item::Ticket)
         .collect();
-    // Every open ask, in tree order, so a quiet one and its thread are a row away.
-    let asks = m
-        .shown_asks()
-        .filter(|a| a.ask.state == AskState::Open)
-        .map(|a| Item::Ask(a.ask.id))
-        .collect();
     let mut rows = Vec::new();
     for (heading, items) in [
         ("You", questions),
         ("Sous owes", owed),
         ("Cooks", cooks),
         ("Done", done),
-        ("Asks", asks),
     ] {
         rows.push(Row::Heading(heading));
         if items.is_empty() {
@@ -104,23 +89,6 @@ fn item_line(cx: &Context, item: &Item, selected: bool, width: usize) -> Line<'s
     // The row's own ID, after its ask's, so a chat reference finds it.
     let id;
     let (text, status) = match item {
-        Item::Ask(a) => {
-            let Some(ask) = m.ask(*a) else {
-                return Line::default();
-            };
-            let state = if ask.waiting {
-                Some(Span::styled("needs you", YOU))
-            } else if ask.owed || m.owed.iter().any(|o| o.ask == Some(*a)) {
-                Some(Span::styled("needs sous", SOUS))
-            } else {
-                None
-            };
-            // The `[A3]` tag is its own ID.
-            id = None;
-            let indent = "  ".repeat(ask.depth.min(4));
-            let title = format!("{indent}{}", first_line(&ask.ask.title));
-            (Span::raw(title), state)
-        }
         Item::Question(q) => {
             id = Some(q.to_string());
             let text = m.question(*q).map_or("", |q| first_line(&q.text));
@@ -188,7 +156,7 @@ fn draw_card(frame: &mut Frame, area: Rect, cx: &Context, item: &Item) {
 
     // Reserve a column for the overflow marker without clipping a wide glyph.
     content.width -= 1;
-    let paragraph = Paragraph::new(widgets::card(cx, item)).wrap(Wrap { trim: true });
+    let paragraph = Paragraph::new(widgets::card_in_context(cx, item)).wrap(Wrap { trim: true });
     let probe_area = Rect::new(0, 0, content.width, 1);
     let mut probe = Buffer::empty(probe_area);
     Widget::render(
@@ -229,9 +197,8 @@ fn draw_detail(frame: &mut Frame, area: Rect, cx: &Context, item: &Item, scroll:
     scroll
 }
 
-impl Lanes {
-    /// Draws the main screen into `area`.
-    pub fn draw(&mut self, frame: &mut Frame, area: Rect, cx: &Context) {
+impl Layout for Lanes {
+    fn draw(&mut self, frame: &mut Frame, area: Rect, cx: &Context) {
         let rows = lane_rows(cx);
         let items = items(&rows);
         self.lanes.follow(&items, cx.model);
@@ -263,8 +230,7 @@ impl Lanes {
         }
     }
 
-    /// The action for a key pressed on the main screen, or `None` to leave it to the shell.
-    pub fn key(&mut self, key: KeyEvent, cx: &Context) -> Option<Action> {
+    fn key(&mut self, key: KeyEvent, cx: &Context) -> Option<Action> {
         let items = items(&lane_rows(cx));
         self.lanes.follow(&items, cx.model);
         let cursor = &mut self.lanes;
@@ -310,8 +276,7 @@ impl Lanes {
         None
     }
 
-    /// The lanes' keys for the hint line; the shell adds its own.
-    pub fn hint(&self) -> &'static str {
+    fn hint(&self) -> &'static str {
         if self.shown.is_some() {
             "↵ open · J/K scroll detail · o read · a answer · m message"
         } else {
@@ -319,13 +284,11 @@ impl Lanes {
         }
     }
 
-    /// The item the last frame showed in full, so the shell can fetch a report it lacks.
-    pub fn detail(&self) -> Option<Item> {
+    fn detail(&self) -> Option<Item> {
         self.shown.clone()
     }
 
-    /// Selects `item`'s row, for the head chef's jump to an ID.
-    pub fn select(&mut self, item: &Item, cx: &Context) -> Selected {
+    fn select(&mut self, item: &Item, cx: &Context) -> Selected {
         let items = items(&lane_rows(cx));
         let Some(index) = items.iter().position(|i| i == item) else {
             return Selected::No;

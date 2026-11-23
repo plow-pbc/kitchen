@@ -135,6 +135,9 @@ enum Action {
     /// Show the board: what waits on you, what the sous owes, and the asks and their work.
     /// Live in a terminal; on a pipe, or with --digest, plain text. Needs the board setting.
     Board {
+        /// How the live board arranges its main screen; L switches inside the board.
+        #[arg(long, value_enum, default_value_t)]
+        layout: board_ui::LayoutKind,
         /// Print the board once as plain text, wrapped to the terminal or COLUMNS.
         #[arg(long, conflicts_with = "json")]
         digest: bool,
@@ -469,6 +472,7 @@ fn run(cli: Cli) -> Result<()> {
         )?,
     };
     if let Action::Board {
+        layout,
         digest,
         json,
         rex_session,
@@ -478,7 +482,7 @@ fn run(cli: Cli) -> Result<()> {
         let form = match (digest, json) {
             (_, true) => board_ui::Form::Json,
             (true, _) => board_ui::Form::Digest,
-            _ => board_ui::Form::Live(rex_session, select),
+            _ => board_ui::Form::Live(layout, rex_session, select),
         };
         return board_ui::run(&home, caller(&root, &home)?, form, cli.pretty);
     }
