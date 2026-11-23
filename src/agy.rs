@@ -105,6 +105,9 @@ fn write_folder(home: &Path, agent: &Agent) -> Result<PathBuf> {
 fn workspace(home: &Path, agent: &Agent, dir: &Path) -> Result<Vec<String>> {
     let [notes, wiki] = session::shared_dirs(home)?;
     let shared = [notes.display().to_string(), wiki.display().to_string()];
+    // Rules use agy's own `read_file(<dir>)` / `write_file(<dir>)` grammar, read from the agy
+    // binary. agy accepts any rule string without complaint, so a rule it doesn't understand
+    // would grant nothing; notes and wiki are trusted workspaces either way.
     let settings = json!({
         "trustedWorkspaces": [agent.cwd.display().to_string(), dir.display().to_string(), &shared[0], &shared[1]],
         "permissions": {"allow": shared.iter().flat_map(|d| [format!("read_file({d})"), format!("write_file({d})")]).collect::<Vec<_>>()},

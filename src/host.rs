@@ -407,10 +407,7 @@ mod tests {
     #[test]
     #[ignore = "live host check: requires the installed session host"]
     fn handles_windows_and_socket_cleanup() {
-        let root = PathBuf::from(
-            std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| std::env::temp_dir().into()),
-        );
-        fs::create_dir_all(&root).unwrap();
+        let root = std::env::temp_dir();
         let home = tempfile::Builder::new()
             .prefix(&format!("host-test-{}", "x".repeat(100)))
             .tempdir_in(root)
@@ -710,10 +707,7 @@ mod tests {
     #[test]
     #[ignore = "live screen regression: uses a disposable host"]
     fn current_screen_excludes_old_popup_scrollback() {
-        let root = PathBuf::from(
-            std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| std::env::temp_dir().into()),
-        );
-        fs::create_dir_all(&root).unwrap();
+        let root = std::env::temp_dir();
         let home = tempfile::Builder::new()
             .prefix("screen-test-")
             .tempdir_in(root)
