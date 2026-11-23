@@ -88,27 +88,16 @@ fn page_url(link: &str) -> Result<String> {
     {
         let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
         if host.is_empty() || link.contains(' ') {
-            anyhow::bail!(
-                "Refused: pass an existing HTML file or a full https:// or http:// URL, not {link}."
-            );
+            anyhow::bail!("{}", crate::board::EXPLAINER_REFUSED);
         }
         return Ok(link.to_owned());
     }
-    let not_a_page = || {
-        anyhow::anyhow!(
-            "Refused: pass an existing HTML file or a full https:// or http:// URL, not {link}."
-        )
-    };
+    let not_a_page = || anyhow::anyhow!("{}", crate::board::EXPLAINER_REFUSED);
     if !std::path::Path::new(link).is_absolute() {
         return Err(not_a_page());
     }
     // What opens is what the link resolves to, so that is what must be an HTML file.
-    let path = fs::canonicalize(link)
-        .map_err(|error| {
-            anyhow::anyhow!(
-                "Refused: pass an existing HTML file or a full https:// or http:// URL; {link} can't be read: {error}."
-            )
-        })?;
+    let path = fs::canonicalize(link).map_err(|_| not_a_page())?;
     let html = path
         .extension()
         .and_then(|e| e.to_str())

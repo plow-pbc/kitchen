@@ -2421,6 +2421,23 @@ mod tests {
     }
 
     #[test]
+    fn an_attached_explainer_shows_in_history_without_its_link() {
+        let mut state = state();
+        state.board.note(
+            Some(AskId(1)),
+            Event::ExplainerSet {
+                link: Some("/somewhere/private/page.html".into()),
+            },
+        );
+        let mut shell = shell();
+        shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
+        shell.apply(Action::OpenThread(AskId(1)));
+        let text = screen(&mut shell, 100);
+        assert!(text.contains("Explainer attached"), "{text}");
+        assert!(!text.contains("/somewhere"), "{text}");
+    }
+
+    #[test]
     fn a_message_from_just_now_says_so() {
         let mut state = state();
         state.post(AskId(1), Author::Sous, "On it").unwrap();

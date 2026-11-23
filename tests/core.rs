@@ -7046,10 +7046,20 @@ fn explainers_show_in_listings_and_snapshots_and_the_head_chef_can_ask_for_a_ref
         "sous",
         &["ask", "update", "A1", "--explainer", "https://"],
     ));
-    assert!(
-        hostless
-            .unwrap_err()
-            .contains("Refused: pass an existing HTML file or a full https:// or http:// URL")
+    assert_eq!(
+        hostless.unwrap_err(),
+        "ERR_KITCHEN Refused: pass an existing HTML file or a full https:// or http:// URL.\n"
+    );
+    // A relative path is refused as typed, never shown made absolute.
+    let relative = answer(&as_agent(
+        &k,
+        "sous",
+        &["ask", "update", "A1", "--explainer", "notes/page.txt"],
+    ))
+    .unwrap_err();
+    assert_eq!(
+        relative,
+        "ERR_KITCHEN Refused: pass an existing HTML file or a full https:// or http:// URL.\n"
     );
     assert_eq!(
         k.call(&["ask", "list"])["asks"][0]["explainer"]["link"],

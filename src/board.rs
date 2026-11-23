@@ -483,6 +483,11 @@ pub enum StateChange {
     Drop(String),
 }
 
+/// The one refusal of an explainer link. It doesn't repeat the link, which the CLI has already
+/// made absolute and so would not be what was typed.
+pub const EXPLAINER_REFUSED: &str =
+    "Refused: pass an existing HTML file or a full https:// or http:// URL.";
+
 /// An explainer link as stored: an http(s) URL, or the absolute path of a file that exists.
 /// The CLI resolves a relative path against the caller's folder before sending it.
 fn explainer_link(link: &str) -> Result<String> {
@@ -502,7 +507,7 @@ fn explainer_link(link: &str) -> Result<String> {
         }
     };
     if !usable {
-        bail!("Refused: pass an existing HTML file or a full https:// or http:// URL, not {link}.");
+        bail!("{EXPLAINER_REFUSED}");
     }
     Ok(link)
 }

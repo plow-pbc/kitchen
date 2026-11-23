@@ -492,10 +492,7 @@ fn an_explainer_is_attached_refreshed_and_detached_and_a_refresh_asks_the_sous()
             .update_ask(ask(1), &attach(Some(bad)))
             .unwrap_err()
             .to_string();
-        assert!(
-            error.contains("Refused: pass an existing HTML file or a full https:// or http:// URL"),
-            "{error}"
-        );
+        assert_eq!(error, crate::board::EXPLAINER_REFUSED);
     }
     s.update_ask(ask(1), &attach(Some(&path))).unwrap();
     let first = s.board.ask(ask(1)).unwrap().explainer.clone().unwrap();
@@ -572,10 +569,7 @@ fn an_explainer_url_needs_a_host_and_a_refused_one_keeps_the_working_link() {
         "https://example.com/a page.html",
     ] {
         let error = attach(&mut s, bad).unwrap_err().to_string();
-        assert!(
-            error.contains("Refused: pass an existing HTML file or a full https:// or http:// URL"),
-            "{bad}: {error}"
-        );
+        assert_eq!(error, crate::board::EXPLAINER_REFUSED, "{bad}");
     }
     assert_eq!(
         s.board
