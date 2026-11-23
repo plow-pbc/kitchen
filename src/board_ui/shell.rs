@@ -2351,6 +2351,68 @@ mod tests {
     }
 
     #[test]
+    fn an_earlier_report_is_labelled_as_one_with_its_own_outcome() {
+        let mut state = state();
+        let ticket = state.queue_ticket(crate::state::Ticket {
+            cook: "eng".into(),
+            text: "Migrate the store".into(),
+            ask: Some(AskId(2)),
+            ..Default::default()
+        });
+        let mid = "mid1".to_string();
+        state.reports.push(crate::state::Report {
+            id: mid.clone(),
+            cook: "eng".into(),
+            execution: None,
+            ticket: Some(ticket.clone()),
+            prompt: None,
+            context: None,
+            text: "BLOCKED: needs the key".into(),
+            outcome: "blocked".into(),
+            acknowledged: true,
+            sent_to: None,
+            screen: None,
+            board_received_at: None,
+            interim: true,
+            received_at: None,
+        });
+        state.board.note(
+            Some(AskId(2)),
+            Event::ReportArrived {
+                ticket: ticket.clone(),
+                cook: "eng".into(),
+                report: mid.clone(),
+                interim: true,
+            },
+        );
+        let fetched = BTreeMap::from([(mid.clone(), "BLOCKED: needs the key".to_string())]);
+        let detail = |state: &crate::state::State, item: &Item| {
+            let model = model(state);
+            let cx = Context {
+                model: &model,
+                now: crate::pause::now(),
+                fetched: &fetched,
+                fetch_error: None,
+            };
+            super::super::detail::lines(&cx, item, 80)
+                .iter()
+                .map(|l| l.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        // Read while the ticket runs, a report from mid-ticket has no outcome of the ticket's.
+        let text = detail(&state, &Item::Ticket(ticket.clone()));
+        assert!(text.contains("Latest report\n"), "{text}");
+        assert!(!text.contains("queued)"), "{text}");
+        state.reports.last_mut().unwrap().acknowledged = false;
+        state.report(&ticket, "DONE: migrated".into(), "completed");
+        let text = detail(&state, &Item::Report(mid.clone()));
+        assert!(text.contains("Earlier report (blocked)"), "{text}");
+        let text = detail(&state, &Item::Ticket(ticket));
+        assert!(text.contains("Latest report (completed)"), "{text}");
+    }
+
+    #[test]
     fn a_thread_names_answers_sent_and_mid_ticket_reports_and_opens_each_report() {
         let mut state = state();
         let ticket = state.queue_ticket(crate::state::Ticket {

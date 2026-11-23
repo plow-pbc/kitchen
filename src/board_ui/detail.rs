@@ -183,26 +183,47 @@ fn ticket(cx: &Context, id: &str, report: Option<&str>, d: &mut Detail) {
         d.gap();
         d.add(SOUS, format!("Blocked: {reason}"));
     }
-    let report = report.or(model.latest_report(&t.id));
+    let latest = model.latest_report(&t.id);
+    let same = |a: &str, b: &str| a.starts_with(b) || b.starts_with(a);
+    let earlier = matches!((report, latest), (Some(shown), Some(latest)) if !same(shown, latest));
+    let report = report.or(latest);
+    // A read report's outcome is the ticket's only when it is the report that finished it.
+    let finished = |id: &str| {
+        let interim = model.entries.iter().any(|row| {
+            matches!(&row.entry.event, Event::ReportArrived { report, interim: true, .. }
+                if same(report, id))
+        });
+        (!interim).then(|| t.status.clone())
+    };
     let (outcome, text) = match report {
         Some(id) => match (model.unread_report(id), cx.fetched.get(id)) {
-            (Some(r), _) => (r.outcome.clone(), r.text.clone()),
-            (None, Some(text)) => (t.status.clone(), text.clone()),
+            (Some(r), _) => (Some(r.outcome.clone()), r.text.clone()),
+            (None, Some(text)) => (finished(id), text.clone()),
             (None, None) => match cx.fetch_error {
-                Some((failed, error)) if failed == id => (
-                    t.status.clone(),
-                    format!("Couldn't fetch the report: {error}"),
-                ),
-                _ => (t.status.clone(), FETCHING.to_owned()),
+                Some((failed, error)) if failed == id => {
+                    (finished(id), format!("Couldn't fetch the report: {error}"))
+                }
+                _ => (finished(id), FETCHING.to_owned()),
             },
         },
         None => match model.report_for(&t.id) {
-            Some(r) => (r.outcome.clone(), r.text.clone()),
+            Some(r) => (Some(r.outcome.clone()), r.text.clone()),
             None => return,
         },
     };
+    let label = if earlier {
+        "Earlier report"
+    } else {
+        "Latest report"
+    };
     d.gap();
-    d.add(BOLD, format!("Latest report ({outcome})"));
+    d.add(
+        BOLD,
+        match outcome {
+            Some(outcome) => format!("{label} ({outcome})"),
+            None => label.to_owned(),
+        },
+    );
     d.add(Style::new(), text);
 }
 
