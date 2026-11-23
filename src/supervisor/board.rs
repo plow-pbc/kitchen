@@ -154,6 +154,11 @@ impl Supervisor {
             if ask.is_some() {
                 return Err(self.board_off());
             }
+            if origin.is_none() && new_ask.is_some() {
+                bail!(
+                    "Refused: --new-ask titles the ask another kitchen's board creates for a ticket sent to its sous. This ticket stays in this kitchen, so send it without --new-ask."
+                );
+            }
             // A peer may title an ask for a receiving board; without one there is nothing to title.
             return Ok(None);
         }

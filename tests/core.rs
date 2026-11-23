@@ -5377,6 +5377,14 @@ fn with_the_board_off_board_commands_say_how_to_turn_it_on() {
         &["ticket", "worker", "x", "--ask", "A1"],
     ));
     assert!(linked.unwrap_err().contains("The board is off"));
+    let titled = answer(&as_agent(
+        &k,
+        "sous",
+        &["ticket", "worker", "x", "--new-ask", "Some work"],
+    ))
+    .unwrap_err();
+    assert!(titled.contains("--new-ask"), "{titled}");
+    assert_eq!(k.call(&["status", "--full"])["tickets"], json!([]));
     let plain = answer(&as_agent(&k, "sous", &["ticket", "worker", "x"])).unwrap();
     assert_eq!(
         plain.as_object().unwrap().keys().collect::<Vec<_>>(),
