@@ -5,7 +5,7 @@
 
 use super::{
     Context,
-    digest::{owed_text, tag},
+    digest::owed_text,
     model::{EntryRow, Item, Model, age, first_line},
 };
 use crate::board::{
@@ -346,17 +346,9 @@ pub fn explainer_age(cx: &Context, ask: AskId) -> Option<String> {
     })
 }
 
-/// A few lines about `item`, for a footer or a card beside a list.
+/// A few lines about `item` for the card under the lanes, whose selected row already names
+/// its ask.
 pub fn card(cx: &Context, item: &Item) -> Vec<Line<'static>> {
-    item_card(cx, item, true)
-}
-
-/// A card whose selected row already identifies its ask.
-pub fn card_in_context(cx: &Context, item: &Item) -> Vec<Line<'static>> {
-    item_card(cx, item, false)
-}
-
-fn item_card(cx: &Context, item: &Item, show_tag: bool) -> Vec<Line<'static>> {
     let model = cx.model;
     let ask = model.ask_of(item);
     let ask_line = || {
@@ -364,12 +356,7 @@ fn item_card(cx: &Context, item: &Item, show_tag: bool) -> Vec<Line<'static>> {
             .and_then(|a| model.ask(a))
             .map(|a| a.ask.title.clone())
             .unwrap_or_default();
-        let label = if show_tag {
-            format!("{} {title}", tag(ask))
-        } else {
-            title
-        };
-        Line::from(Span::styled(label, DIM))
+        Line::from(Span::styled(title, DIM))
     };
     match item {
         Item::Ask(id) => {
@@ -379,9 +366,6 @@ fn item_card(cx: &Context, item: &Item, show_tag: bool) -> Vec<Line<'static>> {
             let mut lines = vec![Line::from(Span::styled(a.ask.title.clone(), BOLD))];
             let questions = a.open_questions.len();
             let mut about = Vec::new();
-            if show_tag {
-                about.push(id.to_string());
-            }
             if let Source::Kitchen(kitchen) = &a.ask.source {
                 about.push(format!("from {kitchen}"));
             }

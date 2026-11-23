@@ -1,6 +1,6 @@
 //! Everything about one item, wrapped to a width and never cut short: a question with every
 //! option, a ticket with its whole text and latest report, an ask with its questions, tickets
-//! and newest thread entries. A layout shows it beside its list.
+//! and newest thread entries. The lanes show it beside their list.
 
 use super::{
     Context,

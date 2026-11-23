@@ -10,19 +10,18 @@
 //! - `digest`: the digest and JSON form, built from the model in one shared order.
 //! - `client`: the stream connection (reconnecting, with a stale marker meanwhile) and the writes.
 //! - `worker`: the thread that makes the board's requests, so the screen never waits on them.
-//! - `shell`: the terminal, the event loop, and everything every layout shares: the header and
+//! - `shell`: the terminal, the event loop, and the screens over the lanes: the header and
 //!   hint line, the thread view, the full-text view, the answer picker and the compose line.
 //! - `detail`: everything about one item, unabridged, for a pane beside a list.
-//! - `widgets`: styles and drawing helpers a layout may reuse, including the thread itself.
+//! - `widgets`: styles and drawing helpers, including the thread itself.
 //! - `jump`: showing an agent's own screen from the board, and coming back.
 //! - `keys`: the thread that reads the terminal, so a closed one can never hold up the board.
-//! - `layouts`: one module per layout (Lanes, Tree, Threads).
+//! - `lanes`: the main screen: whose move comes next, with the selected row's detail beside it.
 //!
-//! # Writing a layout
+//! # The main screen
 //!
-//! A layout owns the main screen and nothing else. It implements [`Layout`]: `draw` renders the
-//! model into the area between the shell's header and hint line, and `key` turns a key press on
-//! the main screen into an [`Action`] for the shell to carry out. A layout never talks to the
+//! `lanes` renders the model into the area between the shell's header and hint line, and turns
+//! a key press there into an [`Action`] for the shell to carry out. It never talks to the
 //! supervisor, never opens the thread view or picker itself, and keeps no copy of board data
 //! between frames: each call gets the newest [`Context`].
 //!
@@ -31,15 +30,11 @@
 //! [`widgets::Cursor`] keeps a selected item across snapshots and falls back to the nearest row
 //! when its item disappears.
 //!
-//! The shell handles a key only after the open overlay or screen, then the layout, decline it
-//! (`key` returns `None`): `L` switches layout, `q` and Esc quit from the main screen. So a layout
-//! may claim any other key, but should keep `j`/`k`/arrows for moving, Enter for drilling down,
-//! `m` for messaging the sous about the selected item's ask, `a` for answering, `c` for jumping to
-//! the selected item's cook, `s` for jumping to the sous with the item's ask typed, and `e`/`E`
-//! for opening the ask's explainer and asking for a fresh one. `/` is the shell's: it asks for an
-//! ID (`Q6`, `A3`, a ticket ID) and hands the item to [`Layout::select`].
+//! The shell handles a key only after the open overlay or screen, then the lanes, decline it:
+//! `/` asks for an ID (`Q6`, `A3`, a ticket ID) and hands the item to the lanes' `select`, and
+//! `q` and Esc quit from the main screen.
 //!
-//! What every layout shows, and the house taste, are in the board spec (§6): waiting on you,
+//! What the board shows, and the house taste, are in the board spec (§6): waiting on you,
 //! owed by the sous, cooks working and queued, done newest first with age, asks with their
 //! tickets; every row names its ask (`widgets::ask_tag`); dropped asks folded away; usable at 60
 //! columns; colour only on state; no counts or meters.
@@ -49,7 +44,7 @@ mod detail;
 mod digest;
 mod jump;
 mod keys;
-mod layouts;
+mod lanes;
 mod model;
 mod shell;
 mod widgets;
@@ -62,10 +57,9 @@ use crate::{
     protocol::{self, Caller},
 };
 use anyhow::Result;
-use ratatui::{Frame, crossterm::event::KeyEvent, layout::Rect};
 use std::{io::IsTerminal, path::Path};
 
-/// What the board needs drawn or done, as a layout asks for it.
+/// What the board needs drawn or done, as the lanes ask for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     /// Show the ask's thread: its messages and events, oldest first.
@@ -87,14 +81,12 @@ pub enum Action {
     /// Open the ask's explainer in the browser, or ask the sous to refresh it.
     OpenExplainer(AskId),
     RefreshExplainer(AskId),
-    /// Switch to the next layout.
-    NextLayout,
-    /// The layout handled the key locally, so the shell must skip its fallback.
+    /// The key was handled, so the shell must skip its fallback.
     KeyHandled,
     Quit,
 }
 
-/// What a layout draws from: the newest model and the time to measure ages against.
+/// What the lanes draw from: the newest model and the time to measure ages against.
 pub struct Context<'a> {
     pub model: &'a Model,
     /// Unix seconds.
@@ -106,68 +98,12 @@ pub struct Context<'a> {
     pub fetch_error: Option<&'a (String, String)>,
 }
 
-/// One way to arrange the main screen. See the module docs.
-pub trait Layout {
-    /// Draws the main screen into `area`.
-    fn draw(&mut self, frame: &mut Frame, area: Rect, cx: &Context);
-    /// The action for a key pressed on the main screen, or `None` to leave it to the shell.
-    fn key(&mut self, key: KeyEvent, cx: &Context) -> Option<Action>;
-    /// This layout's keys for the hint line, shortest first; the shell adds its own.
-    fn hint(&self) -> &'static str;
-    /// The item the last frame showed in full, so the shell can fetch a report it lacks.
-    fn detail(&self) -> Option<Item> {
-        None
-    }
-    /// Selects `item`'s row, unfolding or switching sections as needed, for the head chef's
-    /// jump to an ID.
-    fn select(&mut self, _item: &Item, _cx: &Context) -> Selected {
-        Selected::No
-    }
-}
-
-/// What a layout made of a jump to an item.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Selected {
-    /// It has no row for the item.
-    No,
-    /// Its row is selected.
-    Row,
-    /// Its row is selected and everything about it shows beside the row.
-    WithDetail,
-}
-
-/// The layouts, in the order the layout key cycles through them. `as usize` indexes `ALL`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
-pub enum LayoutKind {
-    #[default]
-    Lanes,
-    Tree,
-    Threads,
-}
-impl LayoutKind {
-    const ALL: [LayoutKind; 3] = [LayoutKind::Lanes, LayoutKind::Tree, LayoutKind::Threads];
-    fn build(self) -> Box<dyn Layout> {
-        match self {
-            LayoutKind::Lanes => layouts::lanes::new(),
-            LayoutKind::Tree => layouts::tree::new(),
-            LayoutKind::Threads => layouts::threads::new(),
-        }
-    }
-    fn name(self) -> &'static str {
-        match self {
-            LayoutKind::Lanes => "lanes",
-            LayoutKind::Tree => "tree",
-            LayoutKind::Threads => "threads",
-        }
-    }
-}
-
 /// How `kitchen board` shows the board.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Form {
     /// The live board; jumps open in a split of the Rex session when one is named. With an
     /// ID, it opens on that item.
-    Live(LayoutKind, Option<String>, Option<String>),
+    Live(Option<String>, Option<String>),
     Digest,
     Json,
 }
@@ -177,7 +113,7 @@ pub enum Form {
 pub fn run(home: &Path, by: Caller, form: Form, pretty: bool) -> Result<()> {
     let out = std::io::stdout();
     let form = match form {
-        Form::Live(_, _, Some(_)) if !out.is_terminal() => anyhow::bail!(
+        Form::Live(_, Some(_)) if !out.is_terminal() => anyhow::bail!(
             "--select opens the live board, which needs a terminal; use --digest or --json to print the board"
         ),
         Form::Live(..) if !out.is_terminal() => Form::Digest,
@@ -199,7 +135,7 @@ pub fn run(home: &Path, by: Caller, form: Form, pretty: bool) -> Result<()> {
             let digest = digest::Digest::new(&model, crate::pause::now());
             print!("{}", digest.text(digest_width(&out)));
         }
-        Form::Live(layout, rex, select) => shell::run(home, by, layout, rex, select)?,
+        Form::Live(rex, select) => shell::run(home, by, rex, select)?,
     }
     Ok(())
 }

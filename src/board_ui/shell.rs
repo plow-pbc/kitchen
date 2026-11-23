@@ -1,12 +1,12 @@
-//! The live board's shell: terminal lifecycle, the event loop, and everything layouts share.
+//! The live board's shell: terminal lifecycle, the event loop, and the screens over the lanes.
 //!
 //! One loop owns all state. It polls the terminal for keys and takes snapshots from the client
 //! thread's channel between polls, so the screen redraws soon after either lands. Only this
 //! loop reads the terminal, so an inline jump can hand it to an agent's viewer and take it back
 //! without a reader thread stealing keys meanwhile. The shell
-//! stacks screens over the layout's main screen (an ask's thread, then an item's full text) and
+//! stacks screens over the lanes (an ask's thread, then an item's full text) and
 //! at most one input panel over those (the answer picker or the compose line). A key goes to the
-//! input panel, else the top screen, else the layout, and only then to the shell's own keys.
+//! input panel, else the top screen, else the lanes, and only then to the shell's own keys.
 //!
 //! A lost stream never clears the screen: the last snapshot stays up under a stale marker until
 //! a fresh one arrives. Requests go to the supervisor through the worker, so the screen keeps
@@ -14,10 +14,11 @@
 //! shows a change the supervisor hasn't saved.
 
 use super::{
-    Action, Context, Layout, LayoutKind, Selected,
+    Action, Context,
     client::{self, Feed, Mailbox},
     jump::{Jumped, Tag, Target},
     keys::Keys,
+    lanes::{Lanes, Selected},
     model::{Item, Model, age, plain_line},
     widgets::{self, BOLD, Cursor, DIM, STALE, YOU},
     worker::{Done, Job, Worker},
@@ -47,23 +48,13 @@ const TICK: Duration = Duration::from_secs(5);
 const LOADING: &str = super::detail::FETCHING;
 /// How much of the chosen option's label must show for Enter to send it.
 const LABEL_SEEN: usize = 3;
-/// The shell's own keys, added to a layout's hint where they fit, the shorter form if only that
+/// The shell's own keys, added to the lanes' hint where they fit, the shorter form if only that
 /// does.
-const SHELL_KEYS: [&str; 3] = [
-    " · / id · L layout · q quit",
-    " · L layout · q quit",
-    " · q quit",
-];
+const SHELL_KEYS: [&str; 2] = [" · / id · q quit", " · q quit"];
 /// The longest a new snapshot waits for the next key to end the board's wait.
 const POLL: Duration = Duration::from_millis(20);
 
-pub fn run(
-    home: &Path,
-    by: Caller,
-    layout: LayoutKind,
-    rex: Option<String>,
-    select: Option<String>,
-) -> Result<()> {
+pub fn run(home: &Path, by: Caller, rex: Option<String>, select: Option<String>) -> Result<()> {
     // The first snapshot comes before the terminal changes, so a closed kitchen or a board that
     // is off ends with the command's ordinary error.
     let model = client::fetch(home)?;
@@ -75,7 +66,7 @@ pub fn run(
     // Viewers an earlier board left behind, crashed or halfway set up, go first.
     let sweep = home.to_path_buf();
     std::thread::spawn(move || client::sweep_views(&sweep));
-    let mut shell = Shell::new(home, by, kitchen, model, layout, rex);
+    let mut shell = Shell::new(home, by, kitchen, model, rex);
     // SIGTERM, SIGINT and SIGHUP end the loop like q does, so the terminal is put back.
     crate::platform::watch_termination()?;
     let mut terminal = ratatui::init();
@@ -96,7 +87,7 @@ impl From<Feed> for Msg {
     }
 }
 
-/// A screen stacked over the layout's main screen.
+/// A screen stacked over the lanes.
 enum Screen {
     Thread {
         ask: AskId,
@@ -143,9 +134,7 @@ struct Shell {
     kitchen: String,
     model: Model,
     stale: Option<Stale>,
-    kind: LayoutKind,
-    /// One per `LayoutKind::ALL`, kept so each layout keeps its selection while another shows.
-    layouts: [Box<dyn Layout>; 3],
+    lanes: Lanes,
     screens: Vec<Screen>,
     input: Option<Input>,
     toast: Option<String>,
@@ -170,20 +159,12 @@ struct Shell {
 }
 
 impl Shell {
-    fn new(
-        home: &Path,
-        by: Caller,
-        kitchen: String,
-        model: Model,
-        kind: LayoutKind,
-        rex: Option<String>,
-    ) -> Shell {
+    fn new(home: &Path, by: Caller, kitchen: String, model: Model, rex: Option<String>) -> Shell {
         Shell {
             kitchen: plain_line(&kitchen),
             model,
             stale: None,
-            kind,
-            layouts: LayoutKind::ALL.map(LayoutKind::build),
+            lanes: Lanes::default(),
             screens: Vec::new(),
             input: None,
             toast: None,
@@ -208,7 +189,7 @@ impl Shell {
         let keys = Keys::start()?;
         let mut drawn = Instant::now();
         terminal.draw(|frame| self.draw(frame))?;
-        // After the first frame, so the layout knows how wide it is.
+        // After the first frame, so the lanes know how wide they are.
         if let Some(id) = select {
             self.go_to(&id);
             terminal.draw(|frame| self.draw(frame))?;
@@ -343,7 +324,7 @@ impl Shell {
                 if model.history != self.model.history {
                     self.screens.clear();
                     self.input = None;
-                    self.layouts = LayoutKind::ALL.map(LayoutKind::build);
+                    self.lanes = Lanes::default();
                     self.say("The kitchen was opened afresh; the board starts over");
                 }
                 if self.stale.is_some() {
@@ -387,18 +368,16 @@ impl Shell {
                 None
             }
             None => {
-                let index = self.kind as usize;
                 let cx = Context {
                     model: &self.model,
                     now,
                     fetched: &self.fetched,
                     fetch_error: self.fetch_error.as_ref(),
                 };
-                self.layouts[index].key(key, &cx)
+                self.lanes.key(key, &cx)
             }
         };
         let action = action.or_else(|| match key.code {
-            KeyCode::Char('L') => Some(Action::NextLayout),
             KeyCode::Esc | KeyCode::Char('q') if self.screens.pop().is_some() => None,
             KeyCode::Esc | KeyCode::Char('q') => Some(Action::Quit),
             _ => None,
@@ -505,12 +484,6 @@ impl Shell {
                 }) {
                     self.say(why);
                 }
-            }
-            Action::NextLayout => {
-                let index = self.kind as usize;
-                self.kind = LayoutKind::ALL[(index + 1) % LayoutKind::ALL.len()];
-                self.screens.clear();
-                self.say(format!("Layout: {}", self.kind.name()));
             }
             Action::KeyHandled | Action::Quit => {}
         }
@@ -716,8 +689,8 @@ impl Shell {
         self.toast = Some(plain_line(text.as_ref()));
     }
 
-    /// Selects the item named by `id` in the layout, with its full detail on screen: beside its
-    /// row when the layout shows it there, else on the item's own screen over the board.
+    /// Selects the item named by `id` in the lanes, with its full detail on screen: beside its
+    /// row when the lanes show it there, else on the item's own screen over the board.
     fn go_to(&mut self, id: &str) {
         let item = match self.find(id) {
             Ok(item) => item,
@@ -731,7 +704,7 @@ impl Shell {
             fetched: &self.fetched,
             fetch_error: self.fetch_error.as_ref(),
         };
-        let selected = self.layouts[self.kind as usize].select(&item, &cx);
+        let selected = self.lanes.select(&item, &cx);
         if selected != Selected::WithDetail {
             self.apply(Action::OpenText(item.clone()));
         }
@@ -994,13 +967,13 @@ impl Shell {
                 "j/k scroll · Esc back"
             }
             None => {
-                let index = self.kind as usize;
-                self.layouts[index].draw(frame, body, &cx);
-                self.layouts[index].hint()
+                self.lanes.draw(frame, body, &cx);
+                self.lanes.hint()
             }
         };
         let wanted = match self.screens.is_empty() {
-            true => self.layouts[self.kind as usize]
+            true => self
+                .lanes
                 .detail()
                 .and_then(|item| super::detail::report_to_fetch(&cx, &item)),
             false => None,
@@ -1023,7 +996,7 @@ impl Shell {
             }
             (Some(Input::Compose { .. }), _) => "Enter send · Esc cancel".to_owned(),
             (Some(Input::Find { .. }), _) => "Enter go · Esc cancel".to_owned(),
-            // The shell's own keys go last, and only while the layout's keys fit beside them.
+            // The shell's own keys go last, and only while the lanes' keys fit beside them.
             (None, true) => {
                 let keys = SHELL_KEYS
                     .iter()
@@ -1080,7 +1053,7 @@ impl Shell {
                 };
                 (right, STALE)
             }
-            None => (self.kind.name().to_owned(), DIM),
+            None => (String::new(), DIM),
         };
         let title = widgets::truncate(&title, width.saturating_sub(right.width() + 1));
         let gap = width.saturating_sub(title.width() + right.width());
@@ -1324,7 +1297,6 @@ mod tests {
             Caller::HeadChef,
             "test".into(),
             model,
-            LayoutKind::Lanes,
             None,
         )
     }
@@ -1362,7 +1334,7 @@ mod tests {
             "\nSous owes ",
             "[A2] #id eng's report (completed) is unread",
             "[A1] #id qa · Check the fix",
-            "↵ open · o read · a answer · m message · L layout · q quit",
+            "↵ open · o read · a answer · m message · / id · q quit",
         ] {
             assert!(text.contains(want), "missing {want:?} in\n{text}");
         }
@@ -1396,7 +1368,7 @@ mod tests {
         assert!(!row.contains("Review is a day out"), "{row}");
 
         // The finished ticket: its whole text and the report that finished it.
-        press(&mut shell, KeyCode::Char('G'));
+        to_done(&mut shell);
         let wide = screen(&mut shell, 120);
         for want in [
             "│ eng · completed now",
@@ -1424,7 +1396,7 @@ mod tests {
         state.tickets[0].text = format!("Write a failing test\n{}", body.join("\n"));
         let mut shell = shell();
         shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
-        press(&mut shell, KeyCode::Char('G'));
+        to_done(&mut shell);
         let top = screen(&mut shell, 120);
         assert!(top.contains("│ line 1 ") && top.contains('↓'), "{top}");
         for _ in 0..30 {
@@ -1449,7 +1421,7 @@ mod tests {
         let ticket = state.tickets[0].id.clone();
         let mut shell = shell();
         shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
-        press(&mut shell, KeyCode::Char('G'));
+        to_done(&mut shell);
         assert!(screen(&mut shell, 120).contains(LOADING));
         let report = shell.model.latest_report(&ticket).unwrap().to_owned();
         assert_eq!(shell.fetching.as_deref(), Some(report.as_str()));
@@ -1480,7 +1452,7 @@ mod tests {
         let ticket = state.tickets[0].id.clone();
         let mut shell = shell();
         shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
-        press(&mut shell, KeyCode::Char('G'));
+        to_done(&mut shell);
         screen(&mut shell, 120);
         let report = shell.model.latest_report(&ticket).unwrap().to_owned();
         let fail = |shell: &mut Shell| {
@@ -1501,7 +1473,7 @@ mod tests {
 
         press(&mut shell, KeyCode::Char('k'));
         screen(&mut shell, 120);
-        press(&mut shell, KeyCode::Char('G'));
+        press(&mut shell, KeyCode::Char('j'));
         assert!(screen(&mut shell, 120).contains(LOADING));
         assert_eq!(shell.fetching.as_deref(), Some(report.as_str()));
 
@@ -1530,6 +1502,13 @@ mod tests {
         assert!(text.contains("1. Ship today (recommended)"), "{text}");
     }
 
+    /// Selects the finished ticket on a wide board, its detail beside it.
+    fn to_done(shell: &mut Shell) {
+        screen(shell, 120);
+        let done = shell.model.done[0].clone();
+        jump(shell, crate::state::short(&done));
+    }
+
     fn jump(shell: &mut Shell, id: &str) {
         press(shell, KeyCode::Char('/'));
         for c in id.chars() {
@@ -1539,7 +1518,7 @@ mod tests {
     }
 
     #[test]
-    fn slash_jumps_to_an_id_with_its_full_detail_in_every_layout() {
+    fn slash_jumps_to_an_id_with_its_full_detail() {
         // Wide Lanes selects the row and shows the detail beside it.
         let mut shell = shell();
         press(&mut shell, KeyCode::Char('G'));
@@ -1576,29 +1555,12 @@ mod tests {
         press(&mut shell, KeyCode::Esc);
         assert!(selected_row(&mut shell, 60).contains("Q1 Ship today"));
 
-        // An ask Lanes has no row for opens its thread.
+        // An ask's row is in the Asks lane; narrow, its thread opens over the board.
         jump(&mut shell, "[A2]");
         assert!(matches!(
             shell.screens.last(),
             Some(Screen::Thread { ask, .. }) if *ask == AskId(2)
         ));
-
-        // Tree unfolds what holds a finished ticket to select it.
-        let mut shell = shell_in(LayoutKind::Tree);
-        screen(&mut shell, 60);
-        let done = shell.model.done[0].clone();
-        jump(&mut shell, crate::state::short(&done));
-        press(&mut shell, KeyCode::Esc);
-        let row = selected_row(&mut shell, 60);
-        assert!(row.contains("#id eng Write a failing test"), "{row}");
-
-        // Threads opens the ask's conversation on the question.
-        let mut shell = shell_in(LayoutKind::Threads);
-        screen(&mut shell, 120);
-        jump(&mut shell, "Q1");
-        press(&mut shell, KeyCode::Esc);
-        let text = screen(&mut shell, 120);
-        assert!(text.contains("› Q1 · Decision"), "{text}");
     }
 
     #[test]
@@ -1630,7 +1592,7 @@ mod tests {
         assert!(selected_row(&mut shell, 120).contains("eng's report"));
         jump(&mut shell, crate::state::short(&ticket));
         screen(&mut shell, 120);
-        assert_eq!(shell.layouts[0].detail(), Some(Item::Entry(index)));
+        assert_eq!(shell.lanes.detail(), Some(Item::Entry(index)));
     }
 
     #[test]
@@ -1643,7 +1605,7 @@ mod tests {
         jump(&mut shell, "a1234567");
         screen(&mut shell, 120);
         assert_eq!(
-            shell.layouts[0].detail(),
+            shell.lanes.detail(),
             Some(Item::Ticket(state.tickets[1].id.clone()))
         );
         shell.model.asks[0].ask.id = AskId(1234567);
@@ -1673,15 +1635,16 @@ mod tests {
     }
 
     #[test]
-    fn every_layout_names_each_question_and_ticket_by_its_id() {
-        for kind in LayoutKind::ALL {
-            let mut shell = shell_in(kind);
-            if kind == LayoutKind::Threads {
-                press(&mut shell, KeyCode::Enter);
-            }
-            let text = screen(&mut shell, 120);
-            assert!(text.contains("Q1"), "{kind:?}\n{text}");
-            assert!(text.contains("#id"), "{kind:?}\n{text}");
+    fn every_row_names_its_question_ticket_or_ask_by_id() {
+        let mut shell = shell();
+        let text = screen(&mut shell, 60);
+        for want in [
+            "[A1] Q1 Ship today",
+            "[A1] #id qa · Check the fix",
+            "\nAsks",
+            "[A2]   Add a test",
+        ] {
+            assert!(text.contains(want), "missing {want:?} in\n{text}");
         }
     }
 
@@ -1690,18 +1653,12 @@ mod tests {
         let mut state = state();
         state.board.questions[0].text = "Ship today?\nHIDDEN question detail".into();
         state.tickets[0].text = "Write a failing test\nHIDDEN ticket detail".into();
-        for kind in LayoutKind::ALL {
-            let mut shell = shell_in(kind);
-            shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
-            // Threads shows a question inside its ask's conversation.
-            if kind == LayoutKind::Threads {
-                press(&mut shell, KeyCode::Enter);
-            }
-            for width in [60, 99] {
-                let text = screen(&mut shell, width);
-                assert!(text.contains("Ship today?"), "{kind:?}\n{text}");
-                assert!(!text.contains("HIDDEN"), "{kind:?} at {width}\n{text}");
-            }
+        let mut shell = shell();
+        shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
+        for width in [60, 99] {
+            let text = screen(&mut shell, width);
+            assert!(text.contains("Ship today?"), "{text}");
+            assert!(!text.contains("HIDDEN"), "at {width}\n{text}");
         }
     }
 
@@ -1716,12 +1673,6 @@ mod tests {
         assert!(lines[28].ends_with('…'), "{text}");
     }
 
-    fn shell_in(kind: LayoutKind) -> Shell {
-        let mut shell = shell();
-        shell.kind = kind;
-        shell
-    }
-
     /// The selected row on the main screen.
     fn selected_row(shell: &mut Shell, width: u16) -> String {
         let text = screen(shell, width);
@@ -1732,83 +1683,65 @@ mod tests {
     }
 
     #[test]
-    fn every_layout_explains_when_answer_and_message_have_no_target() {
-        for kind in LayoutKind::ALL {
-            let mut shell = shell_in(kind);
-            shell.model = Model::default();
-            press(&mut shell, KeyCode::Char('a'));
-            let text = screen(&mut shell, 60);
-            assert!(text.contains("No open question here"), "{kind:?}\n{text}");
-            press(&mut shell, KeyCode::Char('m'));
-            let text = screen(&mut shell, 60);
-            assert!(
-                text.contains("Select an ask to message the sous"),
-                "{kind:?}\n{text}"
-            );
-        }
-    }
-
-    #[test]
-    fn enter_on_a_question_opens_the_picker_in_every_layout() {
-        for kind in LayoutKind::ALL {
-            let mut shell = shell_in(kind);
-            // Threads first opens the waiting ask's conversation, landing on its question.
-            if kind == LayoutKind::Threads {
-                press(&mut shell, KeyCode::Enter);
-            }
-            press(&mut shell, KeyCode::Enter);
-            assert!(
-                matches!(shell.input, Some(Input::Answer { question, .. }) if question == shell.model.waiting[0]),
-                "{kind:?} did not open the picker"
-            );
-            assert!(shell.screens.is_empty(), "{kind:?} opened a screen too");
-        }
-    }
-
-    #[test]
-    fn every_layouts_hint_keeps_layout_and_quit_at_sixty_columns() {
-        for kind in LayoutKind::ALL {
-            let text = screen(&mut shell_in(kind), 60);
-            let hint = text.lines().last().unwrap().trim_end();
-            assert!(hint.ends_with("L layout · q quit"), "{kind:?}: {hint:?}");
-        }
-    }
-
-    #[test]
-    fn the_layout_key_cycles_lanes_tree_threads_and_each_keeps_its_selection() {
+    fn answer_and_message_explain_when_they_have_no_target() {
         let mut shell = shell();
-        let mut picked = Vec::new();
-        for kind in LayoutKind::ALL {
-            assert_eq!(shell.kind, kind);
-            press(&mut shell, KeyCode::Down);
-            picked.push(selected_row(&mut shell, 120));
-            press(&mut shell, KeyCode::Char('L'));
-        }
-        assert_eq!(shell.kind, LayoutKind::Lanes);
-        for (kind, row) in LayoutKind::ALL.into_iter().zip(picked) {
-            assert_eq!(shell.kind, kind);
-            assert_eq!(selected_row(&mut shell, 120), row, "{kind:?}");
-            press(&mut shell, KeyCode::Char('L'));
-        }
+        shell.model = Model::default();
+        press(&mut shell, KeyCode::Char('a'));
+        let text = screen(&mut shell, 60);
+        assert!(text.contains("No open question here"), "{text}");
+        press(&mut shell, KeyCode::Char('m'));
+        let text = screen(&mut shell, 60);
+        assert!(text.contains("Select an ask to message the sous"), "{text}");
     }
 
     #[test]
-    fn every_layout_opens_and_refreshes_the_selected_asks_explainer() {
-        for kind in LayoutKind::ALL {
-            let mut shell = shell_in(kind);
-            press(&mut shell, KeyCode::Char('e'));
-            assert_eq!(
-                shell.toast.as_deref(),
-                Some("A1 has no explainer yet"),
-                "{kind:?}"
-            );
-            press(&mut shell, KeyCode::Char('E'));
-            assert_eq!(
-                shell.toast.as_deref(),
-                Some("A1 has no explainer to refresh"),
-                "{kind:?}"
-            );
+    fn enter_on_a_question_opens_the_picker() {
+        let mut shell = shell();
+        press(&mut shell, KeyCode::Enter);
+        assert!(
+            matches!(shell.input, Some(Input::Answer { question, .. }) if question == shell.model.waiting[0]),
+            "no picker"
+        );
+        assert!(shell.screens.is_empty(), "a screen opened too");
+    }
+
+    #[test]
+    fn enter_or_o_on_an_ask_row_opens_its_thread() {
+        let mut shell = shell();
+        press(&mut shell, KeyCode::Char('G'));
+        assert!(selected_row(&mut shell, 120).contains("[A2]   Add a test"));
+        for key in [KeyCode::Enter, KeyCode::Char('o')] {
+            press(&mut shell, key);
+            assert!(matches!(
+                shell.screens.last(),
+                Some(Screen::Thread { ask, .. }) if *ask == AskId(2)
+            ));
+            press(&mut shell, KeyCode::Esc);
         }
+        let text = screen(&mut shell, 120);
+        assert!(
+            text.contains("│ A2 Add a test"),
+            "the ask's detail beside it\n{text}"
+        );
+    }
+
+    #[test]
+    fn the_hint_keeps_jump_and_quit_at_sixty_columns() {
+        let text = screen(&mut shell(), 60);
+        let hint = text.lines().last().unwrap().trim_end();
+        assert!(hint.ends_with("/ id · q quit"), "{hint:?}");
+    }
+
+    #[test]
+    fn e_and_e_open_and_refresh_the_selected_asks_explainer() {
+        let mut shell = shell();
+        press(&mut shell, KeyCode::Char('e'));
+        assert_eq!(shell.toast.as_deref(), Some("A1 has no explainer yet"));
+        press(&mut shell, KeyCode::Char('E'));
+        assert_eq!(
+            shell.toast.as_deref(),
+            Some("A1 has no explainer to refresh")
+        );
     }
 
     #[test]
@@ -1823,8 +1756,8 @@ mod tests {
         shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
         let row = selected_row(&mut shell, 120);
         assert!(row.trim_start().starts_with("› [A1]"), "{row}");
-        // With nothing of A1 left in the lanes, the selection falls to the nearest lane row,
-        // and the footer names that row's ask; the lanes keep the focus.
+        // With nothing else of A1 left in the lanes, the selection lands on A1's own row in
+        // the Asks lane, and the card names it.
         let model = &mut shell.model;
         let of_a1 = |id: &String| model.ticket(id).and_then(|t| t.ask) == Some(AskId(1));
         let keep: Vec<_> = model.queued.iter().filter(|t| !of_a1(t)).cloned().collect();
@@ -1832,7 +1765,10 @@ mod tests {
         model.owed.retain(|o| o.ask != Some(AskId(1)));
         let text = screen(&mut shell, 60);
         let row = selected_row(&mut shell, 60);
-        assert!(row.trim_start().starts_with("› [A2]"), "{text}");
+        assert!(
+            row.trim_start().starts_with("› [A1] Fix the login bug"),
+            "{text}"
+        );
         let footer = text
             .lines()
             .rev()
@@ -1840,8 +1776,7 @@ mod tests {
             .take(4)
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(footer.contains("Add a test"), "{text}");
-        assert!(!text.contains("Fix the login bug"), "{text}");
+        assert!(footer.contains("Fix the login bug"), "{text}");
     }
 
     #[test]
@@ -1857,19 +1792,16 @@ mod tests {
             active: Some(id),
             blocked: Some("needs approval".into()),
         });
-        for kind in [LayoutKind::Lanes, LayoutKind::Tree] {
-            shell.kind = kind;
-            let text = screen(&mut shell, 120);
-            // The rows of the main lists; Tree's side card may name the ticket too.
-            let rows: Vec<_> = text
-                .lines()
-                .map(|line| line.split('│').next().unwrap())
-                .filter(|row| row.contains("Check the fix"))
-                .collect();
-            assert!(!rows.is_empty(), "{kind:?}\n{text}");
-            for row in rows {
-                assert!(row.trim_end().ends_with("blocked"), "{kind:?}: {row}");
-            }
+        let text = screen(&mut shell, 120);
+        // The lanes' rows; the detail pane may name the ticket too.
+        let rows: Vec<_> = text
+            .lines()
+            .map(|line| line.split('│').next().unwrap())
+            .filter(|row| row.contains("qa · Check the fix"))
+            .collect();
+        assert!(!rows.is_empty(), "{text}");
+        for row in rows {
+            assert!(row.trim_end().ends_with("blocked"), "{row}");
         }
     }
 
@@ -1944,7 +1876,6 @@ mod tests {
             Caller::HeadChef,
             "pr\u{1b}]0;owned\u{7}oj\u{9b}2J".into(),
             model(&state()),
-            LayoutKind::Lanes,
             None,
         );
         shell.handle(Msg::Feed(Feed::Lost("gone\u{1b}[31m\nfor now".into())));
@@ -2072,7 +2003,6 @@ mod tests {
             Caller::HeadChef,
             "test".into(),
             model(&state()),
-            LayoutKind::Lanes,
             None,
         );
         let compose = |text: &str| Action::Compose {
@@ -2272,7 +2202,6 @@ mod tests {
             Caller::HeadChef,
             "test".into(),
             model(&state()),
-            LayoutKind::Lanes,
             None,
         );
         // Jumps the kitchen never answers fill the worker and its queue.
@@ -2372,7 +2301,6 @@ mod tests {
             Caller::HeadChef,
             "test".into(),
             model(&state()),
-            LayoutKind::Lanes,
             None,
         );
         shell.apply(Action::Compose {
@@ -2412,50 +2340,6 @@ mod tests {
             (id, true),
             "a retry reuses the request ID"
         );
-    }
-
-    #[test]
-    fn escape_and_q_leave_a_focused_threads_layout_without_quitting() {
-        for key in [KeyCode::Esc, KeyCode::Char('q')] {
-            let mut shell = shell();
-            shell.kind = LayoutKind::Threads;
-            assert!(press(&mut shell, KeyCode::Enter));
-            assert!(screen(&mut shell, 60).contains("Message the sous"));
-            assert!(
-                press(&mut shell, key),
-                "{key:?} should return to the channels"
-            );
-            assert!(!screen(&mut shell, 60).contains("Message the sous"));
-            assert!(
-                !press(&mut shell, key),
-                "{key:?} should quit from the channels"
-            );
-        }
-    }
-
-    #[test]
-    fn dropping_the_focused_ask_returns_to_channels_before_keys_can_act() {
-        let mut state = state();
-        let mut shell = shell();
-        shell.kind = LayoutKind::Threads;
-        assert!(press(&mut shell, KeyCode::Enter));
-        assert!(screen(&mut shell, 60).contains("Message the sous"));
-        state
-            .update_ask(
-                AskId(1),
-                &crate::board::AskChanges {
-                    state: Some(crate::board::StateChange::Drop("replaced".into())),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-
-        shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
-        assert!(press(&mut shell, KeyCode::Char('m')));
-        assert!(shell.input.is_none());
-        let channels = screen(&mut shell, 60);
-        assert!(channels.contains("Add a test"));
-        assert!(!channels.contains("Message the sous"));
     }
 
     #[test]
