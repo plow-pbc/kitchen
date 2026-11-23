@@ -41,6 +41,9 @@ pub struct Agent {
     pub context: Option<crate::context::Usage>,
     #[serde(default)]
     pub transcript: Option<PathBuf>,
+    /// Finished agy turns already reported, so a resumed cook reports only newer ones.
+    #[serde(default)]
+    pub reported_turns: Option<u64>,
     /// Written by the Python-kitchen migration guide on agents it brings over. An imported Codex
     /// cook is saved as `Starting` with no turn, which a native hire only is when its role turn
     /// was cut off, so the marker tells resume this conversation is already set up.
