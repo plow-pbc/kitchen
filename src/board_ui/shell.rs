@@ -1565,7 +1565,7 @@ mod tests {
         state.reports.iter_mut().for_each(|r| r.acknowledged = true);
         let mut shell = super::tests::shell();
         shell.handle(Msg::Feed(Feed::Snapshot(Box::new(model(&state)))));
-        assert!(screen(&mut shell, 60).contains("▸ finished work"));
+        assert!(screen(&mut shell, 60).contains("▸ Done (2)"));
         let done = shell.model.done[0].clone();
         jump(&mut shell, crate::state::short(&done));
         press(&mut shell, KeyCode::Esc);

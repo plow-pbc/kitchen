@@ -2,11 +2,15 @@
 //! about the selected row beside it when wide. Enter on an ask, or on work linked to one, opens
 //! the ask's thread; `o` opens a row's full text.
 //!
-//! Under each ask sit, in order: its open questions, what the sous owes on it, its cooks'
-//! working, queued and unread tickets, its child asks, and its finished tickets folded into one
-//! row. Among siblings an ask with an open question anywhere below it floats up and a done ask
-//! sinks; rank order holds otherwise. Work whose ask is not in the tree (unlinked, or under a
-//! dropped ask) gathers in one group at the bottom, each row tagged with its ask.
+//! The tree holds open work only. Under each open ask sit, in order: its open questions, what
+//! the sous owes on it, its cooks' working, queued and unread tickets, and its open child asks.
+//! Among siblings an ask with an open question anywhere below it floats up; rank order holds
+//! otherwise. Live work whose ask is not in the tree (unlinked, or under a closed ask) gathers
+//! in one group under it, each row tagged with its ask.
+//!
+//! Below it one Done row, folded until the head chef opens it, holds what is finished, newest
+//! first: done and dropped asks with their finished tickets under them, and the finished
+//! tickets of open asks and unlinked work, each tagged with its ask.
 //!
 //! The rows are rebuilt from the model on every draw and key. The tree keeps only what the
 //! head chef chose: the selected row, which rows he folded or unfolded, and the scroll offset.
@@ -79,8 +83,8 @@ pub struct Tree {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Node {
     Item(Item),
-    /// The folded finished tickets of an ask, or of the bottom group.
-    Done(Option<AskId>),
+    /// Everything finished, in one section under the open tree.
+    Done,
     /// The group of work whose ask is not in the tree.
     Other,
 }
@@ -88,6 +92,15 @@ enum Node {
 struct Row {
     node: Node,
     depth: usize,
+    /// Away from its ask, so the row names it.
+    tagged: bool,
+}
+
+/// One entry of the Done section.
+#[derive(Clone)]
+enum Finished {
+    Ask(AskId),
+    Ticket(String),
 }
 
 /// The tree's shape for one model, worked out once per draw or key: which asks it shows,
@@ -105,6 +118,10 @@ struct Shape<'m> {
     owes: HashSet<AskId>,
     /// Asks with something still going on them or below them: an open ask, or live work.
     live: HashSet<AskId>,
+    /// Done and dropped asks, each with its finished tickets, newest first.
+    closed: HashMap<AskId, Vec<String>>,
+    /// The Done section's entries, newest first.
+    finished: Vec<Finished>,
 }
 
 /// What sits under one ask besides its child asks.
@@ -112,19 +129,24 @@ struct Shape<'m> {
 struct Work {
     /// Open questions, then what the sous owes, then working, queued and unread tickets.
     live: Vec<Node>,
-    /// Finished tickets for the Done row, newest first.
-    done: Vec<String>,
 }
 
 impl<'m> Shape<'m> {
     fn new(model: &'m Model) -> Shape<'m> {
-        let shown: HashSet<AskId> = model.shown_asks().map(|a| a.ask.id).collect();
+        let open = || model.asks.iter().filter(|a| a.ask.state == AskState::Open);
+        let shown: HashSet<AskId> = open().map(|a| a.ask.id).collect();
         let mut kids: HashMap<Option<AskId>, Vec<AskId>> = HashMap::new();
-        // An ask under a dropped one has nowhere to hang, so it becomes a root.
-        for a in model.shown_asks() {
+        // An open ask under a closed one has nowhere to hang, so it becomes a root.
+        for a in open() {
             let parent = a.ask.parent.filter(|p| shown.contains(p));
             kids.entry(parent).or_default().push(a.ask.id);
         }
+        let closed = model
+            .asks
+            .iter()
+            .filter(|a| a.ask.state != AskState::Open)
+            .map(|a| (a.ask.id, Vec::new()))
+            .collect();
         let mut shape = Shape {
             model,
             shown,
@@ -133,6 +155,8 @@ impl<'m> Shape<'m> {
             needs_you: HashSet::new(),
             owes: HashSet::new(),
             live: HashSet::new(),
+            closed,
+            finished: Vec::new(),
         };
         shape.index_work();
         let roots = shape.children(None).to_vec();
@@ -140,10 +164,7 @@ impl<'m> Shape<'m> {
             shape.mark(root);
         }
         for siblings in shape.kids.values_mut() {
-            siblings.sort_by_key(|a| {
-                let done = model.ask(*a).is_some_and(|r| r.ask.state == AskState::Done);
-                (!shape.needs_you.contains(a), done)
-            });
+            siblings.sort_by_key(|a| !shape.needs_you.contains(a));
         }
         shape
     }
@@ -167,14 +188,32 @@ impl<'m> Shape<'m> {
                 .live
                 .push(Node::Item(Item::Ticket(id.clone())));
         }
+        // Finished tickets come newest first; a closed ask sorts by its newest ticket, or when
+        // it closed if that is later.
+        let mut finished: Vec<(u64, Finished)> = Vec::new();
         for id in &model.done {
-            let work = self.work_of(ask_of(id));
             if model.report_for(id).is_some() {
-                work.live.push(Node::Item(Item::Ticket(id.clone())));
-            } else {
-                work.done.push(id.clone());
+                self.work_of(ask_of(id))
+                    .live
+                    .push(Node::Item(Item::Ticket(id.clone())));
+                continue;
+            }
+            let at = model.ticket(id).and_then(|t| t.finished_at).unwrap_or(0);
+            match ask_of(id).and_then(|a| self.closed.get_mut(&a)) {
+                Some(tickets) => tickets.push(id.clone()),
+                None => finished.push((at, Finished::Ticket(id.clone()))),
             }
         }
+        for (ask, tickets) in &self.closed {
+            let newest = tickets
+                .first()
+                .and_then(|t| model.ticket(t)?.finished_at)
+                .unwrap_or(0);
+            let closed_at = model.ask(*ask).map_or(0, |a| a.ask.updated_at);
+            finished.push((newest.max(closed_at), Finished::Ask(*ask)));
+        }
+        finished.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        self.finished = finished.into_iter().map(|(_, f)| f).collect();
     }
 
     fn work_of(&mut self, ask: Option<AskId>) -> &mut Work {
@@ -226,6 +265,9 @@ impl<'m> Shape<'m> {
 
     /// Nothing to fold under the ask: no child asks, questions or work.
     fn is_empty(&self, ask: AskId) -> bool {
+        if let Some(tickets) = self.closed.get(&ask) {
+            return tickets.is_empty();
+        }
         self.children(Some(ask)).is_empty() && self.work(Some(ask)).is_none()
     }
 }
@@ -234,6 +276,7 @@ fn push_live(work: &Work, depth: usize, rows: &mut Vec<Row>) {
     rows.extend(work.live.iter().map(|node| Row {
         node: node.clone(),
         depth,
+        tagged: false,
     }));
 }
 
@@ -259,8 +302,8 @@ impl Tree {
             return *open;
         }
         match node {
-            Node::Item(Item::Ask(id)) => shape.live.contains(id),
-            Node::Done(_) => false,
+            Node::Item(Item::Ask(id)) => shape.live.contains(id) || shape.closed.contains_key(id),
+            Node::Done => false,
             _ => true,
         }
     }
@@ -279,7 +322,10 @@ impl Tree {
     /// the ask itself is folded away, so the selection never moves to another ask.
     fn kept_rows(&mut self, shape: &Shape) -> Vec<Row> {
         let rows = self.rows(shape);
-        let Some(ask) = self.ask.filter(|a| shape.shown.contains(a)) else {
+        let Some(ask) = self
+            .ask
+            .filter(|a| shape.shown.contains(a) || shape.closed.contains_key(a))
+        else {
             return rows;
         };
         let gone = self
@@ -290,12 +336,21 @@ impl Tree {
         if !(gone && hidden) {
             return rows;
         }
+        self.unfold_to(shape, ask);
+        self.rows(shape)
+    }
+
+    /// Opens what hides `ask`'s row: the Done section for a closed ask, else its open parents.
+    fn unfold_to(&mut self, shape: &Shape, ask: AskId) {
+        if shape.closed.contains_key(&ask) {
+            self.set_open(Node::Done, true);
+            return;
+        }
         let mut parent = shape.model.ask(ask).and_then(|a| a.ask.parent);
         while let Some(id) = parent.filter(|p| shape.shown.contains(p)) {
             self.set_open(Node::Item(Item::Ask(id)), true);
             parent = shape.model.ask(id).and_then(|a| a.ask.parent);
         }
-        self.rows(shape)
     }
 
     fn rows(&self, shape: &Shape) -> Vec<Row> {
@@ -303,14 +358,42 @@ impl Tree {
         for ask in shape.children(None) {
             self.push_ask(shape, *ask, 0, &mut rows);
         }
+        let row = |node, depth, tagged| Row {
+            node,
+            depth,
+            tagged,
+        };
         if let Some(work) = shape.work(None) {
-            rows.push(Row {
-                node: Node::Other,
-                depth: 0,
-            });
+            rows.push(row(Node::Other, 0, false));
             if self.open(shape, &Node::Other) {
                 push_live(work, 1, &mut rows);
-                self.push_done(shape, None, work, 1, &mut rows);
+            }
+        }
+        if !shape.finished.is_empty() {
+            rows.push(row(Node::Done, 0, false));
+            if !self.open(shape, &Node::Done) {
+                return rows;
+            }
+            for entry in &shape.finished {
+                match entry {
+                    Finished::Ask(ask) => {
+                        let node = Node::Item(Item::Ask(*ask));
+                        let open = self.open(shape, &node);
+                        rows.push(row(node, 1, false));
+                        if open {
+                            let tickets = shape.closed.get(ask).map_or(&[][..], |t| &t[..]);
+                            rows.extend(
+                                tickets
+                                    .iter()
+                                    .take(DONE_SHOWN)
+                                    .map(|t| row(Node::Item(Item::Ticket(t.clone())), 2, false)),
+                            );
+                        }
+                    }
+                    Finished::Ticket(t) => {
+                        rows.push(row(Node::Item(Item::Ticket(t.clone())), 1, true))
+                    }
+                }
             }
         }
         rows
@@ -319,41 +402,19 @@ impl Tree {
     fn push_ask(&self, shape: &Shape, ask: AskId, depth: usize, rows: &mut Vec<Row>) {
         let node = Node::Item(Item::Ask(ask));
         let open = self.open(shape, &node);
-        rows.push(Row { node, depth });
+        rows.push(Row {
+            node,
+            depth,
+            tagged: false,
+        });
         if !open {
             return;
         }
-        let work = shape.work(Some(ask));
-        if let Some(work) = work {
+        if let Some(work) = shape.work(Some(ask)) {
             push_live(work, depth + 1, rows);
         }
         for child in shape.children(Some(ask)) {
             self.push_ask(shape, *child, depth + 1, rows);
-        }
-        if let Some(work) = work {
-            self.push_done(shape, Some(ask), work, depth + 1, rows);
-        }
-    }
-
-    fn push_done(
-        &self,
-        shape: &Shape,
-        home: Option<AskId>,
-        work: &Work,
-        depth: usize,
-        rows: &mut Vec<Row>,
-    ) {
-        if work.done.is_empty() {
-            return;
-        }
-        let fold = Node::Done(home);
-        let open = self.open(shape, &fold);
-        rows.push(Row { node: fold, depth });
-        if open {
-            rows.extend(work.done.iter().take(DONE_SHOWN).map(|t| Row {
-                node: Node::Item(Item::Ticket(t.clone())),
-                depth: depth + 1,
-            }));
         }
     }
 
@@ -443,12 +504,23 @@ fn line(
             left.push(Span::styled(format!("{id} "), DIM));
             let title = if row.depth == 0 { BOLD } else { Style::new() };
             left.push(Span::styled(a.ask.title.clone(), title));
+            // A closed ask in Done sits away from its parent, so it names it.
+            if shape.closed.contains_key(id)
+                && let Some(parent) = a.ask.parent.and_then(|p| model.ask(p))
+            {
+                left.push(Span::styled(
+                    format!(" · in {} {}", parent.ask.id, first_line(&parent.ask.title)),
+                    DIM,
+                ));
+            }
             if !open && shape.needs_you.contains(id) {
                 Some(Span::styled("needs you", YOU))
             } else if !open && shape.owes.contains(id) {
                 Some(Span::styled("on sous", SOUS))
             } else if a.ask.state == AskState::Done {
                 Some(Span::styled("done", DONE))
+            } else if a.ask.state == AskState::Dropped {
+                Some(Span::styled("dropped", DIM))
             } else if let Source::Kitchen(kitchen) = &a.ask.source {
                 Some(Span::styled(format!("← {kitchen}"), DIM))
             } else {
@@ -469,7 +541,7 @@ fn line(
             let Some(t) = model.ticket(id) else {
                 return Line::default();
             };
-            if shape.home(t.ask).is_none() {
+            if row.tagged || (row.depth < 2 && shape.home(t.ask).is_none()) {
                 left.push(Span::styled(format!("{} ", ask_tag(t.ask)), DIM));
             }
             left.push(Span::styled(
@@ -492,18 +564,18 @@ fn line(
             left.push(Span::styled(owed_text(model, owed, now), SOUS));
             None
         }
-        Node::Done(home) => {
-            let open = tree.open(shape, &row.node);
-            let done = shape.work(*home).map_or(&[][..], |w| &w.done[..]);
-            left.push(fold(open));
-            left.push(Span::styled("finished work", DIM));
-            let newest = done.first().and_then(|t| model.ticket(t)?.finished_at);
-            newest.map(|at| Span::styled(age(now, at), DIM))
+        Node::Done => {
+            left.push(fold(tree.open(shape, &row.node)));
+            left.push(Span::styled(
+                format!("Done ({})", shape.finished.len()),
+                BOLD,
+            ));
+            None
         }
         Node::Other => {
             left.push(fold(tree.open(shape, &row.node)));
             left.push(Span::styled("Other work", BOLD));
-            Some(Span::styled("unlinked or dropped asks", DIM))
+            Some(Span::styled("unlinked or closed asks", DIM))
         }
     };
     widgets::row(selected, left, right, width)
@@ -535,7 +607,7 @@ fn ticket_state(model: &Model, t: &crate::state::Ticket, now: u64) -> Span<'stat
 }
 
 /// A few lines about the selected row, for the footer or above the thread.
-fn card(cx: &Context, shape: &Shape, node: &Node) -> Vec<Line<'static>> {
+fn card(cx: &Context, node: &Node) -> Vec<Line<'static>> {
     let model = cx.model;
     match node {
         Node::Item(item @ Item::Ticket(id)) => {
@@ -562,21 +634,18 @@ fn card(cx: &Context, shape: &Shape, node: &Node) -> Vec<Line<'static>> {
             lines
         }
         Node::Item(item) => widgets::card(cx, item),
-        Node::Done(home) => {
-            let done = shape.work(*home).map_or(&[][..], |w| &w.done[..]);
-            let s = if done.len() == 1 { "" } else { "s" };
-            vec![
-                Line::from(Span::styled(
-                    format!("{} finished ticket{s}", done.len()),
-                    BOLD,
-                )),
-                Line::from(Span::styled("Space to show or fold them", DIM)),
-            ]
-        }
+        Node::Done => vec![
+            Line::from(Span::styled("Done", BOLD)),
+            Line::from(Span::styled(
+                "Done and dropped asks, and finished tickets, newest first",
+                DIM,
+            )),
+            Line::from(Span::styled("Enter or Space to show or fold them", DIM)),
+        ],
         Node::Other => vec![
             Line::from(Span::styled("Other work", BOLD)),
             Line::from(Span::styled(
-                "Tickets from before the board, and work under dropped asks",
+                "Live work from before the board, or under a closed ask",
                 DIM,
             )),
         ],
@@ -587,8 +656,7 @@ fn card(cx: &Context, shape: &Shape, node: &Node) -> Vec<Line<'static>> {
 fn ask_of(model: &Model, node: &Node) -> Option<AskId> {
     match node {
         Node::Item(item) => model.ask_of(item),
-        Node::Done(home) => *home,
-        Node::Other => None,
+        Node::Done | Node::Other => None,
     }
 }
 
@@ -666,7 +734,7 @@ impl Tree {
                 let width = usize::from(side.width);
                 let lines = match &node {
                     Node::Item(item) => detail::lines(cx, item, width),
-                    node => card(cx, &shape, node),
+                    node => card(cx, node),
                 };
                 self.detail_scroll = detail::draw(frame, side, lines, self.detail_scroll);
             }
@@ -679,7 +747,7 @@ impl Tree {
             self.draw_tree(frame, tree, &shape, &rows, cx.now);
             if let Some(node) = selected.filter(|_| footer.height > 0) {
                 frame.render_widget(
-                    Paragraph::new(card(cx, &shape, &node))
+                    Paragraph::new(card(cx, &node))
                         .block(Block::default().borders(Borders::TOP).border_style(DIM))
                         .wrap(Wrap { trim: true }),
                     footer,
@@ -778,25 +846,25 @@ impl Tree {
     pub fn jump_to(&mut self, item: &Item, cx: &Context) -> Selected {
         let model = cx.model;
         let shape = Shape::new(model);
-        // An ask's own row needs its parents open; anything else needs the ask it sits under.
-        let (mut ask, holder) = match item {
-            Item::Ask(id) => (model.ask(*id).and_then(|a| a.ask.parent), None),
-            _ => {
-                let home = shape.home(model.ask_of(item));
-                (home, Some(home))
+        let ask = model.ask_of(item);
+        let finished = matches!(item, Item::Ticket(id)
+            if model.done.contains(id) && model.report_for(id).is_none());
+        match item {
+            Item::Ask(id) => self.unfold_to(&shape, *id),
+            // A finished ticket sits in Done: under its ask when that is closed, else loose.
+            _ if finished => {
+                self.set_open(Node::Done, true);
+                if let Some(a) = ask.filter(|a| shape.closed.contains_key(a)) {
+                    self.set_open(Node::Item(Item::Ask(a)), true);
+                }
             }
-        };
-        while let Some(id) = ask.filter(|a| shape.shown.contains(a)) {
-            self.set_open(Node::Item(Item::Ask(id)), true);
-            ask = model.ask(id).and_then(|a| a.ask.parent);
-        }
-        if let Some(home) = holder {
-            if home.is_none() {
-                self.set_open(Node::Other, true);
-            }
-            if matches!(item, Item::Ticket(id) if model.done.contains(id)) {
-                self.set_open(Node::Done(home), true);
-            }
+            _ => match shape.home(ask) {
+                Some(home) => {
+                    self.unfold_to(&shape, home);
+                    self.set_open(Node::Item(Item::Ask(home)), true);
+                }
+                None => self.set_open(Node::Other, true),
+            },
         }
         let rows = self.rows(&shape);
         let node = Node::Item(item.clone());
@@ -1004,7 +1072,7 @@ mod tests {
     }
 
     #[test]
-    fn read_finished_tickets_fold_into_one_done_row_per_ask() {
+    fn finished_work_gathers_in_one_folded_done_section_newest_first() {
         let mut state = state();
         for report in &mut state.reports {
             report.acknowledged = true;
@@ -1012,18 +1080,43 @@ mod tests {
         let model = model(&state);
         let mut tree = Tree::default();
         let text = screen(&mut tree, &model, 60, 28);
-        assert_has(&text, &["▸ finished work"]);
-        assert!(!text.contains("1 done"), "no counts: {text}");
+        assert_has(&text, &["▸ Done (2)"]);
+        assert!(!text.contains("finished work"), "{text}");
         assert!(!text.contains("Write a failing test"), "{text}");
-        tree.select(&tree.rows(&Shape::new(&model)), 0);
-        while !matches!(tree.selected, Some(Node::Done(_))) {
-            press(&mut tree, &model, KeyCode::Down);
-        }
-        press(&mut tree, &model, KeyCode::Char(' '));
+        press(&mut tree, &model, KeyCode::Char('G'));
+        assert_eq!(tree.selected, Some(Node::Done));
+        press(&mut tree, &model, KeyCode::Enter);
         let text = screen(&mut tree, &model, 60, 28);
         assert_has(
             &text,
-            &["▾ finished work", "eng Write a failing test", "done now"],
+            &[
+                "▾ Done (2)",
+                "[A2] #id eng Write a failing test",
+                "done now",
+                "A3 Old idea",
+                "dropped",
+            ],
+        );
+
+        // A done child of an open parent moves to Done, with its finished ticket under it
+        // and its parent named; the open tree keeps only open work.
+        set_state(&mut state, AskId(2), crate::board::StateChange::Done);
+        let model = crate::board_ui::model::tests::model(&state);
+        let text = screen(&mut tree, &model, 60, 28);
+        let (open, done) = text
+            .split_once("Done (2)")
+            .unwrap_or_else(|| panic!("{text}"));
+        assert!(!open.contains("A2 Add a test"), "{text}");
+        assert_has(
+            done,
+            &[
+                "A2 Add a test · in A1 Fix the login bug",
+                "#id eng Write a failing test",
+            ],
+        );
+        assert!(
+            !done.contains("[A2]"),
+            "under its ask, a ticket needs no tag\n{text}"
         );
     }
 
@@ -1076,9 +1169,36 @@ mod tests {
     }
 
     #[test]
+    fn a_jump_to_a_closed_ask_opens_done_and_shows_its_detail() {
+        let model = model(&state());
+        let mut tree = Tree::default();
+        screen(&mut tree, &model, 120, 28);
+        let cx = Context {
+            model: &model,
+            now: crate::pause::now(),
+            fetched: &Default::default(),
+            fetch_error: None,
+        };
+        assert_eq!(
+            tree.jump_to(&Item::Ask(AskId(3)), &cx),
+            Selected::WithDetail
+        );
+        let text = screen(&mut tree, &model, 120, 28);
+        assert_has(
+            &text,
+            &[
+                "▾ Done (1)",
+                "›     A3 Old idea",
+                "│  A3 Old idea",
+                "Dropped: not needed",
+            ],
+        );
+    }
+
+    #[test]
     fn enter_on_work_under_a_dropped_ask_opens_that_asks_thread() {
         let mut state = two_roots();
-        state.queue_ticket(crate::state::Ticket {
+        let ticket = state.queue_ticket(crate::state::Ticket {
             cook: "eng".into(),
             text: "Work for a dropped ask".into(),
             ask: Some(AskId(1)),
@@ -1092,8 +1212,13 @@ mod tests {
         let model = model(&state);
         let mut tree = Tree::default();
         let text = screen(&mut tree, &model, 60, 20);
-        assert_has(&text, &["[A1] #id eng Work for a dropped ask"]);
-        press(&mut tree, &model, KeyCode::Char('G'));
+        assert_has(
+            &text,
+            &["[A1] #id eng Work for a dropped ask", "▸ Done (1)"],
+        );
+        while tree.selected != Some(Node::Item(Item::Ticket(ticket.clone()))) {
+            press(&mut tree, &model, KeyCode::Down);
+        }
         assert_eq!(
             press(&mut tree, &model, KeyCode::Enter),
             Some(Action::OpenThread(AskId(1)))
@@ -1135,7 +1260,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fold_the_head_chef_chose_holds_when_a_snapshot_changes_its_default() {
+    fn the_done_section_stays_as_the_head_chef_folded_it_across_snapshots() {
         let mut state = two_roots();
         state
             .create_ask("Child", Some(AskId(1)), None, Source::HeadChef)
@@ -1144,18 +1269,21 @@ mod tests {
         set_state(&mut state, AskId(1), crate::board::StateChange::Done);
         let mut tree = Tree::default();
         let text = screen(&mut tree, &model(&state), 60, 20);
-        assert!(
-            !text.contains("A3 Child"),
-            "a done ask starts folded\n{text}"
-        );
+        assert!(text.contains("▸ Done (2)"), "Done starts folded\n{text}");
+        assert!(!text.contains("A3 Child"), "{text}");
         press(&mut tree, &model(&state), KeyCode::Char('G'));
-        assert_eq!(tree.selected, Some(Node::Item(Item::Ask(AskId(1)))));
+        assert_eq!(tree.selected, Some(Node::Done));
         press(&mut tree, &model(&state), KeyCode::Char(' '));
-        assert!(screen(&mut tree, &model(&state), 60, 20).contains("A3 Child"));
-        // Reopening the ask flips its default to open; the head chef's choice still holds.
+        let text = screen(&mut tree, &model(&state), 60, 20);
+        assert!(text.contains("A3 Child · in A1 First by rank"), "{text}");
+        // Reopening A1 moves it to the open tree; Done stays open for A3.
         set_state(&mut state, AskId(1), crate::board::StateChange::Reopen);
         let text = screen(&mut tree, &model(&state), 60, 20);
-        assert!(text.contains("A3 Child"), "the unfold was reversed\n{text}");
+        assert!(
+            text.contains("▾ Done (1)"),
+            "the unfold was reversed\n{text}"
+        );
+        assert!(text.contains("A3 Child"), "{text}");
     }
 
     #[test]
