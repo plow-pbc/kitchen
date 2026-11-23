@@ -14,7 +14,7 @@
 //! when a write misses its deadline. An idle writer checks every second whether its client has
 //! gone, so a subscriber that disconnects quietly doesn't keep its thread.
 
-use crate::protocol::{self, Request};
+use crate::protocol::{self, MAX_REQUEST, Request};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{
@@ -34,8 +34,6 @@ use std::{
 const READ_DEADLINE: Duration = Duration::from_secs(2);
 /// How long one answer or snapshot may take to write before the client is dropped.
 pub(super) const WRITE_DEADLINE: Duration = Duration::from_secs(1);
-/// The longest request line read, newline included; requests are small JSON objects.
-const MAX_REQUEST: usize = 1 << 20;
 /// Connections served at once, subscribers included. Past this, a new connection gets a busy
 /// answer and is closed, so a flood of clients can't exhaust threads or memory.
 pub(super) const MAX_CONNECTIONS: usize = 64;

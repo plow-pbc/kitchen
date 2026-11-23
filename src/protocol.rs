@@ -19,6 +19,10 @@ use std::path::PathBuf;
 /// Version 3 adds the board's asks, questions and threads; a version 2 binary would drop them.
 pub const VERSION: u64 = 3;
 
+/// The longest request line a supervisor reads, newline included; requests are small JSON
+/// objects.
+pub const MAX_REQUEST: usize = 1 << 20;
+
 /// Who sent a board request, as the CLI found it in `KITCHEN_AGENT`. Unauthenticated: it keeps
 /// honest callers in their lane, not a process that rewrites its own environment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

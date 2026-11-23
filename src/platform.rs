@@ -264,8 +264,14 @@ fn exchange(home: &Path, request: &Request, timeout: Duration) -> Result<String>
     };
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout.min(Duration::from_secs(5))))?;
-    serde_json::to_writer(&mut stream, &crate::protocol::stamp(request)?)?;
-    stream.write_all(b"\n")?;
+    let mut sent = serde_json::to_vec(&crate::protocol::stamp(request)?)?;
+    sent.push(b'\n');
+    // The supervisor stops reading past its limit, so the rest of the write would break the
+    // pipe before its refusal could be read.
+    if sent.len() > crate::protocol::MAX_REQUEST {
+        bail!("request too large (limit 1 MiB)");
+    }
+    stream.write_all(&sent)?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line)?;
     Ok(line)

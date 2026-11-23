@@ -6088,6 +6088,21 @@ fn a_request_line_may_be_exactly_the_size_limit_and_no_longer() {
 }
 
 #[test]
+fn a_request_past_the_line_limit_is_refused_by_size_not_a_broken_pipe() {
+    let k = Kitchen::new();
+    k.open();
+    k.call(&["hire", "worker"]);
+    // JSON escapes each quote, so this text fits in argv but not in a request line.
+    let text = "\"".repeat(700_000);
+    let refused = answer(&as_agent(&k, "sous", &["ticket", "worker", &text])).unwrap_err();
+    assert!(
+        refused.contains("request too large (limit 1 MiB)"),
+        "{refused}"
+    );
+    assert_eq!(k.call(&["status", "--full"])["tickets"], json!([]));
+}
+
+#[test]
 fn open_boards_are_capped_so_the_cli_always_gets_through() {
     let k = board_kitchen();
     let mut boards: Vec<_> = (0..16)
