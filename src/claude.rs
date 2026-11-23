@@ -140,15 +140,11 @@ pub fn signals<'a>(state: &State, event: &'a Value, key: &'a str) -> Events<'a> 
 const LOOKBACK: u64 = 1 << 20;
 /// The most bytes read from one transcript in one poll; later polls read the rest.
 const CHUNK: u64 = 1 << 20;
-/// The most transcript bytes read across every cook in one poll.
-const BUDGET: u64 = 4 << 20;
 
 pub struct Claude {
     /// Only transcripts under this folder are read: the path comes from hook input.
     projects: PathBuf,
     transcripts: HashMap<String, Tail>,
-    /// Where the next poll starts among the cooks, so the byte budget is shared fairly.
-    next: usize,
 }
 impl Default for Claude {
     fn default() -> Self {
@@ -165,7 +161,6 @@ impl Claude {
         Self {
             projects,
             transcripts: HashMap::new(),
-            next: 0,
         }
     }
 }
@@ -198,13 +193,10 @@ impl Tail {
             seen: u64::MAX,
         })
     }
-    /// Prompts newly marked as interrupted, reading at most `budget` bytes of complete lines
-    /// appended since the last read. A replaced or truncated file is read again from its
+    /// Prompts newly marked as interrupted in the complete lines appended since the last read,
+    /// at most `CHUNK` bytes of them. A replaced or truncated file is read again from its
     /// start; a missing, special or symlinked one yields nothing.
-    fn interrupts(&mut self, budget: &mut u64) -> Vec<String> {
-        if *budget == 0 {
-            return vec![];
-        }
+    fn interrupts(&mut self) -> Vec<String> {
         let Ok(meta) = fs::symlink_metadata(&self.path) else {
             return vec![];
         };
@@ -233,14 +225,9 @@ impl Tail {
             return vec![];
         }
         let mut bytes = Vec::new();
-        if file
-            .take(CHUNK.min(*budget))
-            .read_to_end(&mut bytes)
-            .is_err()
-        {
+        if file.take(CHUNK).read_to_end(&mut bytes).is_err() {
             return vec![];
         }
-        *budget -= bytes.len() as u64;
         // A read that stopped short of the end looks again next poll even if the file is unchanged.
         self.seen = if self.offset + bytes.len() as u64 >= meta.len() {
             meta.len()
@@ -254,7 +241,7 @@ impl Tail {
                 self.offset += CHUNK;
                 return vec![];
             }
-            // The line is still being written, or the budget ran out mid-line.
+            // The line is still being written.
             None => return vec![],
         };
         self.offset += complete as u64;
@@ -363,12 +350,8 @@ impl Adapter for Claude {
                 .get(name)
                 .is_some_and(|a| a.transcript.as_deref() == Some(tail.source.as_path()))
         });
-        let mut budget = BUDGET;
         let mut facts = vec![];
-        let count = state.agents.len().max(1);
-        let start = self.next % count;
-        self.next = start + 1;
-        for a in state.agents.values().cycle().skip(start).take(count) {
+        for a in state.agents.values() {
             let (crate::session::Backend::Claude, Some(path)) = (a.backend, &a.transcript) else {
                 continue;
             };
@@ -385,7 +368,7 @@ impl Adapter for Claude {
             let tail = self.transcripts.get_mut(&a.name).unwrap();
             // Any read counts, including a backlog the tail had not reached yet.
             let offset = tail.offset;
-            let marked = tail.interrupts(&mut budget);
+            let marked = tail.interrupts();
             if tail.offset != offset {
                 facts.push((a.name.clone(), Lifecycle::Wrote));
             }
@@ -973,26 +956,24 @@ mod tests {
         )
         .unwrap();
         let mut tail = Tail::open(dir.path(), &path).unwrap();
-        let mut budget = BUDGET;
         // The lookback starts inside the long first line, which is skipped as unparsable.
-        assert_eq!(tail.interrupts(&mut budget), ["old"]);
-        assert!(tail.interrupts(&mut budget).is_empty());
+        assert_eq!(tail.interrupts(), ["old"]);
+        assert!(tail.interrupts().is_empty());
         let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
         let next = marker("p1");
         std::io::Write::write_all(&mut file, &next.as_bytes()[..20]).unwrap();
-        assert!(tail.interrupts(&mut budget).is_empty());
-        let unchanged = budget;
-        assert!(tail.interrupts(&mut budget).is_empty());
+        assert!(tail.interrupts().is_empty());
         assert_eq!(
-            budget, unchanged,
-            "an unchanged partial line is not read again"
+            tail.seen,
+            fs::metadata(&path).unwrap().len(),
+            "an unchanged partial line is only looked at again once the file changes"
         );
         std::io::Write::write_all(&mut file, &next.as_bytes()[20..]).unwrap();
         std::io::Write::write_all(&mut file, next.as_bytes()).unwrap();
-        assert_eq!(tail.interrupts(&mut budget), ["p1", "p1"]);
+        assert_eq!(tail.interrupts(), ["p1", "p1"]);
         fs::write(&path, marker("short")).unwrap();
         assert_eq!(
-            tail.interrupts(&mut budget),
+            tail.interrupts(),
             ["short"],
             "a truncated file is read from its start"
         );
@@ -1000,20 +981,12 @@ mod tests {
         fs::write(&replaced, marker("fresh")).unwrap();
         fs::rename(&replaced, &path).unwrap();
         assert_eq!(
-            tail.interrupts(&mut budget),
+            tail.interrupts(),
             ["fresh"],
             "a replaced file is read from its start"
         );
-        let mut none = 0;
-        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
-        std::io::Write::write_all(&mut file, marker("budget").as_bytes()).unwrap();
-        assert!(
-            tail.interrupts(&mut none).is_empty(),
-            "nothing is read without budget"
-        );
-        assert_eq!(tail.interrupts(&mut budget), ["budget"]);
         fs::remove_file(&path).unwrap();
-        assert!(tail.interrupts(&mut budget).is_empty());
+        assert!(tail.interrupts().is_empty());
     }
 
     #[test]
@@ -1042,44 +1015,7 @@ mod tests {
         let mut tail = Tail::open(&projects, &watched).unwrap();
         fs::remove_file(&watched).unwrap();
         fs::rename(&fifo, &watched).unwrap();
-        assert!(tail.interrupts(&mut BUDGET.clone()).is_empty());
-    }
-
-    #[test]
-    fn every_cook_gets_a_turn_at_the_byte_budget() {
-        let dir = tempfile::tempdir().unwrap();
-        let filler = format!("{}\n", "x".repeat(1023));
-        let mut state = State::default();
-        let mut paths = vec![];
-        for n in 0..5 {
-            let path = dir.path().join(format!("{n}.jsonl"));
-            let prompt = format!("p{n}");
-            let lines = filler.repeat((CHUNK as usize - 4096) / filler.len());
-            let marker = INTERRUPTED.replace(INTERRUPTED_PROMPT, &prompt);
-            fs::write(&path, format!("{lines}{marker}")).unwrap();
-            let mut agent: Agent = serde_json::from_value(json!({"name":format!("eng{n}"),"role":"eng","cwd":dir.path(),"execution":format!("e{n}"),"handle":"Starting","socket":null,"ready":true,"busy":true,"prompt":prompt,"active":null})).unwrap();
-            agent.transcript = Some(path.clone());
-            state.agents.insert(agent.name.clone(), agent);
-            paths.push(path);
-        }
-        let mut claude = Claude::reading(dir.path().into());
-        let names = |facts: Events<'static>| -> Vec<String> {
-            facts
-                .into_iter()
-                .filter(|(_, fact)| matches!(fact, Lifecycle::Interrupted { .. }))
-                .map(|(name, _)| name)
-                .collect()
-        };
-        assert_eq!(
-            names(claude.poll(dir.path(), &state).unwrap()),
-            ["eng0", "eng1", "eng2", "eng3"]
-        );
-        // The first cooks keep writing a chunk a poll; the last one still gets read.
-        for path in &paths[..4] {
-            let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
-            std::io::Write::write_all(&mut file, filler.repeat(1100).as_bytes()).unwrap();
-        }
-        assert_eq!(names(claude.poll(dir.path(), &state).unwrap()), ["eng4"]);
+        assert!(tail.interrupts().is_empty());
     }
 
     #[test]

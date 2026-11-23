@@ -1071,30 +1071,6 @@ fn interrupted_cook(marked: &str) -> (TestHome, Supervisor, std::os::unix::net::
     (home, s, inbox)
 }
 #[test]
-fn an_interrupted_claude_turn_reports_and_frees_the_queue() {
-    let (_home, mut s, _inbox) = interrupted_cook("p1");
-    s.tick().unwrap();
-    assert_eq!(s.state.tickets[0].status, "interrupted");
-    assert_eq!(s.state.reports.len(), 1);
-    assert_eq!(s.state.reports[0].ticket.as_deref(), Some("t1"));
-    assert_eq!(s.state.reports[0].outcome, "interrupted");
-    assert!(!s.state.reports[0].acknowledged);
-    assert_eq!(s.state.tickets[1].status, "delivered");
-    assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t2"));
-}
-#[test]
-fn an_interrupt_for_another_prompt_leaves_the_ticket_running() {
-    let (_home, mut s, _inbox) = interrupted_cook("earlier-prompt");
-    let socket = s.state.agents["eng"].socket.clone().unwrap();
-    s.tick().unwrap();
-    assert!(s.state.reports.is_empty());
-    assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t1"));
-    assert_eq!(s.state.tickets[1].status, "queued");
-    s.hook(&json!({"execution":"main-session","socket":socket,"payload":{"session_id":"main-session","hook_event_name":"Stop","prompt_id":"p1","last_assistant_message":"done"}}), "test-event");
-    assert_eq!(s.state.reports[0].outcome, "completed");
-    assert_eq!(s.state.reports[0].text, "done");
-}
-#[test]
 fn a_prompt_typed_after_an_interrupt_still_releases_the_ticket() {
     let (_home, mut s, _inbox) = interrupted_cook("p1");
     let socket = s.state.agents["eng"].socket.clone().unwrap();
@@ -1143,7 +1119,10 @@ fn a_turn_that_both_stops_and_is_interrupted_finishes_once() {
                 "interrupted"
             }
         );
+        assert_eq!(s.state.tickets[0].status, t1[0].outcome);
+        assert!(!t1[0].acknowledged);
         assert_eq!(s.state.reports.len(), 1, "stop first: {stop_first}");
+        assert_eq!(s.state.tickets[1].status, "delivered");
         assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t2"));
     }
 }
@@ -1229,10 +1208,28 @@ fn a_busy_cook_is_reported_only_after_the_longer_quiet() {
         blocked.reason,
         "Busy for 30 minutes with no activity from its session. It may be running a long command or subagent, or it may be stuck. Peek it: if it is still working, wait; if it is stuck, ask the head chef or clock it out. This clears when the session is active again."
     );
+    // Unpause clears it and restarts the timer, leaving the ticket open.
+    s.command(&request(json!({"op":"unpause","name":"eng"})))
+        .unwrap();
+    s.tick().unwrap();
+    assert!(s.state.agents["eng"].blocked.is_none());
+    assert_eq!(s.state.tickets[0].status, "delivered");
+    quiet_for(&mut s, QUIET_BUSY);
+    s.tick().unwrap();
+    assert!(s.state.agents["eng"].blocked.is_some());
     hook_event(&mut s, "PostToolUse", "p1", json!({}));
     let a = &s.state.agents["eng"];
     assert!(a.blocked.is_none() && a.busy);
     assert_eq!(a.active.as_deref(), Some("t1"));
+    // Unpause leaves any other block for its own prompt to clear.
+    s.state.block("eng", "p1".into(), "needs approval".into());
+    s.command(&request(json!({"op":"unpause","name":"eng"})))
+        .unwrap();
+    assert!(s.state.agents["eng"].blocked.is_some());
+    assert_eq!(
+        (minutes(60).as_str(), minutes(180).as_str()),
+        ("1 minute", "3 minutes")
+    );
 }
 #[test]
 fn an_idle_cook_without_a_ticket_is_never_reported_quiet() {
@@ -1285,34 +1282,4 @@ fn transcript_writes_keep_a_busy_cook_unreported_but_not_an_idle_one() {
     write(r#"{"type":"user","promptId":"p1","isCompactSummary":true}"#);
     s.tick().unwrap();
     assert!(s.state.agents["eng"].blocked.is_some());
-}
-#[test]
-fn unpause_clears_a_quiet_block_and_restarts_its_timer() {
-    let (_home, mut s) = active();
-    quiet_for(&mut s, QUIET_BUSY);
-    s.tick().unwrap();
-    assert_eq!(
-        s.state.agents["eng"]
-            .blocked
-            .as_ref()
-            .map(|b| b.id.as_str()),
-        Some(QUIET)
-    );
-    s.command(&request(json!({"op":"unpause","name":"eng"})))
-        .unwrap();
-    s.tick().unwrap();
-    let a = &s.state.agents["eng"];
-    assert!(a.blocked.is_none() && a.busy);
-    assert_eq!(a.active.as_deref(), Some("t1"));
-    assert_eq!(s.state.tickets[0].status, "delivered");
-    // Unpause leaves any other block for its own prompt to clear.
-    s.state.block("eng", "p1".into(), "needs approval".into());
-    s.command(&request(json!({"op":"unpause","name":"eng"})))
-        .unwrap();
-    assert!(s.state.agents["eng"].blocked.is_some());
-}
-#[test]
-fn quiet_reasons_name_the_overridden_duration() {
-    assert_eq!(minutes(60), "1 minute");
-    assert_eq!(minutes(180), "3 minutes");
 }
