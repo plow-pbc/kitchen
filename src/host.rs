@@ -36,7 +36,18 @@ const SETTINGS: &[&[&str]] = &[
 /// The pane option that names a pane's status tap file.
 const TAP_OPTION: &str = "@kitchen_tap";
 
-/// Whether `tmux -V` output is at least 3.7, the first release with the `pane_pipe_pid` and
+/// The program `Command::new(name)` would run, found on this process's PATH.
+fn executable(name: &str) -> Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|file| {
+            fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+        .with_context(|| format!("{name} not found in PATH {}", path.to_string_lossy()))
+}
+/// Whether a tmux version is at least 3.7, the first release with the `pane_pipe_pid` and
 /// `bracket_paste_flag` formats that a status tap and `paste` rely on.
 fn tap_capable(version: &str) -> bool {
     let number = version
@@ -165,20 +176,23 @@ impl Host for Multiplexer {
                 None
             }
             Some(execution) => {
-                let output = Command::new("tmux").arg("-V").output()?;
-                let version = String::from_utf8_lossy(&output.stdout);
+                // The running server decides which formats work, whatever the client's version.
+                let version =
+                    self.run(&["start-server", ";", "display-message", "-p", "#{version}"])?;
                 if !tap_capable(&version) {
-                    bail!("agy cooks need tmux 3.7 or later; found {}", version.trim());
+                    bail!("agy cooks need tmux 3.7 or later; found {version}");
                 }
                 let gate = format!("kitchen-tap-{}", uuid::Uuid::new_v4());
                 Some((self.home.join("agents").join(execution), gate))
             }
             None => bail!("a tapped launch needs KITCHEN_EXECUTION"),
         };
-        // A wait-for signal sent before the pane waits is kept, so the order doesn't matter.
+        // A wait-for signal sent before the pane waits is kept, so the order doesn't matter. The
+        // pane's login shell may not have tmux on its PATH, so it gets this process's tmux.
         let wait = match &tap {
             Some((_, gate)) => format!(
-                "tmux -S {} wait-for {gate} || exit 1; ",
+                "{} -S {} wait-for {gate} || exit 1; ",
+                quote(&executable("tmux")?.to_string_lossy()),
                 quote(&self.socket.to_string_lossy())
             ),
             None => String::new(),
@@ -515,6 +529,7 @@ mod tests {
     #[test]
     fn tap_needs_tmux_3_7() {
         for (version, capable) in [
+            ("3.8", true),
             ("tmux 3.8\n", true),
             ("tmux 3.7a", true),
             ("tmux next-3.9", true),
@@ -582,6 +597,21 @@ mod tests {
             first.is_some() && host.screen(&h, false).unwrap().contains("ready>")
         });
         let first = first.unwrap();
+        // The gate names tmux by its full path; the pane's login shell may not find it.
+        let started = host
+            .run(&[
+                "display-message",
+                "-p",
+                "-t",
+                &pane,
+                "#{pane_start_command}",
+            ])
+            .unwrap();
+        let tmux = executable("tmux").unwrap();
+        assert!(
+            tmux.is_absolute() && started.contains(&format!("{}'", tmux.display())),
+            "{started}"
+        );
         let screen = host.screen(&h, false).unwrap();
         let row = screen.lines().position(|l| l.contains("ready>")).unwrap();
         let cursor = host.cursor(&h).unwrap();

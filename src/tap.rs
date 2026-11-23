@@ -7,7 +7,6 @@
 //! `state=<state>[:kind=<kind>]:app=antigravity[:msg=<base64>]`. Anything else is
 //! incompatible rather than read as a guess.
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
 use std::{
     fmt,
     fs::{File, OpenOptions},
@@ -29,8 +28,7 @@ const MAX_PAYLOAD: usize = 1 << 20;
 /// string holding one payload.
 const UNFRAMED: &str = "null";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     Idle,
     Working,
@@ -39,8 +37,7 @@ pub enum State {
     Error,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Permission,
     Question,
@@ -49,7 +46,7 @@ pub enum Kind {
 
 /// One status record, in the shape of Rex's `program_status` record so a Rex host can produce
 /// the same values.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProgramStatus {
     pub state: State,
     pub kind: Option<Kind>,
