@@ -67,13 +67,14 @@ pub(super) fn channel() -> (mpsc::SyncSender<Call>, mpsc::Receiver<Call>) {
 }
 
 /// Accepts connections on `listener` for as long as the process runs, one thread each, up to
-/// `MAX_CONNECTIONS` at once. Answers carry format `version`.
+/// `MAX_CONNECTIONS` at once. With `board`, the kitchen keeps a board.
 pub(super) fn accept(
     listener: UnixListener,
     calls: mpsc::SyncSender<Call>,
     kitchen: String,
-    version: u64,
+    board: bool,
 ) -> Result<()> {
+    let version = protocol::VERSION;
     let open = Arc::new(AtomicUsize::new(0));
     thread::Builder::new()
         .name("accept".into())
@@ -100,7 +101,7 @@ pub(super) fn accept(
                 let worker = thread::Builder::new()
                     .name("connection".into())
                     .spawn(move || {
-                        serve(&stream, &calls, &kitchen, version);
+                        serve(&stream, &calls, &kitchen, board);
                         slot.fetch_sub(1, Ordering::SeqCst);
                     });
                 // The stream moved into the closure is dropped with it, closing the connection.
@@ -121,7 +122,8 @@ fn refuse(stream: &UnixStream, version: u64, reason: &str) {
     }
 }
 
-fn serve(stream: &UnixStream, calls: &mpsc::SyncSender<Call>, kitchen: &str, version: u64) {
+fn serve(stream: &UnixStream, calls: &mpsc::SyncSender<Call>, kitchen: &str, board: bool) {
+    let version = protocol::VERSION;
     // An error before the answer is the client's answer; once writing starts, a failure just
     // closes the connection, so a partial answer is never followed by an error frame.
     let line = match read_request(stream) {
@@ -132,13 +134,14 @@ fn serve(stream: &UnixStream, calls: &mpsc::SyncSender<Call>, kitchen: &str, ver
         }
     };
     // A client that checks versions but predates this kitchen's can't read the answer, so it
-    // would take work that was done for a failure and send it again. It is refused before
-    // anything changes, in its own version. A client that sends none checks none.
+    // would take work that was done for a failure and send it again; to a board kitchen, that
+    // can mean new asks. It is refused before anything changes, in its own version. A client
+    // that sends none checks none. With the board off the kitchen answers as main does.
     let sent = serde_json::from_str::<Value>(&line)
         .ok()
         .and_then(|value| protocol::version_of(&value, "request").ok())
         .unwrap_or(0);
-    if (1..version).contains(&sent) {
+    if board && (1..version).contains(&sent) {
         let _ = write_line(
             stream,
             sent,

@@ -113,10 +113,11 @@ kitchen keeps the value it read when it started. `kitchen board` then shows what
 and every ask with its work. With the board off, `kitchen ask`, `kitchen question` and `kitchen board` refuse and say
 how to turn it on.
 
-To go back to a release of kitchen from before the board, first remove the `board` line, even `board = false`, from
-every settings file above: those releases refuse to start when a settings file has it. A kitchen that has never run
-with the board on can then be resumed by such a release. Once a kitchen has run with the board on, an older release
-can't resume it, even after you turn the board off.
+With the board off, a kitchen saves its state exactly as a release without the board does. To go back to such a
+release, first remove the `board` line, even `board = false`, from every settings file above: those releases refuse to
+start when a settings file has it. A kitchen that has never run with the board on can then be resumed by such a
+release. Once a kitchen has run with the board on, its state holds the board's records and a release without the board
+refuses to resume it, even after you turn the board off, rather than load it and lose them.
 
 ## Updating
 

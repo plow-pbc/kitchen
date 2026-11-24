@@ -1362,7 +1362,6 @@ fn settings_that_break_after_they_were_read_change_neither_the_board_nor_saved_s
     )
     .unwrap();
     assert!(s.state.board.on, "the board stays as it was read");
-    assert_eq!(s.wire_version(), protocol::VERSION);
     assert!(
         s.state
             .reports

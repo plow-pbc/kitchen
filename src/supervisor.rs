@@ -65,14 +65,14 @@ impl Supervisor {
         state.fold_board_times();
         // Decided once, so every board check in this supervisor agrees.
         state.board.on = settings.board;
-        // With the board off a kitchen keeps the format of the release before the board, so that
-        // release can still take it over. One that holds board records is saved in the board's
-        // format, which a release refuses: version 3 is also a release's own, and a release
-        // ignores fields it doesn't know, so it would load those records and drop them.
+        // With the board off a kitchen saves the release's own format, so the release can take
+        // it over. One that holds board records is saved in the board's format, which a release
+        // refuses: a release ignores fields it doesn't know, so it would load those records in
+        // its own format and drop them.
         let format = if state.board.on || state.keeps_board_records() {
             protocol::STATE_VERSION
         } else {
-            saved.max(protocol::BOARD_OFF_VERSION)
+            saved.max(protocol::VERSION)
         };
         if state.board.on && state.board.history.is_empty() {
             state.board.history = uuid::Uuid::new_v4().simple().to_string();
@@ -94,15 +94,6 @@ impl Supervisor {
             hub: stream::Hub::default(),
             agy: agy::Agy::default(),
         })
-    }
-    /// The version this supervisor's answers carry: the board's only while it is on, so a CLI
-    /// from before the board can still drive a kitchen without it.
-    fn wire_version(&self) -> u64 {
-        if self.state.board.on {
-            protocol::VERSION
-        } else {
-            protocol::BOARD_OFF_VERSION
-        }
     }
     fn unknown_agent(&self, name: &str) -> String {
         format!(
@@ -1453,7 +1444,7 @@ impl Supervisor {
         let (calls, incoming) = stream::channel();
         let listener = endpoint.listener.try_clone()?;
         listener.set_nonblocking(false)?;
-        stream::accept(listener, calls, kitchen, self.wire_version())?;
+        stream::accept(listener, calls, kitchen, self.state.board.on)?;
         while !self.closing && !platform::termination_requested() {
             match incoming.recv_timeout(Duration::from_millis(50)) {
                 Ok(call) => self.answer(call),
@@ -1507,7 +1498,7 @@ pub fn close_stopped(home: &Path) -> Result<Value> {
     let settings = settings::for_kitchen(home)?;
     let mut supervisor = Supervisor::new(home.to_owned(), host(home)?, &settings)?;
     let response = supervisor.command(&Request::Close)?;
-    protocol::stamp_as(&response, supervisor.wire_version())
+    protocol::stamp(&response)
 }
 
 /// Takes the kitchen's lifecycle lock before the supervisor writes anything in its folder, and

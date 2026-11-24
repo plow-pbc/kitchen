@@ -21,9 +21,6 @@ pub const VERSION: u64 = 3;
 /// The newest state file format this build writes and reads. Version 4 adds the board's asks,
 /// questions and threads, which a version 3 binary would load and then drop.
 pub const STATE_VERSION: u64 = 4;
-/// The format a kitchen with the board off writes, in its state file and its answers, so a
-/// release from before the board can read the one and take over from the other.
-pub const BOARD_OFF_VERSION: u64 = 2;
 
 /// The longest request line a supervisor reads, newline included; requests are small JSON
 /// objects.

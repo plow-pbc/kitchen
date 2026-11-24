@@ -816,7 +816,7 @@ fn control_request_can_arrive_after_accept() {
     let response: Value = serde_json::from_str(&response).unwrap();
     assert_eq!(
         response,
-        json!({"ok":true,"backends":["claude","codex","agy"],"version":2})
+        json!({"ok":true,"backends":["claude","codex","agy"],"version":3})
     );
 }
 
@@ -825,10 +825,10 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     use std::{io::Read, os::unix::net::UnixStream};
     let k = Kitchen::new();
     k.open();
-    assert_eq!(k.call(&["status"])["version"], 2);
+    assert_eq!(k.call(&["status"])["version"], 3);
     let state_path = k.instance().join("state.json");
     let state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
-    assert_eq!(state["version"], 2);
+    assert_eq!(state["version"], 3);
     let board = board_kitchen();
     assert_eq!(board.call(&["status"])["version"], 3);
     let saved: Value =
@@ -3878,7 +3878,7 @@ fn a_kitchen_that_saved_the_boards_format_keeps_it_with_the_board_turned_off() {
     let saved: Value =
         serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
     assert_eq!(saved["version"], 4);
-    assert_eq!(k.call(&["status"])["version"], 2);
+    assert_eq!(k.call(&["status"])["version"], 3);
 }
 
 #[test]
@@ -4341,7 +4341,7 @@ fn release_state_from_version_1_resumes_its_agents_as_auto() {
     }
     let saved: Value =
         serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved["version"], 2);
+    assert_eq!(saved["version"], 3);
 }
 
 fn wait_for_exit(pid: i64) {
@@ -4496,7 +4496,7 @@ fn release_state_from_version_2_resumes_its_agents() {
     }
     let saved: Value =
         serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved["version"], 2);
+    assert_eq!(saved["version"], 3);
 }
 
 #[test]
@@ -5469,8 +5469,7 @@ fn head_chef_messages_and_board_answers_reach_the_sous_tagged_with_their_ask() {
     assert_eq!(k.call(&["ask", "list"])["asks"][0]["owed"], false);
 }
 
-/// The keys the last release before the board saves for a ticket and a report, and the times
-/// main records beside them.
+/// The keys main saves for a ticket and a report.
 const RELEASE_TICKET_KEYS: [&str; 7] = [
     "cook",
     "id",
@@ -5495,7 +5494,7 @@ const RELEASE_REPORT_KEYS: [&str; 11] = [
 ];
 
 #[test]
-fn a_board_off_kitchen_saves_the_format_the_release_before_the_board_reads() {
+fn a_board_off_kitchen_saves_and_answers_in_mains_format() {
     let k = Kitchen::new();
     k.open();
     k.call(&["hire", "worker"]);
@@ -5513,7 +5512,7 @@ fn a_board_off_kitchen_saves_the_format_the_release_before_the_board_reads() {
     });
     let saved: Value =
         serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved["version"], 2);
+    assert_eq!(saved["version"], 3);
     let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
     assert_eq!(keys(&saved["tickets"][0]), RELEASE_TICKET_KEYS);
     assert!(saved["tickets"][0]["queued_at"].is_u64());
@@ -5525,15 +5524,21 @@ fn a_board_off_kitchen_saves_the_format_the_release_before_the_board_reads() {
         keys(&saved),
         ["agents", "reports", "suspended", "tickets", "version"]
     );
+    for agent in saved["agents"].as_object().unwrap().values() {
+        assert!(
+            agent.get("board").is_none() && agent.get("rex").is_none(),
+            "{agent}"
+        );
+    }
     let answer = answer(&k.command().args(["status"]).output().unwrap()).unwrap();
-    assert_eq!(answer["version"], 2);
+    assert_eq!(answer["version"], 3);
 }
 
-/// Rollback and an older CLI: the release before the board, built with the test host, resumes a
+/// Rollback and an older CLI: the previous release, built with the test host, resumes a
 /// board-off kitchen this build saved, and talks to this build's supervisor before that.
 #[test]
-#[ignore = "needs KITCHEN_OLD_RELEASE: a v0.1.0-6 kitchen built with --features test-host"]
-fn the_release_before_the_board_resumes_a_board_off_kitchen_and_talks_to_its_supervisor() {
+#[ignore = "needs KITCHEN_OLD_RELEASE: a v0.1.0-8 kitchen built with --features test-host"]
+fn the_previous_release_resumes_a_board_off_kitchen_and_talks_to_its_supervisor() {
     let old = PathBuf::from(std::env::var_os("KITCHEN_OLD_RELEASE").unwrap());
     let k = Kitchen::new();
     k.open();
@@ -5629,11 +5634,11 @@ fn a_release_without_the_board_refuses_a_board_kitchen_and_leaves_its_state_alon
     assert_eq!(asks[0]["title"], "Keep this ask", "{asks}");
 }
 
-/// The README's rollback steps: the release before the board refuses any board line, even
+/// The README's rollback steps: the previous release refuses any board line, even
 /// `board = false`, and resumes a board-off kitchen once the line is gone.
 #[test]
-#[ignore = "needs KITCHEN_OLD_RELEASE: a v0.1.0-6 kitchen built with --features test-host"]
-fn going_back_to_the_release_before_the_board_needs_the_board_line_removed() {
+#[ignore = "needs KITCHEN_OLD_RELEASE: a v0.1.0-8 kitchen built with --features test-host"]
+fn going_back_to_the_previous_release_needs_the_board_line_removed() {
     let old = PathBuf::from(std::env::var_os("KITCHEN_OLD_RELEASE").unwrap());
     let k = Kitchen::new();
     let global = k.home.path().join("config.toml");
@@ -5695,11 +5700,11 @@ fn a_board_kitchen_refuses_a_client_too_old_to_read_its_answer_before_queueing()
     assert_eq!(k.call(&["ask", "list"])["asks"], json!([]));
 }
 
-/// The release before the board, resending a peer ticket it couldn't read the answer to, queues
-/// nothing in a board kitchen. Needs that release built with the test host.
+/// The previous release speaks the same request format, so a board kitchen serves its peer
+/// tickets as any others: each send queues exactly one ticket, on an ask of its own.
 #[test]
-#[ignore = "needs KITCHEN_OLD_RELEASE: a v0.1.0-6 kitchen built with --features test-host"]
-fn the_release_before_the_board_never_double_sends_to_a_board_kitchen() {
+#[ignore = "needs KITCHEN_OLD_RELEASE: a v0.1.0-8 kitchen built with --features test-host"]
+fn the_previous_release_is_served_by_a_board_kitchen_one_ticket_per_send() {
     let old = PathBuf::from(std::env::var_os("KITCHEN_OLD_RELEASE").unwrap());
     let k = Kitchen::new();
     k.open();
@@ -5711,25 +5716,31 @@ fn the_release_before_the_board_never_double_sends_to_a_board_kitchen() {
         .args(["open", "--detach"])
         .output()
         .unwrap();
-    for _ in 0..2 {
+    let mut sent = Vec::new();
+    for n in 1..=2 {
         let out = k
             .command_with(&old)
             .args(["ticket", "sous", "Review it", "--kitchen", "peer"])
             .output()
             .unwrap();
-        let error = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(1), "{error}");
         assert!(
-            error.contains("UNSUPPORTED: this kitchen keeps a board"),
-            "{error}"
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
         );
+        let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+        sent.push(answer["ticket"].as_str().unwrap().to_owned());
+        let theirs = k.call(&["status", "--full", "--kitchen", "peer"])["tickets"].clone();
+        let ids: Vec<_> = theirs
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(ids, sent, "after send {n}");
     }
-    let theirs = k.call(&["status", "--full", "--kitchen", "peer"]);
-    assert_eq!(theirs["tickets"], json!([]), "{theirs}");
-    assert_eq!(
-        k.call(&["ask", "list", "--kitchen", "peer"])["asks"],
-        json!([])
-    );
+    let asks = k.call(&["ask", "list", "--kitchen", "peer"])["asks"].clone();
+    assert_eq!(asks.as_array().unwrap().len(), 2, "{asks}");
 }
 
 #[test]
@@ -5883,7 +5894,7 @@ fn a_keyed_send_to_a_board_off_kitchen_is_never_queued_twice() {
     let theirs = k.call(&["status", "--full", "--kitchen", "peer"])["tickets"].clone();
     assert_eq!(theirs.as_array().unwrap().len(), 1, "{theirs}");
     let saved: Value = serde_json::from_slice(&fs::read(peer.join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved["version"], 2);
+    assert_eq!(saved["version"], 3);
     assert!(saved.get("receipts").is_none(), "{saved}");
 }
 
