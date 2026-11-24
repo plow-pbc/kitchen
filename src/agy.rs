@@ -32,6 +32,7 @@ fn dir(home: &Path, agent: &Agent) -> PathBuf {
 struct Server {
     port: u16,
     token: String,
+    version: String,
 }
 impl Server {
     /// The cook's server once agy has logged its port; `None` while it is still starting.
@@ -45,9 +46,13 @@ impl Server {
                 .parse()
                 .ok()
         });
+        let version = log
+            .lines()
+            .find_map(|l| Some(l.split_once("Language server version: ")?.1.trim()));
         Ok(port.map(|port| Self {
             port,
             token: token.trim().into(),
+            version: version.unwrap_or("unknown").into(),
         }))
     }
     /// curl for one Connect unary call, and the config it reads on stdin, so neither the token
@@ -68,6 +73,8 @@ impl Server {
             "10",
             "--noproxy",
             "*",
+            "--write-out",
+            "\n%{http_code}",
             "--config",
             "-",
         ])
@@ -99,10 +106,14 @@ impl Server {
                 error.trim()
             );
         }
-        let v: Value = serde_json::from_slice(&out.stdout).with_context(|| {
-            let body = String::from_utf8_lossy(&out.stdout);
+        let out = String::from_utf8_lossy(&out.stdout);
+        let (body, status) = out.rsplit_once('\n').unwrap_or(("", &out));
+        if status == "404" {
+            bail!("agy {} doesn't serve {method} (HTTP 404)", self.version);
+        }
+        let v: Value = serde_json::from_str(body).with_context(|| {
             format!(
-                "agy server answered {method} with non-JSON: {:.200}",
+                "agy server answered {method} with HTTP {status}: {:.200}",
                 body.trim()
             )
         })?;
@@ -422,7 +433,7 @@ mod tests {
         let agent: Agent = serde_json::from_value(agent).unwrap();
         Agy::default().launch(&home, &agent, false).unwrap();
         let d = dir(&home, &agent);
-        fs::write(d.join("agy.log"), format!("I] listening on random port at 1 for HTTPS (gRPC)\nI] listening on random port at {port} for HTTP\n")).unwrap();
+        fs::write(d.join("agy.log"), format!("I] Language server version: 1.5.16\nI] listening on random port at 1 for HTTPS (gRPC)\nI] listening on random port at {port} for HTTP\n")).unwrap();
         fs::write(d.join("conversation"), "\"conversation_id\":\"c1\"").unwrap();
         (root, home, agent)
     }
@@ -553,6 +564,11 @@ mod tests {
         server
             .send((curl, config), "GetCascadeTrajectoryExecutorMetadatas")
             .unwrap();
+        let gone = server.call(LS, "GetConversation", json!({})).unwrap_err();
+        assert_eq!(
+            gone.to_string(),
+            "agy 1.5.16 doesn't serve GetConversation (HTTP 404)"
+        );
     }
 
     #[test]
