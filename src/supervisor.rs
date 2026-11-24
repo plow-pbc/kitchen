@@ -65,11 +65,9 @@ impl Supervisor {
         state.fold_board_times();
         // Decided once, so every board check in this supervisor agrees.
         state.board.on = settings.board;
-        // With the board off a kitchen saves the release's own format, so the release can take
-        // it over. One that holds board records is saved in the board's format, which a release
-        // refuses: a release ignores fields it doesn't know, so it would load those records in
-        // its own format and drop them.
-        let format = if state.board.on || state.keeps_board_records() {
+        // The least format it is saved in: the board's when it is on, else main's, or what it was
+        // saved in before.
+        let format = if state.board.on {
             protocol::STATE_VERSION
         } else {
             saved.max(protocol::VERSION)
@@ -173,9 +171,18 @@ impl Supervisor {
     /// Saves state, then tells subscribers: they never see a change that isn't on disk. Once the
     /// file is written the save has succeeded, so a snapshot that can't be built is only logged.
     fn save(&self) -> Result<()> {
+        // With the board off a kitchen saves the release's own format, so the release can take
+        // it over, unless it holds anything main doesn't write: a release ignores fields it
+        // doesn't know, so it would load those in its own format and drop them. Then it is saved
+        // in the board's format, which a release refuses.
+        let format = if self.state.keeps_board_records()? {
+            protocol::STATE_VERSION
+        } else {
+            self.format
+        };
         platform::atomic(
             &self.home.join("state.json"),
-            &serde_json::to_vec_pretty(&protocol::stamp_as(&self.state, self.format)?)?,
+            &serde_json::to_vec_pretty(&protocol::stamp_as(&self.state, format)?)?,
         )?;
         self.publish();
         Ok(())
@@ -680,7 +687,7 @@ impl Supervisor {
                     return Ok(json!({"acknowledged":id}));
                 }
                 Ok(
-                    json!({"reports":self.state.reports.iter().filter(|x|!x.acknowledged).map(|r|r.public(&self.state.reports)).collect::<Vec<_>>()}),
+                    json!({"reports":self.state.reports.iter().filter(|x|!x.acknowledged).map(|r|r.public(&self.state.reports, self.state.board.on)).collect::<Vec<_>>()}),
                 )
             }
             Request::Statusline => {
@@ -688,10 +695,13 @@ impl Supervisor {
                     .state
                     .agents
                     .values()
-                    .map(|a| json!({"agent":a,"alive":a.ready}))
+                    .map(|a| json!({"agent":a.shown(self.state.board.on),"alive":a.ready}))
+                    .collect();
+                let reports: Vec<_> = (self.state.reports.iter())
+                    .map(|r| r.shown(self.state.board.on))
                     .collect();
                 Ok(
-                    json!({"kitchen":crate::project::read(&self.home)?,"agents":agents,"reports":self.state.reports}),
+                    json!({"kitchen":crate::project::read(&self.home)?,"agents":agents,"reports":reports}),
                 )
             }
             Request::Release { name } => {
@@ -728,9 +738,10 @@ impl Supervisor {
                         json!({"kitchen":crate::project::read(&self.home)?,"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"agents":agents,"unread":self.state.reports.iter().filter(|r|!r.acknowledged).count()}),
                     );
                 }
-                let agents:Vec<_>=self.state.agents.values().map(|a|json!({"agent":a,"alive":a.handle.alive(&mut *self.host),"view":a.handle.view(&*self.host)})).collect();
+                let board = self.state.board.on;
+                let agents:Vec<_>=self.state.agents.values().map(|a|json!({"agent":a.shown(board),"alive":a.handle.alive(&mut *self.host),"view":a.handle.view(&*self.host)})).collect();
                 Ok(
-                    json!({"kitchen":crate::project::read(&self.home).ok(),"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"supervisor_pid":std::process::id(),"agents":agents,"tickets":self.state.tickets.iter().map(crate::state::Ticket::public).collect::<Vec<_>>(),"reports":self.state.reports.iter().map(|r|r.public(&self.state.reports)).collect::<Vec<_>>()}),
+                    json!({"kitchen":crate::project::read(&self.home).ok(),"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"supervisor_pid":std::process::id(),"agents":agents,"tickets":self.state.tickets.iter().map(|t|t.public(board)).collect::<Vec<_>>(),"reports":self.state.reports.iter().map(|r|r.public(&self.state.reports, board)).collect::<Vec<_>>()}),
                 )
             }
             Request::Attach { name: None } => Ok(json!({"attach":self.host.attach_kitchen()?})),

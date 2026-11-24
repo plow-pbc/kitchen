@@ -1258,7 +1258,7 @@ impl State {
                 .reports
                 .iter()
                 .filter(|r| !r.acknowledged)
-                .map(|r| r.public(&self.reports))
+                .map(|r| r.public(&self.reports, true))
                 .collect(),
         })
     }

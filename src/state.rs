@@ -173,13 +173,107 @@ pub struct Receipt {
     pub payload: serde_json::Value,
     pub result: serde_json::Value,
 }
+/// The keys main writes at each level of the state file. Anything else is the board's, so the
+/// check needs no list of board fields and can't miss one added later.
+const MAIN_STATE: &[&str] = &["suspended", "agents", "tickets", "reports"];
+const MAIN_AGENT: &[&str] = &[
+    "name",
+    "role",
+    "backend",
+    "model",
+    "effort",
+    "permissions",
+    "cwd",
+    "execution",
+    "handle",
+    "socket",
+    "ready",
+    "startup_deadline",
+    "blocked",
+    "busy",
+    "prompt",
+    "active",
+    "paused",
+    "ticket_prompt",
+    "session",
+    "last_observed_turn",
+    "released",
+    "context",
+    "transcript",
+    "reported_turns",
+    "imported",
+];
+const MAIN_TICKET: &[&str] = &[
+    "id",
+    "cook",
+    "text",
+    "status",
+    "origin",
+    "reply_to",
+    "queued_at",
+];
+const MAIN_REPORT: &[&str] = &[
+    "id",
+    "cook",
+    "execution",
+    "ticket",
+    "prompt",
+    "context",
+    "text",
+    "outcome",
+    "acknowledged",
+    "sent_to",
+    "received_at",
+];
+
+/// Drops every key of object `value` that main doesn't write, saying whether there was one.
+fn keep_only(value: &mut serde_json::Value, keys: &[&str]) -> bool {
+    let Some(fields) = value.as_object_mut() else {
+        return false;
+    };
+    let before = fields.len();
+    fields.retain(|key, _| keys.contains(&key.as_str()));
+    fields.len() != before
+}
+
+/// Reshapes a serialized agent, ticket or report as main writes it, saying whether anything of
+/// the board's was dropped.
+pub fn agent_as_main(value: &mut serde_json::Value) -> bool {
+    keep_only(value, MAIN_AGENT)
+}
+pub fn ticket_as_main(value: &mut serde_json::Value) -> bool {
+    keep_only(value, MAIN_TICKET)
+}
+pub fn report_as_main(value: &mut serde_json::Value) -> bool {
+    keep_only(value, MAIN_REPORT)
+}
+
+/// Reshapes a serialized state as main writes it, at every level the board adds to, saying
+/// whether anything of the board's was dropped.
+pub fn state_as_main(value: &mut serde_json::Value) -> bool {
+    let mut dropped = keep_only(value, MAIN_STATE);
+    for agent in value["agents"]
+        .as_object_mut()
+        .into_iter()
+        .flat_map(|a| a.values_mut())
+    {
+        dropped |= agent_as_main(agent);
+    }
+    for (list, reshape) in [
+        ("tickets", ticket_as_main as fn(&mut _) -> bool),
+        ("reports", report_as_main),
+    ] {
+        for item in value[list].as_array_mut().into_iter().flatten() {
+            dropped |= reshape(item);
+        }
+    }
+    dropped
+}
+
 impl State {
-    /// Whether it holds anything only the board reads: asks, questions, threads or receipts.
-    pub fn keeps_board_records(&self) -> bool {
-        !self.board.is_empty()
-            || !self.board.entries.is_empty()
-            || !self.receipts.is_empty()
-            || !self.peer_receipts.is_empty()
+    /// Whether it holds anything main doesn't write, which only the board reads.
+    pub fn keeps_board_records(&self) -> Result<bool, serde_json::Error> {
+        Ok(state_as_main(&mut serde_json::to_value(self)?))
     }
     /// Moves the times the board recorded before main's onto main's fields, so each ticket and
     /// report has one queue or arrival time.
@@ -472,16 +566,39 @@ impl Report {
             .min(self.id.len());
         &self.id[..len]
     }
-    pub fn public(&self, reports: &[Report]) -> serde_json::Value {
-        let mut value = serde_json::to_value(self).unwrap();
+    /// As a reply shows it; with the board off, only the fields main shows.
+    pub fn public(&self, reports: &[Report], board: bool) -> serde_json::Value {
+        let mut value = self.shown(board);
         value["id"] = serde_json::json!(self.prefix(reports));
         value["ticket"] = serde_json::json!(self.ticket.as_deref().map(short));
         value
     }
+    /// The whole report; with the board off, only the fields main shows.
+    pub fn shown(&self, board: bool) -> serde_json::Value {
+        let mut value = serde_json::to_value(self).unwrap();
+        if !board {
+            report_as_main(&mut value);
+        }
+        value
+    }
+}
+impl Agent {
+    /// As a reply shows it; with the board off, only the fields main shows.
+    pub fn shown(&self, board: bool) -> serde_json::Value {
+        let mut value = serde_json::to_value(self).unwrap();
+        if !board {
+            agent_as_main(&mut value);
+        }
+        value
+    }
 }
 impl Ticket {
-    pub fn public(&self) -> serde_json::Value {
+    /// As a reply shows it; with the board off, only the fields main shows.
+    pub fn public(&self, board: bool) -> serde_json::Value {
         let mut value = serde_json::to_value(self).unwrap();
+        if !board {
+            ticket_as_main(&mut value);
+        }
         value["id"] = serde_json::json!(short(&self.id));
         value
     }

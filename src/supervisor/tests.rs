@@ -431,7 +431,7 @@ fn report_prefixes_are_unambiguous_and_ids_remain_full() {
     second.id = "12345678b00000000000000000000000".into();
     s.state.reports.push(second);
     assert_eq!(
-        s.state.reports[0].public(&s.state.reports)["id"],
+        s.state.reports[0].public(&s.state.reports, true)["id"],
         "12345678a"
     );
     assert!(
@@ -1479,4 +1479,139 @@ fn a_board_file_from_before_version_4_is_saved_as_4_even_with_the_board_off() {
     let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved["version"], protocol::STATE_VERSION);
     assert_eq!(saved["board"]["asks"][0]["title"], "Ship");
+}
+
+/// The keys main's release writes for a ticket, a report, an agent and the state itself.
+const MAIN_TICKET: [&str; 7] = [
+    "cook",
+    "id",
+    "origin",
+    "queued_at",
+    "reply_to",
+    "status",
+    "text",
+];
+const MAIN_REPORT: [&str; 11] = [
+    "acknowledged",
+    "context",
+    "cook",
+    "execution",
+    "id",
+    "outcome",
+    "prompt",
+    "received_at",
+    "sent_to",
+    "text",
+    "ticket",
+];
+const MAIN_AGENT: [&str; 25] = [
+    "active",
+    "backend",
+    "blocked",
+    "busy",
+    "context",
+    "cwd",
+    "effort",
+    "execution",
+    "handle",
+    "imported",
+    "last_observed_turn",
+    "model",
+    "name",
+    "paused",
+    "permissions",
+    "prompt",
+    "ready",
+    "released",
+    "reported_turns",
+    "role",
+    "session",
+    "socket",
+    "startup_deadline",
+    "ticket_prompt",
+    "transcript",
+];
+
+fn keys(value: &Value) -> Vec<String> {
+    value.as_object().unwrap().keys().cloned().collect()
+}
+
+/// Every board-only field a ticket, report and agent can carry, set as a board kitchen sets them.
+fn with_every_board_field(s: &mut Supervisor) {
+    let t = &mut s.state.tickets[0];
+    (t.ask, t.head_chef) = (Some(crate::board::AskId(1)), true);
+    (t.started_at, t.finished_at) = (Some(1), Some(2));
+    s.state.agents.get_mut("eng").unwrap().board = true;
+    s.state
+        .untracked("eng", "mid".into(), "BLOCKED".into(), "blocked");
+    s.state.reports.last_mut().unwrap().interim = true;
+}
+
+#[test]
+fn a_board_off_state_file_has_exactly_mains_keys_at_every_level() {
+    let (home, s) = active();
+    s.save().unwrap();
+    let saved: Value =
+        serde_json::from_slice(&fs::read(home.path().join("state.json")).unwrap()).unwrap();
+    assert_eq!(saved["version"], 3);
+    assert_eq!(
+        keys(&saved),
+        ["agents", "reports", "suspended", "tickets", "version"]
+    );
+    for agent in saved["agents"].as_object().unwrap().values() {
+        assert_eq!(keys(agent), MAIN_AGENT);
+    }
+    for ticket in saved["tickets"].as_array().unwrap() {
+        assert_eq!(keys(ticket), MAIN_TICKET);
+    }
+    for report in saved["reports"].as_array().unwrap() {
+        assert_eq!(keys(report), MAIN_REPORT);
+    }
+}
+
+#[test]
+fn a_board_only_field_anywhere_saves_the_boards_format_with_the_board_off() {
+    let (home, mut s) = active();
+    assert!(!s.state.board.on);
+    // As recovering an unlinked delivery leaves it: no ask, only a board time.
+    s.state.tickets[0].finished_at = Some(1);
+    s.save().unwrap();
+    let path = home.path().join("state.json");
+    let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["version"], protocol::STATE_VERSION);
+    assert_eq!(saved["tickets"][0]["finished_at"], 1);
+    s.state.tickets[0].finished_at = None;
+    with_every_board_field(&mut s);
+    s.save().unwrap();
+    let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["version"], protocol::STATE_VERSION);
+}
+
+#[test]
+fn board_off_replies_carry_only_mains_fields() {
+    let (_home, mut s) = active();
+    with_every_board_field(&mut s);
+    let status = s
+        .command(&request(json!({"op":"status","full":true})))
+        .unwrap();
+    for ticket in status["tickets"].as_array().unwrap() {
+        assert_eq!(keys(ticket), MAIN_TICKET, "{ticket}");
+    }
+    for report in status["reports"].as_array().unwrap() {
+        assert_eq!(keys(report), MAIN_REPORT, "{report}");
+    }
+    for row in status["agents"].as_array().unwrap() {
+        assert_eq!(keys(&row["agent"]), MAIN_AGENT, "{row}");
+    }
+    let reports = s.command(&request(json!({"op":"reports"}))).unwrap();
+    for report in reports["reports"].as_array().unwrap() {
+        assert_eq!(keys(report), MAIN_REPORT, "{report}");
+    }
+    let line = s.command(&request(json!({"op":"statusline"}))).unwrap();
+    for report in line["reports"].as_array().unwrap() {
+        assert_eq!(keys(report), MAIN_REPORT, "{report}");
+    }
+    for row in line["agents"].as_array().unwrap() {
+        assert_eq!(keys(&row["agent"]), MAIN_AGENT, "{row}");
+    }
 }
