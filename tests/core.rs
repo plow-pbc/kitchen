@@ -5597,6 +5597,38 @@ fn the_release_before_the_board_resumes_a_board_off_kitchen_and_talks_to_its_sup
     old_call(&["close"]);
 }
 
+/// A release that doesn't know the board refuses a board kitchen's state rather than load it and
+/// drop the board on its next save, as release 8 did with the board's earlier version 3. Run it
+/// with any release before the board as `KITCHEN_OLD_RELEASE`.
+#[test]
+#[ignore = "needs KITCHEN_OLD_RELEASE: a release before the board, built with --features test-host"]
+fn a_release_without_the_board_refuses_a_board_kitchen_and_leaves_its_state_alone() {
+    let old = PathBuf::from(std::env::var_os("KITCHEN_OLD_RELEASE").unwrap());
+    let k = board_kitchen();
+    answer(&as_agent(&k, "sous", &["ask", "create", "Keep this ask"])).unwrap();
+    k.call(&["suspend"]);
+    k.wait_for_supervisor_exit();
+    let path = k.instance().join("state.json");
+    let saved = fs::read_to_string(&path).unwrap();
+    // Its settings are the board's, which a release refuses on their own; without them it is
+    // the state file that has to stop it.
+    fs::remove_file(k.home.path().join("config.toml")).unwrap();
+    let out = k
+        .command_with(&old)
+        .args(["open", "--detach", "--resume"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let log = fs::read_to_string(k.instance().join("supervisor.log")).unwrap();
+    assert!(log.contains("uses kitchen format version 4"), "{log}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+    fs::write(k.home.path().join("config.toml"), "board = true\n").unwrap();
+    k.call(&["open", "--detach", "--resume"]);
+    k.wait(|s| agent(s, "sous")["ready"] == true);
+    let asks = answer(&as_agent(&k, "sous", &["ask", "list"])).unwrap()["asks"].clone();
+    assert_eq!(asks[0]["title"], "Keep this ask", "{asks}");
+}
+
 /// The README's rollback steps: the release before the board refuses any board line, even
 /// `board = false`, and resumes a board-off kitchen once the line is gone.
 #[test]

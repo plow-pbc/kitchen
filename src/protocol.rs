@@ -636,6 +636,23 @@ mod tests {
     }
 
     #[test]
+    fn a_board_state_file_is_refused_by_a_build_that_reads_up_to_3() {
+        let mut state = crate::state::State::default();
+        state.board.on = true;
+        state
+            .create_ask("Ship", None, None, crate::board::Source::HeadChef)
+            .unwrap();
+        let saved = stamp_as(&state, STATE_VERSION).unwrap();
+        // Release 8 reads up to 3 and ignores fields it doesn't know, so a version it accepts
+        // would lose the board on its next save.
+        let error = read_up_to::<Value>(saved, "state file", 3).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("uses kitchen format version 4"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
     fn agents_saved_before_version_2_load_as_auto() {
         let mut state: Value = serde_json::from_str(&fixture("state.json")).unwrap();
         assert!(!state["agents"].as_object().unwrap().is_empty());

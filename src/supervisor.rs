@@ -66,8 +66,10 @@ impl Supervisor {
         // Decided once, so every board check in this supervisor agrees.
         state.board.on = settings.board;
         // With the board off a kitchen keeps the format of the release before the board, so that
-        // release can still take it over. One that has saved the board's format keeps it.
-        let format = if state.board.on {
+        // release can still take it over. One that holds board records is saved in the board's
+        // format, which a release refuses: version 3 is also a release's own, and a release
+        // ignores fields it doesn't know, so it would load those records and drop them.
+        let format = if state.board.on || state.keeps_board_records() {
             protocol::STATE_VERSION
         } else {
             saved.max(protocol::BOARD_OFF_VERSION)

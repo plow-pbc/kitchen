@@ -1454,3 +1454,30 @@ fn a_released_turn_reported_with_its_start_leaves_the_cook_idle() {
     let a = &s.state.agents["eng"];
     assert!(!a.busy && a.prompt.is_none(), "{:?}", a.prompt);
 }
+
+#[test]
+fn a_board_file_from_before_version_4_is_saved_as_4_even_with_the_board_off() {
+    let (home, s) = active();
+    s.save().unwrap();
+    drop(s);
+    fs::write(home.path().join("config.toml"), "board = true\n").unwrap();
+    let mut s = start(home.path());
+    s.state
+        .create_ask("Ship", None, None, crate::board::Source::HeadChef)
+        .unwrap();
+    s.save().unwrap();
+    drop(s);
+    // As a board build before version 4 saved it: version 3, which a release reads as its own.
+    let path = home.path().join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    saved["version"] = json!(3);
+    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+
+    fs::remove_file(home.path().join("config.toml")).unwrap();
+    let s = start(home.path());
+    assert!(!s.state.board.on);
+    s.save().unwrap();
+    let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["version"], protocol::STATE_VERSION);
+    assert_eq!(saved["board"]["asks"][0]["title"], "Ship");
+}

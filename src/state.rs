@@ -174,6 +174,13 @@ pub struct Receipt {
     pub result: serde_json::Value,
 }
 impl State {
+    /// Whether it holds anything only the board reads: asks, questions, threads or receipts.
+    pub fn keeps_board_records(&self) -> bool {
+        !self.board.is_empty()
+            || !self.board.entries.is_empty()
+            || !self.receipts.is_empty()
+            || !self.peer_receipts.is_empty()
+    }
     /// Moves the times the board recorded before main's onto main's fields, so each ticket and
     /// report has one queue or arrival time.
     pub fn fold_board_times(&mut self) {
