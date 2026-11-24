@@ -1549,11 +1549,38 @@ fn with_every_board_field(s: &mut Supervisor) {
 
 #[test]
 fn a_board_off_state_file_has_exactly_mains_keys_at_every_level() {
-    let (home, s) = active();
+    let (home, mut s) = active();
+    // Every field set, so none is left out as a default and each main key is checked against
+    // the allowlist: one missing from it would save this file in the board's format.
+    let usage = || crate::context::Usage {
+        input: Some(1),
+        max: Some(2),
+        percent: Some(50.0),
+    };
+    let a = s.state.agents.get_mut("eng").unwrap();
+    (a.model, a.effort) = (Some("m".into()), Some("e".into()));
+    a.startup_deadline = Some(1);
+    a.blocked = Some(crate::state::Blocked {
+        id: "b".into(),
+        reason: "r".into(),
+        since: 1,
+        reported: true,
+    });
+    (a.paused, a.ticket_prompt) = (Some("p".into()), Some("tp".into()));
+    (a.session, a.last_observed_turn) = (Some("s".into()), Some("o".into()));
+    (a.released, a.reported_turns) = (Some("x".into()), Some(1));
+    (a.context, a.transcript) = (Some(usage()), Some("/t".into()));
+    let t = &mut s.state.tickets[0];
+    (t.origin, t.reply_to, t.queued_at) = (Some("/o".into()), Some("r".into()), Some(1));
+    s.state.report("t1", "DONE".into(), "completed");
+    let r = s.state.reports.last_mut().unwrap();
+    (r.execution, r.prompt, r.context) = (Some("x".into()), Some("p".into()), Some(usage()));
+    (r.sent_to, r.received_at) = (Some("sous".into()), Some(1));
     s.save().unwrap();
     let saved: Value =
         serde_json::from_slice(&fs::read(home.path().join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved["version"], 3);
+    assert_eq!(saved["version"], 3, "{saved}");
+    assert_eq!(saved["reports"].as_array().unwrap().len(), 1);
     assert_eq!(
         keys(&saved),
         ["agents", "reports", "suspended", "tickets", "version"]
