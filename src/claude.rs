@@ -14,7 +14,6 @@ use std::{
 pub struct Event<'a> {
     pub execution: &'a str,
     pub session: &'a str,
-    pub prompt: Option<&'a str>,
     pub owned: bool,
     pub socket: Option<&'a str>,
     pub transcript: Option<&'a str>,
@@ -62,12 +61,6 @@ pub fn decode<'a>(event: &'a Value, key: &'a str) -> Option<Event<'a>> {
                     .or(p["last_assistant_message"].as_str())
                     .unwrap_or("no details supplied")
             ),
-            reset: crate::pause::reset(
-                p,
-                event["recorded_at"]
-                    .as_u64()
-                    .unwrap_or_else(crate::pause::now),
-            ),
         },
         "PermissionRequest" | "Notification"
             if p["hook_event_name"] == "PermissionRequest"
@@ -81,12 +74,10 @@ pub fn decode<'a>(event: &'a Value, key: &'a str) -> Option<Event<'a>> {
                 ),
             }
         }
-        "Notification" | "PostToolUse" => Lifecycle::Progress { prompt: prompt? },
         "SessionEnd" => Lifecycle::Ended,
         _ => return None,
     };
     Some(Event {
-        prompt,
         execution: event["execution"].as_str()?,
         session,
         owned: event["owned"].as_bool().unwrap_or(false),
@@ -117,15 +108,6 @@ pub fn signals<'a>(state: &State, event: &'a Value, key: &'a str) -> Events<'a> 
     let mut facts = Vec::new();
     if let Some(path) = e.transcript {
         facts.push((a.name.clone(), Lifecycle::Transcript(path)));
-    }
-    // Any other hook for the current prompt shows the agent moved past a permission prompt.
-    if let Some(prompt) = e.prompt
-        && !matches!(
-            e.kind,
-            Lifecycle::Blocked { .. } | Lifecycle::Progress { .. }
-        )
-    {
-        facts.push((a.name.clone(), Lifecycle::Progress { prompt }));
     }
     facts.push((a.name.clone(), e.kind));
     facts
@@ -761,7 +743,7 @@ pub fn hook() -> Result<()> {
                 // records the event.
                 let Some(state) = serde_json::from_slice(&bytes)
                     .ok()
-                    .and_then(|state| crate::protocol::read(state, "state file").ok())
+                    .and_then(|state| crate::protocol::read_state(state, "state file").ok())
                 else {
                     return Ok(());
                 };
@@ -769,15 +751,6 @@ pub fn hook() -> Result<()> {
             }
             Err(_) => None,
         };
-        if payload["hook_event_name"] == "PostToolUse"
-            && !state.as_ref().is_some_and(|s| {
-                s.agents
-                    .values()
-                    .any(|a| a.execution == execution && a.blocked.is_some())
-            })
-        {
-            return Ok(());
-        }
         if let Some(agent) = state
             .as_ref()
             .and_then(|s| s.agents.values().find(|a| a.execution == execution))

@@ -358,7 +358,14 @@ fn hook_ignores_state_from_a_newer_kitchen() {
     // The test host owns a hook whose parent is the handle's process, so this cook owns the hook.
     state["agents"]["worker"]["handle"] = json!({"Hosted": std::process::id().to_string()});
     let execution = state["agents"]["worker"]["execution"].clone();
-    for (version, recorded) in [(1, true), (2, true), (3, true), (4, false), (0, false)] {
+    for (version, recorded) in [
+        (1, true),
+        (2, true),
+        (3, true),
+        (4, true),
+        (5, false),
+        (0, false),
+    ] {
         let home = k.home.path().join(format!("kitchens/v{version}"));
         fs::create_dir_all(home.join("events")).unwrap();
         state["version"] = json!(version);
@@ -809,7 +816,7 @@ fn control_request_can_arrive_after_accept() {
     let response: Value = serde_json::from_str(&response).unwrap();
     assert_eq!(
         response,
-        json!({"ok":true,"backends":["claude","codex"],"version":2})
+        json!({"ok":true,"backends":["claude","codex","agy"],"version":2})
     );
 }
 
@@ -826,7 +833,7 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     assert_eq!(board.call(&["status"])["version"], 3);
     let saved: Value =
         serde_json::from_slice(&fs::read(board.instance().join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved["version"], 3);
+    assert_eq!(saved["version"], 4);
     let send = |line: &str| {
         let mut stream =
             UnixStream::connect(runtime::socket_path(&k.instance(), "control.sock").unwrap())
@@ -908,13 +915,13 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     let saved = fs::read(&state_path).unwrap();
     close_keeping_record(&k);
     let mut state: Value = serde_json::from_slice(&saved).unwrap();
-    state["version"] = json!(4);
+    state["version"] = json!(5);
     fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let out = k.command().args(["open", "--detach"]).output().unwrap();
     assert!(!out.status.success());
     let log = fs::read_to_string(k.instance().join("supervisor.log")).unwrap();
     assert!(
-        log.contains("UNSUPPORTED: state file") && log.contains("uses kitchen format version 4"),
+        log.contains("UNSUPPORTED: state file") && log.contains("uses kitchen format version 5"),
         "{log}"
     );
 }
@@ -2008,16 +2015,16 @@ fn silent_reports_do_not_count_as_unread() {
 }
 
 #[test]
-fn post_tool_use_only_writes_when_blocked_and_never_reads_context() {
+fn a_permission_prompt_is_reported_once_and_clears_when_the_turn_ends() {
     let k = Kitchen::new();
     k.open();
     k.call(&["hire", "worker"]);
-    let before = k.wait(|s| agent(s, "worker")["ready"] == true);
+    k.wait(|s| agent(s, "worker")["ready"] == true);
     let hooks: Value =
         serde_json::from_slice(&fs::read(k.instance().join("plugin/hooks/hooks.json")).unwrap())
             .unwrap();
-    assert!(hooks["hooks"]["PostToolUse"].is_array());
-    k.call(&["ticket", "worker", "CHECK_PERMISSION_PROGRESS"]);
+    assert!(hooks["hooks"]["PostToolUse"].is_null());
+    k.call(&["ticket", "worker", "CHECK_PERMISSION"]);
     let after = k.wait(|s| {
         s["reports"]
             .as_array()
@@ -2025,27 +2032,20 @@ fn post_tool_use_only_writes_when_blocked_and_never_reads_context() {
             .iter()
             .any(|r| r["outcome"] == "completed")
     });
-    assert_eq!(
-        after["reports"]
-            .as_array()
+    let blocked: Vec<_> = after["reports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["outcome"] == "blocked")
+        .collect();
+    assert_eq!(blocked.len(), 1, "{after}");
+    assert!(
+        blocked[0]["text"]
+            .as_str()
             .unwrap()
-            .iter()
-            .filter(|r| r["outcome"] == "blocked")
-            .count(),
-        2
+            .contains("kitchen peek worker")
     );
-    let checks: Value = serde_json::from_slice(
-        &fs::read(
-            k.instance()
-                .join("agents")
-                .join(agent(&before, "worker")["execution"].as_str().unwrap())
-                .join("progress-check.json"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(checks["unblocked_no_write"], true);
-    assert!(checks["context"].is_null());
+    assert!(agent(&after, "worker")["blocked"].is_null());
 }
 
 fn kill_hosted_agents(state: &Value, names: &[&str]) {
@@ -2715,14 +2715,12 @@ fn resume_preserves_claude_rate_limit_pause() {
     let path = k.instance().join("state.json");
     let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     saved["agents"]["worker"]["paused"] = json!("rate limited");
-    saved["agents"]["worker"]["pause_until"] = json!(u64::MAX);
     fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
     k.call(&["open", "--resume", "--detach"]);
     let after = k.wait(|s| agent(s, "worker")["ready"] == true);
     let worker = agent(&after, "worker");
     assert_eq!(worker["session"], agent(&before, "worker")["session"]);
     assert_eq!(worker["paused"], "rate limited");
-    assert_eq!(worker["pause_until"], u64::MAX);
 }
 
 #[test]
@@ -3863,7 +3861,7 @@ fn board_true_in_any_of_the_three_settings_files_turns_the_board_on() {
         assert!(!off(&k), "board = true in the {file} file");
         let saved: Value =
             serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
-        assert_eq!(saved["version"], 3, "{file}");
+        assert_eq!(saved["version"], 4, "{file}");
     }
 }
 
@@ -3879,7 +3877,7 @@ fn a_kitchen_that_saved_the_boards_format_keeps_it_with_the_board_turned_off() {
     k.call(&["hire", "worker"]);
     let saved: Value =
         serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved["version"], 3);
+    assert_eq!(saved["version"], 4);
     assert_eq!(k.call(&["status"])["version"], 2);
 }
 
@@ -5114,10 +5112,13 @@ fn hold_kitchen_lock(k: &Kitchen, id: &str) -> fs::File {
         .write(true)
         .open(locks.join(format!("{id}.lock")))
         .unwrap();
-    assert_eq!(
-        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-        0
-    );
+    // A close that its running supervisor answered returns before that supervisor exits and
+    // releases the lock, so wait for it as an open would.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        assert!(Instant::now() < deadline, "kitchen lock still held");
+        thread::sleep(Duration::from_millis(20));
+    }
     file
 }
 
@@ -5479,7 +5480,7 @@ const RELEASE_TICKET_KEYS: [&str; 7] = [
     "status",
     "text",
 ];
-const RELEASE_REPORT_KEYS: [&str; 12] = [
+const RELEASE_REPORT_KEYS: [&str; 11] = [
     "acknowledged",
     "context",
     "cook",
@@ -5488,7 +5489,6 @@ const RELEASE_REPORT_KEYS: [&str; 12] = [
     "outcome",
     "prompt",
     "received_at",
-    "screen",
     "sent_to",
     "text",
     "ticket",

@@ -1,5 +1,5 @@
 use crate::{
-    claude, codex, platform,
+    agy, claude, codex, platform,
     protocol::{self, Request},
     session::{Adapter, Backend, Handle, Host, Lifecycle},
     settings::{self, Permissions},
@@ -29,16 +29,19 @@ pub struct Supervisor {
     claude: claude::Claude,
     codex: codex::Runtime,
     hub: stream::Hub,
+    agy: agy::Agy,
 }
 /// The one place core picks a backend.
 fn adapter<'a>(
     claude: &'a mut claude::Claude,
     codex: &'a mut codex::Runtime,
+    agy: &'a mut agy::Agy,
     backend: Backend,
 ) -> &'a mut dyn Adapter {
     match backend {
         Backend::Claude => claude,
         Backend::Codex => codex,
+        Backend::Agy => agy,
     }
 }
 impl Supervisor {
@@ -55,7 +58,7 @@ impl Supervisor {
                 .with_context(|| format!("parsing {}", path.display()))?;
             let what = format!("state file {}", path.display());
             let saved = protocol::version_of(&value, &what)?;
-            (protocol::read(value, &what)?, saved)
+            (protocol::read_state(value, &what)?, saved)
         } else {
             (State::default(), 0)
         };
@@ -65,7 +68,7 @@ impl Supervisor {
         // With the board off a kitchen keeps the format of the release before the board, so that
         // release can still take it over. One that has saved the board's format keeps it.
         let format = if state.board.on {
-            protocol::VERSION
+            protocol::STATE_VERSION
         } else {
             saved.max(protocol::BOARD_OFF_VERSION)
         };
@@ -87,6 +90,7 @@ impl Supervisor {
             claude: claude::Claude,
             codex: codex::Runtime::default(),
             hub: stream::Hub::default(),
+            agy: agy::Agy::default(),
         })
     }
     /// The version this supervisor's answers carry: the board's only while it is on, so a CLI
@@ -210,6 +214,17 @@ impl Supervisor {
             a.ticket_prompt = None;
         }
     }
+    /// Reports the cook's open ticket as interrupted and lets its queue move. Its turn is kept
+    /// apart, so a reply that still arrives becomes an untracked report.
+    fn free(&mut self, name: &str, reason: &str) {
+        let a = self.state.agents.get_mut(name).unwrap();
+        a.busy = false;
+        a.released = a.prompt.take().or(a.released.take());
+        a.ticket_prompt = None;
+        if let Some(ticket) = a.active.take() {
+            self.state.report(&ticket, reason.into(), "interrupted");
+        }
+    }
     fn add(
         &mut self,
         name: &str,
@@ -227,7 +242,8 @@ impl Supervisor {
         }
         self.drain_events()?;
         if let Some(a) = self.state.agents.get(name) {
-            let outlives = adapter(&mut self.claude, &mut self.codex, a.backend).turns_outlive_ui();
+            let outlives = adapter(&mut self.claude, &mut self.codex, &mut self.agy, a.backend)
+                .turns_outlive_ui();
             if (outlives && a.prompt.is_some()) || a.handle.alive(&mut *self.host) {
                 bail!(
                     "agent already running: {name}; send a ticket or clock it out before rehiring"
@@ -272,14 +288,15 @@ impl Supervisor {
             ticket_prompt: None,
             session: Some(execution.clone()),
             last_observed_turn: None,
-            pause_until: None,
+            released: None,
             context: None,
             transcript: None,
             imported: false,
             rex: None,
+            reported_turns: None,
         };
         let mut foreground = None;
-        let hired = adapter(&mut self.claude, &mut self.codex, backend).hire(
+        let hired = adapter(&mut self.claude, &mut self.codex, &mut self.agy, backend).hire(
             &self.home,
             &self.state,
             &mut agent,
@@ -296,7 +313,7 @@ impl Supervisor {
             // The conversation already exists outside kitchen, so save it before its first turn.
             self.state.agents.insert(name.into(), agent.clone());
             self.save()?;
-            let turn = adapter(&mut self.claude, &mut self.codex, backend)
+            let turn = adapter(&mut self.claude, &mut self.codex, &mut self.agy, backend)
                 .bootstrap(&self.home, &agent)?;
             agent.last_observed_turn = Some(turn.clone());
             agent.prompt = Some(turn);
@@ -322,7 +339,7 @@ impl Supervisor {
         self.drain_events()?;
         let saved = &self.state.agents[name];
         let backend = saved.backend;
-        let reopened = adapter(&mut self.claude, &mut self.codex, backend).reopen(
+        let reopened = adapter(&mut self.claude, &mut self.codex, &mut self.agy, backend).reopen(
             &self.home,
             &self.state,
             saved,
@@ -339,7 +356,7 @@ impl Supervisor {
         a.blocked = None;
         a.startup_deadline = Some(crate::pause::now() + 30);
         a.board = name == "sous" && self.state.board.on;
-        let adapter = adapter(&mut self.claude, &mut self.codex, backend);
+        let adapter = adapter(&mut self.claude, &mut self.codex, &mut self.agy, backend);
         let launch = adapter.launch(&self.home, &a, true)?;
         if !adapter.turns_outlive_ui() {
             if let Some(ticket) = &a.active {
@@ -483,7 +500,7 @@ impl Supervisor {
     pub fn command(&mut self, request: &Request) -> Result<Value> {
         match request {
             Request::Wake => {
-                let mut wake = json!({"ok": true, "backends": ["claude", "codex"]});
+                let mut wake = json!({"ok": true, "backends": ["claude", "codex", "agy"]});
                 if self.state.board.on {
                     wake["board_revision"] = json!(self.hub.revision());
                 }
@@ -684,13 +701,14 @@ impl Supervisor {
                     json!({"kitchen":crate::project::read(&self.home)?,"agents":agents,"reports":self.state.reports}),
                 )
             }
-            Request::Unpause { name } => {
+            Request::Release { name } => {
                 let error = self.unknown_agent(name);
                 let a = self.state.agents.get_mut(name).context(error)?;
                 a.paused = None;
-                a.pause_until = None;
+                a.blocked = None;
+                self.free(name, "released by the sous");
                 self.save()?;
-                Ok(json!({"unpaused":name}))
+                Ok(json!({"released":name}))
             }
             Request::StatusMetadata => Ok(self.metadata()),
             Request::Status { full, .. } => {
@@ -703,7 +721,11 @@ impl Supervisor {
                 if !*full {
                     let agents:Vec<_>=self.state.agents.values().map(|a| {
                         let alive=a.handle.alive(&mut *self.host);
-                        let mut row = json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":a.state(alive),"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"pause_until":a.pause_until,"blocked":a.blocked});
+                        let mut row = json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":a.state(alive),"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"blocked":a.blocked});
+                        let queued_at = self.state.tickets.iter().find(|t| a.active.as_ref() == Some(&t.id)).and_then(|t| t.queued_at);
+                        if let Some(at) = queued_at {
+                            row["active_seconds"] = json!(crate::pause::now().saturating_sub(at));
+                        }
                         if a.permissions != Permissions::Auto {
                             row["permissions"] = json!(a.permissions);
                         }
@@ -771,7 +793,16 @@ impl Supervisor {
                     json!({"agent":a.name,"state":a.state(alive),"lines":screen.lines().collect::<Vec<_>>()}),
                 )
             }
-            Request::Press { name, key, expect } => {
+            Request::Press {
+                name,
+                key: input,
+                expect,
+            }
+            | Request::Type {
+                name,
+                text: input,
+                expect,
+            } => {
                 let a = self
                     .state
                     .agents
@@ -783,12 +814,17 @@ impl Supervisor {
                         "STALE_SCREEN: expected text is no longer on screen; run kitchen peek and retry with current text"
                     );
                 }
-                if let Handle::Hosted(h) = &a.handle {
-                    self.host.press(h, key)?;
-                } else {
+                let Handle::Hosted(h) = &a.handle else {
                     bail!("UNSUPPORTED: foreground keyboard");
+                };
+                if matches!(request, Request::Press { .. }) {
+                    self.host.press(h, input)?;
+                    Ok(json!({"pressed":input}))
+                } else {
+                    // The typed text may be a secret, so the reply does not repeat it.
+                    self.host.type_text(h, input)?;
+                    Ok(json!({"typed":true}))
                 }
-                Ok(json!({"pressed":key}))
             }
             Request::ClockOut { name } => {
                 if name == "sous" {
@@ -950,7 +986,6 @@ impl Supervisor {
                 a.blocked = None;
                 a.busy = true;
                 a.paused = None;
-                a.pause_until = None;
                 a.prompt = prompt.map(String::from);
                 if let Some(id) = &a.active
                     && tickets
@@ -966,19 +1001,9 @@ impl Supervisor {
                     self.state.block(name, prompt.into(), text);
                 }
             }
-            Lifecycle::Progress { prompt } => {
-                if Some(prompt) == a.prompt.as_deref() {
-                    a.blocked = None;
-                }
-            }
             Lifecycle::UiRead => {
                 if matches!(a.handle, Handle::Hosted(_)) && a.startup_deadline.is_some() {
                     self.state.check_in(name);
-                }
-            }
-            Lifecycle::RequestResolved(id) => {
-                if a.blocked.as_ref().is_some_and(|b| b.id == id) {
-                    a.blocked = None;
                 }
             }
             Lifecycle::Approval { id, text } => self.state.block(name, id, text),
@@ -990,12 +1015,7 @@ impl Supervisor {
                 self.state
                     .finish_turn(name, Some(prompt), text, "completed", silent);
             }
-            Lifecycle::Failed {
-                key,
-                prompt,
-                text,
-                reset,
-            } => {
+            Lifecycle::Failed { key, prompt, text } => {
                 if self
                     .state
                     .reports
@@ -1009,7 +1029,6 @@ impl Supervisor {
                 if prompt.is_some() && !tracked && prompt != a.prompt.as_deref() {
                     return;
                 }
-                a.pause_until = reset;
                 a.paused = Some(text.clone());
                 if prompt.is_none() || prompt == a.prompt.as_deref() {
                     a.busy = false;
@@ -1037,6 +1056,8 @@ impl Supervisor {
                 a.ready = !matches!(a.handle, Handle::Starting) && a.startup_deadline.is_none()
             }
             Lifecycle::Ready(false) | Lifecycle::Ended => a.ready = false,
+            // A released turn stays released; only its end is reported.
+            Lifecycle::TurnStarted(id) if a.released.as_ref() == Some(&id) => {}
             Lifecycle::TurnStarted(id) => {
                 a.busy = true;
                 a.prompt = Some(id.clone());
@@ -1044,6 +1065,7 @@ impl Supervisor {
             }
             Lifecycle::Context(usage) => a.context = Some(usage),
             Lifecycle::Transcript(path) => a.transcript = Some(path.into()),
+            Lifecycle::Checkpoint(turns) => a.reported_turns = Some(turns),
             Lifecycle::Notice { key, text, outcome } => {
                 if outcome == "blocked" {
                     a.paused = Some(text.clone());
@@ -1077,6 +1099,8 @@ impl Supervisor {
                 text,
                 silent,
             } => {
+                // A released turn may end after newer turns, so it never moves the history marker.
+                let released = a.released.as_deref() == Some(&id);
                 if !self
                     .state
                     .finish_turn(name, Some(&id), text.clone(), &outcome, silent)
@@ -1084,10 +1108,12 @@ impl Supervisor {
                     return;
                 }
                 let a = self.state.agents.get_mut(name).unwrap();
-                a.last_observed_turn = Some(id);
+                if !released {
+                    a.last_observed_turn = Some(id);
+                }
                 if matches!(a.handle, Handle::Starting) {
                     let failure = if outcome == "completed" {
-                        match adapter(&mut self.claude, &mut self.codex, a.backend)
+                        match adapter(&mut self.claude, &mut self.codex, &mut self.agy, a.backend)
                             .launch(&self.home, a, false)
                             .and_then(|launch| self.host.start(&launch))
                         {
@@ -1117,7 +1143,7 @@ impl Supervisor {
     fn drain_events(&mut self) -> Result<()> {
         let mut filled_context = false;
         for a in self.state.agents.values_mut() {
-            let adapter = adapter(&mut self.claude, &mut self.codex, a.backend);
+            let adapter = adapter(&mut self.claude, &mut self.codex, &mut self.agy, a.backend);
             if let Some(usage) = adapter.context(&self.home, a) {
                 a.context = Some(usage);
                 for report in self.state.reports.iter_mut().filter(|r| {
@@ -1157,7 +1183,7 @@ impl Supervisor {
             fs::remove_file(path)?;
         }
         for &backend in <Backend as clap::ValueEnum>::value_variants() {
-            let events = adapter(&mut self.claude, &mut self.codex, backend)
+            let events = adapter(&mut self.claude, &mut self.codex, &mut self.agy, backend)
                 .poll(&self.home, &self.state)?;
             if !events.is_empty() {
                 for (name, fact) in events {
@@ -1180,7 +1206,7 @@ impl Supervisor {
             })
             .map(|a| a.name.clone())
             .collect();
-        let startup_changed = !overdue.is_empty();
+        let changed = !overdue.is_empty();
         for name in overdue {
             self.state.block(
                 &name,
@@ -1188,78 +1214,6 @@ impl Supervisor {
                 "No startup check-in within 30 seconds; the agent may be waiting at a popup."
                     .into(),
             );
-        }
-        let pending: Vec<_> = self
-            .state
-            .agents
-            .values()
-            .filter_map(|a| {
-                a.blocked
-                    .as_ref()
-                    .filter(|b| !b.reported && now > b.since)
-                    .map(|b| (a.name.clone(), b.reason.clone()))
-            })
-            .collect();
-        let attention_changed = !pending.is_empty();
-        for (name, reason) in pending {
-            let a = &self.state.agents[&name];
-            let queued: Vec<_> = self
-                .state
-                .tickets
-                .iter()
-                .filter(|t| t.cook == name && t.status == "queued")
-                .map(|t| t.id.as_str())
-                .collect();
-            let text = format!(
-                "{reason}\nActive ticket: {}. Queued tickets: {} ({}). Use kitchen peek {name} and kitchen press {name} KEY --expect TEXT, or ask the head chef.",
-                a.active.as_deref().unwrap_or("none"),
-                queued.len(),
-                if queued.is_empty() {
-                    "none".into()
-                } else {
-                    queued.join(", ")
-                }
-            );
-            self.state.untracked(
-                &name,
-                format!("attention:{}", uuid::Uuid::new_v4()),
-                text,
-                "blocked",
-            );
-            self.state
-                .agents
-                .get_mut(&name)
-                .unwrap()
-                .blocked
-                .as_mut()
-                .unwrap()
-                .reported = true;
-        }
-        let mut changed = attention_changed || startup_changed;
-        for report in &mut self.state.reports {
-            if report.outcome == "blocked" && report.screen.is_none() {
-                report.screen = Some(
-                    self.state
-                        .agents
-                        .get(&report.cook)
-                        .map(|a| {
-                            a.handle
-                                .screen(&*self.host, false)
-                                .unwrap_or_else(|e| format!("Screen unavailable: {e:#}"))
-                        })
-                        .unwrap_or_else(|| "Screen unavailable: agent no longer exists".into()),
-                );
-                changed = true;
-            }
-        }
-        for a in self.state.agents.values_mut() {
-            if a.pause_until
-                .is_some_and(|until| until <= crate::pause::now())
-            {
-                a.paused = None;
-                a.pause_until = None;
-                changed = true;
-            }
         }
         if changed {
             self.save()?;
@@ -1292,7 +1246,9 @@ impl Supervisor {
                 }
                 if checked && alive == Some(false) {
                     // The turn keeps running in the backend; only its UI is gone.
-                    if adapter(&mut self.claude, &mut self.codex, a.backend).turns_outlive_ui() {
+                    if adapter(&mut self.claude, &mut self.codex, &mut self.agy, a.backend)
+                        .turns_outlive_ui()
+                    {
                         let a = self.state.agents.get_mut(name).unwrap();
                         a.ready = false;
                         a.startup_deadline = None;
@@ -1300,13 +1256,7 @@ impl Supervisor {
                         continue;
                     }
                     if !a.ready && a.session.is_some() {
-                        if let Some(ticket) = a.active.clone() {
-                            self.state.report(
-                                &ticket,
-                                "agent process exited".into(),
-                                "interrupted",
-                            );
-                        }
+                        self.free(name, "agent process exited");
                     } else {
                         self.interrupt(name, "agent process exited");
                     }
@@ -1314,9 +1264,7 @@ impl Supervisor {
                     a.ready = false;
                     a.startup_deadline = None;
                     a.busy = false;
-                    a.active = None;
                     a.prompt = None;
-                    a.ticket_prompt = None;
                     a.socket = None;
                     self.save()?;
                 }
@@ -1332,7 +1280,9 @@ impl Supervisor {
             {
                 continue;
             }
-            if !adapter(&mut self.claude, &mut self.codex, a.backend).accepts_tickets(&a) {
+            if !adapter(&mut self.claude, &mut self.codex, &mut self.agy, a.backend)
+                .accepts_tickets(&a)
+            {
                 continue;
             }
             let Some(index) = self
@@ -1348,8 +1298,8 @@ impl Supervisor {
             self.state.agents.get_mut(&name).unwrap().active = Some(t.id.clone());
             self.state.agents.get_mut(&name).unwrap().busy = true;
             self.save()?;
-            let delivered =
-                adapter(&mut self.claude, &mut self.codex, a.backend).deliver(&self.home, &a, &t);
+            let delivered = adapter(&mut self.claude, &mut self.codex, &mut self.agy, a.backend)
+                .deliver(&self.home, &a, &t);
             match delivered {
                 Ok(prompt) => {
                     // A head-chef message stays in flight until the sous's prompt names it, so
@@ -1413,14 +1363,7 @@ impl Supervisor {
                 ctx,
                 r.prefix(&self.state.reports),
                 r.outcome,
-                format_args!(
-                    "{}{}",
-                    r.text,
-                    r.screen
-                        .as_ref()
-                        .map(|s| format!("\nScreen snapshot:\n{s}"))
-                        .unwrap_or_default()
-                ),
+                r.text,
                 r.prefix(&self.state.reports)
             );
             if platform::send(reply, &claude::frame("kitchen-supervisor", &text)).is_ok() {

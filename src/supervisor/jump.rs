@@ -62,7 +62,7 @@ impl Supervisor {
             .with_context(|| self.unknown_agent("sous"))?;
         let alive = a.handle.alive(&mut *self.host);
         let idle = a.state(alive) == "idle";
-        let input = adapter(&mut self.claude, &mut self.codex, a.backend);
+        let input = adapter(&mut self.claude, &mut self.codex, &mut self.agy, a.backend);
         if check {
             // Whether a tag would land if the sous's own Rex tab came forward now.
             return Ok(match (&a.handle, &a.rex) {

@@ -42,12 +42,16 @@ pub struct Agent {
     pub session: Option<String>,
     #[serde(default)]
     pub last_observed_turn: Option<String>,
+    /// The turn running when the sous released the cook; its reply becomes an untracked report.
     #[serde(default)]
-    pub pause_until: Option<u64>,
+    pub released: Option<String>,
     #[serde(default)]
     pub context: Option<crate::context::Usage>,
     #[serde(default)]
     pub transcript: Option<PathBuf>,
+    /// Finished agy turns already reported, so a resumed cook reports only newer ones.
+    #[serde(default)]
+    pub reported_turns: Option<u64>,
     /// Written by the Python-kitchen migration guide on agents it brings over. An imported Codex
     /// cook is saved as `Starting` with no turn, which a native hire only is when its role turn
     /// was cut off, so the marker tells resume this conversation is already set up.
@@ -80,6 +84,7 @@ pub struct Blocked {
     pub id: String,
     pub reason: String,
     pub since: u64,
+    /// Always true: a block is reported when it starts. Version 2 readers require the field.
     pub reported: bool,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -126,8 +131,6 @@ pub struct Report {
     pub outcome: String,
     pub acknowledged: bool,
     pub sent_to: Option<String>,
-    #[serde(default)]
-    pub screen: Option<String>,
     /// When the board saw it arrive, from files saved before `received_at`; folded into
     /// `received_at` on load and never written.
     #[serde(default, rename = "created_at", skip_serializing)]
@@ -273,15 +276,22 @@ impl State {
             return;
         }
         let a = self.agents.get_mut(name).unwrap();
-        if a.blocked.as_ref().is_some_and(|b| b.id == id) {
+        if a.blocked.is_some() {
             return;
         }
         a.blocked = Some(Blocked {
             id,
-            reason,
+            reason: reason.clone(),
             since: crate::pause::now(),
-            reported: false,
+            reported: true,
         });
+        let text = format!("{reason}\nLook at its screen with kitchen peek {name}.");
+        self.untracked(
+            name,
+            format!("attention:{}", uuid::Uuid::new_v4()),
+            text,
+            "blocked",
+        );
     }
 
     pub fn finish_turn(
@@ -294,11 +304,16 @@ impl State {
     ) -> bool {
         let count = self.reports.len();
         let a = self.agents.get_mut(name).unwrap();
-        let tracked = a.ticket_prompt.is_some() && a.ticket_prompt.as_deref() == prompt;
-        if !tracked && a.prompt.as_deref() != prompt {
+        let released = prompt.is_some() && a.released.as_deref() == prompt;
+        if released {
+            a.released = None;
+        }
+        let tracked =
+            !released && a.ticket_prompt.is_some() && a.ticket_prompt.as_deref() == prompt;
+        if !tracked && !released && a.prompt.as_deref() != prompt {
             return false;
         }
-        if a.prompt.as_deref() == prompt {
+        if !released && a.prompt.as_deref() == prompt {
             a.busy = false;
             a.prompt = None;
             a.blocked = None;
@@ -367,7 +382,6 @@ impl State {
             outcome: outcome.into(),
             acknowledged: false,
             sent_to: None,
-            screen: None,
             board_received_at: None,
             received_at: Some(crate::pause::now()),
         });
@@ -415,7 +429,6 @@ impl State {
                 outcome: outcome.into(),
                 acknowledged: false,
                 sent_to: None,
-                screen: None,
                 board_received_at: None,
                 interim: false,
                 received_at: Some(crate::pause::now()),

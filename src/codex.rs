@@ -464,6 +464,14 @@ impl Runtime {
                     "Codex role start was interrupted before its turn id was saved".into(),
                 ));
             }
+            // A released turn has no ticket left, so only an end it reached is reported.
+            if let Some(id) = &agent.released
+                && let Ok(turn) = self.client()?.turn(thread, id)
+                && turn["status"] != "inProgress"
+                && let Some(fact) = finished(&turn)
+            {
+                emit(fact);
+            }
             let Some(marker) = agent.last_observed_turn.as_deref() else {
                 continue;
             };
@@ -473,7 +481,9 @@ impl Runtime {
                         let Some(id) = turn["id"].as_str() else {
                             continue;
                         };
-                        if Some(id) == agent.prompt.as_deref() {
+                        if Some(id) == agent.prompt.as_deref()
+                            || Some(id) == agent.released.as_deref()
+                        {
                             continue;
                         }
                         emit(Lifecycle::TurnStarted(id.into()));
@@ -594,7 +604,6 @@ impl Runtime {
                 "thread/readState/changed" if p["readState"]["firstUnread"].is_null() => {
                     Lifecycle::UiRead
                 }
-                "serverRequest/resolved" => Lifecycle::RequestResolved(p["requestId"].to_string()),
                 "turn/started" => {
                     let Some(id) = p["turn"]["id"].as_str() else {
                         continue;

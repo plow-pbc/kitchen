@@ -669,7 +669,7 @@ pub fn forget(home: &Path) -> Result<usize> {
         }
     }
     let unread = match fs::read(home.join("state.json")) {
-        Ok(bytes) => crate::protocol::read::<crate::state::State>(
+        Ok(bytes) => crate::protocol::read_state::<crate::state::State>(
             serde_json::from_slice(&bytes)?,
             "state file",
         )?

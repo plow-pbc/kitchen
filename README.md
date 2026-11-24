@@ -60,10 +60,11 @@ You rarely need these. Each prints JSON; add `--pretty` to indent it.
 | `kitchen status` | Shows every cook, what it's doing and its unread reports. |
 | `kitchen hire eng` | Adds a cook named eng. `kitchen roles` lists the roles it can take. |
 | `kitchen hire reviewer --backend codex` | Adds a Codex cook. |
+| `kitchen hire gem --backend agy --model gemini-3.8-flash-low` | Adds a Google Antigravity (Gemini) cook. Needs `agy` installed and signed in; `agy models` lists the models. |
 | `kitchen ticket eng "Write hello.txt"` | Gives eng a task; it waits until eng is free. |
 | `kitchen reports` | Lists unread reports. `kitchen reports --ack ID` marks one read. |
 | `kitchen peek eng` | Shows a cook's screen without switching to it. |
-| `kitchen unpause eng` | Resumes a cook paused by a rate limit. |
+| `kitchen release eng` | Frees a cook that is paused, blocked or idle but still holding a ticket. |
 | `kitchen clock-out eng` | Stops a cook and marks its unfinished tickets interrupted. |
 | `kitchen ls` | Lists your kitchens. |
 

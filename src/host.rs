@@ -3,11 +3,12 @@ use crate::{
     platform::quote,
     session::{Host, Launch, NotPasted},
 };
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 /// Kitchen's own tmux look and feel, set on its private server before the first window opens
@@ -146,7 +147,7 @@ impl Host for Multiplexer {
                 args.extend_from_slice(setting);
             }
             args.push(";");
-            self.run(
+            let pane = self.run(
                 &[
                     &args[..],
                     &[
@@ -169,7 +170,19 @@ impl Host for Multiplexer {
                     ],
                 ]
                 .concat(),
-            )?
+            )?;
+            // A test process can die without unwinding; its server, and whatever runs in it, go too.
+            #[cfg(test)]
+            self.run(&[
+                "run-shell",
+                "-b",
+                &format!(
+                    "while kill -0 {} 2>/dev/null; do sleep 1; done; tmux -S {} kill-server",
+                    std::process::id(),
+                    quote(&self.socket.to_string_lossy())
+                ),
+            ])?;
+            pane
         };
         self.run(&[
             "set-window-option",
@@ -375,6 +388,32 @@ impl Host for Multiplexer {
         self.run(&["send-keys", "-t", &self.target(h)?, key])?;
         Ok(())
     }
+    fn type_text(&self, h: &str, text: &str) -> Result<()> {
+        // A line break would submit before the separate Enter in agents that don't take pastes.
+        if text.contains(['\n', '\r']) {
+            bail!(
+                "type takes one line of text; send Enter with kitchen press NAME Enter --expect TEXT"
+            );
+        }
+        let target = self.target(h)?;
+        // On stdin, so the text never shows in a process list.
+        let mut load = Command::new("tmux")
+            .arg("-S")
+            .arg(&self.socket)
+            .args(["load-buffer", "-b", "kitchen-type", "-"])
+            .stdin(Stdio::piped())
+            .spawn()?;
+        load.stdin
+            .take()
+            .context("tmux stdin")?
+            .write_all(text.as_bytes())?;
+        if !load.wait()?.success() {
+            bail!("tmux could not load the text");
+        }
+        // A bracketed paste where the agent asks for one.
+        self.run(&["paste-buffer", "-dp", "-b", "kitchen-type", "-t", &target])?;
+        Ok(())
+    }
     fn close(&mut self) -> Result<()> {
         if self.run(&["has-session", "-t", "=kitchen"]).is_ok() {
             self.run(&["kill-server"])?;
@@ -383,6 +422,16 @@ impl Host for Multiplexer {
             fs::remove_file(&self.socket)?;
         }
         Ok(())
+    }
+}
+
+/// A test that panics still takes its server down.
+#[cfg(test)]
+impl Drop for Multiplexer {
+    fn drop(&mut self) {
+        if self.socket.exists() {
+            let _ = self.close();
+        }
     }
 }
 
@@ -403,10 +452,7 @@ mod tests {
     #[test]
     #[ignore = "live host check: requires the installed session host"]
     fn handles_windows_and_socket_cleanup() {
-        let root = PathBuf::from(
-            std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| std::env::temp_dir().into()),
-        );
-        fs::create_dir_all(&root).unwrap();
+        let root = std::env::temp_dir();
         let home = tempfile::Builder::new()
             .prefix(&format!("host-test-{}", "x".repeat(100)))
             .tempdir_in(root)
@@ -547,5 +593,115 @@ mod tests {
             !visible.contains("OLD_POPUP"),
             "old popup remains in the press guard's screen"
         );
+    }
+
+    #[test]
+    fn typed_text_must_be_one_line() {
+        let home = disposable_home("type-line-test-");
+        let host = Multiplexer::new(home.path()).unwrap();
+        for text in ["code\n", "a\rb"] {
+            let error = host.type_text("%1:@1", text).unwrap_err().to_string();
+            assert!(
+                error.contains("one line") && error.contains("press"),
+                "{error}"
+            );
+        }
+    }
+    #[test]
+    #[ignore = "live host check: requires tmux"]
+    fn typed_text_waits_for_enter() {
+        let home = disposable_home("type-test-");
+        let launch = Launch {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "read line; echo got:$line; read line".into()],
+            env: BTreeMap::new(),
+            cwd: home.path().into(),
+        };
+        let mut host = Multiplexer::new(home.path()).unwrap();
+        let h = host.start(&launch).unwrap();
+        let shows = |text| host.screen(&h, false).unwrap().contains(text);
+        host.type_text(&h, "code 'a b'").unwrap();
+        wait_for("typed text", || shows("code 'a b'"));
+        assert!(!shows("got:"));
+        host.press(&h, "Enter").unwrap();
+        wait_for("submit", || shows("got:code 'a b'"));
+        host.close().unwrap();
+    }
+    fn disposable_home(prefix: &str) -> tempfile::TempDir {
+        // Under /tmp, whatever KITCHEN_HOME says, so the socket path stays short.
+        let home = tempfile::Builder::new()
+            .prefix(prefix)
+            .tempdir_in("/tmp")
+            .unwrap();
+        fs::create_dir_all(home.path().join("agents/test")).unwrap();
+        home
+    }
+    fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+        for _ in 0..250 {
+            if done() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("timed out waiting for {what}");
+    }
+    /// Run by `a_test_that_dies_takes_its_server_down`: starts a pane in the folder it is
+    /// given, writes its server's socket and pid there, then panics or waits to be killed.
+    #[test]
+    #[ignore = "helper: run by a_test_that_dies_takes_its_server_down"]
+    fn dying_test() {
+        let Some(dir) = std::env::var_os("KITCHEN_DYING_TEST").map(PathBuf::from) else {
+            return;
+        };
+        let mut host = Multiplexer::new(&dir).unwrap();
+        host.start(&Launch {
+            program: "/bin/sleep".into(),
+            args: vec!["60".into()],
+            env: BTreeMap::new(),
+            cwd: dir.clone(),
+        })
+        .unwrap();
+        let pid = host.run(&["display-message", "-p", "#{pid}"]).unwrap();
+        let seen = format!("{}\n{pid}", host.socket.display());
+        fs::write(dir.join("seen.tmp"), seen).unwrap();
+        fs::rename(dir.join("seen.tmp"), dir.join("seen")).unwrap();
+        if dir.ends_with("panic") {
+            panic!("dying on purpose");
+        }
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+
+    #[test]
+    #[ignore = "live host check: requires tmux"]
+    fn a_test_that_dies_takes_its_server_down() {
+        let root = disposable_home("dying-");
+        for how in ["panic", "kill"] {
+            let dir = root.path().join(how);
+            fs::create_dir_all(&dir).unwrap();
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["host::tests::dying_test", "--exact", "--ignored"])
+                .env("KITCHEN_DYING_TEST", &dir)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            wait_for("the helper's server", || dir.join("seen").exists());
+            let seen = fs::read_to_string(dir.join("seen")).unwrap();
+            let (socket, pid) = seen.split_once('\n').unwrap();
+            if how == "kill" {
+                child.kill().unwrap();
+            }
+            child.wait().unwrap();
+            let alive = || {
+                std::process::Command::new("kill")
+                    .args(["-0", pid])
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .unwrap()
+                    .success()
+            };
+            wait_for(&format!("the {how} helper's server to stop"), || !alive());
+            let _ = fs::remove_dir_all(Path::new(socket).parent().unwrap());
+        }
     }
 }

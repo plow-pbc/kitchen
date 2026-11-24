@@ -16,8 +16,11 @@ use std::path::PathBuf;
 
 /// The format this build writes and the newest it reads.
 /// Version 2 adds each agent's saved `permissions`; a version 1 binary would drop it on save.
-/// Version 3 adds the board's asks, questions and threads; a version 2 binary would drop them.
+/// Version 3 replaces the `unpause` request with `release` and drops `pause_until`.
 pub const VERSION: u64 = 3;
+/// The newest state file format this build writes and reads. Version 4 adds the board's asks,
+/// questions and threads, which a version 3 binary would load and then drop.
+pub const STATE_VERSION: u64 = 4;
 /// The format a kitchen with the board off writes, in its state file and its answers, so a
 /// release from before the board can read the one and take over from the other.
 pub const BOARD_OFF_VERSION: u64 = 2;
@@ -202,7 +205,7 @@ pub enum Request {
         ack: Option<String>,
     },
     Statusline,
-    Unpause {
+    Release {
         name: String,
     },
     Status {
@@ -262,6 +265,11 @@ pub enum Request {
     Subscribe,
     /// Answers with one board snapshot of the current revision, as `Subscribe` sends first.
     Snapshot,
+    Type {
+        name: String,
+        text: String,
+        expect: String,
+    },
     /// An `op` this build does not know; `decode_request` refuses it, so the supervisor never sees it.
     #[serde(other)]
     Unknown,
@@ -313,6 +321,11 @@ pub fn stamped_line<T: Serialize>(body: &T) -> Result<String> {
 /// in the error.
 pub fn read<T: DeserializeOwned>(value: Value, what: &str) -> Result<T> {
     read_up_to(value, what, VERSION)
+}
+
+/// `read` for a state file, whose format can be newer than the wire's.
+pub fn read_state<T: DeserializeOwned>(value: Value, what: &str) -> Result<T> {
+    read_up_to(value, what, STATE_VERSION)
 }
 
 /// `read` for a build whose newest format is `newest`, so tests can show what an older build does.
@@ -603,6 +616,17 @@ mod tests {
             }
         }
         assert!(expected["tickets"][0]["queued_at"].is_u64());
+        // Since it was saved, agents gave up `pause_until` for `released` and `reported_turns`,
+        // and reports their `screen`.
+        for agent in expected["agents"].as_object_mut().unwrap().values_mut() {
+            let agent = agent.as_object_mut().unwrap();
+            agent.remove("pause_until");
+            agent.insert("released".into(), Value::Null);
+            agent.insert("reported_turns".into(), Value::Null);
+        }
+        for report in expected["reports"].as_array_mut().unwrap() {
+            report.as_object_mut().unwrap().remove("screen");
+        }
         assert_eq!(stamp(&state).unwrap(), expected);
         let error = read_up_to::<Value>(saved, "state file", 2).unwrap_err();
         assert!(
