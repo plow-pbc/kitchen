@@ -17,7 +17,6 @@ use std::{
 };
 
 const LS: &str = "exa.language_server_pb.LanguageServerService";
-const CONVERSATIONS: &str = "jetski.product.v1.ConversationService";
 /// The supervisor ticks far more often than turns change.
 const POLL_EVERY: Duration = Duration::from_secs(1);
 
@@ -100,8 +99,13 @@ impl Server {
                 error.trim()
             );
         }
-        let v: Value = serde_json::from_slice(&out.stdout)
-            .with_context(|| format!("agy server answered {method} with non-JSON"))?;
+        let v: Value = serde_json::from_slice(&out.stdout).with_context(|| {
+            let body = String::from_utf8_lossy(&out.stdout);
+            format!(
+                "agy server answered {method} with non-JSON: {:.200}",
+                body.trim()
+            )
+        })?;
         if let (Some(code), Some(message)) = (v["code"].as_str(), v["message"].as_str()) {
             bail!("agy server refused {method}: {code}: {message}");
         }
@@ -145,10 +149,8 @@ fn observe(home: &Path, agent: &Agent) -> Result<Events<'static>> {
                 _ => return Ok(vec![]),
             },
         };
-        let body = json!({"conversationId": id});
-        let idle = server.call(CONVERSATIONS, "GetConversation", body)?["state"]["runState"]
-            == "RUN_STATE_IDLE";
-        if !idle || finished_turns(&server, &id, 0)?.is_empty() {
+        // agy lists a turn only once it has finished, so this waits for the check-in prompt.
+        if finished_turns(&server, &id, 0)?.is_empty() {
             return Ok(vec![]);
         }
         // Lifecycle borrows the session id; one short string per check-in is leaked to lend it.
@@ -390,9 +392,16 @@ mod tests {
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
                 let body: Value = serde_json::from_slice(&body).unwrap();
-                let reply = answer(&method, &body).to_string();
+                // A path agy does not serve gets its plain-text 404.
+                let (status, reply) = match answer(&method, &body) {
+                    Value::Null => ("404 Not Found", "404 page not found\n".to_owned()),
+                    v => ("200 OK", v.to_string()),
+                };
                 tx.send((method, token, body)).unwrap();
-                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", reply.len());
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n",
+                    reply.len()
+                );
                 stream.write_all((head + &reply).as_bytes()).unwrap();
             }
         });
@@ -435,7 +444,6 @@ mod tests {
         ];
         let from = |key: &str| body[key].as_u64().unwrap_or(0) as usize;
         match method {
-            "GetConversation" => json!({"state":{"runState":"RUN_STATE_IDLE"}}),
             "GetCascadeTrajectoryExecutorMetadatas" => {
                 json!({"executorMetadata": turns[from("executorMetadataOffset")..]})
             }
@@ -443,7 +451,7 @@ mod tests {
                 json!({"steps": steps.as_array().unwrap()[from("stepOffset")..]})
             }
             "SendUserCascadeMessage" => json!({}),
-            _ => json!({"code":"unimplemented","message":"no such method"}),
+            _ => Value::Null,
         }
     }
 
@@ -537,11 +545,14 @@ mod tests {
         let (port, _requests) = server(conversation);
         let (_root, home, agent) = kitchen(port);
         let server = Server::find(&dir(&home, &agent)).unwrap().unwrap();
-        let (mut curl, config) = server.request(CONVERSATIONS, "GetConversation", &json!({}));
+        let (mut curl, config) =
+            server.request(LS, "GetCascadeTrajectoryExecutorMetadatas", &json!({}));
         for proxy in ["http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"] {
             curl.env(proxy, "http://127.0.0.1:9");
         }
-        server.send((curl, config), "GetConversation").unwrap();
+        server
+            .send((curl, config), "GetCascadeTrajectoryExecutorMetadatas")
+            .unwrap();
     }
 
     #[test]
@@ -567,7 +578,7 @@ mod tests {
         };
         assert_eq!(*outcome, "blocked");
         assert!(
-            text.contains("refused GetConversation: unauthenticated"),
+            text.contains("refused GetCascadeTrajectoryExecutorMetadatas: unauthenticated"),
             "{text}"
         );
         state.agents.get_mut("basil").unwrap().paused = Some(text.clone());
