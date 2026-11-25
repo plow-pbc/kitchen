@@ -11,16 +11,16 @@ export const register: Register = on => {
     $.clock.every(1000, async () => {
       if (sending || !(await $.fs.exists(inbox))) return
       const names = (await $.fs.list(inbox)).map(f => f.name)
-      const next = names.filter(n => n.endsWith('.txt') && !sent.has(n)).sort()[0]
-      if (!next) return
+      const file = names.filter(n => n.endsWith('.txt') && !sent.has(n)).sort()[0]
+      if (!file) return
       sending = true
       try {
-        sent.add(next)
-        const text = await $.fs.read(`${inbox}/${next}`)
+        sent.add(file)
+        const text = await $.fs.read(`${inbox}/${file}`)
         const submitted = await $.prompt.submit({ text, asUser: true })
-        if ('drop' in submitted) sent.delete(next)
+        if ('drop' in submitted) sent.delete(file)
       } catch {
-        sent.delete(next)
+        sent.delete(file)
       } finally {
         sending = false
       }
