@@ -1176,3 +1176,29 @@ fn a_released_turn_reported_with_its_start_leaves_the_cook_idle() {
     let a = &s.state.agents["eng"];
     assert!(!a.busy && a.prompt.is_none(), "{:?}", a.prompt);
 }
+
+#[test]
+fn statusline_answer_stays_small_with_a_long_report_history() {
+    let (_home, mut s) = active();
+    s.state.agents.insert("sous".into(), serde_json::from_value(json!({"name":"sous","role":"sous","cwd":"/w","execution":"sous-session","handle":{"Terminal":platform::Process::capture(std::process::id()).unwrap()},"socket":null,"ready":true,"busy":false})).unwrap());
+    s.state
+        .report("t1", "report text ".repeat(100), "completed");
+    let report = s.state.reports.pop().unwrap();
+    s.state.reports = (0..3000)
+        .map(|i| crate::state::Report {
+            acknowledged: i >= 4,
+            ..report.clone()
+        })
+        .collect();
+    let v = s.command(&request(json!({"op":"statusline"}))).unwrap();
+    let size = v.to_string().len();
+    assert!(size < 2048, "statusline answer is {size} bytes");
+    assert_eq!(
+        crate::statusline::segment(&v, "sous").unwrap(),
+        "test | cooks 1/1 | unread 4"
+    );
+    assert_eq!(
+        crate::statusline::segment(&v, "eng").unwrap(),
+        "test/eng | eng | t1"
+    );
+}
