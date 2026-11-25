@@ -66,7 +66,7 @@ You rarely need these. Each prints indented JSON (`--pretty` is still accepted a
 | `kitchen peek eng` | Shows a cook's screen without switching to it. |
 | `kitchen release eng` | Frees a cook that is paused, blocked or idle but still holding a ticket. |
 | `kitchen clock-out eng` | Stops a cook and marks its unfinished tickets interrupted. |
-| `kitchen ls` | Lists your kitchens; a running one's `attach_command` opens it from any folder. |
+| `kitchen ls` | Lists your kitchens. A kitchen's `attach_command` opens it from any folder; it is `null` while the kitchen is stopped, or before any of its agents runs in the background (a sous opened in your terminal, no cook hired yet). |
 
 `kitchen help COMMAND` shows every option.
 

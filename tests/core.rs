@@ -3589,6 +3589,16 @@ fn attach_without_a_name_opens_the_whole_kitchen_from_anywhere() {
     assert_eq!(out.stdout, b"whole test kitchen\n");
 }
 
+/// Runs a command kitchen printed for a person, as their shell would, from `dir`.
+fn in_shell(k: &Kitchen, command: &str, dir: &Path) -> std::process::Output {
+    let binary = format!("'{}'", env!("CARGO_BIN_EXE_kitchen"));
+    let mut sh = k.command_with(Path::new("/bin/sh"));
+    sh.current_dir(dir)
+        .arg("-c")
+        .arg(command.replacen("kitchen", &binary, 1));
+    sh.output().unwrap()
+}
+
 /// Runs the CLI with a terminal on stdin and stdout captured.
 fn on_terminal(mut command: Command) -> std::process::Output {
     use std::os::fd::FromRawFd;
@@ -4007,7 +4017,7 @@ fn ls_gives_a_running_kitchen_the_command_that_attaches_it_and_a_stopped_one_non
     k.open();
     let listed = || k.call(&["ls"])["kitchens"][0].clone();
     let id = listed()["id"].as_str().unwrap().to_owned();
-    let command = format!("kitchen attach --kitchen-id={id}");
+    let command = format!("kitchen attach --kitchen-id='{id}'");
     assert_eq!(listed()["attach_command"], command);
     // A sous opened in the foreground, with no cook hired, leaves the host nothing to attach: as status, ls offers none.
     let ls = k
@@ -4020,13 +4030,7 @@ fn ls_gives_a_running_kitchen_the_command_that_attaches_it_and_a_stopped_one_non
     assert_eq!(foreground["kitchens"][0]["attach_command"], Value::Null);
     let elsewhere = k.home.path().join("elsewhere");
     fs::create_dir(&elsewhere).unwrap();
-    let args: Vec<_> = command.split(' ').skip(1).collect();
-    let out = k
-        .command()
-        .current_dir(&elsewhere)
-        .args(args)
-        .output()
-        .unwrap();
+    let out = in_shell(&k, &command, &elsewhere);
     assert_eq!(
         out.stdout,
         b"whole test kitchen\n",
@@ -4040,6 +4044,26 @@ fn ls_gives_a_running_kitchen_the_command_that_attaches_it_and_a_stopped_one_non
         thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(listed()["attach_command"], Value::Null);
+}
+
+#[test]
+fn ls_quotes_a_kitchen_id_the_shell_would_split() {
+    let k = Kitchen::new();
+    // A kitchen saved under an older directory ID keeps it, and such an ID may hold a space.
+    let saved = k.home.path().join("kitchens/qa west");
+    fs::create_dir_all(&saved).unwrap();
+    let project = json!({"name": "plain folder", "cwd": fs::canonicalize(&k.cwd).unwrap()});
+    fs::write(saved.join("project.json"), project.to_string()).unwrap();
+    k.open();
+    let listed = k.call(&["ls"]);
+    let command = listed["kitchens"][0]["attach_command"].as_str().unwrap();
+    let out = in_shell(&k, command, &k.cwd);
+    assert_eq!(
+        out.stdout,
+        b"whole test kitchen\n",
+        "{command}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[test]

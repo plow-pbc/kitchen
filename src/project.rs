@@ -724,7 +724,7 @@ pub fn list(root: &Path) -> Result<serde_json::Value> {
             let attach = id
                 .as_ref()
                 .filter(|_| attachable)
-                .map(|id| format!("kitchen attach --kitchen-id={id}"));
+                .map(|id| format!("kitchen attach --kitchen-id={}", crate::platform::quote(id)));
             kitchens.push(serde_json::json!({"id":id,"name":project.name,"cwd":project.cwd,"running":running,"attach_command":attach}));
         }
     }
