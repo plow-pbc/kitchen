@@ -805,6 +805,9 @@ fn control_request_can_arrive_after_accept() {
     stream.write_all(b"{\"op\":\"wake\"}\n").unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
+    // The socket frames one message per line, whatever the CLI prints.
+    assert_eq!(response.matches('\n').count(), 1, "{response}");
+    assert!(response.ends_with('\n'), "{response}");
     assert_eq!(
         serde_json::from_str::<Value>(&response).unwrap(),
         json!({"ok":true,"backends":["claude","codex","agy"],"version":3})
@@ -1888,13 +1891,17 @@ fn codex_completion_buffered_during_retire_is_saved() {
 }
 
 #[test]
-fn pretty_is_global_preserves_json_and_leaves_errors_unchanged() {
+fn json_is_indented_and_pretty_is_accepted_and_changes_nothing() {
     let k = Kitchen::new();
     k.open();
     for command in ["roles", "ls", "status", "reports"] {
-        let compact = k.command().arg(command).output().unwrap();
-        assert!(compact.status.success());
-        let value: Value = serde_json::from_slice(&compact.stdout).unwrap();
+        let plain = k.command().arg(command).output().unwrap();
+        assert!(plain.status.success());
+        let value: Value = serde_json::from_slice(&plain.stdout).unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&plain.stdout),
+            format!("{}\n", serde_json::to_string_pretty(&value).unwrap())
+        );
         for args in [["--pretty", command], [command, "--pretty"]] {
             let pretty = k.command().args(args).output().unwrap();
             assert!(
@@ -1902,14 +1909,7 @@ fn pretty_is_global_preserves_json_and_leaves_errors_unchanged() {
                 "{}",
                 String::from_utf8_lossy(&pretty.stderr)
             );
-            assert_eq!(
-                serde_json::from_slice::<Value>(&pretty.stdout).unwrap(),
-                value
-            );
-            assert_eq!(
-                String::from_utf8(pretty.stdout).unwrap(),
-                format!("{}\n", serde_json::to_string_pretty(&value).unwrap())
-            );
+            assert_eq!(pretty.stdout, plain.stdout);
         }
     }
     let error = k.command().args(["peek", "missing"]).output().unwrap();
@@ -3589,6 +3589,16 @@ fn attach_without_a_name_opens_the_whole_kitchen_from_anywhere() {
     assert_eq!(out.stdout, b"whole test kitchen\n");
 }
 
+/// Runs a command kitchen printed for a person, as their shell would, from `dir`.
+fn in_shell(k: &Kitchen, command: &str, dir: &Path) -> std::process::Output {
+    let binary = format!("'{}'", env!("CARGO_BIN_EXE_kitchen"));
+    let mut sh = k.command_with(Path::new("/bin/sh"));
+    sh.current_dir(dir)
+        .arg("-c")
+        .arg(command.replacen("kitchen", &binary, 1));
+    sh.output().unwrap()
+}
+
 /// Runs the CLI with a terminal on stdin and stdout captured.
 fn on_terminal(mut command: Command) -> std::process::Output {
     use std::os::fd::FromRawFd;
@@ -3999,6 +4009,61 @@ fn close_by_an_older_supervisor_warns_that_the_kitchen_was_not_deleted() {
     // The retry starts a current supervisor, which deletes the kitchen.
     k.call(&["close", "--kitchen-id", &id]);
     assert!(!home.exists());
+}
+
+#[test]
+fn ls_gives_a_running_kitchen_the_command_that_attaches_it_and_a_stopped_one_none() {
+    let k = Kitchen::new();
+    k.open();
+    let listed = || k.call(&["ls"])["kitchens"][0].clone();
+    let id = listed()["id"].as_str().unwrap().to_owned();
+    let command = format!("kitchen attach --kitchen-id='{id}'");
+    assert_eq!(listed()["attach_command"], command);
+    // A sous opened in the foreground, with no cook hired, leaves the host nothing to attach: as status, ls offers none.
+    let ls = k
+        .command()
+        .env("KITCHEN_TEST_NO_SESSION", "1")
+        .arg("ls")
+        .output()
+        .unwrap();
+    let foreground: Value = serde_json::from_slice(&ls.stdout).unwrap();
+    assert_eq!(foreground["kitchens"][0]["attach_command"], Value::Null);
+    let elsewhere = k.home.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let out = in_shell(&k, &command, &elsewhere);
+    assert_eq!(
+        out.stdout,
+        b"whole test kitchen\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    k.call(&["suspend"]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while listed()["running"] == true {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(listed()["attach_command"], Value::Null);
+}
+
+#[test]
+fn ls_quotes_a_kitchen_id_the_shell_would_split() {
+    let k = Kitchen::new();
+    // A kitchen saved under an older directory ID keeps it, and such an ID may hold a space.
+    let saved = k.home.path().join("kitchens/qa west");
+    fs::create_dir_all(&saved).unwrap();
+    let project = json!({"name": "plain folder", "cwd": fs::canonicalize(&k.cwd).unwrap()});
+    fs::write(saved.join("project.json"), project.to_string()).unwrap();
+    k.open();
+    let listed = k.call(&["ls"]);
+    let command = listed["kitchens"][0]["attach_command"].as_str().unwrap();
+    let out = in_shell(&k, command, &k.cwd);
+    assert_eq!(
+        out.stdout,
+        b"whole test kitchen\n",
+        "{command}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[test]

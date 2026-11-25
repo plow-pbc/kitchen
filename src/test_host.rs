@@ -50,6 +50,9 @@ impl Host for ProcessHost {
         Ok(vec!["echo".into(), format!("attached {h}")])
     }
     fn attach_kitchen(&self) -> Result<Vec<String>> {
+        if std::env::var_os("KITCHEN_TEST_NO_SESSION").is_some() {
+            anyhow::bail!("no agent in this kitchen is running in the background yet");
+        }
         Ok(vec!["echo".into(), "whole test kitchen".into()])
     }
     fn view(&self, h: &str) -> String {
