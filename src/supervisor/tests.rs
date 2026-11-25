@@ -36,8 +36,15 @@ fn active() -> (TestHome, Supervisor) {
         status: "delivered".into(),
         origin: None,
         reply_to: None,
+        from: None,
         queued_at: None,
     });
+    // Each Claude execution the tests name has checked in through its delivery mod.
+    for execution in ["main-session", "sous-session", "sous-execution"] {
+        let mailbox = home.path().join("agents").join(execution).join("mailbox");
+        fs::create_dir_all(&mailbox).unwrap();
+        fs::write(mailbox.join("ready"), "test").unwrap();
+    }
     (home, s)
 }
 #[allow(dead_code)]
@@ -57,6 +64,7 @@ fn status_metadata_has_names_states_ids_and_times_but_no_text() {
         status: "queued".into(),
         origin: Some("/k/kitchens/other-kitchen".into()),
         reply_to: None,
+        from: None,
         queued_at: Some(1_795_000_100),
     });
     s.state
@@ -254,7 +262,9 @@ fn dead_resumed_claude_preserves_queue_before_checkin() {
         assert!(!a.ready && !a.busy);
         assert!(a.active.is_none() && a.prompt.is_none() && a.ticket_prompt.is_none());
     }
-    assert_eq!(s.state.reports.len(), 1);
+    // The interrupted ticket, and one notice that the queued one waits for a resume.
+    assert_eq!(s.state.reports.len(), 2);
+    assert!(s.state.reports[1].text.contains("1 queued ticket(s) wait"));
 }
 #[test]
 fn buffered_completion_survives_clock_out() {
@@ -507,6 +517,8 @@ fn failed_send_frees_cook_for_later_work() {
     a.busy = false;
     a.active = None;
     s.state.tickets[0].status = "queued".into();
+    // A folder in the delivery's place makes posting it fail.
+    fs::create_dir(s.home.join("agents/main-session/mailbox/t1.json")).unwrap();
     s.tick().unwrap();
     assert!(!s.state.agents["eng"].busy);
     assert_eq!(s.state.reports[0].outcome, "interrupted");
@@ -577,7 +589,7 @@ fn notification_uses_current_context_without_rewriting_snapshot() {
     sous.session = Some("sous-session".into());
     s.state.agents.insert("sous".into(), sous);
     s.tick().unwrap();
-    let file = mailbox.join(format!("report-{}.json", s.state.reports[0].id));
+    let file = mailbox.join(format!("report-{}-0.json", s.state.reports[0].id));
     let notification: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
     let text = notification["text"].as_str().unwrap();
     assert!(text.starts_with("From: kitchen-supervisor\n") && text.contains("ctx=77%"));
@@ -983,11 +995,8 @@ fn exact_silent_is_saved_as_read_without_notifying_the_sous() {
         );
         assert_eq!(s.state.tickets[0].status, "completed");
         assert_eq!(s.state.reports[0].acknowledged, text == "SILENT");
-        assert_eq!(s.state.reports[0].sent_to.is_none(), text == "SILENT");
-        assert_eq!(
-            fs::read_dir(&mailbox).unwrap().count() == 0,
-            text == "SILENT"
-        );
+        let posted = mailbox.join(format!("report-{}-0.json", s.state.reports[0].id));
+        assert_eq!(posted.exists(), text != "SILENT");
         let saved: State =
             serde_json::from_slice(&fs::read(home.path().join("state.json")).unwrap()).unwrap();
         assert_eq!(saved.reports.len(), 1);
@@ -1201,36 +1210,25 @@ fn statusline_answer_stays_small_with_a_long_report_history() {
     );
 }
 
+/// Clears eng's turn and queues its ticket, so the next tick posts it to eng's mailbox.
+fn idle_with_queued_ticket(s: &mut Supervisor) -> PathBuf {
+    let a = s.state.agents.get_mut("eng").unwrap();
+    (a.busy, a.active, a.prompt, a.ticket_prompt) = (false, None, None, None);
+    s.state.tickets[0].status = "queued".into();
+    s.home.join("agents/main-session/mailbox")
+}
 #[test]
 fn a_claude_ticket_returns_to_the_queue_only_while_unclaimed() {
-    struct Host(Rc<Cell<bool>>);
-    impl crate::session::Host for Host {
-        fn start(&mut self, _: &crate::session::Launch) -> Result<String> {
-            unreachable!()
-        }
-        fn alive(&mut self, _: &str) -> bool {
-            self.0.get()
-        }
-        fn stop(&mut self, _: &str) -> Result<()> {
-            Ok(())
-        }
-        fn view(&self, _: &str) -> String {
-            String::new()
-        }
-        fn close(&mut self) -> Result<()> {
-            Ok(())
-        }
-    }
-    use std::{cell::Cell, rc::Rc};
-    let (home, mut s) = active();
-    let alive = Rc::new(Cell::new(true));
-    s.host = Box::new(Host(alive.clone()));
-    let mailbox = home.path().join("agents/main-session/mailbox");
+    let (_home, mut s) = active();
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let mailbox = idle_with_queued_ticket(&mut s);
     let post = |s: &mut Supervisor| {
         fs::create_dir_all(&mailbox).unwrap();
+        fs::write(mailbox.join("ready"), "").unwrap();
         let a = s.state.agents.get_mut("eng").unwrap();
         (a.ready, a.handle) = (true, Handle::Hosted("pane".into()));
         (a.busy, a.active, a.prompt, a.ticket_prompt) = (false, None, None, None);
+        s.host = Box::new(CountingHost(calls.clone(), true));
         s.last_liveness = None;
         s.tick().unwrap();
         let posted: Value =
@@ -1242,42 +1240,135 @@ fn a_claude_ticket_returns_to_the_queue_only_while_unclaimed() {
         assert_eq!(s.state.tickets[0].status, "delivering");
     };
     let die = |s: &mut Supervisor| {
-        alive.set(false);
+        s.host = Box::new(CountingHost(calls.clone(), false));
         s.last_liveness = None;
         s.tick().unwrap();
-        alive.set(true);
         assert!(!mailbox.exists());
     };
-    s.state.tickets[0].status = "queued".into();
     post(&mut s);
     die(&mut s);
     assert_eq!(s.state.tickets[0].status, "queued");
-    assert!(s.state.reports.is_empty(), "{:?}", s.state.reports);
+    // The sender hears once that the queue waits for a resume.
+    assert_eq!(s.state.reports.len(), 1, "{:?}", s.state.reports);
+    assert!(
+        s.state.reports[0]
+            .text
+            .contains("until kitchen open --resume")
+    );
 
     post(&mut s);
-    fs::write(mailbox.join("t1.claimed"), "").unwrap();
+    fs::create_dir(mailbox.join("t1.claimed")).unwrap();
     die(&mut s);
     assert_eq!(s.state.tickets[0].status, "interrupted");
-    assert!(s.state.reports[0].text.contains("may not have run"));
+    assert!(s.state.reports[1].text.contains("may not have run"));
 }
 #[test]
-fn a_refused_claude_ticket_is_reported_once() {
+fn a_vetoed_ticket_prompt_fails_once_and_only_acceptance_delivers() {
+    for name in ["eng", "sous"] {
+        let (_home, mut s) = active();
+        let mailbox = idle_with_queued_ticket(&mut s);
+        let (execution, mailbox) = if name == "sous" {
+            let mut sous = s.state.agents.remove("eng").unwrap();
+            (sous.name, sous.execution) = ("sous".into(), "sous-session".into());
+            s.state.agents.insert("sous".into(), sous);
+            s.state.tickets[0].cook = "sous".into();
+            ("sous-session", s.home.join("agents/sous-session/mailbox"))
+        } else {
+            ("main-session", mailbox)
+        };
+        s.tick().unwrap();
+        // The marker hook runs before a later prompt hook refuses the prompt.
+        s.hook(&json!({"execution":execution,"payload":{"session_id":execution,"hook_event_name":"UserPromptSubmit","prompt_id":"p2","prompt":"Kitchen ticket t1\nFrom: sous\nwork"}}), "test-event");
+        assert_eq!(s.state.tickets[0].status, "delivering");
+        fs::create_dir(mailbox.join("t1.claimed")).unwrap();
+        fs::write(mailbox.join("t1.refused"), "a prompt hook dropped it: no").unwrap();
+        s.tick().unwrap();
+        s.tick().unwrap();
+        assert_eq!(s.state.reports.len(), 1, "{name}");
+        assert_eq!(
+            s.state.reports[0].text,
+            "Claude refused the ticket: a prompt hook dropped it: no"
+        );
+        assert_eq!(s.state.tickets[0].status, "failed");
+        let a = &s.state.agents[name];
+        assert!(!a.busy && a.active.is_none() && a.prompt.is_none());
+
+        s.state.tickets[0].status = "queued".into();
+        fs::remove_dir_all(&mailbox).unwrap();
+        fs::create_dir_all(&mailbox).unwrap();
+        fs::write(mailbox.join("ready"), "").unwrap();
+        s.tick().unwrap();
+        fs::create_dir(mailbox.join("t1.claimed")).unwrap();
+        fs::write(mailbox.join("t1.accepted"), "").unwrap();
+        s.tick().unwrap();
+        let done = if name == "sous" {
+            "completed"
+        } else {
+            "delivered"
+        };
+        assert_eq!(s.state.tickets[0].status, done);
+    }
+}
+#[test]
+fn a_report_counts_as_sent_only_once_the_sous_accepts_it() {
     let (home, mut s) = active();
-    let mailbox = home.path().join("agents/main-session/mailbox");
-    fs::create_dir_all(&mailbox).unwrap();
-    let a = s.state.agents.get_mut("eng").unwrap();
-    (a.busy, a.active, a.prompt, a.ticket_prompt) = (false, None, None, None);
-    s.state.tickets[0].status = "queued".into();
-    s.tick().unwrap();
-    fs::write(mailbox.join("t1.claimed"), "").unwrap();
-    fs::write(mailbox.join("t1.refused"), "a prompt hook dropped it: no").unwrap();
-    s.tick().unwrap();
-    s.tick().unwrap();
-    assert_eq!(s.state.reports.len(), 1);
-    assert_eq!(
-        s.state.reports[0].text,
-        "Claude refused the ticket: a prompt hook dropped it: no"
+    let mut sous = s.state.agents["eng"].clone();
+    (sous.name, sous.execution, sous.session) = (
+        "sous".into(),
+        "sous-session".into(),
+        Some("sous-session".into()),
     );
-    assert_eq!(s.state.tickets[0].status, "failed");
-    assert!(!s.state.agents["eng"].busy && s.state.agents["eng"].active.is_none());
+    (sous.busy, sous.active, sous.prompt, sous.ticket_prompt) = (false, None, None, None);
+    s.state.agents.insert("sous".into(), sous);
+    s.state.report("t1", "done".into(), "completed");
+    let id = s.state.reports[0].id.clone();
+    let mailbox = home.path().join("agents/sous-session/mailbox");
+    let file = |n: usize, end: &str| mailbox.join(format!("report-{id}-{n}.{end}"));
+    s.tick().unwrap();
+    assert!(file(0, "json").exists());
+    assert!(s.state.reports[0].sent_to.is_none());
+    s.tick().unwrap();
+    assert!(!file(1, "json").exists());
+    fs::create_dir(file(0, "claimed")).unwrap();
+    fs::write(file(0, "refused"), "dropped from the queue").unwrap();
+    s.state.agents.get_mut("sous").unwrap().busy = true;
+    s.tick().unwrap();
+    assert!(file(1, "json").exists() && s.state.reports[0].sent_to.is_none());
+    assert!(!s.state.agents["sous"].busy);
+    fs::create_dir(file(1, "claimed")).unwrap();
+    fs::write(file(1, "accepted"), "").unwrap();
+    s.tick().unwrap();
+    assert_eq!(s.state.reports[0].sent_to.as_deref(), Some("sous-session"));
+}
+#[test]
+fn releasing_a_claimed_ticket_says_its_turn_may_still_run() {
+    let (_home, mut s) = active();
+    let mailbox = idle_with_queued_ticket(&mut s);
+    s.tick().unwrap();
+    fs::create_dir(mailbox.join("t1.claimed")).unwrap();
+    let released = s
+        .command(&request(json!({"op":"release","name":"eng"})))
+        .unwrap();
+    assert_eq!(released["still_running"], true);
+    assert!(s.state.reports[0].text.contains("may still run"));
+}
+#[test]
+fn claude_without_a_handshake_gets_no_ticket_and_says_to_restart() {
+    let (home, mut s) = active();
+    let mailbox = idle_with_queued_ticket(&mut s);
+    fs::remove_file(mailbox.join("ready")).unwrap();
+    let mut sous = s.state.agents["eng"].clone();
+    (sous.name, sous.execution, sous.active) = ("sous".into(), "old-sous".into(), None);
+    s.state.agents.insert("sous".into(), sous);
+    s.tick().unwrap();
+    assert!(!mailbox.join("t1.json").exists());
+    assert_eq!(s.state.tickets[0].status, "queued");
+    assert!(s.state.reports[0].text.contains("Restart this agent"));
+    let line = s.command(&request(json!({"op":"statusline"}))).unwrap();
+    let segment = crate::statusline::segment(&line, "sous").unwrap();
+    assert!(
+        segment.ends_with("NOT RECEIVING TICKETS: see kitchen status"),
+        "{segment}"
+    );
+    drop(home);
 }

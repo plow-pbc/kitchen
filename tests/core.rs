@@ -208,10 +208,11 @@ fn plain_process_roundtrip_queue_replay_and_nested_hooks() {
         .join(sous["execution"].as_str().unwrap())
         .join("received.jsonl");
     k.wait(|s| s["reports"][0]["sent_to"].is_string());
+    let received = fs::read_to_string(&received).unwrap();
+    assert!(received.contains("Cook worker"));
     assert!(
-        fs::read_to_string(&received)
-            .unwrap()
-            .contains("Cook worker")
+        received.contains("From: sous\\nWrite the test result"),
+        "{received}"
     );
     let first = k.call(&["ticket", "worker", "sleep=0.6 first"])["ticket"]
         .as_str()
@@ -518,12 +519,9 @@ fn confirmed_delivery_survives_restart() {
                 .any(|r| r["ticket"] == id)
         });
         assert_eq!(state["reports"][0]["outcome"], "completed");
-        assert!(
-            state["reports"][0]["text"]
-                .as_str()
-                .unwrap()
-                .contains("Completed by worker")
-        );
+        let text = state["reports"][0]["text"].as_str().unwrap();
+        // The ticket came from this test's shell, not the sous.
+        assert!(text.contains("Completed by worker") && text.contains("\nFrom: outside\n"));
         thread::sleep(Duration::from_millis(900));
         let received = fs::read_to_string(
             k.instance()
@@ -600,38 +598,56 @@ fn one_home_hosts_two_project_folders() {
 }
 
 #[test]
-fn a_ticket_never_posted_before_a_supervisor_crash_is_delivered_once() {
-    let k = Kitchen::new();
-    k.open();
-    k.call(&["hire", "worker"]);
-    k.wait(|s| agent(s, "worker")["ready"] == true);
-    let state = k.call(&["status", "--full"]);
-    unsafe {
-        libc::kill(
-            state["supervisor_pid"].as_i64().unwrap() as i32,
-            libc::SIGKILL,
+fn a_supervisor_crash_mid_delivery_resends_only_an_unclaimed_ticket() {
+    for claimed in [false, true] {
+        let k = Kitchen::new();
+        k.open();
+        k.call(&["hire", "worker"]);
+        let state = k.wait(|s| agent(s, "worker")["ready"] == true);
+        let mailbox = k
+            .instance()
+            .join("agents")
+            .join(agent(&state, "worker")["execution"].as_str().unwrap())
+            .join("mailbox");
+        unsafe {
+            libc::kill(
+                state["supervisor_pid"].as_i64().unwrap() as i32,
+                libc::SIGKILL,
+            );
+        }
+        thread::sleep(Duration::from_millis(100));
+        let path = k.instance().join("state.json");
+        let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        state["tickets"].as_array_mut().unwrap().push(
+            json!({"id":"uncertain","cook":"worker","text":"must not resend","status":"delivering"}),
         );
+        state["agents"]["worker"]["active"] = json!("uncertain");
+        state["agents"]["worker"]["busy"] = json!(true);
+        fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+        // A claim left without its delivery: settling withdrew it, then the supervisor died.
+        if claimed {
+            fs::create_dir(mailbox.join("uncertain.claimed")).unwrap();
+        }
+        let output = k.command().args(["open", "--detach"]).output().unwrap();
+        assert!(String::from_utf8_lossy(&output.stderr).contains("attach sous"));
+        let state = k.wait(|s| !s["reports"].as_array().unwrap().is_empty());
+        let report = &state["reports"][0];
+        let received = fs::read_to_string(mailbox.parent().unwrap().join("received.jsonl"))
+            .unwrap_or_default();
+        if claimed {
+            assert_eq!(report["outcome"], "interrupted");
+            assert!(
+                report["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("may not have run")
+            );
+            assert!(!received.contains("must not resend"), "{received}");
+        } else {
+            assert_eq!(report["outcome"], "completed");
+            assert_eq!(received.matches("must not resend").count(), 1, "{received}");
+        }
     }
-    thread::sleep(Duration::from_millis(100));
-    let path = k.instance().join("state.json");
-    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    state["tickets"].as_array_mut().unwrap().push(
-        json!({"id":"uncertain","cook":"worker","text":"must not resend","status":"delivering"}),
-    );
-    state["agents"]["worker"]["active"] = json!("uncertain");
-    state["agents"]["worker"]["busy"] = json!(true);
-    fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
-    let output = k.command().args(["open", "--detach"]).output().unwrap();
-    assert!(String::from_utf8_lossy(&output.stderr).contains("attach sous"));
-    let state = k.wait(|s| !s["reports"].as_array().unwrap().is_empty());
-    assert_eq!(state["reports"][0]["outcome"], "completed");
-    let received = k
-        .instance()
-        .join("agents")
-        .join(agent(&state, "worker")["execution"].as_str().unwrap())
-        .join("received.jsonl");
-    let received = fs::read_to_string(received).unwrap();
-    assert_eq!(received.matches("must not resend").count(), 1, "{received}");
 }
 
 #[test]
@@ -2383,6 +2399,11 @@ fn suspend_stops_agents_and_preserves_conversations_notes_and_queue() {
         assert_eq!(saved["agents"][name]["session"], a["session"]);
         assert_eq!(saved["agents"][name]["execution"], a["execution"]);
         assert_eq!(saved["agents"][name]["ready"], false);
+        let mailbox = k
+            .instance()
+            .join("agents")
+            .join(a["execution"].as_str().unwrap());
+        assert!(!mailbox.join("mailbox").exists(), "{name}");
         assert_eq!(
             unsafe { libc::kill(a["handle"]["Hosted"].as_str().unwrap().parse().unwrap(), 0) },
             -1

@@ -59,6 +59,9 @@ pub enum Request {
         origin: Option<PathBuf>,
         #[serde(default)]
         reply_to: Option<String>,
+        /// Who sent a cook's ticket: an agent of its kitchen, `<kitchen>/<agent>`, or `outside`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
     },
     Reports {
         #[serde(default)]

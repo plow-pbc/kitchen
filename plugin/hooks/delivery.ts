@@ -1,8 +1,9 @@
 import type { Register } from 'claude-code'
 
 // Kitchen's supervisor writes each ticket or report for this session to its mailbox as
-// <key>.json. Each is claimed with <key>.claimed before it is submitted, so a reload or restart
-// never submits it twice; a refusal is written to <key>.refused for the supervisor to report.
+// <key>.json. The mod claims one by creating the folder <key>.claimed, which only one caller
+// can do, so a reload, restart or overlapping timer never submits it twice. Once the submit
+// settles it writes <key>.accepted (the prompt's turn has started) or <key>.refused (why not).
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const result = await next(e)
@@ -21,20 +22,22 @@ export const register: Register = on => {
         for (const name of [...names].sort()) {
           const key = name.slice(0, -'.json'.length)
           if (!name.endsWith('.json') || names.has(`${key}.claimed`)) continue
-          await $.fs.write(`${box}/${key}.claimed`, '')
-          let refusal: string | undefined
+          const claim = await $.process.run(['/bin/mkdir', `${box}/${key}.claimed`])
+          if (claim.exitCode !== 0) continue
+          let outcome = 'accepted'
+          let detail = ''
           try {
             const delivery = JSON.parse(await $.fs.read(`${box}/${name}`))
             if (delivery.execution !== execution) {
-              refusal = 'the delivery names another session'
+              ;[outcome, detail] = ['refused', 'the delivery names another session']
             } else {
               const submitted = await $.prompt.submit({ text: delivery.text, asUser: true })
-              if ('drop' in submitted) refusal = `a prompt hook dropped it: ${submitted.drop}`
+              if ('drop' in submitted) [outcome, detail] = ['refused', `a prompt hook dropped it: ${submitted.drop}`]
             }
           } catch (error) {
-            refusal = String(error)
+            ;[outcome, detail] = ['refused', String(error)]
           }
-          if (refusal !== undefined) await $.fs.write(`${box}/${key}.refused`, refusal)
+          await $.fs.write(`${box}/${key}.${outcome}`, detail)
         }
       } finally {
         running = false

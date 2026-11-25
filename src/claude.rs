@@ -152,22 +152,15 @@ impl Adapter for Claude {
         } else {
             reply
         };
-        let sender = match sender {
-            Some(p) => format!("{}/sous", p.name),
-            None if outside => "outside".into(),
-            None => "sous".into(),
+        let sender = match (&t.from, sender) {
+            (Some(from), _) => from.clone(),
+            (None, Some(p)) => format!("{}/sous", p.name),
+            (None, None) if outside => "outside".into(),
+            (None, None) => "sous".into(),
         };
-        let body = format!(
-            "Kitchen ticket {}{reply}\n{}",
-            crate::state::short(&t.id),
-            t.text
-        );
-        post(
-            home,
-            agent,
-            &t.id,
-            &body.replacen('\n', &format!("\nFrom: {sender}\n"), 1),
-        )?;
+        let short = crate::state::short(&t.id);
+        let text = format!("Kitchen ticket {short}\nFrom: {sender}{reply}\n{}", t.text);
+        post(home, agent, &t.id, &text)?;
         Ok(None)
     }
     fn context(&self, home: &Path, agent: &Agent) -> Option<crate::context::Usage> {
@@ -550,16 +543,25 @@ pub fn post(home: &Path, agent: &Agent, key: &str, text: &str) -> Result<()> {
 #[derive(Debug, PartialEq)]
 pub enum Pickup {
     Waiting,
+    /// Taken, with no outcome yet: the prompt may or may not reach the model.
     Claimed,
+    /// Its prompt's turn started.
+    Accepted,
     Refused(String),
 }
 pub fn pickup(home: &Path, agent: &Agent, key: &str) -> Pickup {
     let file = |end: &str| mailbox(home, agent).join(format!("{key}.{end}"));
     match fs::read_to_string(file("refused")) {
         Ok(reason) => Pickup::Refused(reason),
+        Err(_) if file("accepted").exists() => Pickup::Accepted,
         Err(_) if file("claimed").exists() => Pickup::Claimed,
         Err(_) => Pickup::Waiting,
     }
+}
+
+/// Whether a delivery for `key` is still in the mailbox.
+pub fn posted(home: &Path, agent: &Agent, key: &str) -> bool {
+    mailbox(home, agent).join(format!("{key}.json")).exists()
 }
 
 /// Whether the delivery mod has loaded in the agent's Claude.

@@ -58,12 +58,15 @@ def deliveries():
         names = {p.name for p in mailbox.iterdir()} if mailbox.is_dir() else set()
         for name in sorted(names):
             if name.endswith('.json') and name[:-5] + '.claimed' not in names:
-                (mailbox / (name[:-5] + '.claimed')).touch()
-                yield json.loads((mailbox / name).read_text())
+                try:
+                    (mailbox / (name[:-5] + '.claimed')).mkdir()
+                except FileExistsError:
+                    continue
+                yield name[:-5], json.loads((mailbox / name).read_text())
                 break
         else:
             time.sleep(0.02)
-for delivery in deliveries():
+for key, delivery in deliveries():
     text = delivery['text']
     with (root / 'received.jsonl').open('a') as f:
         f.write(json.dumps(delivery) + '\n')
@@ -74,6 +77,10 @@ for delivery in deliveries():
         continue
     prompt = str(uuid.uuid4())
     hook('UserPromptSubmit', prompt_id=prompt, prompt=text)
+    if 'VETO' in text:
+        (mailbox / (key + '.refused')).write_text('a prompt hook dropped it: vetoed')
+        continue
+    (mailbox / (key + '.accepted')).touch()
     if 'CHECK_PERMISSION' in text:
         for _ in range(2):
             hook('PermissionRequest', prompt_id=prompt)

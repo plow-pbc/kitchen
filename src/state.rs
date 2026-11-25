@@ -89,6 +89,8 @@ pub struct Ticket {
     pub origin: Option<PathBuf>,
     #[serde(default)]
     pub reply_to: Option<String>,
+    #[serde(default)]
+    pub from: Option<String>,
     /// When the ticket was queued, unix seconds; absent on tickets saved before it was recorded.
     #[serde(default)]
     pub queued_at: Option<u64>,

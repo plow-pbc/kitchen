@@ -377,6 +377,17 @@ fn run(cli: Cli) -> Result<()> {
             } else {
                 None
             };
+            // A cook's ticket names its sender: an agent of this kitchen or another, or a shell.
+            let from = (name != "sous")
+                .then(|| -> Result<String> {
+                    let agent = env::var("KITCHEN_AGENT").unwrap_or_else(|_| "sous".into());
+                    Ok(match project::agent_instance(&root)? {
+                        Some(own) if own == fs::canonicalize(&home)? => agent,
+                        Some(own) => format!("{}/{agent}", project::read(&own)?.name),
+                        None => "outside".into(),
+                    })
+                })
+                .transpose()?;
             if reply_to.is_some() && origin.is_none() {
                 bail!(
                     "Refused: --reply-to requires a sending kitchen. Run it from the replying kitchen's sous and use --kitchen to name the original sender."
@@ -387,6 +398,7 @@ fn run(cli: Cli) -> Result<()> {
                 text,
                 origin,
                 reply_to,
+                from,
             }
         }
         Action::Reports { ack } => Request::Reports { ack },
@@ -467,9 +479,9 @@ fn run(cli: Cli) -> Result<()> {
     output(&response)
 }
 /// Waits until a Claude agent's delivery mod has checked in, so a hire or resume that can never
-/// take tickets fails here instead of leaving them queued.
+/// take tickets fails here with the supervisor's reason instead of leaving them queued.
 fn wait_for_delivery(home: &std::path::Path, name: &str) -> Result<()> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(32);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     loop {
         let status = platform::request(home, &Request::Status { full: false })?;
         let row = status["agents"]
@@ -483,8 +495,14 @@ fn wait_for_delivery(home: &std::path::Path, name: &str) -> Result<()> {
         if state == "exited" {
             bail!("{name}'s Claude exited before kitchen's delivery mod checked in");
         }
-        if row["blocked"]["id"] == "startup" || std::time::Instant::now() >= deadline {
-            bail!("{name} can't take tickets: {}", claude::startup_problem());
+        if row["blocked"]["id"] == "startup" {
+            bail!(
+                "{name} can't take tickets: {}",
+                row["blocked"]["reason"].as_str().unwrap_or("")
+            );
+        }
+        if std::time::Instant::now() >= deadline {
+            bail!("{name} has not checked in after a minute; see kitchen status");
         }
         std::thread::sleep(Duration::from_millis(200));
     }
