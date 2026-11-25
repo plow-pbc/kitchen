@@ -551,14 +551,23 @@ impl Supervisor {
                 )
             }
             Request::Statusline => {
+                // Every pane asks on each refresh within a short timeout, so send only what the
+                // segment shows. Unread reports stay a list so older statusline clients count them.
                 let agents: Vec<_> = self
                     .state
                     .agents
                     .values()
-                    .map(|a| json!({"agent":a,"alive":a.ready}))
+                    .map(|a| json!({"agent":{"name":a.name,"role":a.role,"busy":a.busy,"active":a.active},"alive":a.ready}))
+                    .collect();
+                let unread: Vec<_> = self
+                    .state
+                    .reports
+                    .iter()
+                    .filter(|r| !r.acknowledged)
+                    .map(|_| json!({"acknowledged":false}))
                     .collect();
                 Ok(
-                    json!({"kitchen":crate::project::read(&self.home)?,"agents":agents,"reports":self.state.reports}),
+                    json!({"kitchen":crate::project::read(&self.home)?,"agents":agents,"reports":unread}),
                 )
             }
             Request::Release { name } => {

@@ -20,7 +20,7 @@ pub fn user_command() -> Option<String> {
         .flatten()
 }
 
-fn segment(state: &Value, name: &str) -> Result<String> {
+pub(crate) fn segment(state: &Value, name: &str) -> Result<String> {
     let kitchen = state["kitchen"]["name"]
         .as_str()
         .context("missing kitchen")?;
