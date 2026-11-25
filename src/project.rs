@@ -732,22 +732,20 @@ fn selector<'a>(kitchens: &[serde_json::Value], kitchen: &'a serde_json::Value) 
         > 1;
     kitchen[if shared { "id" } else { "name" }]
         .as_str()
-        .unwrap_or("")
+        .unwrap()
 }
 
 /// The ID of the only running kitchen, None when none runs; several running is an error naming them.
 pub fn only_running(root: &Path) -> Result<Option<String>> {
     let listing = list(root)?;
-    let kitchens = listing["kitchens"]
-        .as_array()
-        .map_or(&[][..], Vec::as_slice);
+    let kitchens = listing["kitchens"].as_array().unwrap();
     let running: Vec<_> = kitchens
         .iter()
         .filter(|kitchen| kitchen["running"] == true)
         .collect();
     match running[..] {
         [] => Ok(None),
-        [kitchen] => Ok(kitchen["id"].as_str().map(str::to_owned)),
+        [kitchen] => Ok(Some(kitchen["id"].as_str().unwrap().to_owned())),
         _ => {
             let mut names: Vec<_> = running.iter().map(|k| selector(kitchens, k)).collect();
             names.sort();
@@ -760,47 +758,63 @@ pub fn only_running(root: &Path) -> Result<Option<String>> {
     }
 }
 
-/// `list` for a person: each kitchen's name, running or stopped, and folder, then how to attach.
-pub fn table(listing: &serde_json::Value, outside: bool) -> String {
-    let kitchens = listing["kitchens"]
-        .as_array()
-        .map_or(&[][..], Vec::as_slice);
+/// `list` for a person: each kitchen's name, state and folder, and the command that opens it.
+pub fn table(listing: &serde_json::Value) -> String {
+    let kitchens = listing["kitchens"].as_array().unwrap();
     if kitchens.is_empty() {
         return "No kitchens here. kitchen open in a project folder starts one.\n".into();
     }
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let mut rows: Vec<_> = kitchens
+    let mut rows: Vec<[String; 4]> = kitchens
         .iter()
         .map(|k| {
             let name = selector(kitchens, k);
-            let cwd = Path::new(k["cwd"].as_str().unwrap_or(""));
-            let folder = match home.as_deref().and_then(|h| cwd.strip_prefix(h).ok()) {
-                Some(rest) => Path::new("~").join(rest),
-                None => cwd.to_owned(),
+            let cwd = Path::new(k["cwd"].as_str().unwrap());
+            // A folder under home is shown from ~, left unquoted in the command so the shell expands it.
+            let (folder, cd) = match home.as_deref().and_then(|h| cwd.strip_prefix(h).ok()) {
+                Some(rest) => (
+                    Path::new("~").join(rest).display().to_string(),
+                    format!("~/{}", word(&rest.to_string_lossy())),
+                ),
+                None => (cwd.display().to_string(), word(&cwd.to_string_lossy())),
             };
-            let state = if k["running"] == true {
-                "running"
+            let (state, open) = if k["running"] == true {
+                (
+                    "running",
+                    format!("kitchen attach --kitchen {}", word(name)),
+                )
             } else {
-                "stopped"
+                ("stopped", format!("cd {cd} && kitchen open --resume"))
             };
-            (name, state, folder)
+            [name.into(), state.into(), folder, open]
         })
         .collect();
     rows.sort();
-    let width = rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(0);
-    let mut out: String = rows
-        .iter()
-        .map(|(name, state, folder)| format!("{name:<width$}  {state}  {}\n", folder.display()))
-        .collect();
-    let attach = if outside {
-        "kitchen attach NAME"
-    } else {
-        "kitchen attach --kitchen NAME"
-    };
-    out += &format!(
-        "\n{attach} opens a running kitchen; kitchen open in its folder starts a stopped one.\n"
+    rows.insert(
+        0,
+        ["KITCHEN", "STATE", "FOLDER", "ATTACH"].map(String::from),
     );
-    out
+    let width = |column: usize| {
+        rows.iter()
+            .map(|r| r[column].chars().count())
+            .max()
+            .unwrap()
+    };
+    let (name, state, folder) = (width(0), width(1), width(2));
+    rows.iter()
+        .map(|[n, s, f, open]| format!("{n:<name$}  {s:<state$}  {f:<folder$}  {open}\n"))
+        .collect()
+}
+
+/// `s` as one shell word: as it is when the shell reads it so, else quoted.
+fn word(s: &str) -> String {
+    if s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))
+    {
+        s.into()
+    } else {
+        crate::platform::quote(s)
+    }
 }
 
 #[cfg(test)]

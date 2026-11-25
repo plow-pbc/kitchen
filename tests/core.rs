@@ -3638,41 +3638,63 @@ fn attach_from_a_folder_without_a_kitchen_picks_the_only_running_one() {
 #[test]
 fn ls_shows_people_a_table_whose_names_attach_and_scripts_json() {
     let k = Kitchen::new();
-    k.open();
-    let elsewhere = k.home.path().join("elsewhere");
+    let opened = k
+        .command()
+        .env("KITCHEN_TEST_ATTACH", "1")
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(opened.status.success());
+    k.wait(|s| agent(s, "sous")["ready"] == true);
+    let home = fs::canonicalize(k.home.path()).unwrap();
+    let elsewhere = home.join("elsewhere");
     fs::create_dir(&elsewhere).unwrap();
     let ls = || {
         let mut ls = k.command();
-        ls.current_dir(&elsewhere).arg("ls");
+        ls.current_dir(&elsewhere).env("HOME", &home).arg("ls");
         ls
     };
-    let json: Value = serde_json::from_slice(&ls().output().unwrap().stdout).unwrap();
-    assert_eq!(json["kitchens"][0]["name"], "plain folder");
-    assert_eq!(json["kitchens"][0]["running"], true);
-
-    let table = printed_on_terminal(ls());
-    let lines: Vec<_> = table.lines().collect();
-    assert!(
-        lines[0].starts_with("plain folder  running  ") && lines[0].ends_with("/plain folder"),
-        "{table}"
+    let listed = || -> Value { serde_json::from_slice(&ls().output().unwrap().stdout).unwrap() };
+    // Piped, scripts get the same JSON as before.
+    let json = listed();
+    let id = json["kitchens"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        json,
+        json!({"kitchens":[{"id":id,"name":"plain folder","cwd":home.join("plain folder"),"running":true}]})
     );
-    assert!(lines[2].starts_with("kitchen attach NAME opens"), "{table}");
-
-    let out = k
-        .command()
-        .current_dir(&elsewhere)
-        .args(["attach", "plain folder"])
-        .output()
-        .unwrap();
+    assert_eq!(
+        printed_on_terminal(ls()),
+        "KITCHEN       STATE    FOLDER          ATTACH\n\
+         plain folder  running  ~/plain folder  kitchen attach --kitchen 'plain folder'\n"
+    );
+    let attach = |args: &[&str]| {
+        let mut c = k.command();
+        c.current_dir(&elsewhere).args(args);
+        c.output().unwrap()
+    };
+    for args in [
+        &["attach", "plain folder"][..],
+        &["attach", "--kitchen", "plain folder"],
+    ] {
+        let out = attach(args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.stdout, b"whole test kitchen\n");
+    }
+    // A selected kitchen leaves NAME an agent's.
+    let out = attach(&["attach", "--kitchen-id", &id, "sous"]);
     assert!(
-        out.status.success(),
-        "{}",
+        String::from_utf8_lossy(&out.stdout).starts_with("attached "),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(out.stdout, b"whole test kitchen\n");
 
-    // Two running kitchens sharing a name: the table and attach's error give their IDs, and each ID attaches.
-    let twin = k.home.path().join("twin/plain folder");
+    // Two kitchens sharing a name: the table and attach's error give their IDs, and each ID attaches.
+    let twin = home.join("twin/plain folder");
     fs::create_dir_all(&twin).unwrap();
     let opened = k
         .command()
@@ -3681,33 +3703,73 @@ fn ls_shows_people_a_table_whose_names_attach_and_scripts_json() {
         .output()
         .unwrap();
     assert!(opened.status.success());
-    let json: Value = serde_json::from_slice(&ls().output().unwrap().stdout).unwrap();
-    let ids: Vec<_> = json["kitchens"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|k| k["id"].as_str().unwrap().to_owned())
-        .collect();
-    let table = printed_on_terminal(ls());
-    let attach = |name: Option<&str>| {
-        let mut c = k.command();
-        c.current_dir(&elsewhere).arg("attach").args(name);
-        c.output().unwrap()
+    let twin_id = id_of(&listed(), &twin).to_owned();
+    let mut ids = [id.clone(), twin_id.clone()];
+    ids.sort();
+    let row = |id: &str, state: &str, open: String| {
+        let folder = if id == twin_id {
+            "~/twin/plain folder"
+        } else {
+            "~/plain folder"
+        };
+        format!("{id:<16}  {state}  {folder:<19}  {open}\n")
     };
+    let header = format!("{:<16}  STATE    {:<19}  ATTACH\n", "KITCHEN", "FOLDER");
+    let running = |id: &str| row(id, "running", format!("kitchen attach --kitchen {id}"));
+    assert_eq!(
+        printed_on_terminal(ls()),
+        header.clone() + &running(&ids[0]) + &running(&ids[1])
+    );
     for id in &ids {
-        assert!(table.contains(&format!("{id}  running")), "{table}");
-        let out = attach(Some(id));
+        let out = attach(&["attach", id]);
         assert!(
             out.status.success(),
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
     }
-    let error = String::from_utf8_lossy(&attach(None).stderr).into_owned();
+    let error = String::from_utf8_lossy(&attach(&["attach"]).stderr).into_owned();
     assert!(
         error.contains(&format!("2 running: {}, {};", ids[0], ids[1])),
         "{error}"
     );
+
+    // A stopped kitchen's row says how to start it again.
+    k.call(&["suspend"]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let stopping = |k: &Value| k["id"] == id && k["running"] == true;
+    while listed()["kitchens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(stopping)
+    {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(20));
+    }
+    let stopped = row(
+        &id,
+        "stopped",
+        "cd ~/'plain folder' && kitchen open --resume".into(),
+    );
+    let rows = if id < twin_id {
+        stopped + &running(&twin_id)
+    } else {
+        running(&twin_id) + &stopped
+    };
+    assert_eq!(printed_on_terminal(ls()), header + &rows);
+}
+
+/// The ID `kitchen ls` gives the kitchen of `folder`.
+fn id_of<'a>(listed: &'a Value, folder: &Path) -> &'a str {
+    listed["kitchens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["cwd"] == folder.to_str().unwrap())
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
 }
 
 fn pty() -> (fs::File, fs::File) {

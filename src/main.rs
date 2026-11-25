@@ -222,23 +222,21 @@ fn run(mut cli: Cli) -> Result<()> {
         return output(&roles, cli.pretty);
     }
     let root = home()?;
-    // Outside any kitchen, the NAME attach takes is a kitchen's, as ls prints it.
-    let outside = || {
-        env::current_dir().map_or(true, |cwd| {
-            project::resolve(&root, None, &cwd, project::Lookup::Find).is_err()
-        })
-    };
     if matches!(cli.command, Action::Ls) {
         let listing = project::list(&root)?;
         if std::io::stdout().is_terminal() && !cli.pretty {
-            print!("{}", project::table(&listing, outside()));
+            print!("{}", project::table(&listing));
             return Ok(());
         }
         return output(&listing, cli.pretty);
     }
+    // Outside any kitchen, the NAME attach takes is a kitchen's, as ls prints it.
     if let Action::Attach { name } = &mut cli.command
         && cli.kitchen.is_none()
-        && outside()
+        && cli.kitchen_id.is_none()
+        && env::current_dir().map_or(true, |cwd| {
+            project::resolve(&root, None, &cwd, project::Lookup::Find).is_err()
+        })
     {
         cli.kitchen = match name.take() {
             Some(name) => Some(name),
