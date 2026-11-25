@@ -1176,3 +1176,53 @@ fn a_released_turn_reported_with_its_start_leaves_the_cook_idle() {
     let a = &s.state.agents["eng"];
     assert!(!a.busy && a.prompt.is_none(), "{:?}", a.prompt);
 }
+#[test]
+fn mod_delivered_tickets_wait_in_the_inbox_until_their_prompt_starts() {
+    struct Host(Rc<Cell<bool>>);
+    impl crate::session::Host for Host {
+        fn start(&mut self, _: &crate::session::Launch) -> Result<String> {
+            unreachable!()
+        }
+        fn alive(&mut self, _: &str) -> bool {
+            self.0.get()
+        }
+        fn stop(&mut self, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn view(&self, _: &str) -> String {
+            String::new()
+        }
+        fn close(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+    use std::{cell::Cell, rc::Rc};
+    let (home, mut s) = active();
+    let alive = Rc::new(Cell::new(true));
+    s.host = Box::new(Host(alive.clone()));
+    let a = s.state.agents.get_mut("eng").unwrap();
+    (a.backend, a.handle) = (Backend::ClaudeMod, Handle::Hosted("pane".into()));
+    (a.busy, a.active, a.prompt, a.ticket_prompt) = (false, None, None, None);
+    s.state.tickets[0].status = "queued".into();
+    let file = home.path().join("agents/main-session/mod/inbox/t1.txt");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    s.tick().unwrap();
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "Kitchen ticket t1\nFrom: sous\nwork"
+    );
+    // The process dies before the prompt starts: the ticket waits for the resumed cook.
+    alive.set(false);
+    s.last_liveness = None;
+    s.tick().unwrap();
+    assert!(!file.exists());
+    assert_eq!(s.state.tickets[0].status, "queued");
+    assert!(s.state.reports.is_empty(), "{:?}", s.state.reports);
+    alive.set(true);
+    s.state.agents.get_mut("eng").unwrap().ready = true;
+    s.tick().unwrap();
+    assert!(file.exists());
+    s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"p2","prompt":"Kitchen ticket t1\nFrom: sous\nwork"}}), "test-event");
+    assert!(!file.exists());
+    assert_eq!(s.state.agents["eng"].ticket_prompt.as_deref(), Some("p2"));
+}

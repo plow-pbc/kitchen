@@ -132,9 +132,9 @@ impl Adapter for Claude {
         false
     }
     fn accepts_tickets(&self, agent: &Agent) -> bool {
-        agent.socket.is_some()
+        agent.socket.is_some() || agent.backend == crate::session::Backend::ClaudeMod
     }
-    fn deliver(&mut self, _: &Path, agent: &Agent, t: &Ticket) -> Result<Option<String>> {
+    fn deliver(&mut self, home: &Path, agent: &Agent, t: &Ticket) -> Result<Option<String>> {
         let sender = t.origin.as_ref().and_then(|p| crate::project::read(p).ok());
         let selector = t
             .origin
@@ -169,6 +169,12 @@ impl Adapter for Claude {
             crate::state::short(&t.id),
             t.text
         );
+        if agent.backend == crate::session::Backend::ClaudeMod {
+            let file = inbox(home, agent).join(format!("{}.txt", t.id));
+            let body = body.replacen('\n', &format!("\nFrom: {sender}\n"), 1);
+            platform::atomic(&file, body.as_bytes())?;
+            return Ok(None);
+        }
         let socket = agent
             .socket
             .as_ref()
@@ -374,6 +380,27 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     launch
         .args
         .extend(permissions.iter().map(|arg| arg.to_string()));
+    if agent.backend == crate::session::Backend::ClaudeMod {
+        let root = dir.join("mod");
+        for (path, content) in [
+            (
+                ".claude-plugin/plugin.json",
+                r#"{"name":"kitchen-delivery","version":"0.1.0","description":"Submits kitchen tickets as the user's own words"}"#,
+            ),
+            ("hooks/hooks.json", r#"{"modules":["./register.ts"]}"#),
+            (
+                "hooks/register.ts",
+                include_str!("../plugin/delivery-mod/register.ts"),
+            ),
+        ] {
+            fs::create_dir_all(root.join(path).parent().unwrap())?;
+            fs::write(root.join(path), content)?;
+        }
+        fs::create_dir_all(root.join("inbox"))?;
+        launch
+            .args
+            .extend(["--plugin-dir".into(), root.display().to_string()]);
+    }
     for (flag, value) in [("--model", &agent.model), ("--effort", &agent.effort)] {
         if let Some(value) = value {
             launch.args.extend([flag.into(), value.clone()]);
@@ -530,6 +557,16 @@ fn protected(
 /// every other credential to reads without a prompt.
 fn grantable(tree: &Path, protected: &[PathBuf]) -> bool {
     tree.parent().is_some() && !protected.iter().any(|p| p.starts_with(tree))
+}
+
+/// Where a mod-delivered cook's plugin mod picks up its tickets.
+pub fn inbox(home: &Path, agent: &Agent) -> PathBuf {
+    home.join("agents").join(&agent.execution).join("mod/inbox")
+}
+
+/// Forgets a mod-delivered ticket once its prompt has started, or once its cook is gone.
+pub fn drop_inbox(home: &Path, agent: &Agent, ticket: &str) {
+    let _ = fs::remove_file(inbox(home, agent).join(format!("{ticket}.txt")));
 }
 
 // Display the sender without an automatic SendMessage reply route.

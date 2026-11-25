@@ -164,13 +164,18 @@ pub enum Backend {
     Claude,
     Codex,
     Agy,
+    /// Claude Code with tickets submitted as the user's own words by a plugin mod.
+    #[serde(rename = "claude-mod")]
+    #[value(name = "claude-mod")]
+    ClaudeMod,
 }
 
 impl Backend {
     pub fn model(self, model: Option<&str>) -> Result<Option<String>> {
         match (self, model) {
             (Self::Codex, Some("astra")) => Ok(Some("gpt-6-astra".into())),
-            (Self::Claude, Some("astra")) | (Self::Codex, Some("fable" | "sonnet" | "opus")) => {
+            (Self::Claude | Self::ClaudeMod, Some("astra"))
+            | (Self::Codex, Some("fable" | "sonnet" | "opus")) => {
                 bail!("model shorthand belongs to the other backend; select the matching backend")
             }
             (_, model) => Ok(model.map(String::from)),
@@ -178,7 +183,7 @@ impl Backend {
     }
     pub fn effort(self, effort: Option<&str>) -> Option<String> {
         effort.map(|e| {
-            if self == Self::Claude && e == "ultra" {
+            if matches!(self, Self::Claude | Self::ClaudeMod) && e == "ultra" {
                 "max"
             } else {
                 e

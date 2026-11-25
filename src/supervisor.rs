@@ -32,7 +32,7 @@ fn adapter<'a>(
     backend: Backend,
 ) -> &'a mut dyn Adapter {
     match backend {
-        Backend::Claude => claude,
+        Backend::Claude | Backend::ClaudeMod => claude,
         Backend::Codex => codex,
         Backend::Agy => agy,
     }
@@ -97,6 +97,24 @@ impl Supervisor {
         if let Some(a) = self.state.agents.get_mut(name) {
             a.active = None;
             a.ticket_prompt = None;
+        }
+    }
+    /// A mod-delivered cook keeps the tickets its prompt never started: they wait in its queue
+    /// for `kitchen open --resume`. Only a ticket whose turn had begun is lost with the process.
+    fn requeue_unstarted(&mut self, name: &str) {
+        let a = self.state.agents.get_mut(name).unwrap();
+        if let Some(id) = a.active.clone().filter(|_| a.ticket_prompt.is_none()) {
+            claude::drop_inbox(&self.home, a, &id);
+            a.active = None;
+            a.busy = false;
+        }
+        let a = &self.state.agents[name];
+        for t in self.state.tickets.iter_mut().filter(|t| t.cook == name) {
+            if ["delivering", "delivered"].contains(&t.status.as_str())
+                && a.active.as_ref() != Some(&t.id)
+            {
+                t.status = "queued".into();
+            }
         }
     }
     /// Reports the cook's open ticket as interrupted and lets its queue move. Its turn is kept
@@ -368,7 +386,9 @@ impl Supervisor {
     }
     pub fn command(&mut self, request: &Request) -> Result<Value> {
         match request {
-            Request::Wake => Ok(json!({"ok":true,"backends":["claude","codex","agy"]})),
+            Request::Wake => {
+                Ok(json!({"ok":true,"backends":["claude","codex","agy","claude-mod"]}))
+            }
             Request::Open {
                 resume,
                 attach,
@@ -830,6 +850,7 @@ impl Supervisor {
                         .any(|marker| *marker == id || *marker == crate::state::short(id))
                     && let Some(t) = self.state.tickets.iter_mut().find(|t| t.id == *id)
                 {
+                    claude::drop_inbox(&self.home, a, id);
                     if name == "sous" {
                         t.status = "completed".into();
                         a.active = None;
@@ -1089,7 +1110,10 @@ impl Supervisor {
                         self.save()?;
                         continue;
                     }
-                    if !a.ready && a.session.is_some() {
+                    if a.backend == Backend::ClaudeMod {
+                        self.requeue_unstarted(name);
+                        self.free(name, "agent process exited");
+                    } else if !a.ready && a.session.is_some() {
                         self.free(name, "agent process exited");
                     } else {
                         self.interrupt(name, "agent process exited");
