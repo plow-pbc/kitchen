@@ -166,10 +166,7 @@ fn observe(home: &Path, agent: &Agent) -> Result<Events<'static>> {
         }
         // Lifecycle borrows the session id; one short string per check-in is leaked to lend it.
         let session: &'static str = Box::leak(id.into_boxed_str());
-        let started = Lifecycle::Started {
-            session,
-            socket: None,
-        };
+        let started = Lifecycle::Started { session };
         let mut events = vec![(name.clone(), started)];
         // A fresh conversation's first turn is kitchen's check-in prompt; a resumed one keeps
         // its saved count.

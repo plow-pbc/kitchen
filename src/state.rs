@@ -18,7 +18,6 @@ pub struct Agent {
     pub cwd: PathBuf,
     pub execution: String,
     pub handle: Handle,
-    pub socket: Option<PathBuf>,
     pub ready: bool,
     #[serde(default)]
     pub startup_deadline: Option<u64>,

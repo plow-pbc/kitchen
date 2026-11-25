@@ -244,7 +244,6 @@ pub fn wait_for_exit(processes: &[(String, crate::platform::Process)]) -> Vec<St
 pub enum Lifecycle<'a> {
     Started {
         session: &'a str,
-        socket: Option<&'a str>,
     },
     Prompt {
         prompt: Option<&'a str>,

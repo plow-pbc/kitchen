@@ -15,7 +15,6 @@ pub struct Event<'a> {
     pub execution: &'a str,
     pub session: &'a str,
     pub owned: bool,
-    pub socket: Option<&'a str>,
     pub transcript: Option<&'a str>,
     pub kind: Lifecycle<'a>,
 }
@@ -23,9 +22,8 @@ pub fn decode<'a>(event: &'a Value, key: &'a str) -> Option<Event<'a>> {
     let p = &event["payload"];
     let prompt = p["prompt_id"].as_str();
     let session = p["session_id"].as_str()?;
-    let socket = event["socket"].as_str();
     let kind = match p["hook_event_name"].as_str()? {
-        "SessionStart" => Lifecycle::Started { session, socket },
+        "SessionStart" => Lifecycle::Started { session },
         "UserPromptSubmit" => Lifecycle::Prompt {
             prompt,
             tickets: p["prompt"]
@@ -81,14 +79,13 @@ pub fn decode<'a>(event: &'a Value, key: &'a str) -> Option<Event<'a>> {
         execution: event["execution"].as_str()?,
         session,
         owned: event["owned"].as_bool().unwrap_or(false),
-        socket,
         transcript: p["transcript_path"].as_str(),
         kind,
     })
 }
 
 /// Turns one spooled hook into facts about the agent whose execution sent it. Hooks from a
-/// replaced execution, a nested session or another inbox are dropped.
+/// replaced execution or a nested session are dropped.
 pub fn signals<'a>(state: &State, event: &'a Value, key: &'a str) -> Events<'a> {
     let Some(e) = decode(event, key) else {
         return vec![];
@@ -97,12 +94,8 @@ pub fn signals<'a>(state: &State, event: &'a Value, key: &'a str) -> Events<'a> 
         return vec![];
     };
     let started = matches!(e.kind, Lifecycle::Started { .. });
-    let same_socket = a.socket.as_ref().is_some_and(|s| e.socket == s.to_str());
     let current = a.session.as_deref().unwrap_or(e.execution);
-    if (started && !e.owned && !same_socket && e.session != current)
-        || (!started && e.session != current)
-        || (!started && a.socket.is_some() && !same_socket)
-    {
+    if e.session != current && !(started && e.owned) {
         return vec![];
     }
     let mut facts = Vec::new();
@@ -131,10 +124,10 @@ impl Adapter for Claude {
     fn turns_outlive_ui(&self) -> bool {
         false
     }
-    fn accepts_tickets(&self, agent: &Agent) -> bool {
-        agent.socket.is_some()
+    fn accepts_tickets(&self, _: &Agent) -> bool {
+        true
     }
-    fn deliver(&mut self, _: &Path, agent: &Agent, t: &Ticket) -> Result<Option<String>> {
+    fn deliver(&mut self, home: &Path, agent: &Agent, t: &Ticket) -> Result<Option<String>> {
         let sender = t.origin.as_ref().and_then(|p| crate::project::read(p).ok());
         let selector = t
             .origin
@@ -169,11 +162,12 @@ impl Adapter for Claude {
             crate::state::short(&t.id),
             t.text
         );
-        let socket = agent
-            .socket
-            .as_ref()
-            .context("invariant: delivery waits for the agent's inbox")?;
-        platform::send(socket, &frame(&sender, &body))?;
+        post(
+            home,
+            agent,
+            &t.id,
+            &body.replacen('\n', &format!("\nFrom: {sender}\n"), 1),
+        )?;
         Ok(None)
     }
     fn context(&self, home: &Path, agent: &Agent) -> Option<crate::context::Usage> {
@@ -194,6 +188,10 @@ pub fn install(home: &Path, binary: &Path) -> Result<()> {
         (
             "hooks/hooks.json",
             include_str!("../plugin/hooks/hooks.json"),
+        ),
+        (
+            "hooks/delivery.ts",
+            include_str!("../plugin/hooks/delivery.ts"),
         ),
         ("roles/cook.md", include_str!("../plugin/roles/cook.md")),
         (
@@ -312,7 +310,7 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
         platform::account_home().as_deref(),
         env_home.as_deref(),
     )?);
-    let mut settings = json!({"crossSessionInbound":"accept", "permissions":{"allow":allow}, "statusLine":{"type":"command","command":format!("{} statusline",platform::quote(&home.join("bin/kitchen").to_string_lossy()))}});
+    let mut settings = json!({"permissions":{"allow":allow}, "statusLine":{"type":"command","command":format!("{} statusline",platform::quote(&home.join("bin/kitchen").to_string_lossy()))}});
     // A project's MCP servers act as the sous (its accounts and credentials); cooks keep every
     // other MCP source. --strict-mcp-config would drop those too.
     if name != "sous" {
@@ -374,6 +372,7 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     launch
         .args
         .extend(permissions.iter().map(|arg| arg.to_string()));
+    fs::create_dir_all(mailbox(home, agent))?;
     for (flag, value) in [("--model", &agent.model), ("--effort", &agent.effort)] {
         if let Some(value) = value {
             launch.args.extend([flag.into(), value.clone()]);
@@ -532,16 +531,67 @@ fn grantable(tree: &Path, protected: &[PathBuf]) -> bool {
     tree.parent().is_some() && !protected.iter().any(|p| p.starts_with(tree))
 }
 
-// Display the sender without an automatic SendMessage reply route.
-pub fn frame(name: &str, body: &str) -> Value {
-    let name = name.replace(['"', '<', '>'], "");
-    let body = body
-        .replace("<cross-session-message", "<\\cross-session-message")
-        .replace("</cross-session-message", "<\\/cross-session-message");
-    let content = format!(
-        "<cross-session-message from-name=\"{name}\" from-mode=\"prompting\">\n{body}\n</cross-session-message>"
-    );
-    json!({"msgV":1,"msg_id":uuid::Uuid::new_v4().to_string(),"type":"user","message":{"role":"user","content":content},"priority":"later"})
+/// The folder where kitchen's delivery mod (`plugin/hooks/delivery.ts`) in one Claude execution
+/// picks up its deliveries and leaves its readiness, claims and refusals.
+pub fn mailbox(home: &Path, agent: &Agent) -> PathBuf {
+    home.join("agents").join(&agent.execution).join("mailbox")
+}
+
+/// Leaves `text` for the agent's delivery mod to submit as a prompt of its own.
+pub fn post(home: &Path, agent: &Agent, key: &str, text: &str) -> Result<()> {
+    let delivery = json!({"execution": agent.execution, "text": text});
+    platform::atomic(
+        &mailbox(home, agent).join(format!("{key}.json")),
+        &serde_json::to_vec(&delivery)?,
+    )
+}
+
+/// What the delivery mod did with a posted delivery.
+#[derive(Debug, PartialEq)]
+pub enum Pickup {
+    Waiting,
+    Claimed,
+    Refused(String),
+}
+pub fn pickup(home: &Path, agent: &Agent, key: &str) -> Pickup {
+    let file = |end: &str| mailbox(home, agent).join(format!("{key}.{end}"));
+    match fs::read_to_string(file("refused")) {
+        Ok(reason) => Pickup::Refused(reason),
+        Err(_) if file("claimed").exists() => Pickup::Claimed,
+        Err(_) => Pickup::Waiting,
+    }
+}
+
+/// Whether the delivery mod has loaded in the agent's Claude.
+pub fn mod_ready(home: &Path, agent: &Agent) -> bool {
+    mailbox(home, agent).join("ready").exists()
+}
+
+/// Withdraws a delivery the mod has not claimed yet; true if it was withdrawn before a claim.
+pub fn withdraw(home: &Path, agent: &Agent, key: &str) -> bool {
+    let _ = fs::remove_file(mailbox(home, agent).join(format!("{key}.json")));
+    pickup(home, agent, key) == Pickup::Waiting
+}
+
+/// Removes the mailbox of an execution that has stopped or been replaced.
+pub fn retire(home: &Path, agent: &Agent) {
+    let _ = fs::remove_dir_all(mailbox(home, agent));
+}
+
+/// Why a Claude session never confirmed that kitchen's delivery mod loaded.
+pub fn startup_problem() -> String {
+    let version = Command::new("claude")
+        .arg("--version")
+        .output()
+        .ok()
+        .and_then(|out| {
+            let text = String::from_utf8_lossy(&out.stdout);
+            text.split_whitespace().next().map(String::from)
+        })
+        .unwrap_or_else(|| "of unknown version".into());
+    format!(
+        "Claude Code {version} did not load kitchen's delivery mod within 30 seconds, so it can't receive tickets. Mods need Claude Code 2.1.287 or later, and --safe-mode, --bare, disableAllHooks and an organization's allowManagedModsOnly turn them off. Claude may also be waiting at a popup: check with kitchen peek."
+    )
 }
 
 pub fn hook() -> Result<()> {
@@ -597,7 +647,7 @@ pub fn hook() -> Result<()> {
             .open(path)?;
         writeln!(f, "export PATH={}", platform::quote(&env::var("PATH")?))?;
     }
-    let event = json!({"owned":true,"recorded_at":crate::pause::now(),"execution":execution,"payload":payload,"socket":env::var("CLAUDE_CODE_MESSAGING_SOCKET").ok()});
+    let event = json!({"owned":true,"recorded_at":crate::pause::now(),"execution":execution,"payload":payload});
     let path = home.join("events").join(format!(
         "{:020}-{}.json",
         std::time::SystemTime::now()
@@ -984,19 +1034,6 @@ mod tests {
             &|path| std::os::unix::fs::symlink("/nonexistent/kitchen-mcp", path).unwrap(),
             "can't be read (",
         );
-    }
-
-    #[test]
-    fn named_ticket_has_no_reply_route_and_waits_for_idle() {
-        let frame = frame("sous", "Kitchen ticket abc\nDo the work");
-        assert_eq!(frame["priority"], "later");
-        assert_eq!(frame["msgV"], 1);
-        assert!(frame["msg_id"].is_string());
-        assert!(frame.get("from").is_none());
-        let content = frame["message"]["content"].as_str().unwrap();
-        assert!(!content.contains("from="));
-        assert!(content.contains("from-name=\"sous\""));
-        assert_eq!(content.lines().nth(1), Some("Kitchen ticket abc"));
     }
 
     #[test]

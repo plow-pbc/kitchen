@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""A deterministic inbox agent for exercising the real supervisor and hook CLI."""
+"""A deterministic agent for exercising the real supervisor and hook CLI. It reads its mailbox as
+kitchen's delivery mod does."""
 import json
 import os
 from pathlib import Path
 import re
-import socket
 import subprocess
 import sys
 import time
@@ -39,15 +39,9 @@ if sys.argv[1:2] == ['resume']:
     while True:
         time.sleep(1)
 
-import tempfile
 import signal
-socket_dir = tempfile.TemporaryDirectory(prefix='ki-', dir=os.environ.get('KITCHEN_RUNTIME_DIR', tempfile.gettempdir()))
-address = Path(socket_dir.name) / 'inbox.sock'
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-server = socket.socket(socket.AF_UNIX)
-server.bind(str(address))
-server.listen()
-os.environ['CLAUDE_CODE_MESSAGING_SOCKET'] = str(address)
+mailbox = root / 'mailbox'
 binary = str(home / 'bin/kitchen')
 
 def hook(event, **fields):
@@ -58,21 +52,21 @@ def hook(event, **fields):
 transcript = root / 'saved-transcript.jsonl'
 transcript.touch()
 hook('SessionStart', transcript_path=str(transcript))
-while True:
-    connection, _ = server.accept()
-    data = b''
-    while b'\n' not in data:
-        part = connection.recv(65536)
-        if not part:
-            break
-        data += part
-    connection.close()
-    if not data:
-        continue
-    frame = json.loads(data.split(b'\n')[0])
-    text = frame['message']['content']
+(mailbox / 'ready').write_text('test')
+def deliveries():
+    while True:
+        names = {p.name for p in mailbox.iterdir()} if mailbox.is_dir() else set()
+        for name in sorted(names):
+            if name.endswith('.json') and name[:-5] + '.claimed' not in names:
+                (mailbox / (name[:-5] + '.claimed')).touch()
+                yield json.loads((mailbox / name).read_text())
+                break
+        else:
+            time.sleep(0.02)
+for delivery in deliveries():
+    text = delivery['text']
     with (root / 'received.jsonl').open('a') as f:
-        f.write(json.dumps(frame) + '\n')
+        f.write(json.dumps(delivery) + '\n')
     if text == 'CLEAR':
         hook('SessionEnd', reason='clear')
         session = str(uuid.uuid4())

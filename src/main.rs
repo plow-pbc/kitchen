@@ -413,6 +413,14 @@ fn run(cli: Cli) -> Result<()> {
         Some(_locks) => supervisor::close_stopped(&home)?,
         None => platform::request(&home, &request)?,
     };
+    if matches!(request, Request::Hire { .. } | Request::Open { .. })
+        && response["launch"].is_null()
+        && response.get("attach").is_none()
+        && response["already_running"] != true
+        && let Some(name) = response["agent"].as_str()
+    {
+        wait_for_delivery(&home, name)?;
+    }
     // A supervisor from an older build closes without deleting the kitchen or saying whether it did.
     if response["closed"] == true
         && response.get("deleted").is_none()
@@ -457,6 +465,29 @@ fn run(cli: Cli) -> Result<()> {
         obj.remove("launch");
     }
     output(&response)
+}
+/// Waits until a Claude agent's delivery mod has checked in, so a hire or resume that can never
+/// take tickets fails here instead of leaving them queued.
+fn wait_for_delivery(home: &std::path::Path, name: &str) -> Result<()> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(32);
+    loop {
+        let status = platform::request(home, &Request::Status { full: false })?;
+        let row = status["agents"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["name"] == name))
+            .context("the agent is gone")?;
+        let state = row["state"].as_str().unwrap_or_default();
+        if row["backend"] != "claude" || !["starting", "blocked", "exited"].contains(&state) {
+            return Ok(());
+        }
+        if state == "exited" {
+            bail!("{name}'s Claude exited before kitchen's delivery mod checked in");
+        }
+        if row["blocked"]["id"] == "startup" || std::time::Instant::now() >= deadline {
+            bail!("{name} can't take tickets: {}", claude::startup_problem());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 /// What a command prints for a person or a script: indented JSON. Socket lines stay one per message.
 fn output(value: &Value) -> Result<()> {

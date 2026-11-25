@@ -91,15 +91,17 @@ impl Kitchen {
             thread::sleep(Duration::from_millis(30));
         }
     }
+    /// Leaves a prompt in the agent's mailbox, as its delivery mod would pick one up.
     fn send(&self, agent: &Value, text: &str) {
-        use std::os::unix::net::UnixStream;
-        let mut s = UnixStream::connect(agent["socket"].as_str().unwrap()).unwrap();
-        writeln!(
-            s,
-            "{}",
-            json!({"type":"user","message":{"role":"user","content":text}})
-        )
-        .unwrap();
+        let execution = agent["execution"].as_str().unwrap();
+        let mailbox = self
+            .instance()
+            .join("agents")
+            .join(execution)
+            .join("mailbox");
+        let tmp = mailbox.join("send.tmp");
+        fs::write(&tmp, json!({"execution":execution,"text":text}).to_string()).unwrap();
+        fs::rename(tmp, mailbox.join(format!("{}.json", uuid::Uuid::new_v4()))).unwrap();
     }
     fn open(&self) {
         self.call(&["open", "--detach"]);
@@ -432,14 +434,13 @@ fn report_while_sous_is_down_replays_on_reopen() {
     unsafe {
         libc::kill(pid, libc::SIGTERM);
     }
-    let state = k.wait(|s| {
+    k.wait(|s| {
         s["reports"]
             .as_array()
             .unwrap()
             .iter()
             .any(|r| r["ticket"] == id)
     });
-    assert!(state["reports"][0]["sent_to"].is_null());
     k.call(&["open", "--detach"]);
     let state = k.wait(|s| s["reports"][0]["sent_to"].is_string());
     assert_ne!(agent(&state, "sous")["execution"], old);
@@ -599,7 +600,7 @@ fn one_home_hosts_two_project_folders() {
 }
 
 #[test]
-fn uncertain_send_is_interrupted_without_resending() {
+fn a_ticket_never_posted_before_a_supervisor_crash_is_delivered_once() {
     let k = Kitchen::new();
     k.open();
     k.call(&["hire", "worker"]);
@@ -623,14 +624,14 @@ fn uncertain_send_is_interrupted_without_resending() {
     let output = k.command().args(["open", "--detach"]).output().unwrap();
     assert!(String::from_utf8_lossy(&output.stderr).contains("attach sous"));
     let state = k.wait(|s| !s["reports"].as_array().unwrap().is_empty());
-    assert_eq!(state["reports"][0]["outcome"], "interrupted");
+    assert_eq!(state["reports"][0]["outcome"], "completed");
     let received = k
         .instance()
         .join("agents")
         .join(agent(&state, "worker")["execution"].as_str().unwrap())
         .join("received.jsonl");
-    assert!(!received.exists());
-    assert_eq!(agent(&state, "worker")["busy"], false);
+    let received = fs::read_to_string(received).unwrap();
+    assert_eq!(received.matches("must not resend").count(), 1, "{received}");
 }
 
 #[test]
@@ -1203,7 +1204,7 @@ fn peer_acceptance_completes_without_report_and_reply_is_a_ticket() {
             .unwrap(),
     )
     .unwrap();
-    let text = frame["message"]["content"].as_str().unwrap();
+    let text = frame["text"].as_str().unwrap();
     assert!(text.contains("Answer to your ticket"));
     assert!(!text.contains("Reply when ready"));
 }
@@ -1318,8 +1319,8 @@ fn shell_tickets_the_sous_from_outside_any_kitchen_and_its_own_folder() {
     for (_, _, text, _) in sent {
         let frame: Value =
             serde_json::from_str(received.lines().find(|l| l.contains(text)).unwrap()).unwrap();
-        let content = frame["message"]["content"].as_str().unwrap();
-        assert!(content.contains("from-name=\"outside\""), "{content}");
+        let content = frame["text"].as_str().unwrap();
+        assert!(content.contains("\nFrom: outside\n"), "{content}");
         assert!(
             content.contains("From outside any kitchen (a shell or script). There is no reply route; report the result to the head chef."),
             "{content}"
@@ -1530,7 +1531,7 @@ fn peer_reply_uses_instance_id_when_project_names_collide() {
         thread::sleep(Duration::from_millis(20));
     };
     let frame: Value = serde_json::from_str(received.lines().next().unwrap()).unwrap();
-    let text = frame["message"]["content"].as_str().unwrap();
+    let text = frame["text"].as_str().unwrap();
     assert!(
         text.contains(&format!("--kitchen-id '{selector}' --reply-to")),
         "{text}"
