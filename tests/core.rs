@@ -805,6 +805,9 @@ fn control_request_can_arrive_after_accept() {
     stream.write_all(b"{\"op\":\"wake\"}\n").unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
+    // The socket frames one message per line, whatever the CLI prints.
+    assert_eq!(response.matches('\n').count(), 1, "{response}");
+    assert!(response.ends_with('\n'), "{response}");
     assert_eq!(
         serde_json::from_str::<Value>(&response).unwrap(),
         json!({"ok":true,"backends":["claude","codex","agy"],"version":3})
@@ -1888,13 +1891,17 @@ fn codex_completion_buffered_during_retire_is_saved() {
 }
 
 #[test]
-fn pretty_is_global_preserves_json_and_leaves_errors_unchanged() {
+fn json_is_indented_and_pretty_is_accepted_and_changes_nothing() {
     let k = Kitchen::new();
     k.open();
     for command in ["roles", "ls", "status", "reports"] {
-        let compact = k.command().arg(command).output().unwrap();
-        assert!(compact.status.success());
-        let value: Value = serde_json::from_slice(&compact.stdout).unwrap();
+        let plain = k.command().arg(command).output().unwrap();
+        assert!(plain.status.success());
+        let value: Value = serde_json::from_slice(&plain.stdout).unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&plain.stdout),
+            format!("{}\n", serde_json::to_string_pretty(&value).unwrap())
+        );
         for args in [["--pretty", command], [command, "--pretty"]] {
             let pretty = k.command().args(args).output().unwrap();
             assert!(
@@ -1902,14 +1909,7 @@ fn pretty_is_global_preserves_json_and_leaves_errors_unchanged() {
                 "{}",
                 String::from_utf8_lossy(&pretty.stderr)
             );
-            assert_eq!(
-                serde_json::from_slice::<Value>(&pretty.stdout).unwrap(),
-                value
-            );
-            assert_eq!(
-                String::from_utf8(pretty.stdout).unwrap(),
-                format!("{}\n", serde_json::to_string_pretty(&value).unwrap())
-            );
+            assert_eq!(pretty.stdout, plain.stdout);
         }
     }
     let error = k.command().args(["peek", "missing"]).output().unwrap();
@@ -3999,6 +3999,38 @@ fn close_by_an_older_supervisor_warns_that_the_kitchen_was_not_deleted() {
     // The retry starts a current supervisor, which deletes the kitchen.
     k.call(&["close", "--kitchen-id", &id]);
     assert!(!home.exists());
+}
+
+#[test]
+fn ls_gives_a_running_kitchen_the_command_that_attaches_it_and_a_stopped_one_none() {
+    let k = Kitchen::new();
+    k.open();
+    let listed = || k.call(&["ls"])["kitchens"][0].clone();
+    let id = listed()["id"].as_str().unwrap().to_owned();
+    let command = format!("kitchen attach --kitchen-id={id}");
+    assert_eq!(listed()["attach_command"], command);
+    let elsewhere = k.home.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let args: Vec<_> = command.split(' ').skip(1).collect();
+    let out = k
+        .command()
+        .current_dir(&elsewhere)
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.stdout,
+        b"whole test kitchen\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    k.call(&["suspend"]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while listed()["running"] == true {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(listed()["attach_command"], Value::Null);
 }
 
 #[test]

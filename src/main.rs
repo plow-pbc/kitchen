@@ -35,9 +35,9 @@ use std::{
     about = "Run a team of Claude Code and Codex agents in tmux, led by a Claude Code session you talk to."
 )]
 struct Cli {
-    /// Indent JSON output; errors are unchanged.
-    #[arg(long, global = true)]
-    pretty: bool,
+    /// Accepted for scripts that pass it: JSON output is always indented.
+    #[arg(long = "pretty", global = true)]
+    _pretty: bool,
     /// Select a kitchen by name or ID; a matching name takes precedence over an ID. Inside a repo,
     /// the NAME you'd give kitchen open also works. Use --kitchen-id to select by ID only.
     #[arg(long, global = true)]
@@ -219,14 +219,14 @@ fn run(cli: Cli) -> Result<()> {
         } else {
             json!({"roles":claude::role_names()?})
         };
-        return output(&roles, cli.pretty);
+        return output(&roles);
     }
     let root = home()?;
     if matches!(cli.command, Action::Ls) {
-        return output(&project::list(&root)?, cli.pretty);
+        return output(&project::list(&root)?);
     }
     if matches!(cli.command, Action::Update) {
-        return output(&update::run(&root)?, cli.pretty);
+        return output(&update::run(&root)?);
     }
     if matches!(cli.command, Action::Supervisor) {
         return supervisor::run(&PathBuf::from(env::var("KITCHEN_INSTANCE")?));
@@ -258,10 +258,7 @@ fn run(cli: Cli) -> Result<()> {
         )?,
     };
     if matches!(cli.command, Action::Config) {
-        return output(
-            &serde_json::to_value(settings::for_kitchen(&home)?)?,
-            cli.pretty,
-        );
+        return output(&serde_json::to_value(settings::for_kitchen(&home)?)?);
     }
     let mut warnings = Vec::new();
     let mut extra = serde_json::Map::new();
@@ -442,7 +439,7 @@ fn run(cli: Cli) -> Result<()> {
     if let Some(args) = response.get("attach") {
         let args: Vec<String> = serde_json::from_value(args.clone())?;
         if let Some(warnings) = response["warnings"].as_array().filter(|w| !w.is_empty()) {
-            output(&json!({ "warnings": warnings }), cli.pretty)?;
+            output(&json!({ "warnings": warnings }))?;
         }
         let mut command = Command::new(&args[0]);
         command.args(&args[1..]);
@@ -451,7 +448,7 @@ fn run(cli: Cli) -> Result<()> {
     if let Some(launch) = response.get("launch").filter(|x| !x.is_null()) {
         let launch: session::Launch = serde_json::from_value(launch.clone())?;
         if !extra.is_empty() {
-            output(&Value::Object(extra), cli.pretty)?;
+            output(&Value::Object(extra))?;
         }
         return platform::exec(launch.command());
     }
@@ -459,17 +456,11 @@ fn run(cli: Cli) -> Result<()> {
     if let Value::Object(ref mut obj) = response {
         obj.remove("launch");
     }
-    output(&response, cli.pretty)
+    output(&response)
 }
-fn output(value: &Value, pretty: bool) -> Result<()> {
-    println!(
-        "{}",
-        if pretty {
-            serde_json::to_string_pretty(value)?
-        } else {
-            serde_json::to_string(value)?
-        }
-    );
+/// What a command prints for a person or a script: indented JSON. Socket lines stay one per message.
+fn output(value: &Value) -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(value)?);
     Ok(())
 }
 

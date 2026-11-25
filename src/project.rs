@@ -716,7 +716,12 @@ pub fn list(root: &Path) -> Result<serde_json::Value> {
             let project = read(&home)?;
             // A supervisor holds its lock for as long as it runs, even while too busy to answer.
             let running = crate::platform::supervisor_running(&home);
-            kitchens.push(serde_json::json!({"id":home.file_name().map(|id|id.to_string_lossy()),"name":project.name,"cwd":project.cwd,"running":running}));
+            let id = home.file_name().map(|id| id.to_string_lossy().into_owned());
+            let attach = id
+                .as_ref()
+                .filter(|_| running)
+                .map(|id| format!("kitchen attach --kitchen-id={id}"));
+            kitchens.push(serde_json::json!({"id":id,"name":project.name,"cwd":project.cwd,"running":running,"attach_command":attach}));
         }
     }
     kitchens.sort_by_key(|k| k["id"].as_str().unwrap_or("").to_owned());

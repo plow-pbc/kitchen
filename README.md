@@ -53,7 +53,7 @@ a kitchen's display name before its ID, while `--kitchen-id ID` matches only the
 
 ## Commands your sous runs for you
 
-You rarely need these. Each prints JSON; add `--pretty` to indent it.
+You rarely need these. Each prints indented JSON (`--pretty` is still accepted and changes nothing).
 
 | Command | What it does |
 | --- | --- |
@@ -66,7 +66,7 @@ You rarely need these. Each prints JSON; add `--pretty` to indent it.
 | `kitchen peek eng` | Shows a cook's screen without switching to it. |
 | `kitchen release eng` | Frees a cook that is paused, blocked or idle but still holding a ticket. |
 | `kitchen clock-out eng` | Stops a cook and marks its unfinished tickets interrupted. |
-| `kitchen ls` | Lists your kitchens. |
+| `kitchen ls` | Lists your kitchens; a running one's `attach_command` opens it from any folder. |
 
 `kitchen help COMMAND` shows every option.
 

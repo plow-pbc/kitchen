@@ -17,7 +17,7 @@ terminal unless detached; `attach` takes over the terminal without printing JSON
 - `kitchen hire eng`: start a cook. Use `kitchen hire --help` for options.
 - `kitchen ticket eng "Implement the assigned change and report the result."`: queue a ticket, even before the cook is ready.
 - `kitchen roles`: list roles; the default is `_default`.
-- `kitchen ls`: list known kitchens and running supervisors.
+- `kitchen ls`: list known kitchens and running supervisors; a running kitchen's `attach_command` is the command that attaches it from any folder.
 - `kitchen status`: agent state, active tickets and how long they have been open, unread reports, and context use. `kitchen status --full` includes history.
 - `kitchen release eng`: free a paused, blocked or stuck cook; its open ticket is reported interrupted and queued work moves on.
 - `kitchen attach eng`: view a hosted agent in the user’s terminal. `kitchen attach` with no name shows every agent’s window.
