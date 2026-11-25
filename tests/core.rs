@@ -3630,7 +3630,9 @@ fn attach_from_a_folder_without_a_kitchen_picks_the_only_running_one() {
     assert!(!out.status.success());
     let error = String::from_utf8_lossy(&out.stderr);
     assert!(
-        error.contains("2 running: other, plain folder; pick one with kitchen attach NAME"),
+        error.contains(
+            "2 running; pick one: kitchen attach --kitchen='plain folder', kitchen attach --kitchen=other"
+        ),
         "{error}"
     );
 }
@@ -3665,7 +3667,7 @@ fn ls_shows_people_a_table_whose_names_attach_and_scripts_json() {
     assert_eq!(
         printed_on_terminal(ls()),
         "KITCHEN       STATE    FOLDER          ATTACH\n\
-         plain folder  running  ~/plain folder  kitchen attach --kitchen 'plain folder'\n"
+         plain folder  running  ~/plain folder  kitchen attach --kitchen='plain folder'\n"
     );
     let attach = |args: &[&str]| {
         let mut c = k.command();
@@ -3715,7 +3717,7 @@ fn ls_shows_people_a_table_whose_names_attach_and_scripts_json() {
         format!("{id:<16}  {state}  {folder:<19}  {open}\n")
     };
     let header = format!("{:<16}  STATE    {:<19}  ATTACH\n", "KITCHEN", "FOLDER");
-    let running = |id: &str| row(id, "running", format!("kitchen attach --kitchen {id}"));
+    let running = |id: &str| row(id, "running", format!("kitchen attach --kitchen-id={id}"));
     assert_eq!(
         printed_on_terminal(ls()),
         header.clone() + &running(&ids[0]) + &running(&ids[1])
@@ -3730,7 +3732,10 @@ fn ls_shows_people_a_table_whose_names_attach_and_scripts_json() {
     }
     let error = String::from_utf8_lossy(&attach(&["attach"]).stderr).into_owned();
     assert!(
-        error.contains(&format!("2 running: {}, {};", ids[0], ids[1])),
+        error.contains(&format!(
+            "2 running; pick one: kitchen attach --kitchen-id={}, kitchen attach --kitchen-id={}",
+            ids[0], ids[1]
+        )),
         "{error}"
     );
 
@@ -3758,6 +3763,129 @@ fn ls_shows_people_a_table_whose_names_attach_and_scripts_json() {
         running(&twin_id) + &stopped
     };
     assert_eq!(printed_on_terminal(ls()), header + &rows);
+}
+
+#[test]
+fn the_commands_ls_prints_and_bare_attach_pick_the_kitchen_they_name() {
+    let k = Kitchen::new();
+    let home = fs::canonicalize(k.home.path()).unwrap();
+    let elsewhere = home.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let open = |dir: &Path| {
+        fs::create_dir_all(dir).unwrap();
+        let out = k
+            .command()
+            .current_dir(dir)
+            .env("KITCHEN_TEST_ATTACH", "1")
+            .args(["open", "--detach"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let listed = || k.call(&["ls"]);
+    let sous = |id: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let status = k.call(&["--kitchen-id", id, "status", "--full"]);
+            if let Some(handle) = agent(&status, "sous")["handle"]["Hosted"].as_str() {
+                return format!("attached {handle}\n");
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let run = |command: &str| {
+        let mut words = command.split(' ');
+        assert_eq!(words.next(), Some("kitchen"), "{command}");
+        let mut c = k.command();
+        c.current_dir(&elsewhere).args(words);
+        c.output().unwrap()
+    };
+    // Two kitchens named "shared", a third named after the first one's ID, and one named "-dash".
+    let (a, b, dash) = (
+        home.join("a/shared"),
+        home.join("b/shared"),
+        home.join("-dash"),
+    );
+    open(&a);
+    open(&b);
+    let id = id_of(&listed(), &a).to_owned();
+    let namesake = home.join(&id);
+    open(&namesake);
+    open(&dash);
+    let table = printed_on_terminal({
+        let mut ls = k.command();
+        ls.current_dir(&elsewhere).env("HOME", &home).arg("ls");
+        ls
+    });
+    let command = |folder: &str| {
+        let row = table
+            .lines()
+            .find(|row| row.contains(&format!("  {folder}  ")))
+            .unwrap_or_else(|| panic!("no row for {folder}:\n{table}"));
+        row.rsplit("  ").next().unwrap().to_owned()
+    };
+    for (folder, id) in [
+        ("~/a/shared", id.clone()),
+        ("~/-dash", id_of(&listed(), &dash).to_owned()),
+    ] {
+        let out = run(&(command(folder) + " sous"));
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            sous(&id),
+            "{folder}: {}\n{table}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // The only running kitchen's ID is a stopped kitchen's name: bare attach opens the running one.
+    for dir in [&b, &namesake, &dash] {
+        let out = k
+            .command()
+            .current_dir(dir)
+            .arg("suspend")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while listed()["kitchens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|k| k["running"] == true)
+        .count()
+        > 1
+    {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(20));
+    }
+    let out = run("kitchen attach");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, b"whole test kitchen\n");
+    let namesake_id = id_of(&listed(), &namesake).to_owned();
+    assert_eq!(
+        listed()["kitchens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["id"] == namesake_id)
+            .unwrap()["running"],
+        false,
+        "bare attach woke the namesake"
+    );
 }
 
 /// The ID `kitchen ls` gives the kitchen of `folder`.

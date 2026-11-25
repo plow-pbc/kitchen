@@ -723,16 +723,27 @@ pub fn list(root: &Path) -> Result<serde_json::Value> {
     Ok(serde_json::json!({"kitchens":kitchens}))
 }
 
-/// What selects `kitchen` among `kitchens`: its name, or its ID when another kitchen shares the name.
-fn selector<'a>(kitchens: &[serde_json::Value], kitchen: &'a serde_json::Value) -> &'a str {
+/// What tells `kitchen` apart among `kitchens`: its name, or its ID when another kitchen shares the name, with the flag
+/// that selects it by exactly that (`--kitchen` puts names before IDs, so an ID goes to `--kitchen-id`).
+fn selector<'a>(
+    kitchens: &[serde_json::Value],
+    kitchen: &'a serde_json::Value,
+) -> (&'static str, &'a str) {
     let shared = kitchens
         .iter()
         .filter(|o| o["name"] == kitchen["name"])
         .count()
         > 1;
-    kitchen[if shared { "id" } else { "name" }]
-        .as_str()
-        .unwrap()
+    match shared {
+        true => ("--kitchen-id", kitchen["id"].as_str().unwrap()),
+        false => ("--kitchen", kitchen["name"].as_str().unwrap()),
+    }
+}
+
+/// The command that attaches `kitchen` from any folder. `=` keeps a name that starts with `-` the flag's value.
+fn attach(kitchens: &[serde_json::Value], kitchen: &serde_json::Value) -> String {
+    let (flag, value) = selector(kitchens, kitchen);
+    format!("kitchen attach {flag}={}", word(value))
 }
 
 /// The ID of the only running kitchen, None when none runs; several running is an error naming them.
@@ -747,12 +758,12 @@ pub fn only_running(root: &Path) -> Result<Option<String>> {
         [] => Ok(None),
         [kitchen] => Ok(Some(kitchen["id"].as_str().unwrap().to_owned())),
         _ => {
-            let mut names: Vec<_> = running.iter().map(|k| selector(kitchens, k)).collect();
-            names.sort();
+            let mut commands: Vec<_> = running.iter().map(|k| attach(kitchens, k)).collect();
+            commands.sort();
             bail!(
-                "no kitchen for this folder and {} running: {}; pick one with kitchen attach NAME",
+                "no kitchen for this folder and {} running; pick one: {}",
                 running.len(),
-                names.join(", ")
+                commands.join(", ")
             )
         }
     }
@@ -768,7 +779,7 @@ pub fn table(listing: &serde_json::Value) -> String {
     let mut rows: Vec<[String; 4]> = kitchens
         .iter()
         .map(|k| {
-            let name = selector(kitchens, k);
+            let name = selector(kitchens, k).1;
             let cwd = Path::new(k["cwd"].as_str().unwrap());
             // A folder under home is shown from ~, left unquoted in the command so the shell expands it.
             let (folder, cd) = match home.as_deref().and_then(|h| cwd.strip_prefix(h).ok()) {
@@ -779,10 +790,7 @@ pub fn table(listing: &serde_json::Value) -> String {
                 None => (cwd.display().to_string(), word(&cwd.to_string_lossy())),
             };
             let (state, open) = if k["running"] == true {
-                (
-                    "running",
-                    format!("kitchen attach --kitchen {}", word(name)),
-                )
+                ("running", attach(kitchens, k))
             } else {
                 ("stopped", format!("cd {cd} && kitchen open --resume"))
             };

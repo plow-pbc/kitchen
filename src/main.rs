@@ -238,10 +238,10 @@ fn run(mut cli: Cli) -> Result<()> {
             project::resolve(&root, None, &cwd, project::Lookup::Find).is_err()
         })
     {
-        cli.kitchen = match name.take() {
-            Some(name) => Some(name),
-            None => project::only_running(&root)?,
-        };
+        match name.take() {
+            Some(name) => cli.kitchen = Some(name),
+            None => cli.kitchen_id = project::only_running(&root)?,
+        }
     }
     if matches!(cli.command, Action::Update) {
         return output(&update::run(&root)?, cli.pretty);
