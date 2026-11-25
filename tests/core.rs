@@ -3589,8 +3589,128 @@ fn attach_without_a_name_opens_the_whole_kitchen_from_anywhere() {
     assert_eq!(out.stdout, b"whole test kitchen\n");
 }
 
-/// Runs the CLI with a terminal on stdin and stdout captured.
-fn on_terminal(mut command: Command) -> std::process::Output {
+#[test]
+fn attach_from_a_folder_without_a_kitchen_picks_the_only_running_one() {
+    let k = Kitchen::new();
+    let elsewhere = k.home.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let attach = || {
+        k.command()
+            .current_dir(&elsewhere)
+            .arg("attach")
+            .output()
+            .unwrap()
+    };
+    let out = attach();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        error.contains("No kitchen for this folder. Run kitchen open"),
+        "{error}"
+    );
+
+    k.open();
+    let out = attach();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, b"whole test kitchen\n");
+
+    let other = k.home.path().join("other");
+    fs::create_dir(&other).unwrap();
+    let opened = k
+        .command()
+        .current_dir(&other)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(opened.status.success());
+    let out = attach();
+    assert!(!out.status.success());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        error.contains("2 running: other, plain folder; pick one with kitchen attach NAME"),
+        "{error}"
+    );
+}
+
+#[test]
+fn ls_shows_people_a_table_whose_names_attach_and_scripts_json() {
+    let k = Kitchen::new();
+    k.open();
+    let elsewhere = k.home.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let ls = || {
+        let mut ls = k.command();
+        ls.current_dir(&elsewhere).arg("ls");
+        ls
+    };
+    let json: Value = serde_json::from_slice(&ls().output().unwrap().stdout).unwrap();
+    assert_eq!(json["kitchens"][0]["name"], "plain folder");
+    assert_eq!(json["kitchens"][0]["running"], true);
+
+    let table = printed_on_terminal(ls());
+    let lines: Vec<_> = table.lines().collect();
+    assert!(
+        lines[0].starts_with("plain folder  running  ") && lines[0].ends_with("/plain folder"),
+        "{table}"
+    );
+    assert!(lines[2].starts_with("kitchen attach NAME opens"), "{table}");
+
+    let out = k
+        .command()
+        .current_dir(&elsewhere)
+        .args(["attach", "plain folder"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, b"whole test kitchen\n");
+
+    // Two running kitchens sharing a name: the table and attach's error give their IDs, and each ID attaches.
+    let twin = k.home.path().join("twin/plain folder");
+    fs::create_dir_all(&twin).unwrap();
+    let opened = k
+        .command()
+        .current_dir(&twin)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(opened.status.success());
+    let json: Value = serde_json::from_slice(&ls().output().unwrap().stdout).unwrap();
+    let ids: Vec<_> = json["kitchens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| k["id"].as_str().unwrap().to_owned())
+        .collect();
+    let table = printed_on_terminal(ls());
+    let attach = |name: Option<&str>| {
+        let mut c = k.command();
+        c.current_dir(&elsewhere).arg("attach").args(name);
+        c.output().unwrap()
+    };
+    for id in &ids {
+        assert!(table.contains(&format!("{id}  running")), "{table}");
+        let out = attach(Some(id));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let error = String::from_utf8_lossy(&attach(None).stderr).into_owned();
+    assert!(
+        error.contains(&format!("2 running: {}, {};", ids[0], ids[1])),
+        "{error}"
+    );
+}
+
+fn pty() -> (fs::File, fs::File) {
     use std::os::fd::FromRawFd;
     let (mut controller, mut terminal) = (0, 0);
     let opened = unsafe {
@@ -3603,11 +3723,38 @@ fn on_terminal(mut command: Command) -> std::process::Output {
         )
     };
     assert_eq!(opened, 0);
-    let controller = unsafe { std::fs::File::from_raw_fd(controller) };
-    let terminal = unsafe { std::fs::File::from_raw_fd(terminal) };
+    unsafe {
+        (
+            fs::File::from_raw_fd(controller),
+            fs::File::from_raw_fd(terminal),
+        )
+    }
+}
+
+/// Runs the CLI with a terminal on stdin and stdout captured.
+fn on_terminal(mut command: Command) -> std::process::Output {
+    let (controller, terminal) = pty();
     let output = command.stdin(Stdio::from(terminal)).output().unwrap();
     drop(controller);
     output
+}
+
+/// Runs the CLI with stdout on a terminal and returns what it printed there.
+fn printed_on_terminal(mut command: Command) -> String {
+    use std::io::Read;
+    let (mut controller, terminal) = pty();
+    let mut child = command.stdout(Stdio::from(terminal)).spawn().unwrap();
+    drop(command);
+    let reader = thread::spawn(move || {
+        let mut printed = Vec::new();
+        // The terminal reports an error rather than EOF once the CLI closes it.
+        let _ = controller.read_to_end(&mut printed);
+        printed
+    });
+    assert!(child.wait().unwrap().success());
+    String::from_utf8(reader.join().unwrap())
+        .unwrap()
+        .replace("\r\n", "\n")
 }
 
 #[test]

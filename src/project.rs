@@ -723,6 +723,86 @@ pub fn list(root: &Path) -> Result<serde_json::Value> {
     Ok(serde_json::json!({"kitchens":kitchens}))
 }
 
+/// What selects `kitchen` among `kitchens`: its name, or its ID when another kitchen shares the name.
+fn selector<'a>(kitchens: &[serde_json::Value], kitchen: &'a serde_json::Value) -> &'a str {
+    let shared = kitchens
+        .iter()
+        .filter(|o| o["name"] == kitchen["name"])
+        .count()
+        > 1;
+    kitchen[if shared { "id" } else { "name" }]
+        .as_str()
+        .unwrap_or("")
+}
+
+/// The ID of the only running kitchen, None when none runs; several running is an error naming them.
+pub fn only_running(root: &Path) -> Result<Option<String>> {
+    let listing = list(root)?;
+    let kitchens = listing["kitchens"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let running: Vec<_> = kitchens
+        .iter()
+        .filter(|kitchen| kitchen["running"] == true)
+        .collect();
+    match running[..] {
+        [] => Ok(None),
+        [kitchen] => Ok(kitchen["id"].as_str().map(str::to_owned)),
+        _ => {
+            let mut names: Vec<_> = running.iter().map(|k| selector(kitchens, k)).collect();
+            names.sort();
+            bail!(
+                "no kitchen for this folder and {} running: {}; pick one with kitchen attach NAME",
+                running.len(),
+                names.join(", ")
+            )
+        }
+    }
+}
+
+/// `list` for a person: each kitchen's name, running or stopped, and folder, then how to attach.
+pub fn table(listing: &serde_json::Value, outside: bool) -> String {
+    let kitchens = listing["kitchens"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    if kitchens.is_empty() {
+        return "No kitchens here. kitchen open in a project folder starts one.\n".into();
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut rows: Vec<_> = kitchens
+        .iter()
+        .map(|k| {
+            let name = selector(kitchens, k);
+            let cwd = Path::new(k["cwd"].as_str().unwrap_or(""));
+            let folder = match home.as_deref().and_then(|h| cwd.strip_prefix(h).ok()) {
+                Some(rest) => Path::new("~").join(rest),
+                None => cwd.to_owned(),
+            };
+            let state = if k["running"] == true {
+                "running"
+            } else {
+                "stopped"
+            };
+            (name, state, folder)
+        })
+        .collect();
+    rows.sort();
+    let width = rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(0);
+    let mut out: String = rows
+        .iter()
+        .map(|(name, state, folder)| format!("{name:<width$}  {state}  {}\n", folder.display()))
+        .collect();
+    let attach = if outside {
+        "kitchen attach NAME"
+    } else {
+        "kitchen attach --kitchen NAME"
+    };
+    out += &format!(
+        "\n{attach} opens a running kitchen; kitchen open in its folder starts a stopped one.\n"
+    );
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

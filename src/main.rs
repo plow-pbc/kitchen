@@ -126,12 +126,12 @@ enum Action {
     },
     /// Show this kitchen's permissions setting and the file it came from.
     Config,
-    /// List known kitchens and running supervisors.
+    /// List kitchens: a table on a terminal, else JSON.
     Ls,
     /// Free a cook that is idle on screen but still holds a ticket, is paused or is blocked:
     /// its open ticket is reported interrupted and its queue moves on.
     Release { name: String },
-    /// Watch an agent, or every agent when no name is given. Press Ctrl-b, then d, to leave.
+    /// Watch an agent, or every agent when no name is given; outside any kitchen, NAME is a kitchen from kitchen ls, and no name the only running kitchen. Press Ctrl-b, then d, to leave.
     Attach { name: Option<String> },
     /// Show agent state and screen lines as JSON.
     Peek {
@@ -208,7 +208,7 @@ fn ensure_supervisor(home: &std::path::Path, exe: &std::path::Path) -> Result<()
         home.display()
     )
 }
-fn run(cli: Cli) -> Result<()> {
+fn run(mut cli: Cli) -> Result<()> {
     // Global flags can sit on either side of the subcommand, where clap doesn't check conflicts.
     if cli.kitchen.is_some() && cli.kitchen_id.is_some() {
         bail!("Refused: pass --kitchen NAME or --kitchen-id ID, not both.");
@@ -222,8 +222,28 @@ fn run(cli: Cli) -> Result<()> {
         return output(&roles, cli.pretty);
     }
     let root = home()?;
+    // Outside any kitchen, the NAME attach takes is a kitchen's, as ls prints it.
+    let outside = || {
+        env::current_dir().map_or(true, |cwd| {
+            project::resolve(&root, None, &cwd, project::Lookup::Find).is_err()
+        })
+    };
     if matches!(cli.command, Action::Ls) {
-        return output(&project::list(&root)?, cli.pretty);
+        let listing = project::list(&root)?;
+        if std::io::stdout().is_terminal() && !cli.pretty {
+            print!("{}", project::table(&listing, outside()));
+            return Ok(());
+        }
+        return output(&listing, cli.pretty);
+    }
+    if let Action::Attach { name } = &mut cli.command
+        && cli.kitchen.is_none()
+        && outside()
+    {
+        cli.kitchen = match name.take() {
+            Some(name) => Some(name),
+            None => project::only_running(&root)?,
+        };
     }
     if matches!(cli.command, Action::Update) {
         return output(&update::run(&root)?, cli.pretty);
