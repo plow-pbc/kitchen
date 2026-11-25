@@ -3590,64 +3590,9 @@ fn attach_without_a_name_opens_the_whole_kitchen_from_anywhere() {
 }
 
 #[test]
-fn attach_from_a_folder_without_a_kitchen_picks_the_only_running_one() {
+fn ls_shows_people_a_table_with_each_kitchens_command_and_scripts_json() {
     let k = Kitchen::new();
-    let elsewhere = k.home.path().join("elsewhere");
-    fs::create_dir(&elsewhere).unwrap();
-    let attach = || {
-        k.command()
-            .current_dir(&elsewhere)
-            .arg("attach")
-            .output()
-            .unwrap()
-    };
-    let out = attach();
-    let error = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        error.contains("No kitchen for this folder. Run kitchen open"),
-        "{error}"
-    );
-
     k.open();
-    let out = attach();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(out.stdout, b"whole test kitchen\n");
-
-    let other = k.home.path().join("other");
-    fs::create_dir(&other).unwrap();
-    let opened = k
-        .command()
-        .current_dir(&other)
-        .args(["open", "--detach"])
-        .output()
-        .unwrap();
-    assert!(opened.status.success());
-    let out = attach();
-    assert!(!out.status.success());
-    let error = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        error.contains(
-            "2 running; pick one: kitchen attach --kitchen='plain folder', kitchen attach --kitchen=other"
-        ),
-        "{error}"
-    );
-}
-
-#[test]
-fn ls_shows_people_a_table_whose_names_attach_and_scripts_json() {
-    let k = Kitchen::new();
-    let opened = k
-        .command()
-        .env("KITCHEN_TEST_ATTACH", "1")
-        .args(["open", "--detach"])
-        .output()
-        .unwrap();
-    assert!(opened.status.success());
-    k.wait(|s| agent(s, "sous")["ready"] == true);
     let home = fs::canonicalize(k.home.path()).unwrap();
     let elsewhere = home.join("elsewhere");
     fs::create_dir(&elsewhere).unwrap();
@@ -3669,33 +3614,7 @@ fn ls_shows_people_a_table_whose_names_attach_and_scripts_json() {
         "KITCHEN       STATE    FOLDER          ATTACH\n\
          plain folder  running  ~/plain folder  kitchen attach --kitchen='plain folder'\n"
     );
-    let attach = |args: &[&str]| {
-        let mut c = k.command();
-        c.current_dir(&elsewhere).args(args);
-        c.output().unwrap()
-    };
-    for args in [
-        &["attach", "plain folder"][..],
-        &["attach", "--kitchen", "plain folder"],
-    ] {
-        let out = attach(args);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(out.stdout, b"whole test kitchen\n");
-    }
-    // A selected kitchen leaves NAME an agent's.
-    let out = attach(&["attach", "--kitchen-id", &id, "sous"]);
-    assert!(
-        String::from_utf8_lossy(&out.stdout).starts_with("attached "),
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-
-    // Two kitchens sharing a name: the table and attach's error give their IDs, and each ID attaches.
+    // Two kitchens sharing a name: the table gives their IDs.
     let twin = home.join("twin/plain folder");
     fs::create_dir_all(&twin).unwrap();
     let opened = k
@@ -3722,23 +3641,6 @@ fn ls_shows_people_a_table_whose_names_attach_and_scripts_json() {
         printed_on_terminal(ls()),
         header.clone() + &running(&ids[0]) + &running(&ids[1])
     );
-    for id in &ids {
-        let out = attach(&["attach", id]);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    let error = String::from_utf8_lossy(&attach(&["attach"]).stderr).into_owned();
-    assert!(
-        error.contains(&format!(
-            "2 running; pick one: kitchen attach --kitchen-id={}, kitchen attach --kitchen-id={}",
-            ids[0], ids[1]
-        )),
-        "{error}"
-    );
-
     // A stopped kitchen's row says how to start it again.
     k.call(&["suspend"]);
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -3766,7 +3668,7 @@ fn ls_shows_people_a_table_whose_names_attach_and_scripts_json() {
 }
 
 #[test]
-fn the_commands_ls_prints_and_bare_attach_pick_the_kitchen_they_name() {
+fn the_commands_ls_prints_attach_the_kitchen_they_name() {
     let k = Kitchen::new();
     let home = fs::canonicalize(k.home.path()).unwrap();
     let elsewhere = home.join("elsewhere");
@@ -3841,51 +3743,6 @@ fn the_commands_ls_prints_and_bare_attach_pick_the_kitchen_they_name() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
-
-    // The only running kitchen's ID is a stopped kitchen's name: bare attach opens the running one.
-    for dir in [&b, &namesake, &dash] {
-        let out = k
-            .command()
-            .current_dir(dir)
-            .arg("suspend")
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while listed()["kitchens"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|k| k["running"] == true)
-        .count()
-        > 1
-    {
-        assert!(Instant::now() < deadline);
-        thread::sleep(Duration::from_millis(20));
-    }
-    let out = run("kitchen attach");
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(out.stdout, b"whole test kitchen\n");
-    let namesake_id = id_of(&listed(), &namesake).to_owned();
-    assert_eq!(
-        listed()["kitchens"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|k| k["id"] == namesake_id)
-            .unwrap()["running"],
-        false,
-        "bare attach woke the namesake"
-    );
 }
 
 /// The ID `kitchen ls` gives the kitchen of `folder`.

@@ -746,29 +746,6 @@ fn attach(kitchens: &[serde_json::Value], kitchen: &serde_json::Value) -> String
     format!("kitchen attach {flag}={}", word(value))
 }
 
-/// The ID of the only running kitchen, None when none runs; several running is an error naming them.
-pub fn only_running(root: &Path) -> Result<Option<String>> {
-    let listing = list(root)?;
-    let kitchens = listing["kitchens"].as_array().unwrap();
-    let running: Vec<_> = kitchens
-        .iter()
-        .filter(|kitchen| kitchen["running"] == true)
-        .collect();
-    match running[..] {
-        [] => Ok(None),
-        [kitchen] => Ok(Some(kitchen["id"].as_str().unwrap().to_owned())),
-        _ => {
-            let mut commands: Vec<_> = running.iter().map(|k| attach(kitchens, k)).collect();
-            commands.sort();
-            bail!(
-                "no kitchen for this folder and {} running; pick one: {}",
-                running.len(),
-                commands.join(", ")
-            )
-        }
-    }
-}
-
 /// `list` for a person: each kitchen's name, state and folder, and the command that opens it.
 pub fn table(listing: &serde_json::Value) -> String {
     let kitchens = listing["kitchens"].as_array().unwrap();
