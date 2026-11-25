@@ -4009,6 +4009,15 @@ fn ls_gives_a_running_kitchen_the_command_that_attaches_it_and_a_stopped_one_non
     let id = listed()["id"].as_str().unwrap().to_owned();
     let command = format!("kitchen attach --kitchen-id={id}");
     assert_eq!(listed()["attach_command"], command);
+    // A sous opened in the foreground, with no cook hired, leaves the host nothing to attach: as status, ls offers none.
+    let ls = k
+        .command()
+        .env("KITCHEN_TEST_NO_SESSION", "1")
+        .arg("ls")
+        .output()
+        .unwrap();
+    let foreground: Value = serde_json::from_slice(&ls.stdout).unwrap();
+    assert_eq!(foreground["kitchens"][0]["attach_command"], Value::Null);
     let elsewhere = k.home.path().join("elsewhere");
     fs::create_dir(&elsewhere).unwrap();
     let args: Vec<_> = command.split(' ').skip(1).collect();
