@@ -3374,6 +3374,39 @@ fn update(k: &Kitchen, exe: &Path, releases: &release::Releases, build: Option<u
 }
 
 #[test]
+fn update_names_each_claude_it_could_not_reload() {
+    let (k, exe) = installed_kitchen(Kitchen::new());
+    let out = k
+        .command_with(&exe)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    k.call(&["hire", "worker"]);
+    let state = k.wait(|s| agent(s, "worker")["ready"] == true);
+    // As if the worker's Claude predates the mod: this host has no screen to type into.
+    let execution = agent(&state, "worker")["execution"].as_str().unwrap();
+    fs::remove_file(
+        k.instance()
+            .join("agents")
+            .join(execution)
+            .join("mailbox/ready"),
+    )
+    .unwrap();
+    let releases = release::Releases::new();
+    releases.release(42, &fs::read(&exe).unwrap());
+    let out = update(&k, &exe, &releases, Some(41));
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let warning = answer["warnings"][0].as_str().unwrap();
+    assert!(
+        warning.contains("worker can't take tickets")
+            && warning.contains("Run /reload-plugins in it"),
+        "{answer}"
+    );
+    assert_eq!(answer["warnings"].as_array().unwrap().len(), 1, "{answer}");
+}
+
+#[test]
 fn update_restarts_running_supervisors_and_keeps_agents() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let (k, exe) = installed_kitchen(Kitchen::new());

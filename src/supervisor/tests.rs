@@ -1360,3 +1360,37 @@ fn claude_from_before_the_mod_waits_for_its_check_in() {
         "{segment}"
     );
 }
+
+#[test]
+fn an_adopted_claude_gets_reload_plugins_typed_only_into_an_idle_empty_prompt() {
+    let rule = "─".repeat(20);
+    for input in ["❯\u{a0}", "❯ half typed"] {
+        let (_home, mut s) = active();
+        let screen = format!("❯ Kitchen ticket t0\n{rule} eng ─\n{input}\n{rule}\n  idle");
+        let presses = std::rc::Rc::new(std::cell::Cell::new(0));
+        s.host = Box::new(ScreenHost {
+            screen: std::rc::Rc::new(std::cell::RefCell::new(screen)),
+            reads: Default::default(),
+            presses: presses.clone(),
+        });
+        fs::remove_file(s.home.join("agents/main-session/mailbox/ready")).unwrap();
+        s.state.agents.get_mut("eng").unwrap().handle = Handle::Hosted("pane".into());
+        s.open_mailboxes().unwrap();
+        // Mid-turn it is left alone, and once the turn ends kitchen types into it.
+        s.reload_plugins().unwrap();
+        assert_eq!(presses.get(), 0);
+        s.state.agents.get_mut("eng").unwrap().busy = false;
+        s.reload_plugins().unwrap();
+        let blocked = s.state.agents["eng"]
+            .blocked
+            .as_ref()
+            .map(|b| b.reason.clone());
+        if input == "❯\u{a0}" {
+            assert_eq!(presses.get(), 2);
+            assert!(blocked.is_none());
+        } else {
+            assert_eq!(presses.get(), 0);
+            assert!(blocked.unwrap().contains("Run /reload-plugins in it"));
+        }
+    }
+}

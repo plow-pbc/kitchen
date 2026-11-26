@@ -339,10 +339,22 @@ fn restart_supervisors(root: &Path, exe: &Path) -> (Vec<String>, Vec<String>) {
             warnings.push(format!("{name}: supervisor did not stop"));
             continue;
         }
-        match crate::ensure_supervisor(&home, exe) {
-            Ok(()) => restarted.push(name),
-            Err(err) => warnings.push(format!("{name}: {err:#}")),
+        if let Err(err) = crate::ensure_supervisor(&home, exe) {
+            warnings.push(format!("{name}: {err:#}"));
+            continue;
         }
+        // Each Claude agent checks in once it loads kitchen's delivery mod, or says why not.
+        let status =
+            crate::platform::request(&home, &crate::protocol::Request::Status { full: false });
+        let rows = status.map(|s| s["agents"].as_array().cloned().unwrap_or_default());
+        for row in rows.unwrap_or_default() {
+            if let Some(agent) = row["name"].as_str().filter(|_| row["backend"] == "claude")
+                && let Err(err) = crate::wait_for_delivery(&home, agent)
+            {
+                warnings.push(format!("{name}: {err:#}"));
+            }
+        }
+        restarted.push(name);
     }
     (restarted, warnings)
 }

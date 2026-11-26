@@ -20,6 +20,9 @@ pub struct Supervisor {
     host: Box<dyn Host>,
     closing: bool,
     last_liveness: Option<std::time::Instant>,
+    /// Claude executions adopted before their delivery mod loaded, awaiting /reload-plugins, by
+    /// agent name.
+    reload: std::collections::BTreeMap<String, String>,
     claude: claude::Claude,
     codex: codex::Runtime,
     agy: agy::Agy,
@@ -59,6 +62,7 @@ impl Supervisor {
             host,
             closing: false,
             last_liveness: None,
+            reload: Default::default(),
             claude: claude::Claude,
             codex: codex::Runtime::default(),
             agy: agy::Agy::default(),
@@ -129,7 +133,7 @@ impl Supervisor {
         self.free(name, &reason);
     }
     /// Gives every Claude execution a mailbox. One running from a build without the delivery mod
-    /// loads it when the plugin is installed, and takes tickets again once it checks in.
+    /// loads it at /reload-plugins, and takes tickets again once it checks in.
     fn open_mailboxes(&mut self) -> Result<()> {
         for a in self.state.agents.values_mut() {
             if a.backend == Backend::Claude {
@@ -137,6 +141,44 @@ impl Supervisor {
                 if a.ready && !claude::mod_ready(&self.home, a) {
                     (a.ready, a.startup_deadline) = (false, Some(crate::pause::now() + 30));
                 }
+                if matches!(a.handle, Handle::Hosted(_)) && !claude::mod_ready(&self.home, a) {
+                    self.reload.insert(a.name.clone(), a.execution.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+    /// Types /reload-plugins into each session awaiting it once it is idle. One whose prompt box
+    /// holds text, or is hidden by a dialog, is left untouched and blocked with the reason.
+    fn reload_plugins(&mut self) -> Result<()> {
+        for (name, execution) in self.reload.clone() {
+            // A relaunched agent loads the mod at its start.
+            let Some(a) = self
+                .state
+                .agents
+                .get(&name)
+                .filter(|a| a.execution == execution)
+            else {
+                self.reload.remove(&name);
+                continue;
+            };
+            let (Handle::Hosted(h), false) = (&a.handle, a.busy) else {
+                continue;
+            };
+            self.reload.remove(&name);
+            if claude::mod_ready(&self.home, a) {
+                continue;
+            }
+            let screen = self.host.screen(h, false).unwrap_or_default();
+            let typed = claude::prompt_empty(&screen)
+                && (self.host.type_text(h, "/reload-plugins")).is_ok()
+                && self.host.press(h, "Enter").is_ok();
+            if !typed {
+                let why = format!(
+                    "{name}'s Claude started before kitchen's delivery mod, and kitchen did not type /reload-plugins into it because its prompt box holds text or is hidden by a dialog. Run /reload-plugins in it so it can take tickets."
+                );
+                self.state.block(&name, "startup".into(), why);
+                self.save()?;
             }
         }
         Ok(())
@@ -1125,6 +1167,7 @@ impl Supervisor {
     }
     fn tick(&mut self) -> Result<()> {
         self.drain_events()?;
+        self.reload_plugins()?;
         let now = crate::pause::now();
         let overdue: Vec<_> = self
             .state
@@ -1139,6 +1182,9 @@ impl Supervisor {
         for name in overdue {
             let a = self.state.agents.get_mut(&name).unwrap();
             let reason = match a.backend {
+                Backend::Claude if self.reload.contains_key(&name) => format!(
+                    "{name}'s Claude is still in a turn it began before kitchen's update, so it can't take tickets yet. Kitchen types /reload-plugins into it when the turn ends, or run /reload-plugins in it now."
+                ),
                 Backend::Claude => claude::startup_problem(),
                 _ => "No startup check-in within 30 seconds; the agent may be waiting at a popup."
                     .into(),
