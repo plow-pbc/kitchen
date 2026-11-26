@@ -1360,3 +1360,41 @@ fn claude_from_before_the_mod_waits_for_its_check_in() {
         "{segment}"
     );
 }
+#[test]
+fn a_prompt_submitted_while_a_relaunch_is_checked_keeps_the_session_running() {
+    struct StopCounter(std::rc::Rc<std::cell::Cell<usize>>);
+    impl Host for StopCounter {
+        fn start(&mut self, _: &crate::session::Launch) -> Result<String> {
+            Ok("new".into())
+        }
+        fn alive(&mut self, _: &str) -> bool {
+            true
+        }
+        fn stop(&mut self, _: &str) -> Result<()> {
+            self.0.set(self.0.get() + 1);
+            Ok(())
+        }
+        fn view(&self, _: &str) -> String {
+            String::new()
+        }
+        fn close(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+    let (home, mut s) = active();
+    let stops = std::rc::Rc::new(std::cell::Cell::new(0));
+    s.host = Box::new(StopCounter(stops.clone()));
+    // An idle session from before the mod, with a conversation to resume.
+    fs::remove_dir_all(home.path().join("agents/main-session/mailbox")).unwrap();
+    let transcript = home.path().join("transcript.jsonl");
+    fs::write(&transcript, "").unwrap();
+    let a = s.state.agents.get_mut("eng").unwrap();
+    (a.busy, a.active, a.handle) = (false, None, Handle::Hosted("pane".into()));
+    (a.session, a.transcript) = (Some("main-session".into()), Some(transcript));
+    // Its prompt hook lands while the relaunch's prerequisites are checked.
+    fs::write(home.path().join("events/prompt.json"), json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"p9","prompt":"a human prompt"}}).to_string()).unwrap();
+    s.relaunch_without_mod().unwrap();
+    assert_eq!(stops.get(), 0);
+    let a = &s.state.agents["eng"];
+    assert!(a.busy && a.execution == "main-session");
+}

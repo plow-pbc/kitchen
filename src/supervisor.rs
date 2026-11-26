@@ -162,11 +162,18 @@ impl Supervisor {
             if !a.handle.alive(&mut *self.host) {
                 continue;
             }
-            fs::create_dir_all(claude::mailbox(&self.home, a))?;
+            let execution = a.execution.clone();
             // What a relaunch needs is checked while the original still runs.
             let ready = (claude::can_resume(a).then_some(()))
                 .context("its saved transcript is missing")
                 .and_then(|()| claude::check_login());
+            // A prompt submitted during the check makes it busy; it is retried on a later tick.
+            self.drain_events()?;
+            let a = &self.state.agents[&name];
+            if ready.is_ok() && (a.busy || a.execution != execution) {
+                continue;
+            }
+            fs::create_dir_all(claude::mailbox(&self.home, a))?;
             let stopped = ready.and_then(|()| a.handle.stop(&mut *self.host));
             let why = match stopped.as_ref().map(|()| self.resume_agent(&name, None)) {
                 Err(e) => format!(
