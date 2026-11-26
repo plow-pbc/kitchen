@@ -131,8 +131,9 @@ impl State {
             a.blocked = None;
         }
     }
+    /// Blocks an agent and reports it. The sous is blocked only at startup, and only in status.
     pub fn block(&mut self, name: &str, id: String, reason: String) {
-        if name == "sous" {
+        if name == "sous" && id != "startup" {
             return;
         }
         let a = self.agents.get_mut(name).unwrap();
@@ -145,6 +146,9 @@ impl State {
             since: crate::pause::now(),
             reported: true,
         });
+        if name == "sous" {
+            return;
+        }
         let text = format!("{reason}\nLook at its screen with kitchen peek {name}.");
         self.untracked(
             name,

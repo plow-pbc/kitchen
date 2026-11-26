@@ -1,4 +1,4 @@
-use crate::session::{Adapter, Events, Lifecycle};
+use crate::session::{Adapter, Backend, Events, Lifecycle};
 use crate::state::{Agent, State, Ticket};
 use crate::{platform, session::Launch, settings::Permissions};
 use anyhow::{Context, Result, bail};
@@ -166,8 +166,31 @@ impl Adapter for Claude {
     fn context(&self, home: &Path, agent: &Agent) -> Option<crate::context::Usage> {
         crate::context::read(home, &agent.execution)
     }
-    fn poll(&mut self, _: &Path, _: &State) -> Result<Events<'static>> {
-        Ok(vec![])
+    /// Reads each Claude execution's mailbox for its mod's check-in and its ticket's outcome.
+    fn poll(&mut self, home: &Path, state: &State) -> Result<Events<'static>> {
+        let mut facts = Vec::new();
+        for a in state
+            .agents
+            .values()
+            .filter(|a| a.backend == Backend::Claude)
+        {
+            if a.startup_deadline.is_some() && mod_ready(home, a) {
+                facts.push((a.name.clone(), Lifecycle::CheckedIn));
+            }
+            let delivering =
+                |t: &&Ticket| a.active.as_ref() == Some(&t.id) && t.status == "delivering";
+            let Some(t) = state.tickets.iter().find(delivering) else {
+                continue;
+            };
+            let refused = match pickup(home, a, &t.id) {
+                Pickup::Accepted => None,
+                Pickup::Refused(why) => Some(why),
+                Pickup::Waiting | Pickup::Claimed => continue,
+            };
+            let ticket = t.id.clone();
+            facts.push((a.name.clone(), Lifecycle::Delivery { ticket, refused }));
+        }
+        Ok(facts)
     }
 }
 
@@ -587,12 +610,14 @@ pub fn startup_problem() -> String {
         .output()
         .ok()
         .and_then(|out| {
-            let text = String::from_utf8_lossy(&out.stdout);
-            text.split_whitespace().next().map(String::from)
+            String::from_utf8_lossy(&out.stdout)
+                .split_whitespace()
+                .next()
+                .map(String::from)
         })
         .unwrap_or_else(|| "of unknown version".into());
     format!(
-        "Claude Code {version} did not load kitchen's delivery mod within 30 seconds, so it can't receive tickets. Mods need Claude Code 2.1.287 or later, and --safe-mode, --bare, disableAllHooks and an organization's allowManagedModsOnly turn them off. Claude may also be waiting at a popup: check with kitchen peek."
+        "Claude Code {version} did not load kitchen's delivery mod within 30 seconds, so it can't receive tickets. Mods need Claude Code 2.1.287 or later, and --safe-mode, --bare, disableAllHooks and an organization's allowManagedModsOnly turn them off. Claude may also be waiting at a popup: check with kitchen peek. A session started by an older kitchen loads the mod when /reload-plugins is run in it."
     )
 }
 

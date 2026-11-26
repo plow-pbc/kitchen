@@ -481,31 +481,26 @@ fn run(cli: Cli) -> Result<()> {
 /// Waits until a Claude agent's delivery mod has checked in, so a hire or resume that can never
 /// take tickets fails here with the supervisor's reason instead of leaving them queued.
 fn wait_for_delivery(home: &std::path::Path, name: &str) -> Result<()> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    loop {
+    for _ in 0..300 {
         let status = platform::request(home, &Request::Status { full: false })?;
-        let row = status["agents"]
-            .as_array()
-            .and_then(|rows| rows.iter().find(|row| row["name"] == name))
+        let rows = status["agents"].as_array().context("no agents")?;
+        let row = rows
+            .iter()
+            .find(|r| r["name"] == name)
             .context("the agent is gone")?;
-        let state = row["state"].as_str().unwrap_or_default();
-        if row["backend"] != "claude" || !["starting", "blocked", "exited"].contains(&state) {
-            return Ok(());
-        }
-        if state == "exited" {
-            bail!("{name}'s Claude exited before kitchen's delivery mod checked in");
-        }
-        if row["blocked"]["id"] == "startup" {
-            bail!(
+        match (row["backend"].as_str(), row["state"].as_str()) {
+            (Some("claude"), Some("starting")) => {}
+            (Some("claude"), Some("blocked" | "exited")) => bail!(
                 "{name} can't take tickets: {}",
-                row["blocked"]["reason"].as_str().unwrap_or("")
-            );
-        }
-        if std::time::Instant::now() >= deadline {
-            bail!("{name} has not checked in after a minute; see kitchen status");
+                row["blocked"]["reason"]
+                    .as_str()
+                    .unwrap_or("its Claude exited first")
+            ),
+            _ => return Ok(()),
         }
         std::thread::sleep(Duration::from_millis(200));
     }
+    bail!("{name} has not checked in after a minute; see kitchen status")
 }
 /// What a command prints for a person or a script: indented JSON. Socket lines stay one per message.
 fn output(value: &Value) -> Result<()> {
