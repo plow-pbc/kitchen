@@ -1388,6 +1388,7 @@ fn a_session_with_a_turn_that_may_still_run_is_not_relaunched() {
         }
     }
     let (home, mut s) = active();
+    s.login = || Ok(());
     let stops = std::rc::Rc::new(std::cell::Cell::new(0));
     let claude = std::process::Command::new("sleep")
         .arg("30")
@@ -1406,7 +1407,7 @@ fn a_session_with_a_turn_that_may_still_run_is_not_relaunched() {
     s.relaunch_without_mod().unwrap();
     assert_eq!(stops.get(), 0);
     let a = &s.state.agents["eng"];
-    assert!(a.busy && a.execution == "main-session");
+    assert!(a.busy && a.execution == "main-session" && a.blocked.is_none());
     // A turn the sous released is not busy, but its reply may still come.
     let a = s.state.agents.get_mut("eng").unwrap();
     (a.busy, a.prompt, a.released) = (false, None, Some("p9".into()));

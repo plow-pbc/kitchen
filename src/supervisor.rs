@@ -20,6 +20,8 @@ pub struct Supervisor {
     host: Box<dyn Host>,
     closing: bool,
     last_liveness: Option<std::time::Instant>,
+    /// Whether Claude is installed and signed in, so a relaunch can start; tests replace it.
+    login: fn() -> Result<()>,
     claude: claude::Claude,
     codex: codex::Runtime,
     agy: agy::Agy,
@@ -73,6 +75,7 @@ impl Supervisor {
             host,
             closing: false,
             last_liveness: None,
+            login: claude::check_login,
             claude: claude::Claude,
             codex: codex::Runtime::default(),
             agy: agy::Agy::default(),
@@ -186,7 +189,7 @@ impl Supervisor {
             };
             let ready = (claude::can_resume(a).then_some(()))
                 .context("its saved transcript is missing")
-                .and_then(|()| claude::check_login())
+                .and_then(|()| (self.login)())
                 .and_then(|()| process.context("its Claude process can't be found"));
             // A prompt submitted during the check makes it busy; it is retried on a later tick.
             self.drain_events()?;
