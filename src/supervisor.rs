@@ -163,14 +163,22 @@ impl Supervisor {
                 continue;
             }
             fs::create_dir_all(claude::mailbox(&self.home, a))?;
-            let stopped = claude::can_resume(a) && a.handle.stop(&mut *self.host).is_ok();
-            if !stopped || self.resume_agent(&name, None).is_err() {
-                let why = format!(
-                    "{name}'s Claude started before kitchen's delivery mod, and kitchen could not restart it on the mod with its conversation. Run /reload-plugins in it so it can take tickets."
-                );
-                self.state.block(&name, "startup".into(), why);
-                self.save()?;
-            }
+            // What a relaunch needs is checked while the original still runs.
+            let ready = (claude::can_resume(a).then_some(()))
+                .context("its saved transcript is missing")
+                .and_then(|()| claude::check_login());
+            let stopped = ready.and_then(|()| a.handle.stop(&mut *self.host));
+            let why = match stopped.as_ref().map(|()| self.resume_agent(&name, None)) {
+                Err(e) => format!(
+                    "{name}'s Claude started before kitchen's delivery mod, and kitchen left it running because it can't restart it: {e:#}. Run /reload-plugins in it so it can take tickets."
+                ),
+                Ok(Err(e)) => format!(
+                    "{name}'s Claude was stopped to restart it on kitchen's delivery mod, but the restart failed: {e:#}. Run kitchen open --resume to start it again with its conversation."
+                ),
+                Ok(Ok(_)) => continue,
+            };
+            self.state.block(&name, "startup".into(), why);
+            self.save()?;
         }
         Ok(())
     }

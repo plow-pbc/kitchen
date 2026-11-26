@@ -3431,6 +3431,33 @@ fn update_lists_a_paused_claude_that_never_checked_in() {
 }
 
 #[test]
+fn a_relaunch_that_fails_after_the_stop_says_how_to_recover() {
+    let k = Kitchen::new();
+    k.open();
+    k.call(&["hire", "worker"]);
+    let state = k.wait(|s| agent(s, "worker")["ready"] == true);
+    let pid = state["supervisor_pid"].as_i64().unwrap();
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    wait_for_exit(pid);
+    let execution = agent(&state, "worker")["execution"].as_str().unwrap();
+    fs::remove_dir_all(k.instance().join("agents").join(execution).join("mailbox")).unwrap();
+    // Nothing checked before the stop catches a broken .mcp.json; the cook's launch refuses it.
+    fs::write(k.cwd.join(".mcp.json"), "{").unwrap();
+    k.command().args(["open", "--detach"]).output().unwrap();
+    let state = k.wait(|s| agent(s, "worker")["blocked"].is_object());
+    let reason = agent(&state, "worker")["blocked"]["reason"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        reason.contains("but the restart failed: Can't start the cook"),
+        "{reason}"
+    );
+    assert!(reason.ends_with("Run kitchen open --resume to start it again with its conversation."));
+    assert!(!reason.contains("/reload-plugins"));
+}
+
+#[test]
 fn a_live_claude_from_before_the_mod_is_resumed_on_it_once() {
     let k = Kitchen::new();
     k.open();
