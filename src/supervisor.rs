@@ -161,11 +161,13 @@ impl Supervisor {
         Ok(())
     }
     /// Relaunches each idle session that predates the delivery mod, resuming its conversation, so
-    /// it loads the mod at start. One that is mid-turn waits for its turn to end.
+    /// it loads the mod at start. One that is mid-turn, or whose released turn has not ended,
+    /// waits for its turn to end.
     fn relaunch_without_mod(&mut self) -> Result<()> {
         let names = self.state.agents.values().filter(|a| {
             a.backend == Backend::Claude
                 && !a.busy
+                && a.released.is_none()
                 && matches!(a.handle, Handle::Hosted(_))
                 && !claude::mailbox(&self.home, a).exists()
         });
@@ -189,7 +191,7 @@ impl Supervisor {
             // A prompt submitted during the check makes it busy; it is retried on a later tick.
             self.drain_events()?;
             let a = &self.state.agents[&name];
-            if ready.is_ok() && (a.busy || a.execution != execution) {
+            if ready.is_ok() && (a.busy || a.released.is_some() || a.execution != execution) {
                 continue;
             }
             fs::create_dir_all(claude::mailbox(&self.home, a))?;

@@ -1361,9 +1361,13 @@ fn claude_from_before_the_mod_waits_for_its_check_in() {
     );
 }
 #[test]
-fn a_prompt_submitted_while_a_relaunch_is_checked_keeps_the_session_running() {
-    struct StopCounter(std::rc::Rc<std::cell::Cell<usize>>);
+fn a_session_with_a_turn_that_may_still_run_is_not_relaunched() {
+    // Stands in for the session's Claude process; a stop ends it.
+    struct StopCounter(std::rc::Rc<std::cell::Cell<usize>>, std::process::Child);
     impl Host for StopCounter {
+        fn process(&self, _: &str) -> Option<platform::Process> {
+            platform::Process::capture(self.1.id()).ok()
+        }
         fn start(&mut self, _: &crate::session::Launch) -> Result<String> {
             Ok("new".into())
         }
@@ -1372,6 +1376,8 @@ fn a_prompt_submitted_while_a_relaunch_is_checked_keeps_the_session_running() {
         }
         fn stop(&mut self, _: &str) -> Result<()> {
             self.0.set(self.0.get() + 1);
+            self.1.kill()?;
+            self.1.wait()?;
             Ok(())
         }
         fn view(&self, _: &str) -> String {
@@ -1383,7 +1389,11 @@ fn a_prompt_submitted_while_a_relaunch_is_checked_keeps_the_session_running() {
     }
     let (home, mut s) = active();
     let stops = std::rc::Rc::new(std::cell::Cell::new(0));
-    s.host = Box::new(StopCounter(stops.clone()));
+    let claude = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    s.host = Box::new(StopCounter(stops.clone(), claude));
     // An idle session from before the mod, with a conversation to resume.
     fs::remove_dir_all(home.path().join("agents/main-session/mailbox")).unwrap();
     let transcript = home.path().join("transcript.jsonl");
@@ -1397,4 +1407,10 @@ fn a_prompt_submitted_while_a_relaunch_is_checked_keeps_the_session_running() {
     assert_eq!(stops.get(), 0);
     let a = &s.state.agents["eng"];
     assert!(a.busy && a.execution == "main-session");
+    // A turn the sous released is not busy, but its reply may still come.
+    let a = s.state.agents.get_mut("eng").unwrap();
+    (a.busy, a.prompt, a.released) = (false, None, Some("p9".into()));
+    s.relaunch_without_mod().unwrap();
+    assert_eq!(stops.get(), 0);
+    assert!(!claude::mailbox(&s.home, &s.state.agents["eng"]).exists());
 }
