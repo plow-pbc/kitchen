@@ -40,7 +40,13 @@ if sys.argv[1:2] == ['resume']:
         time.sleep(1)
 
 import signal
-signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+def stop(*_):
+    # A test can make this agent take a moment to exit, as Claude does.
+    if (home / 'slow-exit').exists():
+        time.sleep(1)
+        (root / 'exited').touch()
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stop)
 mailbox = root / 'mailbox'
 binary = str(home / 'bin/kitchen')
 

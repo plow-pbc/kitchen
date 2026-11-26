@@ -24,6 +24,20 @@ pub struct Supervisor {
     codex: codex::Runtime,
     agy: agy::Agy,
 }
+/// Waits for a stopped process to exit, killing it after 10 seconds, so no session is resumed
+/// while its old process still runs.
+fn exited(process: &platform::Process) -> Result<()> {
+    for tick in 0..120 {
+        if !process.alive() {
+            return Ok(());
+        }
+        if tick == 100 {
+            platform::kill(process.pid);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    bail!("its old Claude (pid {}) did not exit", process.pid)
+}
 /// The one place core picks a backend.
 fn adapter<'a>(
     claude: &'a mut claude::Claude,
@@ -164,9 +178,14 @@ impl Supervisor {
             }
             let execution = a.execution.clone();
             // What a relaunch needs is checked while the original still runs.
+            let process = match &a.handle {
+                Handle::Hosted(h) => self.host.process(h),
+                _ => None,
+            };
             let ready = (claude::can_resume(a).then_some(()))
                 .context("its saved transcript is missing")
-                .and_then(|()| claude::check_login());
+                .and_then(|()| claude::check_login())
+                .and_then(|()| process.context("its Claude process can't be found"));
             // A prompt submitted during the check makes it busy; it is retried on a later tick.
             self.drain_events()?;
             let a = &self.state.agents[&name];
@@ -174,8 +193,9 @@ impl Supervisor {
                 continue;
             }
             fs::create_dir_all(claude::mailbox(&self.home, a))?;
-            let stopped = ready.and_then(|()| a.handle.stop(&mut *self.host));
-            let why = match stopped.as_ref().map(|()| self.resume_agent(&name, None)) {
+            let stopped = ready.and_then(|p| a.handle.stop(&mut *self.host).map(|()| p));
+            let resumed = stopped.map(|p| exited(&p).and_then(|()| self.resume_agent(&name, None)));
+            let why = match resumed {
                 Err(e) => format!(
                     "{name}'s Claude started before kitchen's delivery mod, and kitchen left it running because it can't restart it: {e:#}. Run /reload-plugins in it so it can take tickets."
                 ),

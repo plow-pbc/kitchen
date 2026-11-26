@@ -3473,6 +3473,7 @@ fn a_live_claude_from_before_the_mod_is_resumed_on_it_once() {
     };
     // A session launched by a build without the mod has no mailbox.
     restart(&k);
+    fs::write(k.instance().join("slow-exit"), "").unwrap();
     let agents = k.instance().join("agents");
     fs::remove_dir_all(
         agents
@@ -3484,6 +3485,19 @@ fn a_live_claude_from_before_the_mod_is_resumed_on_it_once() {
     let after = k.wait(|s| agent(s, "worker")["ready"] == true);
     let new = agent(&after, "worker");
     assert_ne!(new["execution"], old["execution"]);
+    // The old process had exited before the new one started on the same conversation.
+    let modified = |path: PathBuf| fs::metadata(path).unwrap().modified().unwrap();
+    let old_exit = modified(
+        agents
+            .join(old["execution"].as_str().unwrap())
+            .join("exited"),
+    );
+    let new_start = modified(
+        agents
+            .join(new["execution"].as_str().unwrap())
+            .join("launch-args.json"),
+    );
+    assert!(old_exit <= new_start);
     let args = fs::read_to_string(
         agents
             .join(new["execution"].as_str().unwrap())
