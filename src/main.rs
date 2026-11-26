@@ -489,13 +489,14 @@ fn wait_for_delivery(home: &std::path::Path, name: &str) -> Result<()> {
             .find(|r| r["name"] == name)
             .context("the agent is gone")?;
         match (row["backend"].as_str(), row["state"].as_str()) {
-            (Some("claude"), Some("starting")) => {}
             (Some("claude"), Some("blocked" | "exited")) => bail!(
                 "{name} can't take tickets: {}",
                 row["blocked"]["reason"]
                     .as_str()
                     .unwrap_or("its Claude exited first")
             ),
+            // A paused agent may not have checked in either.
+            (Some("claude"), _) if row["ready"] != true => {}
             _ => return Ok(()),
         }
         std::thread::sleep(Duration::from_millis(200));

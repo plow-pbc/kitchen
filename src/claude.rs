@@ -603,16 +603,6 @@ pub fn retire(home: &Path, agent: &Agent) {
     let _ = fs::remove_dir_all(mailbox(home, agent));
 }
 
-/// Whether Claude's prompt box, the `❯` line between two rules (the upper one may carry the
-/// session's name), is on `screen` and empty, so typing into it overwrites nothing.
-pub fn prompt_empty(screen: &str) -> bool {
-    let rule = |l: &str| l.starts_with('─') && l.ends_with('─');
-    let lines: Vec<_> = screen.lines().map(str::trim).collect();
-    let mut boxes = lines.windows(3).filter(|w| rule(w[0]) && rule(w[2]));
-    let input = boxes.next_back().and_then(|w| w[1].strip_prefix('❯'));
-    input.is_some_and(|rest| rest.trim().is_empty())
-}
-
 /// Why a Claude session never confirmed that kitchen's delivery mod loaded.
 pub fn startup_problem() -> String {
     let version = Command::new("claude")

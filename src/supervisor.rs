@@ -20,9 +20,6 @@ pub struct Supervisor {
     host: Box<dyn Host>,
     closing: bool,
     last_liveness: Option<std::time::Instant>,
-    /// Claude executions adopted before their delivery mod loaded, awaiting /reload-plugins, by
-    /// agent name.
-    reload: std::collections::BTreeMap<String, String>,
     claude: claude::Claude,
     codex: codex::Runtime,
     agy: agy::Agy,
@@ -62,7 +59,6 @@ impl Supervisor {
             host,
             closing: false,
             last_liveness: None,
-            reload: Default::default(),
             claude: claude::Claude,
             codex: codex::Runtime::default(),
             agy: agy::Agy::default(),
@@ -132,50 +128,45 @@ impl Supervisor {
         }
         self.free(name, &reason);
     }
-    /// Gives every Claude execution a mailbox. One running from a build without the delivery mod
-    /// loads it at /reload-plugins, and takes tickets again once it checks in.
+    /// Gives every Claude execution a mailbox, except a live session launched by a build without
+    /// the delivery mod. That one has none until `relaunch_without_mod` resumes it on the mod, so
+    /// the missing mailbox marks it across restarts and it is relaunched at most once.
     fn open_mailboxes(&mut self) -> Result<()> {
         for a in self.state.agents.values_mut() {
             if a.backend == Backend::Claude {
-                fs::create_dir_all(claude::mailbox(&self.home, a))?;
                 if a.ready && !claude::mod_ready(&self.home, a) {
                     (a.ready, a.startup_deadline) = (false, Some(crate::pause::now() + 30));
                 }
-                if matches!(a.handle, Handle::Hosted(_)) && !claude::mod_ready(&self.home, a) {
-                    self.reload.insert(a.name.clone(), a.execution.clone());
+                let mailbox = claude::mailbox(&self.home, a);
+                let hosted = matches!(a.handle, Handle::Hosted(_));
+                if mailbox.exists() || !hosted || !a.handle.alive(&mut *self.host) {
+                    fs::create_dir_all(mailbox)?;
                 }
             }
         }
         Ok(())
     }
-    /// Types /reload-plugins into each session awaiting it once it is idle. One whose prompt box
-    /// holds text, or is hidden by a dialog, is left untouched and blocked with the reason.
-    fn reload_plugins(&mut self) -> Result<()> {
-        for (name, execution) in self.reload.clone() {
-            // A relaunched agent loads the mod at its start.
-            let Some(a) = self
-                .state
-                .agents
-                .get(&name)
-                .filter(|a| a.execution == execution)
-            else {
-                self.reload.remove(&name);
-                continue;
-            };
-            let (Handle::Hosted(h), false) = (&a.handle, a.busy) else {
-                continue;
-            };
-            self.reload.remove(&name);
-            if claude::mod_ready(&self.home, a) {
+    /// Relaunches each idle session that predates the delivery mod, resuming its conversation, so
+    /// it loads the mod at start. One that is mid-turn waits for its turn to end.
+    fn relaunch_without_mod(&mut self) -> Result<()> {
+        let names = self.state.agents.values().filter(|a| {
+            a.backend == Backend::Claude
+                && !a.busy
+                && matches!(a.handle, Handle::Hosted(_))
+                && !claude::mailbox(&self.home, a).exists()
+        });
+        let names: Vec<_> = names.map(|a| a.name.clone()).collect();
+        for name in names {
+            // A session that exited has its mailbox retired; it is not this one.
+            let a = &self.state.agents[&name];
+            if !a.handle.alive(&mut *self.host) {
                 continue;
             }
-            let screen = self.host.screen(h, false).unwrap_or_default();
-            let typed = claude::prompt_empty(&screen)
-                && (self.host.type_text(h, "/reload-plugins")).is_ok()
-                && self.host.press(h, "Enter").is_ok();
-            if !typed {
+            fs::create_dir_all(claude::mailbox(&self.home, a))?;
+            let stopped = claude::can_resume(a) && a.handle.stop(&mut *self.host).is_ok();
+            if !stopped || self.resume_agent(&name, None).is_err() {
                 let why = format!(
-                    "{name}'s Claude started before kitchen's delivery mod, and kitchen did not type /reload-plugins into it because its prompt box holds text or is hidden by a dialog. Run /reload-plugins in it so it can take tickets."
+                    "{name}'s Claude started before kitchen's delivery mod, and kitchen could not restart it on the mod with its conversation. Run /reload-plugins in it so it can take tickets."
                 );
                 self.state.block(&name, "startup".into(), why);
                 self.save()?;
@@ -683,7 +674,7 @@ impl Supervisor {
                 if !*full {
                     let agents:Vec<_>=self.state.agents.values().map(|a| {
                         let alive=a.handle.alive(&mut *self.host);
-                        let mut row = json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":a.state(alive),"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"blocked":a.blocked});
+                        let mut row = json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":a.state(alive),"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"blocked":a.blocked,"ready":a.ready});
                         let queued_at = self.state.tickets.iter().find(|t| a.active.as_ref() == Some(&t.id)).and_then(|t| t.queued_at);
                         if let Some(at) = queued_at {
                             row["active_seconds"] = json!(crate::pause::now().saturating_sub(at));
@@ -1167,7 +1158,7 @@ impl Supervisor {
     }
     fn tick(&mut self) -> Result<()> {
         self.drain_events()?;
-        self.reload_plugins()?;
+        self.relaunch_without_mod()?;
         let now = crate::pause::now();
         let overdue: Vec<_> = self
             .state
@@ -1182,8 +1173,8 @@ impl Supervisor {
         for name in overdue {
             let a = self.state.agents.get_mut(&name).unwrap();
             let reason = match a.backend {
-                Backend::Claude if self.reload.contains_key(&name) => format!(
-                    "{name}'s Claude is still in a turn it began before kitchen's update, so it can't take tickets yet. Kitchen types /reload-plugins into it when the turn ends, or run /reload-plugins in it now."
+                Backend::Claude if !claude::mailbox(&self.home, a).exists() => format!(
+                    "{name}'s Claude is still in a turn it began before kitchen's update, so it can't take tickets yet. Kitchen restarts it on the delivery mod, with its conversation, when the turn ends."
                 ),
                 Backend::Claude => claude::startup_problem(),
                 _ => "No startup check-in within 30 seconds; the agent may be waiting at a popup."

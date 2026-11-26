@@ -3374,7 +3374,7 @@ fn update(k: &Kitchen, exe: &Path, releases: &release::Releases, build: Option<u
 }
 
 #[test]
-fn update_names_each_claude_it_could_not_reload() {
+fn update_lists_a_paused_claude_that_never_checked_in() {
     let (k, exe) = installed_kitchen(Kitchen::new());
     let out = k
         .command_with(&exe)
@@ -3384,7 +3384,10 @@ fn update_names_each_claude_it_could_not_reload() {
     assert!(out.status.success());
     k.call(&["hire", "worker"]);
     let state = k.wait(|s| agent(s, "worker")["ready"] == true);
-    // As if the worker's Claude predates the mod: this host has no screen to type into.
+    let pid = state["supervisor_pid"].as_i64().unwrap() as i32;
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    wait_for_exit(pid.into());
+    // Rate-limited, and its mod has not checked in; its startup check-in is due in a few seconds.
     let execution = agent(&state, "worker")["execution"].as_str().unwrap();
     fs::remove_file(
         k.instance()
@@ -3393,17 +3396,105 @@ fn update_names_each_claude_it_could_not_reload() {
             .join("mailbox/ready"),
     )
     .unwrap();
+    let path = k.instance().join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let due = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 6;
+    let worker = &mut saved["agents"]["worker"];
+    (
+        worker["paused"],
+        worker["ready"],
+        worker["startup_deadline"],
+    ) = (json!("rate limited"), json!(false), json!(due));
+    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    // The sous is still running, so open only starts the supervisor.
+    k.command_with(&exe)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
     let releases = release::Releases::new();
     releases.release(42, &fs::read(&exe).unwrap());
     let out = update(&k, &exe, &releases, Some(41));
     let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let warning = answer["warnings"][0].as_str().unwrap();
+    let warnings = answer["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{answer}");
     assert!(
-        warning.contains("worker can't take tickets")
-            && warning.contains("Run /reload-plugins in it"),
+        warnings[0]
+            .as_str()
+            .unwrap()
+            .contains("worker can't take tickets"),
         "{answer}"
     );
-    assert_eq!(answer["warnings"].as_array().unwrap().len(), 1, "{answer}");
+}
+
+#[test]
+fn a_live_claude_from_before_the_mod_is_resumed_on_it_once() {
+    let k = Kitchen::new();
+    k.open();
+    k.call(&["hire", "worker"]);
+    let before = k.wait(|s| agent(s, "worker")["ready"] == true);
+    let old = agent(&before, "worker").clone();
+    let restart = |k: &Kitchen| {
+        let pid = k.call(&["status", "--full"])["supervisor_pid"]
+            .as_i64()
+            .unwrap() as i32;
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        wait_for_exit(pid.into());
+    };
+    // A session launched by a build without the mod has no mailbox.
+    restart(&k);
+    let agents = k.instance().join("agents");
+    fs::remove_dir_all(
+        agents
+            .join(old["execution"].as_str().unwrap())
+            .join("mailbox"),
+    )
+    .unwrap();
+    k.command().args(["open", "--detach"]).output().unwrap();
+    let after = k.wait(|s| agent(s, "worker")["ready"] == true);
+    let new = agent(&after, "worker");
+    assert_ne!(new["execution"], old["execution"]);
+    let args = fs::read_to_string(
+        agents
+            .join(new["execution"].as_str().unwrap())
+            .join("launch-args.json"),
+    )
+    .unwrap();
+    assert!(
+        args.contains(&format!(
+            r#""--resume", "{}""#,
+            old["session"].as_str().unwrap()
+        )),
+        "{args}"
+    );
+    let id = k.call(&["ticket", "worker", "after the relaunch"])["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == id)
+    });
+    // It has a mailbox now, so a later restart before its check-in does not relaunch it again.
+    restart(&k);
+    fs::remove_file(
+        agents
+            .join(new["execution"].as_str().unwrap())
+            .join("mailbox/ready"),
+    )
+    .unwrap();
+    k.command().args(["open", "--detach"]).output().unwrap();
+    thread::sleep(Duration::from_millis(1500));
+    assert_eq!(
+        agent(&k.call(&["status", "--full"]), "worker")["execution"],
+        new["execution"]
+    );
 }
 
 #[test]
