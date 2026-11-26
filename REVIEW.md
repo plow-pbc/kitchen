@@ -51,10 +51,11 @@ runs it.
   an explicit "unsupported", never a silent no-op. Kitchen has two hosts: tmux
   and a test-only child-process host.
 - **Tickets go through each agent's own message interface**, not typed
-  keystrokes: Claude's cross-session inbox, Codex's app-server `turn/start`.
+  keystrokes: for Claude, a mailbox file kitchen's delivery mod submits as a
+  prompt; for Codex, the app-server's `turn/start`.
 - **Reports come back through hooks** (`kitchen hook`), saved to state before
-  the sous is told through its Claude inbox (batched when several land
-  together), and replayed until the sous acknowledges them. The fallback is
+  the sous is told through its mailbox, and replayed until the sous
+  acknowledges them. The fallback is
   the sous pulling `kitchen reports`, not an MCP channel.
 - **Every agent launch is an execution with its own id**, carried by its hooks
   and adapter events; an event from a replaced execution never completes a

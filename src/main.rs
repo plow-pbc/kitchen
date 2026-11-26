@@ -377,6 +377,17 @@ fn run(cli: Cli) -> Result<()> {
             } else {
                 None
             };
+            // A cook's ticket names its sender: an agent of this kitchen or another, or a shell.
+            let from = (name != "sous")
+                .then(|| -> Result<String> {
+                    let agent = env::var("KITCHEN_AGENT").unwrap_or_else(|_| "sous".into());
+                    Ok(match project::agent_instance(&root)? {
+                        Some(own) if own == fs::canonicalize(&home)? => agent,
+                        Some(own) => format!("{}/{agent}", project::read(&own)?.name),
+                        None => "outside".into(),
+                    })
+                })
+                .transpose()?;
             if reply_to.is_some() && origin.is_none() {
                 bail!(
                     "Refused: --reply-to requires a sending kitchen. Run it from the replying kitchen's sous and use --kitchen to name the original sender."
@@ -387,6 +398,7 @@ fn run(cli: Cli) -> Result<()> {
                 text,
                 origin,
                 reply_to,
+                from,
             }
         }
         Action::Reports { ack } => Request::Reports { ack },
@@ -413,6 +425,14 @@ fn run(cli: Cli) -> Result<()> {
         Some(_locks) => supervisor::close_stopped(&home)?,
         None => platform::request(&home, &request)?,
     };
+    if matches!(request, Request::Hire { .. } | Request::Open { .. })
+        && response["launch"].is_null()
+        && response.get("attach").is_none()
+        && response["already_running"] != true
+        && let Some(name) = response["agent"].as_str()
+    {
+        wait_for_delivery(&home, name)?;
+    }
     // A supervisor from an older build closes without deleting the kitchen or saying whether it did.
     if response["closed"] == true
         && response.get("deleted").is_none()
@@ -457,6 +477,31 @@ fn run(cli: Cli) -> Result<()> {
         obj.remove("launch");
     }
     output(&response)
+}
+/// Waits until a Claude agent's delivery mod has checked in, so a hire or resume that can never
+/// take tickets fails here with the supervisor's reason instead of leaving them queued.
+fn wait_for_delivery(home: &std::path::Path, name: &str) -> Result<()> {
+    for _ in 0..300 {
+        let status = platform::request(home, &Request::Status { full: false })?;
+        let rows = status["agents"].as_array().context("no agents")?;
+        let row = rows
+            .iter()
+            .find(|r| r["name"] == name)
+            .context("the agent is gone")?;
+        match (row["backend"].as_str(), row["state"].as_str()) {
+            (Some("claude"), Some("blocked" | "exited")) => bail!(
+                "{name} can't take tickets: {}",
+                row["blocked"]["reason"]
+                    .as_str()
+                    .unwrap_or("its Claude exited first")
+            ),
+            // A paused agent may not have checked in either.
+            (Some("claude"), _) if row["ready"] != true => {}
+            _ => return Ok(()),
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    bail!("{name} has not checked in after a minute; see kitchen status")
 }
 /// What a command prints for a person or a script: indented JSON. Socket lines stay one per message.
 fn output(value: &Value) -> Result<()> {

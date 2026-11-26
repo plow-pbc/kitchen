@@ -91,15 +91,17 @@ impl Kitchen {
             thread::sleep(Duration::from_millis(30));
         }
     }
+    /// Leaves a prompt in the agent's mailbox, as its delivery mod would pick one up.
     fn send(&self, agent: &Value, text: &str) {
-        use std::os::unix::net::UnixStream;
-        let mut s = UnixStream::connect(agent["socket"].as_str().unwrap()).unwrap();
-        writeln!(
-            s,
-            "{}",
-            json!({"type":"user","message":{"role":"user","content":text}})
-        )
-        .unwrap();
+        let execution = agent["execution"].as_str().unwrap();
+        let mailbox = self
+            .instance()
+            .join("agents")
+            .join(execution)
+            .join("mailbox");
+        let tmp = mailbox.join("send.tmp");
+        fs::write(&tmp, json!({"execution":execution,"text":text}).to_string()).unwrap();
+        fs::rename(tmp, mailbox.join(format!("{}.json", uuid::Uuid::new_v4()))).unwrap();
     }
     fn open(&self) {
         self.call(&["open", "--detach"]);
@@ -206,10 +208,11 @@ fn plain_process_roundtrip_queue_replay_and_nested_hooks() {
         .join(sous["execution"].as_str().unwrap())
         .join("received.jsonl");
     k.wait(|s| s["reports"][0]["sent_to"].is_string());
+    let received = fs::read_to_string(&received).unwrap();
+    assert!(received.contains("Cook worker"));
     assert!(
-        fs::read_to_string(&received)
-            .unwrap()
-            .contains("Cook worker")
+        received.contains("From: sous\\nWrite the test result"),
+        "{received}"
     );
     let first = k.call(&["ticket", "worker", "sleep=0.6 first"])["ticket"]
         .as_str()
@@ -357,7 +360,14 @@ fn hook_ignores_state_from_a_newer_kitchen() {
     // The test host owns a hook whose parent is the handle's process, so this cook owns the hook.
     state["agents"]["worker"]["handle"] = json!({"Hosted": std::process::id().to_string()});
     let execution = state["agents"]["worker"]["execution"].clone();
-    for (version, recorded) in [(1, true), (2, true), (3, true), (4, false), (0, false)] {
+    for (version, recorded) in [
+        (1, true),
+        (2, true),
+        (3, true),
+        (4, true),
+        (5, false),
+        (0, false),
+    ] {
         let home = k.home.path().join(format!("kitchens/v{version}"));
         fs::create_dir_all(home.join("events")).unwrap();
         state["version"] = json!(version);
@@ -432,14 +442,13 @@ fn report_while_sous_is_down_replays_on_reopen() {
     unsafe {
         libc::kill(pid, libc::SIGTERM);
     }
-    let state = k.wait(|s| {
+    k.wait(|s| {
         s["reports"]
             .as_array()
             .unwrap()
             .iter()
             .any(|r| r["ticket"] == id)
     });
-    assert!(state["reports"][0]["sent_to"].is_null());
     k.call(&["open", "--detach"]);
     let state = k.wait(|s| s["reports"][0]["sent_to"].is_string());
     assert_ne!(agent(&state, "sous")["execution"], old);
@@ -517,12 +526,9 @@ fn confirmed_delivery_survives_restart() {
                 .any(|r| r["ticket"] == id)
         });
         assert_eq!(state["reports"][0]["outcome"], "completed");
-        assert!(
-            state["reports"][0]["text"]
-                .as_str()
-                .unwrap()
-                .contains("Completed by worker")
-        );
+        let text = state["reports"][0]["text"].as_str().unwrap();
+        // The ticket came from this test's shell, not the sous.
+        assert!(text.contains("Completed by worker") && text.contains("\nFrom: outside\n"));
         thread::sleep(Duration::from_millis(900));
         let received = fs::read_to_string(
             k.instance()
@@ -599,38 +605,56 @@ fn one_home_hosts_two_project_folders() {
 }
 
 #[test]
-fn uncertain_send_is_interrupted_without_resending() {
-    let k = Kitchen::new();
-    k.open();
-    k.call(&["hire", "worker"]);
-    k.wait(|s| agent(s, "worker")["ready"] == true);
-    let state = k.call(&["status", "--full"]);
-    unsafe {
-        libc::kill(
-            state["supervisor_pid"].as_i64().unwrap() as i32,
-            libc::SIGKILL,
+fn a_supervisor_crash_mid_delivery_resends_only_an_unclaimed_ticket() {
+    for claimed in [false, true] {
+        let k = Kitchen::new();
+        k.open();
+        k.call(&["hire", "worker"]);
+        let state = k.wait(|s| agent(s, "worker")["ready"] == true);
+        let mailbox = k
+            .instance()
+            .join("agents")
+            .join(agent(&state, "worker")["execution"].as_str().unwrap())
+            .join("mailbox");
+        unsafe {
+            libc::kill(
+                state["supervisor_pid"].as_i64().unwrap() as i32,
+                libc::SIGKILL,
+            );
+        }
+        thread::sleep(Duration::from_millis(100));
+        let path = k.instance().join("state.json");
+        let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        state["tickets"].as_array_mut().unwrap().push(
+            json!({"id":"uncertain","cook":"worker","text":"must not resend","status":"delivering"}),
         );
+        state["agents"]["worker"]["active"] = json!("uncertain");
+        state["agents"]["worker"]["busy"] = json!(true);
+        fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+        // A claim left without its delivery: settling withdrew it, then the supervisor died.
+        if claimed {
+            fs::create_dir(mailbox.join("uncertain.claimed")).unwrap();
+        }
+        let output = k.command().args(["open", "--detach"]).output().unwrap();
+        assert!(String::from_utf8_lossy(&output.stderr).contains("attach sous"));
+        let state = k.wait(|s| !s["reports"].as_array().unwrap().is_empty());
+        let report = &state["reports"][0];
+        let received = fs::read_to_string(mailbox.parent().unwrap().join("received.jsonl"))
+            .unwrap_or_default();
+        if claimed {
+            assert_eq!(report["outcome"], "interrupted");
+            assert!(
+                report["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("may not have run")
+            );
+            assert!(!received.contains("must not resend"), "{received}");
+        } else {
+            assert_eq!(report["outcome"], "completed");
+            assert_eq!(received.matches("must not resend").count(), 1, "{received}");
+        }
     }
-    thread::sleep(Duration::from_millis(100));
-    let path = k.instance().join("state.json");
-    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    state["tickets"].as_array_mut().unwrap().push(
-        json!({"id":"uncertain","cook":"worker","text":"must not resend","status":"delivering"}),
-    );
-    state["agents"]["worker"]["active"] = json!("uncertain");
-    state["agents"]["worker"]["busy"] = json!(true);
-    fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
-    let output = k.command().args(["open", "--detach"]).output().unwrap();
-    assert!(String::from_utf8_lossy(&output.stderr).contains("attach sous"));
-    let state = k.wait(|s| !s["reports"].as_array().unwrap().is_empty());
-    assert_eq!(state["reports"][0]["outcome"], "interrupted");
-    let received = k
-        .instance()
-        .join("agents")
-        .join(agent(&state, "worker")["execution"].as_str().unwrap())
-        .join("received.jsonl");
-    assert!(!received.exists());
-    assert_eq!(agent(&state, "worker")["busy"], false);
 }
 
 #[test]
@@ -810,7 +834,7 @@ fn control_request_can_arrive_after_accept() {
     assert!(response.ends_with('\n'), "{response}");
     assert_eq!(
         serde_json::from_str::<Value>(&response).unwrap(),
-        json!({"ok":true,"backends":["claude","codex","agy"],"version":3})
+        json!({"ok":true,"backends":["claude","codex","agy"],"version":4})
     );
 }
 
@@ -819,10 +843,10 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     use std::{io::Read, os::unix::net::UnixStream};
     let k = Kitchen::new();
     k.open();
-    assert_eq!(k.call(&["status"])["version"], 3);
+    assert_eq!(k.call(&["status"])["version"], 4);
     let state_path = k.instance().join("state.json");
     let state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
-    assert_eq!(state["version"], 3);
+    assert_eq!(state["version"], 4);
     let send = |line: &str| {
         let mut stream =
             UnixStream::connect(runtime::socket_path(&k.instance(), "control.sock").unwrap())
@@ -841,7 +865,7 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
         r#"UNSUPPORTED: this kitchen doesn't know the request op "frobnicate"."#
     );
     let before = k.call(&["status", "--full"]);
-    let refused = send(r#"{"op":"wake","version":4}"#)["error"]
+    let refused = send(r#"{"op":"wake","version":5}"#)["error"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -850,7 +874,7 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     assert_eq!(
         refused,
         format!(
-            "UNSUPPORTED: this kitchen's supervisor (pid {pid}) runs an older build and reads up to format version 3, but the request uses version 4. Restart it with kill {pid}, then kitchen --kitchen-id {id} open --resume."
+            "UNSUPPORTED: this kitchen's supervisor (pid {pid}) runs an older build and reads up to format version 4, but the request uses version 5. Restart it with kill {pid}, then kitchen --kitchen-id {id} open --resume."
         )
     );
     // Run the two commands the refusal prints, from a folder that belongs to no kitchen.
@@ -904,13 +928,13 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     let saved = fs::read(&state_path).unwrap();
     close_keeping_record(&k);
     let mut state: Value = serde_json::from_slice(&saved).unwrap();
-    state["version"] = json!(4);
+    state["version"] = json!(5);
     fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let out = k.command().args(["open", "--detach"]).output().unwrap();
     assert!(!out.status.success());
     let log = fs::read_to_string(k.instance().join("supervisor.log")).unwrap();
     assert!(
-        log.contains("UNSUPPORTED: state file") && log.contains("uses kitchen format version 4"),
+        log.contains("UNSUPPORTED: state file") && log.contains("uses kitchen format version 5"),
         "{log}"
     );
 }
@@ -1203,7 +1227,7 @@ fn peer_acceptance_completes_without_report_and_reply_is_a_ticket() {
             .unwrap(),
     )
     .unwrap();
-    let text = frame["message"]["content"].as_str().unwrap();
+    let text = frame["text"].as_str().unwrap();
     assert!(text.contains("Answer to your ticket"));
     assert!(!text.contains("Reply when ready"));
 }
@@ -1318,8 +1342,8 @@ fn shell_tickets_the_sous_from_outside_any_kitchen_and_its_own_folder() {
     for (_, _, text, _) in sent {
         let frame: Value =
             serde_json::from_str(received.lines().find(|l| l.contains(text)).unwrap()).unwrap();
-        let content = frame["message"]["content"].as_str().unwrap();
-        assert!(content.contains("from-name=\"outside\""), "{content}");
+        let content = frame["text"].as_str().unwrap();
+        assert!(content.contains("\nFrom: outside\n"), "{content}");
         assert!(
             content.contains("From outside any kitchen (a shell or script). There is no reply route; report the result to the head chef."),
             "{content}"
@@ -1530,7 +1554,7 @@ fn peer_reply_uses_instance_id_when_project_names_collide() {
         thread::sleep(Duration::from_millis(20));
     };
     let frame: Value = serde_json::from_str(received.lines().next().unwrap()).unwrap();
-    let text = frame["message"]["content"].as_str().unwrap();
+    let text = frame["text"].as_str().unwrap();
     assert!(
         text.contains(&format!("--kitchen-id '{selector}' --reply-to")),
         "{text}"
@@ -2382,6 +2406,11 @@ fn suspend_stops_agents_and_preserves_conversations_notes_and_queue() {
         assert_eq!(saved["agents"][name]["session"], a["session"]);
         assert_eq!(saved["agents"][name]["execution"], a["execution"]);
         assert_eq!(saved["agents"][name]["ready"], false);
+        let mailbox = k
+            .instance()
+            .join("agents")
+            .join(a["execution"].as_str().unwrap());
+        assert!(!mailbox.join("mailbox").exists(), "{name}");
         assert_eq!(
             unsafe { libc::kill(a["handle"]["Hosted"].as_str().unwrap().parse().unwrap(), 0) },
             -1
@@ -3345,6 +3374,171 @@ fn update(k: &Kitchen, exe: &Path, releases: &release::Releases, build: Option<u
 }
 
 #[test]
+fn update_lists_a_paused_claude_that_never_checked_in() {
+    let (k, exe) = installed_kitchen(Kitchen::new());
+    let out = k
+        .command_with(&exe)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    k.call(&["hire", "worker"]);
+    let state = k.wait(|s| agent(s, "worker")["ready"] == true);
+    let pid = state["supervisor_pid"].as_i64().unwrap() as i32;
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    wait_for_exit(pid.into());
+    // Rate-limited, and its mod has not checked in; its startup check-in is due in a few seconds.
+    let execution = agent(&state, "worker")["execution"].as_str().unwrap();
+    fs::remove_file(
+        k.instance()
+            .join("agents")
+            .join(execution)
+            .join("mailbox/ready"),
+    )
+    .unwrap();
+    let path = k.instance().join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let due = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 6;
+    let worker = &mut saved["agents"]["worker"];
+    (
+        worker["paused"],
+        worker["ready"],
+        worker["startup_deadline"],
+    ) = (json!("rate limited"), json!(false), json!(due));
+    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    // The sous is still running, so open only starts the supervisor.
+    k.command_with(&exe)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    let releases = release::Releases::new();
+    releases.release(42, &fs::read(&exe).unwrap());
+    let out = update(&k, &exe, &releases, Some(41));
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let warnings = answer["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{answer}");
+    assert!(
+        warnings[0]
+            .as_str()
+            .unwrap()
+            .contains("worker can't take tickets"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn a_relaunch_that_fails_after_the_stop_says_how_to_recover() {
+    let k = Kitchen::new();
+    k.open();
+    k.call(&["hire", "worker"]);
+    let state = k.wait(|s| agent(s, "worker")["ready"] == true);
+    let pid = state["supervisor_pid"].as_i64().unwrap();
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    wait_for_exit(pid);
+    let execution = agent(&state, "worker")["execution"].as_str().unwrap();
+    fs::remove_dir_all(k.instance().join("agents").join(execution).join("mailbox")).unwrap();
+    // Nothing checked before the stop catches a broken .mcp.json; the cook's launch refuses it.
+    fs::write(k.cwd.join(".mcp.json"), "{").unwrap();
+    k.command().args(["open", "--detach"]).output().unwrap();
+    let state = k.wait(|s| agent(s, "worker")["blocked"].is_object());
+    let reason = agent(&state, "worker")["blocked"]["reason"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        reason.contains("but the restart failed: Can't start the cook"),
+        "{reason}"
+    );
+    assert!(reason.ends_with("Run kitchen open --resume to start it again with its conversation."));
+    assert!(!reason.contains("/reload-plugins"));
+}
+
+#[test]
+fn a_live_claude_from_before_the_mod_is_resumed_on_it_once() {
+    let k = Kitchen::new();
+    k.open();
+    k.call(&["hire", "worker"]);
+    let before = k.wait(|s| agent(s, "worker")["ready"] == true);
+    let old = agent(&before, "worker").clone();
+    let restart = |k: &Kitchen| {
+        let pid = k.call(&["status", "--full"])["supervisor_pid"]
+            .as_i64()
+            .unwrap() as i32;
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        wait_for_exit(pid.into());
+    };
+    // A session launched by a build without the mod has no mailbox.
+    restart(&k);
+    fs::write(k.instance().join("slow-exit"), "").unwrap();
+    let agents = k.instance().join("agents");
+    fs::remove_dir_all(
+        agents
+            .join(old["execution"].as_str().unwrap())
+            .join("mailbox"),
+    )
+    .unwrap();
+    k.command().args(["open", "--detach"]).output().unwrap();
+    let after = k.wait(|s| agent(s, "worker")["ready"] == true);
+    let new = agent(&after, "worker");
+    assert_ne!(new["execution"], old["execution"]);
+    // The old process had exited before the new one started on the same conversation.
+    let modified = |path: PathBuf| fs::metadata(path).unwrap().modified().unwrap();
+    let old_exit = modified(
+        agents
+            .join(old["execution"].as_str().unwrap())
+            .join("exited"),
+    );
+    let new_start = modified(
+        agents
+            .join(new["execution"].as_str().unwrap())
+            .join("launch-args.json"),
+    );
+    assert!(old_exit <= new_start);
+    let args = fs::read_to_string(
+        agents
+            .join(new["execution"].as_str().unwrap())
+            .join("launch-args.json"),
+    )
+    .unwrap();
+    assert!(
+        args.contains(&format!(
+            r#""--resume", "{}""#,
+            old["session"].as_str().unwrap()
+        )),
+        "{args}"
+    );
+    let id = k.call(&["ticket", "worker", "after the relaunch"])["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == id)
+    });
+    // It has a mailbox now, so a later restart before its check-in does not relaunch it again.
+    restart(&k);
+    fs::remove_file(
+        agents
+            .join(new["execution"].as_str().unwrap())
+            .join("mailbox/ready"),
+    )
+    .unwrap();
+    k.command().args(["open", "--detach"]).output().unwrap();
+    thread::sleep(Duration::from_millis(1500));
+    assert_eq!(
+        agent(&k.call(&["status", "--full"]), "worker")["execution"],
+        new["execution"]
+    );
+}
+
+#[test]
 fn update_restarts_running_supervisors_and_keeps_agents() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let (k, exe) = installed_kitchen(Kitchen::new());
@@ -4263,7 +4457,7 @@ fn release_state_from_version_1_resumes_its_agents_as_auto() {
     }
     let saved: Value =
         serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved["version"], 3);
+    assert_eq!(saved["version"], 4);
 }
 
 fn wait_for_exit(pid: i64) {
@@ -4418,7 +4612,7 @@ fn release_state_from_version_2_resumes_its_agents() {
     }
     let saved: Value =
         serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved["version"], 3);
+    assert_eq!(saved["version"], 4);
 }
 
 #[test]

@@ -244,7 +244,6 @@ pub fn wait_for_exit(processes: &[(String, crate::platform::Process)]) -> Vec<St
 pub enum Lifecycle<'a> {
     Started {
         session: &'a str,
-        socket: Option<&'a str>,
     },
     Prompt {
         prompt: Option<&'a str>,
@@ -292,6 +291,13 @@ pub enum Lifecycle<'a> {
     Transcript(&'a str),
     /// How many of the conversation's finished turns have been reported, saved with those reports.
     Checkpoint(u64),
+    /// The agent's delivery mod checked in, so it can take tickets.
+    CheckedIn,
+    /// A posted ticket's turn started, or its prompt was refused for the given reason.
+    Delivery {
+        ticket: String,
+        refused: Option<String>,
+    },
 }
 
 pub type Events<'a> = Vec<(String, Lifecycle<'a>)>;

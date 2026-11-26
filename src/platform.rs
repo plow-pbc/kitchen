@@ -166,14 +166,6 @@ fn not_open(home: &Path) -> String {
         ),
     }
 }
-pub fn send(path: &Path, frame: &Value) -> Result<()> {
-    crate::runtime::validate(path)?;
-    let mut stream = UnixStream::connect(path)?;
-    stream.set_write_timeout(Some(Duration::from_secs(3)))?;
-    serde_json::to_writer(&mut stream, frame)?;
-    stream.write_all(b"\n")?;
-    Ok(())
-}
 
 // The lock owns the endpoint's whole lifetime, including stale-file removal.
 pub struct Endpoint {

@@ -16,7 +16,9 @@ use std::path::PathBuf;
 /// The format this build writes and the newest it reads.
 /// Version 2 adds each agent's saved `permissions`; a version 1 binary would drop it on save.
 /// Version 3 replaces the `unpause` request with `release` and drops `pause_until`.
-pub const VERSION: u64 = 3;
+/// Version 4 delivers to Claude through its mailbox and drops each agent's `socket`; a version 3
+/// binary would wait for a socket and never deliver.
+pub const VERSION: u64 = 4;
 /// One control-socket request. Variant and field names are the wire format; old clients send them
 /// without `version`, so fields they never sent need a default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -59,6 +61,9 @@ pub enum Request {
         origin: Option<PathBuf>,
         #[serde(default)]
         reply_to: Option<String>,
+        /// Who sent a cook's ticket: an agent of its kitchen, `<kitchen>/<agent>`, or `outside`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
     },
     Reports {
         #[serde(default)]

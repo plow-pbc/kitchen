@@ -37,9 +37,16 @@ pub(crate) fn segment(state: &Value, name: &str) -> Result<String> {
             .iter()
             .filter(|r| r["acknowledged"] != true)
             .count();
+        let sous = agents.iter().find(|a| a["agent"]["name"] == "sous");
+        let deaf = sous.is_some_and(|a| a["agent"]["blocked"] == true);
         Ok(format!(
-            "{kitchen} | cooks {busy}/{} | unread {unread}",
-            cooks.len()
+            "{kitchen} | cooks {busy}/{} | unread {unread}{}",
+            cooks.len(),
+            if deaf {
+                " | NOT RECEIVING TICKETS: see kitchen status"
+            } else {
+                ""
+            }
         ))
     } else {
         let agent = &agents

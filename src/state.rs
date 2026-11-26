@@ -18,7 +18,6 @@ pub struct Agent {
     pub cwd: PathBuf,
     pub execution: String,
     pub handle: Handle,
-    pub socket: Option<PathBuf>,
     pub ready: bool,
     #[serde(default)]
     pub startup_deadline: Option<u64>,
@@ -90,6 +89,8 @@ pub struct Ticket {
     pub origin: Option<PathBuf>,
     #[serde(default)]
     pub reply_to: Option<String>,
+    #[serde(default)]
+    pub from: Option<String>,
     /// When the ticket was queued, unix seconds; absent on tickets saved before it was recorded.
     #[serde(default)]
     pub queued_at: Option<u64>,
@@ -130,8 +131,9 @@ impl State {
             a.blocked = None;
         }
     }
+    /// Blocks an agent and reports it. The sous is blocked only at startup, and only in status.
     pub fn block(&mut self, name: &str, id: String, reason: String) {
-        if name == "sous" {
+        if name == "sous" && id != "startup" {
             return;
         }
         let a = self.agents.get_mut(name).unwrap();
@@ -144,6 +146,9 @@ impl State {
             since: crate::pause::now(),
             reported: true,
         });
+        if name == "sous" {
+            return;
+        }
         let text = format!("{reason}\nLook at its screen with kitchen peek {name}.");
         self.untracked(
             name,

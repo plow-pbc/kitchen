@@ -20,9 +20,25 @@ pub struct Supervisor {
     host: Box<dyn Host>,
     closing: bool,
     last_liveness: Option<std::time::Instant>,
+    /// Whether Claude is installed and signed in, so a relaunch can start; tests replace it.
+    login: fn() -> Result<()>,
     claude: claude::Claude,
     codex: codex::Runtime,
     agy: agy::Agy,
+}
+/// Waits for a stopped process to exit, killing it after 10 seconds, so no session is resumed
+/// while its old process still runs.
+fn exited(process: &platform::Process) -> Result<()> {
+    for tick in 0..120 {
+        if !process.alive() {
+            return Ok(());
+        }
+        if tick == 100 {
+            platform::kill(process.pid);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    bail!("its old Claude (pid {}) did not exit", process.pid)
 }
 /// The one place core picks a backend.
 fn adapter<'a>(
@@ -59,6 +75,7 @@ impl Supervisor {
             host,
             closing: false,
             last_liveness: None,
+            login: claude::check_login,
             claude: claude::Claude,
             codex: codex::Runtime::default(),
             agy: agy::Agy::default(),
@@ -98,6 +115,104 @@ impl Supervisor {
             a.active = None;
             a.ticket_prompt = None;
         }
+    }
+    /// Settles a Claude execution that has ended; the caller saves before retiring its mailbox.
+    /// A ticket its delivery mod never claimed goes back to the queue, and queued tickets wait
+    /// there for the next execution. A claimed ticket whose turn was never seen to start may or
+    /// may not have run, so it is reported for the operator to check rather than sent again.
+    fn settle(&mut self, name: &str, reason: &str) {
+        let a = self.state.agents.get_mut(name).unwrap();
+        let mut reason = reason.to_owned();
+        let delivering = a.active.clone().filter(|id| {
+            let t = self.state.tickets.iter().find(|t| t.id == *id);
+            t.is_some_and(|t| t.status == "delivering")
+        });
+        if let Some(id) = delivering {
+            claude::withdraw(&self.home, a, &id);
+            match claude::pickup(&self.home, a, &id) {
+                claude::Pickup::Waiting => {
+                    a.active = None;
+                    for t in self.state.tickets.iter_mut().filter(|t| t.id == id) {
+                        t.status = "queued".into();
+                    }
+                }
+                claude::Pickup::Claimed => reason.push_str("; Claude had taken the ticket but its turn was never seen to start, so it may not have run: check the cook's transcript before sending it again"),
+                claude::Pickup::Accepted => {}
+                claude::Pickup::Refused(why) => {
+                    reason = format!("Claude refused the ticket: {why}")
+                }
+            }
+        }
+        self.free(name, &reason);
+    }
+    /// Gives every Claude execution a mailbox, except a live session launched by a build without
+    /// the delivery mod. That one has none until `relaunch_without_mod` resumes it on the mod, so
+    /// the missing mailbox marks it across restarts and it is relaunched at most once.
+    fn open_mailboxes(&mut self) -> Result<()> {
+        for a in self.state.agents.values_mut() {
+            if a.backend == Backend::Claude {
+                if a.ready && !claude::mod_ready(&self.home, a) {
+                    (a.ready, a.startup_deadline) = (false, Some(crate::pause::now() + 30));
+                }
+                let mailbox = claude::mailbox(&self.home, a);
+                let hosted = matches!(a.handle, Handle::Hosted(_));
+                if mailbox.exists() || !hosted || !a.handle.alive(&mut *self.host) {
+                    fs::create_dir_all(mailbox)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    /// Relaunches each idle session that predates the delivery mod, resuming its conversation, so
+    /// it loads the mod at start. One that is mid-turn, or whose released turn has not ended,
+    /// waits for its turn to end.
+    fn relaunch_without_mod(&mut self) -> Result<()> {
+        let names = self.state.agents.values().filter(|a| {
+            a.backend == Backend::Claude
+                && !a.busy
+                && a.released.is_none()
+                && matches!(a.handle, Handle::Hosted(_))
+                && !claude::mailbox(&self.home, a).exists()
+        });
+        let names: Vec<_> = names.map(|a| a.name.clone()).collect();
+        for name in names {
+            // A session that exited has its mailbox retired; it is not this one.
+            let a = &self.state.agents[&name];
+            if !a.handle.alive(&mut *self.host) {
+                continue;
+            }
+            let execution = a.execution.clone();
+            // What a relaunch needs is checked while the original still runs.
+            let process = match &a.handle {
+                Handle::Hosted(h) => self.host.process(h),
+                _ => None,
+            };
+            let ready = (claude::can_resume(a).then_some(()))
+                .context("its saved transcript is missing")
+                .and_then(|()| (self.login)())
+                .and_then(|()| process.context("its Claude process can't be found"));
+            // A prompt submitted during the check makes it busy; it is retried on a later tick.
+            self.drain_events()?;
+            let a = &self.state.agents[&name];
+            if ready.is_ok() && (a.busy || a.released.is_some() || a.execution != execution) {
+                continue;
+            }
+            fs::create_dir_all(claude::mailbox(&self.home, a))?;
+            let stopped = ready.and_then(|p| a.handle.stop(&mut *self.host).map(|()| p));
+            let resumed = stopped.map(|p| exited(&p).and_then(|()| self.resume_agent(&name, None)));
+            let why = match resumed {
+                Err(e) => format!(
+                    "{name}'s Claude started before kitchen's delivery mod, and kitchen left it running because it can't restart it: {e:#}. Run /reload-plugins in it so it can take tickets."
+                ),
+                Ok(Err(e)) => format!(
+                    "{name}'s Claude was stopped to restart it on kitchen's delivery mod, but the restart failed: {e:#}. Run kitchen open --resume to start it again with its conversation."
+                ),
+                Ok(Ok(_)) => continue,
+            };
+            self.state.block(&name, "startup".into(), why);
+            self.save()?;
+        }
+        Ok(())
     }
     /// Reports the cook's open ticket as interrupted and lets its queue move. Its turn is kept
     /// apart, so a reply that still arrives becomes an untracked report.
@@ -161,7 +276,6 @@ impl Supervisor {
             effort: backend.effort(effort.as_deref()),
             permissions,
             handle: Handle::Starting,
-            socket: None,
             ready: false,
             startup_deadline: Some(crate::pause::now() + 30),
             blocked: None,
@@ -230,9 +344,12 @@ impl Supervisor {
         }
         // Reconnecting may have reconciled the saved turn.
         self.drain_events()?;
-        let mut a = self.state.agents[name].clone();
+        if backend == Backend::Claude {
+            self.settle(name, "agent restarted; the interrupted turn was not resent");
+        }
+        let old = self.state.agents[name].clone();
+        let mut a = old.clone();
         a.execution = uuid::Uuid::new_v4().to_string();
-        a.socket = None;
         a.ready = false;
         a.blocked = None;
         a.startup_deadline = Some(crate::pause::now() + 30);
@@ -265,6 +382,7 @@ impl Supervisor {
             }
         }
         self.save()?;
+        claude::retire(&self.home, &old);
         Ok(result)
     }
     fn fresh_after_resume_failure(
@@ -480,6 +598,7 @@ impl Supervisor {
                 text,
                 origin,
                 reply_to,
+                from,
             } => {
                 let a = self
                     .state
@@ -517,6 +636,7 @@ impl Supervisor {
                     status: "queued".into(),
                     origin: origin.clone(),
                     reply_to: reply_to.clone(),
+                    from: from.clone(),
                     queued_at: Some(crate::pause::now()),
                 });
                 self.save()?;
@@ -557,7 +677,7 @@ impl Supervisor {
                     .state
                     .agents
                     .values()
-                    .map(|a| json!({"agent":{"name":a.name,"role":a.role,"busy":a.busy,"active":a.active},"alive":a.ready}))
+                    .map(|a| json!({"agent":{"name":a.name,"role":a.role,"busy":a.busy,"active":a.active,"blocked":a.blocked.as_ref().map(|b| b.id == "startup")},"alive":a.ready}))
                     .collect();
                 let unread: Vec<_> = self
                     .state
@@ -575,9 +695,13 @@ impl Supervisor {
                 let a = self.state.agents.get_mut(name).context(error)?;
                 a.paused = None;
                 a.blocked = None;
-                self.free(name, "released by the sous");
+                let taken = a.active.clone();
+                let taken = taken.is_some_and(|id| !claude::withdraw(&self.home, a, &id));
+                let still = "; Claude had already taken the ticket, so its turn may still run and its reply would come back as an untracked report";
+                let reason = format!("released by the sous{}", if taken { still } else { "" });
+                self.free(name, &reason);
                 self.save()?;
-                Ok(json!({"released":name}))
+                Ok(json!({"released":name,"still_running":taken}))
             }
             Request::StatusMetadata => Ok(self.metadata()),
             Request::Status { full, .. } => {
@@ -590,7 +714,7 @@ impl Supervisor {
                 if !*full {
                     let agents:Vec<_>=self.state.agents.values().map(|a| {
                         let alive=a.handle.alive(&mut *self.host);
-                        let mut row = json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":a.state(alive),"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"blocked":a.blocked});
+                        let mut row = json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":a.state(alive),"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"blocked":a.blocked,"ready":a.ready});
                         let queued_at = self.state.tickets.iter().find(|t| a.active.as_ref() == Some(&t.id)).and_then(|t| t.queued_at);
                         if let Some(at) = queued_at {
                             row["active_seconds"] = json!(crate::pause::now().saturating_sub(at));
@@ -686,7 +810,9 @@ impl Supervisor {
                 self.drain_events()?;
                 self.state.agents[name].handle.stop(&mut *self.host)?;
                 self.interrupt(name, "cook clocked out");
-                self.state.agents.remove(name);
+                if let Some(a) = self.state.agents.remove(name) {
+                    claude::retire(&self.home, &a);
+                }
                 self.save()?;
                 Ok(json!({"clocked_out":name,"warnings":warnings}))
             }
@@ -733,11 +859,22 @@ impl Supervisor {
                 self.host.close()?;
                 self.drain_events()?;
                 if suspend {
+                    let stopped =
+                        self.state.agents.values().filter(|a| {
+                            a.backend == Backend::Claude && !unconfirmed.contains(&a.name)
+                        });
+                    let stopped: Vec<_> = stopped.map(|a| a.name.clone()).collect();
+                    for name in &stopped {
+                        self.settle(name, "kitchen suspended");
+                    }
                     for a in self.state.agents.values_mut() {
                         a.ready = false;
-                        a.socket = None;
                         a.startup_deadline = None;
                         a.blocked = None;
+                    }
+                    self.save()?;
+                    for name in &stopped {
+                        claude::retire(&self.home, &self.state.agents[name]);
                     }
                 } else {
                     let names: Vec<_> = self
@@ -812,10 +949,10 @@ impl Supervisor {
             return;
         };
         match kind {
-            Lifecycle::Started { session, socket } => {
+            Lifecycle::Started { session } => {
+                let ready = a.backend != Backend::Claude || claude::mod_ready(&self.home, a);
                 let changed = a.session.as_deref().unwrap_or(&a.execution) != session;
                 a.session = Some(session.into());
-                a.socket = socket.map(PathBuf::from);
                 if changed {
                     a.busy = false;
                     a.prompt = None;
@@ -826,26 +963,24 @@ impl Supervisor {
                         self.state.report(&id,"conversation switched before the ticket finished; send a new ticket if needed".into(),"interrupted");
                     }
                 }
-                self.state.check_in(name);
+                if ready {
+                    self.state.check_in(name);
+                }
             }
             Lifecycle::Prompt { prompt, tickets } => {
                 a.blocked = None;
                 a.busy = true;
                 a.paused = None;
                 a.prompt = prompt.map(String::from);
+                // Another prompt hook may still refuse the ticket: the mod's accepted file, not
+                // this hook, says its turn started.
                 if let Some(id) = &a.active
+                    && name != "sous"
                     && tickets
                         .iter()
                         .any(|marker| *marker == id || *marker == crate::state::short(id))
-                    && let Some(t) = self.state.tickets.iter_mut().find(|t| t.id == *id)
                 {
-                    if name == "sous" {
-                        t.status = "completed".into();
-                        a.active = None;
-                    } else {
-                        t.status = "delivered".into();
-                        a.ticket_prompt = a.prompt.clone();
-                    }
+                    a.ticket_prompt = a.prompt.clone();
                 }
             }
             Lifecycle::Blocked { prompt, text } => {
@@ -918,6 +1053,21 @@ impl Supervisor {
             Lifecycle::Context(usage) => a.context = Some(usage),
             Lifecycle::Transcript(path) => a.transcript = Some(path.into()),
             Lifecycle::Checkpoint(turns) => a.reported_turns = Some(turns),
+            Lifecycle::CheckedIn => self.state.check_in(name),
+            Lifecycle::Delivery { ticket, refused } => {
+                let Some(t) = self.state.tickets.iter_mut().find(|t| t.id == ticket) else {
+                    return;
+                };
+                match refused {
+                    None if name == "sous" => (t.status, a.active) = ("completed".into(), None),
+                    None => t.status = "delivered".into(),
+                    Some(why) => {
+                        (a.active, a.busy, a.prompt, a.ticket_prompt) = (None, false, None, None);
+                        let why = format!("Claude refused the ticket: {why}");
+                        self.state.report(&ticket, why, "failed");
+                    }
+                }
+            }
             Lifecycle::Notice { key, text, outcome } => {
                 if outcome == "blocked" {
                     a.paused = Some(text.clone());
@@ -1048,6 +1198,7 @@ impl Supervisor {
     }
     fn tick(&mut self) -> Result<()> {
         self.drain_events()?;
+        self.relaunch_without_mod()?;
         let now = crate::pause::now();
         let overdue: Vec<_> = self
             .state
@@ -1060,17 +1211,22 @@ impl Supervisor {
             .collect();
         let changed = !overdue.is_empty();
         for name in overdue {
-            self.state.block(
-                &name,
-                "startup".into(),
-                "No startup check-in within 30 seconds; the agent may be waiting at a popup."
+            let a = self.state.agents.get_mut(&name).unwrap();
+            let reason = match a.backend {
+                Backend::Claude if !claude::mailbox(&self.home, a).exists() => format!(
+                    "{name}'s Claude is still in a turn it began before kitchen's update, so it can't take tickets yet. Kitchen restarts it on the delivery mod, with its conversation, when the turn ends."
+                ),
+                Backend::Claude => claude::startup_problem(),
+                _ => "No startup check-in within 30 seconds; the agent may be waiting at a popup."
                     .into(),
-            );
+            };
+            a.ready = false;
+            self.state.block(&name, "startup".into(), reason);
         }
+        let names: Vec<_> = self.state.agents.keys().cloned().collect();
         if changed {
             self.save()?;
         }
-        let names: Vec<_> = self.state.agents.keys().cloned().collect();
         if self
             .last_liveness
             .is_none_or(|last| last.elapsed() >= Duration::from_secs(3))
@@ -1078,9 +1234,11 @@ impl Supervisor {
             self.last_liveness = Some(std::time::Instant::now());
             for name in &names {
                 let a = &self.state.agents[name];
+                // A Claude cook's queued tickets wait for its next execution.
                 let outstanding = self.state.tickets.iter().any(|t| {
                     t.cook == *name
                         && ["queued", "delivering", "delivered"].contains(&t.status.as_str())
+                        && (t.status != "queued" || a.backend != Backend::Claude)
                 });
                 if matches!(a.handle, Handle::Starting) {
                     continue;
@@ -1098,18 +1256,33 @@ impl Supervisor {
                         self.save()?;
                         continue;
                     }
-                    if !a.ready && a.session.is_some() {
+                    if a.backend == Backend::Claude {
+                        self.settle(name, "agent process exited");
+                    } else if !a.ready && a.session.is_some() {
                         self.free(name, "agent process exited");
                     } else {
                         self.interrupt(name, "agent process exited");
                     }
+                    let queued = self.state.tickets.iter();
+                    let queued = queued.filter(|t| t.cook == *name && t.status == "queued");
+                    let queued = queued.count();
                     let a = self.state.agents.get_mut(name).unwrap();
                     a.ready = false;
                     a.startup_deadline = None;
                     a.busy = false;
                     a.prompt = None;
-                    a.socket = None;
+                    if a.backend == Backend::Claude && queued > 0 && name != "sous" {
+                        let key = format!("{}:stalled", a.execution);
+                        let text = format!(
+                            "Cook {name}'s Claude exited. {queued} queued ticket(s) wait, undelivered, until kitchen open --resume restarts it."
+                        );
+                        self.state.untracked(name, key, text, "interrupted");
+                    }
                     self.save()?;
+                    let a = &self.state.agents[name];
+                    if a.backend == Backend::Claude {
+                        claude::retire(&self.home, a);
+                    }
                 }
             }
         }
@@ -1121,6 +1294,7 @@ impl Supervisor {
             }
             if !adapter(&mut self.claude, &mut self.codex, &mut self.agy, a.backend)
                 .accepts_tickets(&a)
+                || (a.backend == Backend::Claude && !claude::mod_ready(&self.home, &a))
             {
                 continue;
             }
@@ -1140,13 +1314,16 @@ impl Supervisor {
             let delivered = adapter(&mut self.claude, &mut self.codex, &mut self.agy, a.backend)
                 .deliver(&self.home, &a, &t);
             match delivered {
+                // A posted Claude ticket stays delivering until its prompt is seen to start.
                 Ok(prompt) => {
                     if let Some(turn) = prompt {
                         let a = self.state.agents.get_mut(&name).unwrap();
                         a.prompt = Some(turn.clone());
                         a.ticket_prompt = Some(turn);
                     }
-                    self.state.tickets[index].status = "delivered".into();
+                    if a.backend != Backend::Claude {
+                        self.state.tickets[index].status = "delivered".into();
+                    }
                 }
                 Err(e) => {
                     self.state
@@ -1166,15 +1343,35 @@ impl Supervisor {
         if !sous.ready {
             return Ok(());
         }
-        let Some(reply) = &sous.socket else {
-            return Ok(());
-        };
         for index in 0..self.state.reports.len() {
             let r = self.state.reports[index].clone();
+            let sent = r.sent_to.as_deref();
             if r.acknowledged
-                || r.sent_to.as_deref() == Some(sous.session.as_deref().unwrap_or(&sous.execution))
+                || sent == Some(sous.session.as_deref().unwrap_or(&sous.execution))
+                || sent.is_some_and(|s| s.starts_with("refused"))
             {
                 continue;
+            }
+            // A report counts as sent once the sous's mod says its turn started. A refused one
+            // is not offered again in this conversation; kitchen reports shows why.
+            let session = sous.session.clone().unwrap_or(sous.execution.clone());
+            let key = format!("report-{}-{session}", r.id);
+            match claude::pickup(&self.home, &sous, &key) {
+                claude::Pickup::Waiting if !claude::posted(&self.home, &sous, &key) => {}
+                claude::Pickup::Accepted => {
+                    self.state.reports[index].sent_to = Some(session);
+                    self.save()?;
+                    continue;
+                }
+                // A refused prompt never ran, though its prompt hook marked the sous busy.
+                claude::Pickup::Refused(why) => {
+                    self.state.reports[index].sent_to = Some(format!("refused by Claude: {why}"));
+                    let s = self.state.agents.get_mut("sous").unwrap();
+                    (s.busy, s.prompt) = (false, None);
+                    self.save()?;
+                    continue;
+                }
+                _ => continue,
             }
             let ctx = self
                 .state
@@ -1186,7 +1383,7 @@ impl Supervisor {
                 .map(|n| format!("{n}%"))
                 .unwrap_or("unknown".into());
             let text = format!(
-                "Cook {} · ticket {} · ctx={}\nReport {} ({})\n{}\nAcknowledge with: kitchen reports --ack {}",
+                "From: kitchen-supervisor\nCook {} · ticket {} · ctx={}\nReport {} ({})\n{}\nAcknowledge with: kitchen reports --ack {}",
                 r.cook,
                 r.ticket
                     .as_deref()
@@ -1198,14 +1395,7 @@ impl Supervisor {
                 r.text,
                 r.prefix(&self.state.reports)
             );
-            if platform::send(reply, &claude::frame("kitchen-supervisor", &text)).is_ok() {
-                self.state.reports[index].sent_to = Some(
-                    sous.session
-                        .clone()
-                        .unwrap_or_else(|| sous.execution.clone()),
-                );
-                self.save()?;
-            }
+            let _ = claude::post(&self.home, &sous, &key, &text);
         }
         Ok(())
     }
@@ -1218,6 +1408,7 @@ impl Supervisor {
             .context("kitchen home has no id")?
             .to_string_lossy()
             .into_owned();
+        self.open_mailboxes()?;
         claude::install(&self.home, &fs::canonicalize(std::env::current_exe()?)?)?;
         // Before the first drain reconnects Codex and resumes each saved thread. A broken settings
         // file is reported by the open that follows, so here it leaves the saved modes.
@@ -1226,7 +1417,8 @@ impl Supervisor {
         }
         // Hooks may confirm a send or finish a turn while the supervisor is down.
         self.drain_events()?;
-        // Only a send without a confirmed prompt has an uncertain outcome.
+        // Only a send without a confirmed prompt has an uncertain outcome. A Claude ticket is
+        // posted or not: a posted one stays for the cook's mod, and one never posted is queued.
         let active: Vec<_> = self
             .state
             .tickets
@@ -1235,6 +1427,18 @@ impl Supervisor {
             .map(|t| t.id.clone())
             .collect();
         for id in active {
+            let claude = self
+                .state
+                .agents
+                .values()
+                .find(|a| a.active.as_deref() == Some(&id) && a.backend == Backend::Claude);
+            if let Some(a) = claude {
+                if !claude::posted(&self.home, a, &id) {
+                    let name = a.name.clone();
+                    self.settle(&name, "supervisor restarted during delivery");
+                }
+                continue;
+            }
             self.state.report(
                 &id,
                 "supervisor restarted during delivery; ticket was not resent".into(),
