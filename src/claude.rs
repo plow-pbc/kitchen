@@ -835,31 +835,34 @@ mod tests {
     fn a_login_check_ends_by_its_deadline_whatever_its_descendants_do() {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("claude");
-        let run = |body: &str| {
-            fs::write(
-                &script,
-                format!("#!/bin/sh\necho $$ > \"$0.pid\"\n{body}\n"),
-            )
-            .unwrap();
-            fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-                .unwrap();
+        let pid = dir.path().join("claude.pid");
+        // Run by sh rather than exec'd: a file just written can't be exec'd while another test
+        // thread's fork still holds it open.
+        let run = |body: &str, expect: &str| {
+            fs::write(&script, format!("echo $$ > \"$0.pid\"\n{body}\n")).unwrap();
             let started = std::time::Instant::now();
-            let result = login_status(Command::new(&script), std::time::Duration::from_millis(500));
+            let mut sh = Command::new("/bin/sh");
+            sh.arg(&script);
+            let result = login_status(sh, std::time::Duration::from_secs(1));
+            let result = result.map_err(|e| e.to_string());
             assert!(
-                started.elapsed() < std::time::Duration::from_secs(2),
-                "{body}"
+                started.elapsed() < std::time::Duration::from_secs(3),
+                "{body}: {result:?}"
             );
-            let pid = fs::read_to_string(dir.path().join("claude.pid")).unwrap();
-            (
-                result.map_err(|e| e.to_string()),
-                platform::alive(pid.trim().parse().unwrap()),
-            )
+            assert!(
+                result
+                    .as_ref()
+                    .map_or_else(|e| e.contains(expect), |()| expect.is_empty()),
+                "{result:?}"
+            );
+            platform::alive(fs::read_to_string(&pid).unwrap().trim().parse().unwrap())
         };
         // One that exits while a descendant keeps its output open, then one that hangs.
-        let (answered, _) = run("sleep 5 & echo '{\"loggedIn\":true}'");
-        assert!(answered.is_ok(), "{answered:?}");
-        let (hung, alive) = run("exec sleep 60");
-        assert!(hung.is_err_and(|e| e.contains("didn't finish")) && !alive);
+        run("sleep 5 & echo '{\"loggedIn\":true}'", "");
+        assert!(
+            !run("exec sleep 60", "didn't finish"),
+            "claude auth status still runs"
+        );
     }
 
     #[test]
