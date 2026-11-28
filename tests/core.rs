@@ -382,6 +382,7 @@ fn hook_ignores_state_from_a_newer_kitchen() {
             .args(["hook", "--marker"])
             .env("KITCHEN_EXECUTION", execution.as_str().unwrap())
             .env("KITCHEN_INSTANCE", &home)
+            .env("CLAUDE_CODE_MESSAGING_SOCKET", "/inbox.sock")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -395,8 +396,14 @@ fn hook_ignores_state_from_a_newer_kitchen() {
         .unwrap();
         let out = child.wait_with_output().unwrap();
         assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty());
-        let events = fs::read_dir(home.join("events")).unwrap().count();
-        assert_eq!(events > 0, recorded, "state version {version}");
+        let events: Vec<_> = fs::read_dir(home.join("events")).unwrap().collect();
+        assert_eq!(!events.is_empty(), recorded, "state version {version}");
+        // A release-10 supervisor drops an event without its session's socket.
+        for event in events {
+            let event: Value =
+                serde_json::from_slice(&fs::read(event.unwrap().path()).unwrap()).unwrap();
+            assert_eq!(event["socket"], "/inbox.sock");
+        }
     }
 }
 #[test]

@@ -1439,3 +1439,34 @@ fn a_notice_without_an_answer_is_summarized_by_its_reason() {
     );
     assert!(delivery["text"].as_str().unwrap().contains(reason));
 }
+#[test]
+fn a_new_prompt_ends_the_released_turn() {
+    let (_home, mut s) = active();
+    s.state.agents.get_mut("eng").unwrap().released = Some("p0".into());
+    for (prompt, kept) in [(Some("p0"), true), (None, true), (Some("p1"), false)] {
+        let tickets = vec![];
+        s.event("eng", Lifecycle::Prompt { prompt, tickets });
+        assert_eq!(s.state.agents["eng"].released.is_some(), kept, "{prompt:?}");
+    }
+}
+#[test]
+fn a_released_pre_mod_cook_is_told_how_to_restart_it() {
+    let (home, mut s) = active();
+    fs::remove_dir_all(home.path().join("agents/main-session/mailbox")).unwrap();
+    let a = s.state.agents.get_mut("eng").unwrap();
+    (a.busy, a.ready, a.handle) = (false, false, Handle::Hosted("cook".into()));
+    a.released = Some("p0".into());
+    // Blocked by an older build, whose message the restarted supervisor replaces.
+    let old = "eng's Claude is still in a turn it began before kitchen's update".to_string();
+    s.state.block("eng", "startup".into(), old);
+    s.host = Box::new(CountingHost(Default::default(), true));
+    s.open_mailboxes().unwrap();
+    s.state.agents.get_mut("eng").unwrap().startup_deadline = Some(0);
+    s.tick().unwrap();
+    let reason = &s.state.agents["eng"].blocked.as_ref().unwrap().reason;
+    assert!(reason.contains("released or interrupted"), "{reason}");
+    assert!(
+        reason.contains("kitchen attach eng, type /exit"),
+        "{reason}"
+    );
+}
