@@ -181,6 +181,18 @@ impl Supervisor {
             if !a.handle.alive(&mut *self.host) {
                 continue;
             }
+            // A launch can't enter a deleted folder, so the session stays until the folder is back.
+            if !a.cwd.is_dir() {
+                if a.blocked.is_none() {
+                    let why = format!(
+                        "{name}'s Claude started before kitchen's delivery mod, and kitchen left it running because its folder {} no longer exists. Recreate the folder and kitchen restarts it on the mod with its conversation, or run kitchen clock-out {name}.",
+                        a.cwd.display()
+                    );
+                    self.state.block(&name, "startup".into(), why);
+                    self.save()?;
+                }
+                continue;
+            }
             let execution = a.execution.clone();
             // What a relaunch needs is checked while the original still runs.
             let process = match &a.handle {

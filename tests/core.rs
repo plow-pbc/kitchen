@@ -3431,6 +3431,41 @@ fn update_lists_a_paused_claude_that_never_checked_in() {
 }
 
 #[test]
+fn a_cook_whose_folder_is_gone_keeps_running_until_it_is_back() {
+    let k = Kitchen::new();
+    k.open();
+    let folder = k.home.path().join("worktree");
+    fs::create_dir(&folder).unwrap();
+    k.call(&["hire", "worker", "--cwd", folder.to_str().unwrap()]);
+    let state = k.wait(|s| agent(s, "worker")["ready"] == true);
+    let pid = state["supervisor_pid"].as_i64().unwrap();
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    wait_for_exit(pid);
+    let old = agent(&state, "worker");
+    let execution = old["execution"].as_str().unwrap().to_owned();
+    fs::remove_dir_all(k.instance().join("agents").join(&execution).join("mailbox")).unwrap();
+    fs::remove_dir_all(&folder).unwrap();
+    k.command().args(["open", "--detach"]).output().unwrap();
+    let state = k.wait(|s| agent(s, "worker")["blocked"].is_object());
+    let worker = agent(&state, "worker");
+    assert!(
+        (worker["blocked"]["reason"].as_str().unwrap()).contains("no longer exists"),
+        "{worker}"
+    );
+    assert_eq!(worker["execution"], execution.as_str());
+    let process = old["handle"]["Hosted"].as_str().unwrap().parse().unwrap();
+    assert!(
+        unsafe { libc::kill(process, 0) } == 0,
+        "the old session keeps running"
+    );
+    fs::create_dir(&folder).unwrap();
+    let state = k.wait(|s| agent(s, "worker")["ready"] == true);
+    let worker = agent(&state, "worker");
+    assert_ne!(worker["execution"], execution.as_str());
+    assert!(worker["blocked"].is_null() && worker["session"] == old["session"]);
+}
+
+#[test]
 fn a_relaunch_that_fails_after_the_stop_says_how_to_recover() {
     let k = Kitchen::new();
     k.open();
