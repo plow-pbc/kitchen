@@ -22,23 +22,32 @@ pub struct Supervisor {
     last_liveness: Option<std::time::Instant>,
     /// Whether Claude is installed and signed in, so a relaunch can start; tests replace it.
     login: fn() -> Result<()>,
+    relaunch: Option<Relaunch>,
     claude: claude::Claude,
     codex: codex::Runtime,
     agy: agy::Agy,
 }
-/// Waits for a stopped process to exit, killing it after 10 seconds, so no session is resumed
-/// while its old process still runs.
-fn exited(process: &platform::Process) -> Result<()> {
-    for tick in 0..120 {
-        if !process.alive() {
-            return Ok(());
-        }
-        if tick == 100 {
-            platform::kill(process.pid);
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    bail!("its old Claude (pid {}) did not exit", process.pid)
+/// A relaunch on the delivery mod in progress. Its slow steps are polled from tick to tick, so the
+/// supervisor keeps answering requests meanwhile.
+struct Relaunch {
+    name: String,
+    execution: String,
+    process: Option<platform::Process>,
+    /// The login check, run on its own thread while the old session still runs.
+    login: Option<std::thread::JoinHandle<Result<()>>>,
+    /// When the old session was stopped; it is resumed once its process has exited, which is
+    /// forced after 10 seconds.
+    stopped: Option<std::time::Instant>,
+}
+fn cant_restart(name: &str, e: &anyhow::Error) -> String {
+    format!(
+        "{name}'s Claude started before kitchen's delivery mod, and kitchen left it running because it can't restart it: {e:#}. Run /reload-plugins in it so it can take tickets."
+    )
+}
+fn restart_failed(name: &str, e: &anyhow::Error) -> String {
+    format!(
+        "{name}'s Claude was stopped to restart it on kitchen's delivery mod, but the restart failed: {e:#}. Run kitchen open --resume to start it again with its conversation."
+    )
 }
 /// The one place core picks a backend.
 fn adapter<'a>(
@@ -76,6 +85,7 @@ impl Supervisor {
             closing: false,
             last_liveness: None,
             login: claude::check_login,
+            relaunch: None,
             claude: claude::Claude,
             codex: codex::Runtime::default(),
             agy: agy::Agy::default(),
@@ -163,17 +173,98 @@ impl Supervisor {
         }
         Ok(())
     }
-    /// Relaunches each idle session that predates the delivery mod, resuming its conversation, so
-    /// it loads the mod at start. One that is mid-turn, or whose released turn has not ended,
-    /// waits for its turn to end.
+    /// Relaunches each idle session that predates the delivery mod, one at a time, resuming its
+    /// conversation so it loads the mod at start. One that is mid-turn, or whose released turn has
+    /// not ended, waits for its turn to end. Each call takes the current relaunch one step.
     fn relaunch_without_mod(&mut self) -> Result<()> {
-        let names = self.state.agents.values().filter(|a| {
-            a.backend == Backend::Claude
-                && !a.busy
-                && a.released.is_none()
-                && matches!(a.handle, Handle::Hosted(_))
-                && !claude::mailbox(&self.home, a).exists()
-        });
+        let Some(mut r) = self.relaunch.take() else {
+            return match self.next_relaunch()? {
+                Some((name, why)) => {
+                    self.state.block(&name, "startup".into(), why);
+                    self.save()
+                }
+                None => Ok(()),
+            };
+        };
+        let current = |a: &Agent| a.execution == r.execution;
+        if !self.state.agents.get(&r.name).is_some_and(current) {
+            return Ok(());
+        }
+        let why = if let Some(login) = r.login.take() {
+            if !login.is_finished() {
+                r.login = Some(login);
+                self.relaunch = Some(r);
+                return Ok(());
+            }
+            let ready = (login.join())
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("its login check failed")))
+                .and_then(|()| {
+                    r.process
+                        .as_ref()
+                        .map(drop)
+                        .context("its Claude process can't be found")
+                });
+            // A prompt submitted during the check makes it busy; it is retried on a later tick.
+            self.drain_events()?;
+            let a = &self.state.agents[&r.name];
+            if ready.is_ok() && (a.busy || a.released.is_some()) {
+                return Ok(());
+            }
+            fs::create_dir_all(claude::mailbox(&self.home, a))?;
+            match ready.and_then(|()| a.handle.stop(&mut *self.host)) {
+                Ok(()) => {
+                    r.stopped = Some(std::time::Instant::now());
+                    self.relaunch = Some(r);
+                    return Ok(());
+                }
+                Err(e) => cant_restart(&r.name, &e),
+            }
+        } else {
+            let (process, stopped) = (r.process.as_ref().unwrap(), r.stopped.unwrap());
+            let waited = stopped.elapsed();
+            if process.alive() && waited < Duration::from_secs(12) {
+                if waited >= Duration::from_secs(10) {
+                    platform::kill(process.pid);
+                }
+                self.relaunch = Some(r);
+                return Ok(());
+            }
+            let resumed = if process.alive() {
+                Err(anyhow::anyhow!(
+                    "its old Claude (pid {}) did not exit",
+                    process.pid
+                ))
+            } else {
+                self.resume_agent(&r.name, None).map(drop)
+            };
+            match resumed {
+                Ok(()) => return Ok(()),
+                Err(e) => restart_failed(&r.name, &e),
+            }
+        };
+        self.state.block(&r.name, "startup".into(), why);
+        self.save()
+    }
+    /// Whether the agent is an idle session from before the delivery mod, waiting to be relaunched.
+    fn awaits_relaunch(&self, a: &Agent) -> bool {
+        a.backend == Backend::Claude
+            && !a.busy
+            && a.released.is_none()
+            && matches!(a.handle, Handle::Hosted(_))
+            && !claude::mailbox(&self.home, a).exists()
+    }
+    /// The agent the current relaunch has stopped or is about to stop.
+    fn relaunching(&self, name: &str) -> bool {
+        self.relaunch.as_ref().is_some_and(|r| r.name == name)
+    }
+    /// Starts relaunching the next idle session that predates the delivery mod, or returns the
+    /// block for one that can't be.
+    fn next_relaunch(&mut self) -> Result<Option<(String, String)>> {
+        let names = self
+            .state
+            .agents
+            .values()
+            .filter(|a| self.awaits_relaunch(a));
         let names: Vec<_> = names.map(|a| a.name.clone()).collect();
         for name in names {
             // A session that exited has its mailbox retired; it is not this one.
@@ -188,43 +279,30 @@ impl Supervisor {
                         "{name}'s Claude started before kitchen's delivery mod, and kitchen left it running because its folder {} no longer exists. Recreate the folder and kitchen restarts it on the mod with its conversation, or run kitchen clock-out {name}.",
                         a.cwd.display()
                     );
-                    self.state.block(&name, "startup".into(), why);
-                    self.save()?;
+                    return Ok(Some((name, why)));
                 }
                 continue;
             }
-            let execution = a.execution.clone();
+            if !claude::can_resume(a) {
+                fs::create_dir_all(claude::mailbox(&self.home, a))?;
+                let e = anyhow::anyhow!("its saved transcript is missing");
+                return Ok(Some((name.clone(), cant_restart(&name, &e))));
+            }
             // What a relaunch needs is checked while the original still runs.
             let process = match &a.handle {
                 Handle::Hosted(h) => self.host.process(h),
                 _ => None,
             };
-            let ready = (claude::can_resume(a).then_some(()))
-                .context("its saved transcript is missing")
-                .and_then(|()| (self.login)())
-                .and_then(|()| process.context("its Claude process can't be found"));
-            // A prompt submitted during the check makes it busy; it is retried on a later tick.
-            self.drain_events()?;
-            let a = &self.state.agents[&name];
-            if ready.is_ok() && (a.busy || a.released.is_some() || a.execution != execution) {
-                continue;
-            }
-            fs::create_dir_all(claude::mailbox(&self.home, a))?;
-            let stopped = ready.and_then(|p| a.handle.stop(&mut *self.host).map(|()| p));
-            let resumed = stopped.map(|p| exited(&p).and_then(|()| self.resume_agent(&name, None)));
-            let why = match resumed {
-                Err(e) => format!(
-                    "{name}'s Claude started before kitchen's delivery mod, and kitchen left it running because it can't restart it: {e:#}. Run /reload-plugins in it so it can take tickets."
-                ),
-                Ok(Err(e)) => format!(
-                    "{name}'s Claude was stopped to restart it on kitchen's delivery mod, but the restart failed: {e:#}. Run kitchen open --resume to start it again with its conversation."
-                ),
-                Ok(Ok(_)) => continue,
-            };
-            self.state.block(&name, "startup".into(), why);
-            self.save()?;
+            self.relaunch = Some(Relaunch {
+                name,
+                execution: a.execution.clone(),
+                process,
+                login: Some(std::thread::spawn(self.login)),
+                stopped: None,
+            });
+            return Ok(None);
         }
-        Ok(())
+        Ok(None)
     }
     /// Reports the cook's open ticket as interrupted and lets its queue move. Its turn is kept
     /// apart, so a reply that still arrives becomes an untracked report.
@@ -1216,8 +1294,12 @@ impl Supervisor {
             .state
             .agents
             .values()
+            // A session waiting its turn to be relaunched has not been asked to check in yet.
             .filter(|a| {
-                a.startup_deadline.is_some_and(|deadline| now >= deadline) && a.blocked.is_none()
+                a.startup_deadline.is_some_and(|deadline| now >= deadline)
+                    && a.blocked.is_none()
+                    && !self.awaits_relaunch(a)
+                    && !self.relaunching(&a.name)
             })
             .map(|a| a.name.clone())
             .collect();
@@ -1252,7 +1334,8 @@ impl Supervisor {
                         && ["queued", "delivering", "delivered"].contains(&t.status.as_str())
                         && (t.status != "queued" || a.backend != Backend::Claude)
                 });
-                if matches!(a.handle, Handle::Starting) {
+                // The relaunch resumes the session it stopped.
+                if matches!(a.handle, Handle::Starting) || self.relaunching(name) {
                     continue;
                 }
                 if (a.ready || outstanding || a.startup_deadline.is_some())

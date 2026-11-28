@@ -274,6 +274,29 @@ fn asset() -> Result<&'static str> {
     }
 }
 
+/// A warning for each Claude agent of the kitchen at `home` that has not checked in on kitchen's
+/// delivery mod, or one naming the kitchen if its supervisor gives no status within `window`.
+fn check_ins(home: &Path, name: &str, window: Duration) -> Vec<String> {
+    let deadline = Instant::now() + window;
+    let status = loop {
+        match crate::platform::request(home, &crate::protocol::Request::Status { full: false }) {
+            Ok(status) => break status,
+            Err(err) if Instant::now() >= deadline => {
+                return vec![format!(
+                    "{name}: its supervisor gave no status, so kitchen couldn't check that its agents can take tickets: {err:#}. See kitchen status"
+                )];
+            }
+            Err(_) => std::thread::sleep(Duration::from_secs(1)),
+        }
+    };
+    let rows = status["agents"].as_array().cloned().unwrap_or_default();
+    let claude = rows.iter().filter(|row| row["backend"] == "claude");
+    claude
+        .filter_map(|row| crate::wait_for_delivery(home, row["name"].as_str()?).err())
+        .map(|err| format!("{name}: {err:#}"))
+        .collect()
+}
+
 /// Stops each running supervisor under `root` and starts it again from
 /// `exe`. Agents are left running; the new supervisor picks them up from
 /// saved state. Returns the restarted kitchens' names, and warnings for any
@@ -343,17 +366,7 @@ fn restart_supervisors(root: &Path, exe: &Path) -> (Vec<String>, Vec<String>) {
             warnings.push(format!("{name}: {err:#}"));
             continue;
         }
-        // Each Claude agent checks in once it loads kitchen's delivery mod, or says why not.
-        let status =
-            crate::platform::request(&home, &crate::protocol::Request::Status { full: false });
-        let rows = status.map(|s| s["agents"].as_array().cloned().unwrap_or_default());
-        for row in rows.unwrap_or_default() {
-            if let Some(agent) = row["name"].as_str().filter(|_| row["backend"] == "claude")
-                && let Err(err) = crate::wait_for_delivery(&home, agent)
-            {
-                warnings.push(format!("{name}: {err:#}"));
-            }
-        }
+        warnings.extend(check_ins(&home, &name, Duration::from_secs(60)));
         restarted.push(name);
     }
     (restarted, warnings)

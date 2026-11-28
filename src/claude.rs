@@ -309,6 +309,12 @@ pub fn check_login() -> Result<()> {
     if env::var_os("KITCHEN_TEST_AGENT").is_some() {
         return Ok(());
     }
+    // A relaunch checks on a thread, then launches at once; the launch needn't wait on it again.
+    static CHECKED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let fresh = |at: &std::time::Instant| at.elapsed() < std::time::Duration::from_secs(60);
+    if CHECKED.lock().unwrap().as_ref().is_some_and(fresh) {
+        return Ok(());
+    }
     let out = Command::new("claude")
         .args(["auth", "status"])
         .output()
@@ -321,6 +327,7 @@ pub fn check_login() -> Result<()> {
     if !out.status.success() || v["loggedIn"] != true {
         bail!("Claude is not logged in; sign in before opening a kitchen");
     }
+    *CHECKED.lock().unwrap() = Some(std::time::Instant::now());
     Ok(())
 }
 pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) -> Result<Launch> {
