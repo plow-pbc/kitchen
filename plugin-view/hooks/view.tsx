@@ -26,7 +26,7 @@ function summarize(text: string): string | undefined {
   const lines = text.split('\n')
   const last = lines.length - 1
   const cook = /^Cook (\S+) · ticket \S+ · ctx=\S+$/.exec(lines[1] ?? '')?.[1]
-  const id = /^Report (\S+) \([^()]+\)$/.exec(lines[2] ?? '')?.[1]
+  const id = /^Report (\S+) \([^()\s]+\)$/.exec(lines[2] ?? '')?.[1]
   if (
     lines[0] !== 'From: kitchen-supervisor' ||
     !cook ||
