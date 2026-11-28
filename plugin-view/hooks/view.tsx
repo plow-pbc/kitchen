@@ -7,24 +7,31 @@ import type { Register } from 'claude-code'
 export const register: Register = on => {
   const summaries = new Map<string, string>()
   const read = new Set<string>()
-  on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
-    const { origin, isExpanded, text } = e.props
-    if (isExpanded || origin.kind !== 'plugin' || origin.name !== 'kitchen') return next(e)
-    if (!summaries.has(text)) {
-      const home = await $.env.get('KITCHEN_INSTANCE')
-      const execution = await $.env.get('KITCHEN_EXECUTION')
-      if (!home || !execution) return next(e)
+  // Each delivery file is written once before its prompt is submitted, so reading the files not
+  // read before, as each prompt is submitted, keeps drawing a lookup. A file that can't be read is
+  // passed over; its row keeps Claude's drawing.
+  on('prompt.submit', async ($, e, next) => {
+    const home = await $.env.get('KITCHEN_INSTANCE')
+    const execution = await $.env.get('KITCHEN_EXECUTION')
+    if (home && execution) {
       const box = `${home}/agents/${execution}/mailbox`
-      // Each delivery file is written once, so only files not read before are read.
       for (const { name } of await $.fs.list(box).catch(() => [])) {
         if (!name.endsWith('.json') || read.has(name)) continue
         read.add(name)
-        const delivery = JSON.parse(await $.fs.read(`${box}/${name}`))
-        if (typeof delivery.summary === 'string') summaries.set(delivery.text, delivery.summary)
+        try {
+          const delivery = JSON.parse(await $.fs.read(`${box}/${name}`))
+          if (typeof delivery.summary === 'string') summaries.set(delivery.text, delivery.summary)
+        } catch {}
       }
     }
+    return next(e)
+  })
+  on('ui.render', { component: 'UserMessage' }, ($, e, next) => {
+    const { origin, isExpanded, text } = e.props
     const summary = summaries.get(text)
-    if (summary === undefined) return next(e)
+    if (isExpanded || origin.kind !== 'plugin' || origin.name !== 'kitchen' || summary === undefined) {
+      return next(e)
+    }
     const { Text } = $.ui.resolve(e)
     return <Text wrap="truncate-end">{summary}</Text>
   })
