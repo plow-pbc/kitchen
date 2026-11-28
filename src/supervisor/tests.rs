@@ -1454,14 +1454,8 @@ fn a_released_pre_mod_cook_is_told_how_to_restart_it() {
     let (home, mut s) = active();
     fs::remove_dir_all(home.path().join("agents/main-session/mailbox")).unwrap();
     let a = s.state.agents.get_mut("eng").unwrap();
-    (a.busy, a.ready, a.handle) = (false, false, Handle::Hosted("cook".into()));
+    (a.busy, a.ready, a.startup_deadline) = (false, false, Some(0));
     a.released = Some("p0".into());
-    // Blocked by an older build, whose message the restarted supervisor replaces.
-    let old = "eng's Claude is still in a turn it began before kitchen's update".to_string();
-    s.state.block("eng", "startup".into(), old);
-    s.host = Box::new(CountingHost(Default::default(), true));
-    s.open_mailboxes().unwrap();
-    s.state.agents.get_mut("eng").unwrap().startup_deadline = Some(0);
     s.tick().unwrap();
     let reason = &s.state.agents["eng"].blocked.as_ref().unwrap().reason;
     assert!(reason.contains("released or interrupted"), "{reason}");

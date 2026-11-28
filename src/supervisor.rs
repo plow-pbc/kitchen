@@ -158,11 +158,6 @@ impl Supervisor {
                 let hosted = matches!(a.handle, Handle::Hosted(_));
                 if mailbox.exists() || !hosted || !a.handle.alive(&mut *self.host) {
                     fs::create_dir_all(mailbox)?;
-                } else if a.released.is_some()
-                    && a.blocked.as_ref().is_some_and(|b| b.id == "startup")
-                {
-                    // Blocked by an older build: blocked again with how to restart it.
-                    (a.blocked, a.startup_deadline) = (None, Some(crate::pause::now() + 30));
                 }
             }
         }
