@@ -35,8 +35,8 @@ struct Relaunch {
     process: Option<platform::Process>,
     /// The login check, run on its own thread while the old session still runs.
     login: Option<std::thread::JoinHandle<Result<()>>>,
-    /// When the login check started, given up after 30 s, or the old session was stopped; it is
-    /// resumed once its process has exited, which is forced after 10 seconds.
+    /// When the old session was stopped; it is resumed once its process has exited, which is
+    /// forced after 10 seconds.
     since: std::time::Instant,
 }
 fn cant_restart(name: &str, e: &anyhow::Error) -> String {
@@ -191,23 +191,15 @@ impl Supervisor {
             return Ok(());
         }
         let why = if let Some(login) = r.login.take() {
-            let late = r.since.elapsed() >= Duration::from_secs(30);
-            if !login.is_finished() && !late {
+            if !login.is_finished() {
                 r.login = Some(login);
                 self.relaunch = Some(r);
                 return Ok(());
             }
-            let ready = (login.is_finished().then(|| login.join()))
-                .context("its Claude login check didn't finish in 30 seconds")
-                .and_then(|joined| {
-                    joined.unwrap_or_else(|_| Err(anyhow::anyhow!("its login check failed")))
-                })
-                .and_then(|()| {
-                    r.process
-                        .as_ref()
-                        .map(drop)
-                        .context("its Claude process can't be found")
-                });
+            let found = r.process.is_some().then_some(());
+            let ready = (login.join())
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("its login check failed")))
+                .and_then(|()| found.context("its Claude process can't be found"));
             // A prompt submitted during the check makes it busy; it is retried on a later tick.
             self.drain_events()?;
             let a = &self.state.agents[&r.name];
@@ -233,11 +225,9 @@ impl Supervisor {
                 self.relaunch = Some(r);
                 return Ok(());
             }
+            let pid = process.pid;
             let resumed = if process.alive() {
-                Err(anyhow::anyhow!(
-                    "its old Claude (pid {}) did not exit",
-                    process.pid
-                ))
+                Err(anyhow::anyhow!("its old Claude (pid {pid}) did not exit"))
             } else {
                 // The relaunch checked the login just before it stopped the session.
                 self.claude.login_checked = true;
@@ -626,8 +616,9 @@ impl Supervisor {
                     }
                 }
 
+                // A sous the relaunch stopped is still running as far as an open goes.
                 if let Some(a) = self.state.agents.get("sous")
-                    && a.handle.alive(&mut *self.host)
+                    && (a.handle.alive(&mut *self.host) || self.relaunching("sous"))
                 {
                     if *attach && let Handle::Hosted(h) = &a.handle {
                         let attach = self.host.attach(h)?;

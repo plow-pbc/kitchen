@@ -315,13 +315,27 @@ pub fn check_login() -> Result<()> {
     if env::var_os("KITCHEN_TEST_AGENT").is_some() {
         return Ok(());
     }
-    let out = Command::new("claude")
-        .args(["auth", "status"])
-        .output()
+    login_status(Command::new("claude"), std::time::Duration::from_secs(30))
+}
+/// Runs `claude auth status`, killing it if it hasn't finished within `timeout`.
+fn login_status(mut command: Command, timeout: std::time::Duration) -> Result<()> {
+    let deadline = std::time::Instant::now() + timeout;
+    let mut child = (command.args(["auth", "status"]))
+        .stdout(std::process::Stdio::piped())
+        .spawn()
         .with_context(|| {
             let path = env::var("PATH").unwrap_or_default();
             format!("Claude Code not found in PATH {path}; install it or add its directory to PATH")
         })?;
+    while child.try_wait()?.is_none() {
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            child.wait()?;
+            bail!("claude auth status didn't finish in time");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let out = child.wait_with_output()?;
     let v: Value = serde_json::from_slice(&out.stdout)
         .context("cannot read Claude login status; check claude auth status")?;
     if !out.status.success() || v["loggedIn"] != true {
@@ -809,6 +823,20 @@ pub fn can_resume(agent: &crate::state::Agent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_login_check_that_hangs_is_killed() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("claude");
+        fs::write(&script, "#!/bin/sh\necho $$ > \"$0.pid\"\nexec sleep 60\n").unwrap();
+        fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let error = login_status(Command::new(&script), std::time::Duration::from_millis(500));
+        assert!(error.unwrap_err().to_string().contains("didn't finish"));
+        let pid = fs::read_to_string(dir.path().join("claude.pid")).unwrap();
+        assert!(
+            !platform::alive(pid.trim().parse().unwrap()),
+            "claude auth status still runs"
+        );
+    }
 
     #[test]
     fn shared_folder_rules_refuse_pattern_characters() {

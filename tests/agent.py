@@ -43,7 +43,7 @@ import signal
 def stop(*_):
     # A test can make this agent take a moment to exit, as Claude does.
     if (home / 'slow-exit').exists():
-        time.sleep(1)
+        time.sleep(float((home / 'slow-exit').read_text() or 1))
         (root / 'exited').touch()
     sys.exit(0)
 signal.signal(signal.SIGTERM, stop)

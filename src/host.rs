@@ -149,8 +149,9 @@ impl Host for Multiplexer {
                 .concat(),
             )?;
             // A test process can die without unwinding; its server, and whatever runs in it, go too.
+            // A pane that ended at once may have taken its server with it already.
             #[cfg(test)]
-            self.run(&[
+            let _ = self.run(&[
                 "run-shell",
                 "-b",
                 &format!(
@@ -158,13 +159,17 @@ impl Host for Multiplexer {
                     std::process::id(),
                     quote(&self.socket.to_string_lossy())
                 ),
-            ])?;
+            ]);
             pane
         };
         // tmux starts a pane it can't enter the folder of in $HOME; the launch script then exits.
         let pane = result.split(':').next().unwrap();
-        let entered = self.run(&["display-message", "-p", "-t", pane, "#{pane_current_path}"]);
-        if fs::canonicalize(&launch.cwd).ok() != entered.ok().map(PathBuf::from) {
+        // The marker keeps a folder name's trailing spaces from the reply's trim.
+        let entered = self.run(&["display-message", "-p", "-t", pane, "#{pane_current_path}|"]);
+        let entered = entered
+            .ok()
+            .and_then(|p| p.strip_suffix('|').map(PathBuf::from));
+        if entered.is_none() || fs::canonicalize(&launch.cwd).ok() != entered {
             let _ = self.run(&["kill-pane", "-t", pane]);
             let folder = launch.cwd.display();
             bail!(
@@ -474,24 +479,27 @@ mod tests {
         wait_for("submit", || shows("got:code 'a b'"));
         host.close().unwrap();
     }
+    /// A bypass-permissions launch in `cwd` that leaves `ran` behind if it ever runs.
+    fn touching(ran: &Path, cwd: &Path) -> Launch {
+        let args = [
+            "-c",
+            "touch \"$0\"; sleep 30",
+            &ran.to_string_lossy(),
+            "--dangerously-skip-permissions",
+        ];
+        Launch {
+            program: "/bin/sh".into(),
+            args: args.map(String::from).into(),
+            env: BTreeMap::new(),
+            cwd: cwd.into(),
+        }
+    }
     #[test]
     fn a_pane_whose_folder_vanished_never_runs_its_agent() {
         // tmux starts such a pane in $HOME; the launch script itself must refuse to go on.
         let home = disposable_home("vanished-cwd-");
         let ran = home.path().join("ran");
-        let launch = Launch {
-            program: "/bin/sh".into(),
-            args: [
-                "-c",
-                "touch \"$0\"",
-                &ran.to_string_lossy(),
-                "--dangerously-skip-permissions",
-            ]
-            .map(String::from)
-            .into(),
-            env: BTreeMap::new(),
-            cwd: home.path().join("deleted"),
-        };
+        let launch = touching(&ran, &home.path().join("deleted"));
         // A login profile may wrap cd in a function that succeeds whatever the builtin did.
         let profile = "cd() { builtin cd \"$@\"; pwd; }; ";
         let status = Command::new("bash")
@@ -504,35 +512,33 @@ mod tests {
     }
     #[test]
     #[ignore = "live host check: requires tmux"]
-    fn a_folder_tmux_cannot_enter_fails_the_launch() {
+    fn an_agent_starts_only_in_a_folder_tmux_entered() {
         use std::os::unix::fs::PermissionsExt;
-        // A folder that exists but can't be entered, as one removed just before the spawn.
-        let home = disposable_home("locked-cwd-");
-        let locked = home.path().join("locked");
-        fs::create_dir(&locked).unwrap();
+        let home = disposable_home("launch-cwd-");
+        // One that exists but can't be entered stands for one removed just before the spawn.
+        let [gone, locked, spaced] =
+            ["gone", "locked", "ends in a space "].map(|f| home.path().join(f));
+        for folder in [&locked, &spaced] {
+            fs::create_dir(folder).unwrap();
+        }
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-        let gone = home.path().join("gone");
-        for cwd in [&gone, &locked] {
-            let ran = home.path().join("ran");
-            let launch = Launch {
-                program: "/bin/sh".into(),
-                args: [
-                    "-c",
-                    "touch \"$0\"; sleep 30",
-                    &ran.to_string_lossy(),
-                    "--dangerously-skip-permissions",
-                ]
-                .map(String::from)
-                .into(),
-                env: BTreeMap::new(),
-                cwd: cwd.clone(),
-            };
+        for (cwd, starts) in [(&gone, false), (&locked, false), (&spaced, true)] {
+            let ran = home.path().join(format!("ran-{starts}"));
             let mut host = Multiplexer::new(home.path()).unwrap();
-            let error = host.start(&launch).unwrap_err().to_string();
+            let started = host.start(&touching(&ran, cwd)).map_err(|e| e.to_string());
             std::thread::sleep(std::time::Duration::from_millis(300));
             let panes = host.run(&["list-panes", "-a"]).unwrap_or_default();
-            assert!(error.contains("can't be entered"), "{error}");
-            assert!(!ran.exists() && panes.is_empty(), "{panes}");
+            assert_eq!(
+                ran.exists() && !panes.is_empty(),
+                starts,
+                "{cwd:?}: {panes}"
+            );
+            assert!(
+                started
+                    .as_ref()
+                    .map_or_else(|e| e.contains("can't be entered"), |_| starts),
+                "{started:?}"
+            );
         }
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
     }

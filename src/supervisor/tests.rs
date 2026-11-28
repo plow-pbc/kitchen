@@ -1368,16 +1368,6 @@ fn relaunch(s: &mut Supervisor) {
         s.relaunch_without_mod().unwrap();
     }
 }
-/// Makes eng an idle session from before the mod, with a conversation to resume.
-fn pre_mod_idle_session(home: &TestHome, s: &mut Supervisor) {
-    fs::remove_dir_all(home.path().join("agents/main-session/mailbox")).unwrap();
-    let transcript = home.path().join("transcript.jsonl");
-    fs::write(&transcript, "").unwrap();
-    let a = s.state.agents.get_mut("eng").unwrap();
-    (a.busy, a.active, a.handle) = (false, None, Handle::Hosted("pane".into()));
-    (a.session, a.transcript) = (Some("main-session".into()), Some(transcript));
-    a.ready = false;
-}
 #[test]
 fn a_session_with_a_turn_that_may_still_run_is_not_relaunched() {
     let (home, mut s, pid) = slow_relaunch(|| Ok(()));
@@ -1418,7 +1408,8 @@ impl Host for SlowExit {
         Ok(())
     }
 }
-/// An idle session from before the mod on a SlowExit host, whose login check takes `login`.
+/// eng as an idle session from before the mod, with a conversation to resume, on a SlowExit host
+/// and with a login check that takes `login`.
 fn slow_relaunch(login: fn() -> Result<()>) -> (TestHome, Supervisor, u32) {
     let (home, mut s) = active();
     s.login = login;
@@ -1428,7 +1419,13 @@ fn slow_relaunch(login: fn() -> Result<()>) -> (TestHome, Supervisor, u32) {
         .unwrap();
     let pid = claude.id();
     s.host = Box::new(SlowExit(claude, false));
-    pre_mod_idle_session(&home, &mut s);
+    fs::remove_dir_all(home.path().join("agents/main-session/mailbox")).unwrap();
+    let transcript = home.path().join("transcript.jsonl");
+    fs::write(&transcript, "").unwrap();
+    let a = s.state.agents.get_mut("eng").unwrap();
+    (a.busy, a.active, a.handle) = (false, None, Handle::Hosted("pane".into()));
+    (a.session, a.transcript) = (Some("main-session".into()), Some(transcript));
+    a.ready = false;
     let folder = home.path().join("worktree");
     fs::create_dir(&folder).unwrap();
     s.state.agents.get_mut("eng").unwrap().cwd = folder;
@@ -1475,29 +1472,9 @@ fn a_folder_deleted_during_the_login_check_stops_nothing() {
     relaunch(&mut s);
     let a = &s.state.agents["eng"];
     assert!(s.relaunch.is_none() && !claude::mailbox(&s.home, a).exists());
-    assert!(
-        a.blocked
-            .as_ref()
-            .unwrap()
-            .reason
-            .contains("no longer exists")
-    );
-    assert!(a.handle.alive(&mut *s.host), "the session was not stopped");
-    platform::kill(pid);
-}
-#[test]
-fn a_login_check_that_hangs_gives_up_and_leaves_the_session_running() {
-    let (_home, mut s, pid) = slow_relaunch(|| {
-        std::thread::sleep(Duration::from_secs(3600));
-        Ok(())
-    });
-    s.relaunch_without_mod().unwrap();
-    s.relaunch.as_mut().unwrap().since -= Duration::from_secs(31);
-    s.relaunch_without_mod().unwrap();
-    let a = &s.state.agents["eng"];
-    assert!(s.relaunch.is_none() && a.handle.alive(&mut *s.host));
     let reason = &a.blocked.as_ref().unwrap().reason;
-    assert!(reason.contains("didn't finish in 30 seconds"), "{reason}");
+    assert!(reason.contains("no longer exists"), "{reason}");
+    assert!(a.handle.alive(&mut *s.host), "the session was not stopped");
     platform::kill(pid);
 }
 #[test]

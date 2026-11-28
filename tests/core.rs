@@ -3508,31 +3508,41 @@ fn a_live_claude_from_before_the_mod_is_resumed_on_it_once() {
     };
     // A session launched by a build without the mod has no mailbox.
     restart(&k);
-    fs::write(k.instance().join("slow-exit"), "").unwrap();
+    fs::write(k.instance().join("slow-exit"), "2").unwrap();
     let agents = k.instance().join("agents");
-    fs::remove_dir_all(
-        agents
-            .join(old["execution"].as_str().unwrap())
-            .join("mailbox"),
-    )
-    .unwrap();
+    let execution = |s: &Value, n: &str| agent(s, n)["execution"].as_str().unwrap().to_owned();
+    for name in ["sous", "worker"] {
+        fs::remove_dir_all(agents.join(execution(&before, name)).join("mailbox")).unwrap();
+    }
     k.command().args(["open", "--detach"]).output().unwrap();
-    let after = k.wait(|s| agent(s, "worker")["ready"] == true);
+    // The sous, then the cook; an open --resume arrives while each old one is exiting.
+    for name in ["sous", "worker"] {
+        k.wait(|s| {
+            (s["agents"].as_array().unwrap().iter()).any(|a| {
+                a["agent"]["name"] == name
+                    && a["agent"]["execution"] == execution(&before, name).as_str()
+                    && a["alive"] == false
+            })
+        });
+        k.call(&["open", "--resume", "--detach"]);
+    }
+    let after = k.wait(|s| {
+        ["sous", "worker"]
+            .iter()
+            .all(|n| agent(s, n)["ready"] == true)
+    });
     let new = agent(&after, "worker");
-    assert_ne!(new["execution"], old["execution"]);
-    // The old process had exited before the new one started on the same conversation.
+    // Each old process had exited before the new one started on the same conversation.
     let modified = |path: PathBuf| fs::metadata(path).unwrap().modified().unwrap();
-    let old_exit = modified(
-        agents
-            .join(old["execution"].as_str().unwrap())
-            .join("exited"),
-    );
-    let new_start = modified(
-        agents
-            .join(new["execution"].as_str().unwrap())
-            .join("launch-args.json"),
-    );
-    assert!(old_exit <= new_start);
+    for name in ["sous", "worker"] {
+        let old_exit = modified(agents.join(execution(&before, name)).join("exited"));
+        let new_start = modified(
+            agents
+                .join(execution(&after, name))
+                .join("launch-args.json"),
+        );
+        assert!(old_exit <= new_start, "{name}");
+    }
     let args = fs::read_to_string(
         agents
             .join(new["execution"].as_str().unwrap())
