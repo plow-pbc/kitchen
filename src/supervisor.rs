@@ -1395,7 +1395,10 @@ impl Supervisor {
                 r.text,
                 r.prefix(&self.state.reports)
             );
-            let _ = claude::post(&self.home, &sous, &key, &text);
+            // A report's text is the cook's answer; a notice's is its one-line reason.
+            let first = r.text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+            let summary = format!("kitchen · {} · {}", r.cook, first.trim());
+            let _ = claude::post(&self.home, &sous, &key, &text, Some(&summary));
         }
         Ok(())
     }

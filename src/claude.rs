@@ -160,7 +160,7 @@ impl Adapter for Claude {
         };
         let short = crate::state::short(&t.id);
         let text = format!("Kitchen ticket {short}\nFrom: {sender}{reply}\n{}", t.text);
-        post(home, agent, &t.id, &text)?;
+        post(home, agent, &t.id, &text, None)?;
         Ok(None)
     }
     fn context(&self, home: &Path, agent: &Agent) -> Option<crate::context::Usage> {
@@ -237,6 +237,24 @@ pub fn install(home: &Path, binary: &Path) -> Result<()> {
         root.join("ai-catalog.json"),
         serde_json::to_vec_pretty(&catalog()?)?,
     )?;
+    for (path, content) in [
+        (
+            ".claude-plugin/plugin.json",
+            include_str!("../plugin-view/.claude-plugin/plugin.json"),
+        ),
+        (
+            "hooks/hooks.json",
+            include_str!("../plugin-view/hooks/hooks.json"),
+        ),
+        (
+            "hooks/view.tsx",
+            include_str!("../plugin-view/hooks/view.tsx"),
+        ),
+    ] {
+        let p = home.join("plugin-view").join(path);
+        fs::create_dir_all(p.parent().unwrap())?;
+        fs::write(p, content)?;
+    }
     if root.join("roles/review.md").exists() {
         fs::remove_file(root.join("roles/review.md"))?;
     }
@@ -379,6 +397,8 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
             dir.join("settings.json").display().to_string(),
             "--plugin-dir".into(),
             home.join("plugin").display().to_string(),
+            "--plugin-dir".into(),
+            home.join("plugin-view").display().to_string(),
             "--append-system-prompt-file".into(),
             home.join(format!("plugin/roles/{role}.md"))
                 .display()
@@ -553,9 +573,19 @@ pub fn mailbox(home: &Path, agent: &Agent) -> PathBuf {
     home.join("agents").join(&agent.execution).join("mailbox")
 }
 
-/// Leaves `text` for the agent's delivery mod to submit as a prompt of its own.
-pub fn post(home: &Path, agent: &Agent, key: &str, text: &str) -> Result<()> {
-    let delivery = json!({"execution": agent.execution, "text": text});
+/// Leaves `text` for the agent's delivery mod to submit as a prompt of its own. A `summary` is
+/// the one line kitchen-view draws for that prompt's row; the model still reads `text`.
+pub fn post(
+    home: &Path,
+    agent: &Agent,
+    key: &str,
+    text: &str,
+    summary: Option<&str>,
+) -> Result<()> {
+    let mut delivery = json!({"execution": agent.execution, "text": text});
+    if let Some(summary) = summary {
+        delivery["summary"] = json!(summary);
+    }
     platform::atomic(
         &mailbox(home, agent).join(format!("{key}.json")),
         &serde_json::to_vec(&delivery)?,

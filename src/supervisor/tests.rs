@@ -1415,3 +1415,27 @@ fn a_session_with_a_turn_that_may_still_run_is_not_relaunched() {
     assert_eq!(stops.get(), 0);
     assert!(!claude::mailbox(&s.home, &s.state.agents["eng"]).exists());
 }
+#[test]
+fn a_notice_without_an_answer_is_summarized_by_its_reason() {
+    let (home, mut s) = active();
+    let mut sous = s.state.agents["eng"].clone();
+    (sous.name, sous.execution) = ("sous".into(), "sous-session".into());
+    (sous.busy, sous.active, sous.prompt, sous.ticket_prompt) = (false, None, None, None);
+    s.state.agents.insert("sous".into(), sous);
+    let reason =
+        "\nNo startup check-in within 30 seconds.\nLook at its screen with kitchen peek eng.";
+    s.state
+        .untracked("eng", "k".into(), reason.into(), "blocked");
+    s.tick().unwrap();
+    let id = &s.state.reports[0].id;
+    let session = s.state.agents["sous"].execution.clone();
+    let path = home.path().join(format!(
+        "agents/sous-session/mailbox/report-{id}-{session}.json"
+    ));
+    let delivery: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(
+        delivery["summary"],
+        "kitchen · eng · No startup check-in within 30 seconds."
+    );
+    assert!(delivery["text"].as_str().unwrap().contains(reason));
+}

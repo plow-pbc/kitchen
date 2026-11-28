@@ -5322,3 +5322,52 @@ fn a_supervisor_refused_by_the_kitchen_lock_writes_nothing_in_the_kitchen() {
     assert_eq!(entries, ["project.json"]);
     drop(lock);
 }
+
+#[test]
+fn reports_reach_the_sous_with_a_one_line_summary_for_kitchen_view() {
+    let k = Kitchen::new();
+    k.open();
+    k.call(&["hire", "worker"]);
+    let state = k.wait(|s| agent(s, "worker")["ready"] == true);
+    let view = k.instance().join("plugin-view");
+    assert!(view.join("hooks/view.tsx").is_file());
+    for name in ["sous", "worker"] {
+        let args = launch_args(&k, agent(&state, name));
+        assert!(
+            args.windows(2).any(|w| w[0] == "--plugin-dir"
+                && fs::canonicalize(&w[1]).ok() == fs::canonicalize(&view).ok()),
+            "{name}: {args:?}"
+        );
+    }
+    let id = k.call(&["ticket", "worker", "Fix the parser\nwith details"])["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let sous = agent(&state, "sous")["execution"].as_str().unwrap();
+    let received = k
+        .instance()
+        .join("agents")
+        .join(sous)
+        .join("received.jsonl");
+    let start = Instant::now();
+    let delivery = loop {
+        let lines = fs::read_to_string(&received).unwrap_or_default();
+        if let Some(line) = lines.lines().find(|l| l.contains(&id[..8])) {
+            break serde_json::from_str::<Value>(line).unwrap();
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "no report reached the sous"
+        );
+        thread::sleep(Duration::from_millis(30));
+    };
+    let text = delivery["text"].as_str().unwrap();
+    // What the model reads is the report as before; the summary only names its first line.
+    assert!(
+        text.starts_with("From: kitchen-supervisor\nCook worker · ticket "),
+        "{text}"
+    );
+    assert!(text.contains("\nCompleted by worker: "), "{text}");
+    let first = text.lines().nth(3).unwrap();
+    assert_eq!(delivery["summary"], format!("kitchen · worker · {first}"));
+}
