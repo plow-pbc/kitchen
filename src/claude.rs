@@ -106,7 +106,11 @@ pub fn signals<'a>(state: &State, event: &'a Value, key: &'a str) -> Events<'a> 
     facts
 }
 
-pub struct Claude;
+#[derive(Default)]
+pub struct Claude {
+    /// Set for one launch whose caller has just checked the login itself.
+    pub login_checked: bool,
+}
 impl Adapter for Claude {
     fn hire(&mut self, home: &Path, _: &State, agent: &mut Agent) -> Result<Option<Launch>> {
         self.launch(home, agent, false).map(Some)
@@ -118,7 +122,9 @@ impl Adapter for Claude {
         Ok(())
     }
     fn launch(&mut self, home: &Path, agent: &Agent, resume: bool) -> Result<Launch> {
-        check_login()?;
+        if !std::mem::take(&mut self.login_checked) {
+            check_login()?;
+        }
         launch(home, agent, agent.session.as_deref().filter(|_| resume))
     }
     fn turns_outlive_ui(&self) -> bool {
@@ -309,16 +315,38 @@ pub fn check_login() -> Result<()> {
     if env::var_os("KITCHEN_TEST_AGENT").is_some() {
         return Ok(());
     }
-    let out = Command::new("claude")
-        .args(["auth", "status"])
-        .output()
+    login_status(Command::new("claude"), std::time::Duration::from_secs(30))
+}
+/// Runs `claude auth status`, killing it if it hasn't finished within `timeout`.
+fn login_status(mut command: Command, timeout: std::time::Duration) -> Result<()> {
+    use std::io::Seek;
+    let deadline = std::time::Instant::now() + timeout;
+    // A file, not a pipe: a descendant that keeps its output open can't hold up the read.
+    let mut output = tempfile::tempfile()?;
+    let mut child = (command.args(["auth", "status"]))
+        .stdout(output.try_clone()?)
+        .spawn()
         .with_context(|| {
             let path = env::var("PATH").unwrap_or_default();
             format!("Claude Code not found in PATH {path}; install it or add its directory to PATH")
         })?;
-    let v: Value = serde_json::from_slice(&out.stdout)
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            child.wait()?;
+            bail!("claude auth status didn't finish in time");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let mut stdout = Vec::new();
+    output.rewind()?;
+    output.read_to_end(&mut stdout)?;
+    let v: Value = serde_json::from_slice(&stdout)
         .context("cannot read Claude login status; check claude auth status")?;
-    if !out.status.success() || v["loggedIn"] != true {
+    if !status.success() || v["loggedIn"] != true {
         bail!("Claude is not logged in; sign in before opening a kitchen");
     }
     Ok(())
@@ -804,6 +832,39 @@ pub fn can_resume(agent: &crate::state::Agent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_login_check_ends_by_its_deadline_whatever_its_descendants_do() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("claude");
+        let pid = dir.path().join("claude.pid");
+        // Run by sh rather than exec'd: a file just written can't be exec'd while another test
+        // thread's fork still holds it open.
+        let run = |body: &str, expect: &str| {
+            fs::write(&script, format!("echo $$ > \"$0.pid\"\n{body}\n")).unwrap();
+            let started = std::time::Instant::now();
+            let mut sh = Command::new("/bin/sh");
+            sh.arg(&script);
+            let result = login_status(sh, std::time::Duration::from_secs(1));
+            let result = result.map_err(|e| e.to_string());
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(3),
+                "{body}: {result:?}"
+            );
+            assert!(
+                result
+                    .as_ref()
+                    .map_or_else(|e| e.contains(expect), |()| expect.is_empty()),
+                "{result:?}"
+            );
+            platform::alive(fs::read_to_string(&pid).unwrap().trim().parse().unwrap())
+        };
+        // One that exits while a descendant keeps its output open, then one that hangs.
+        run("sleep 5 & echo '{\"loggedIn\":true}'", "");
+        assert!(
+            !run("exec sleep 60", "didn't finish"),
+            "claude auth status still runs"
+        );
+    }
 
     #[test]
     fn shared_folder_rules_refuse_pattern_characters() {

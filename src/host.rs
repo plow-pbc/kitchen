@@ -149,8 +149,9 @@ impl Host for Multiplexer {
                 .concat(),
             )?;
             // A test process can die without unwinding; its server, and whatever runs in it, go too.
+            // A pane that ended at once may have taken its server with it already.
             #[cfg(test)]
-            self.run(&[
+            let _ = self.run(&[
                 "run-shell",
                 "-b",
                 &format!(
@@ -158,16 +159,24 @@ impl Host for Multiplexer {
                     std::process::id(),
                     quote(&self.socket.to_string_lossy())
                 ),
-            ])?;
+            ]);
             pane
         };
-        self.run(&[
-            "set-window-option",
-            "-t",
-            result.split(':').next().unwrap(),
-            "automatic-rename",
-            "off",
-        ])?;
+        // tmux starts a pane it can't enter the folder of in $HOME; the launch script then exits.
+        let pane = result.split(':').next().unwrap();
+        // The marker keeps a folder name's trailing spaces from the reply's trim.
+        let entered = self.run(&["display-message", "-p", "-t", pane, "#{pane_current_path}|"]);
+        let entered = entered
+            .ok()
+            .and_then(|p| p.strip_suffix('|').map(PathBuf::from));
+        if entered.is_none() || fs::canonicalize(&launch.cwd).ok() != entered {
+            let _ = self.run(&["kill-pane", "-t", pane]);
+            let folder = launch.cwd.display();
+            bail!(
+                "can't start the agent in {folder}: the folder doesn't exist or can't be entered"
+            );
+        }
+        self.run(&["set-window-option", "-t", pane, "automatic-rename", "off"])?;
         Ok(result)
     }
     fn alive(&mut self, h: &str) -> bool {
@@ -469,6 +478,69 @@ mod tests {
         host.press(&h, "Enter").unwrap();
         wait_for("submit", || shows("got:code 'a b'"));
         host.close().unwrap();
+    }
+    /// A bypass-permissions launch in `cwd` that leaves `ran` behind if it ever runs.
+    fn touching(ran: &Path, cwd: &Path) -> Launch {
+        let args = [
+            "-c",
+            "touch \"$0\"; sleep 30",
+            &ran.to_string_lossy(),
+            "--dangerously-skip-permissions",
+        ];
+        Launch {
+            program: "/bin/sh".into(),
+            args: args.map(String::from).into(),
+            env: BTreeMap::new(),
+            cwd: cwd.into(),
+        }
+    }
+    #[test]
+    fn a_pane_whose_folder_vanished_never_runs_its_agent() {
+        // tmux starts such a pane in $HOME; the launch script itself must refuse to go on.
+        let home = disposable_home("vanished-cwd-");
+        let ran = home.path().join("ran");
+        let launch = touching(&ran, &home.path().join("deleted"));
+        // A login profile may wrap cd in a function that succeeds whatever the builtin did.
+        let profile = "cd() { builtin cd \"$@\"; pwd; }; ";
+        let status = Command::new("bash")
+            .args(["-c", &format!("{profile}{}", launch.shell())])
+            .current_dir(home.path())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(!status.success() && !ran.exists());
+    }
+    #[test]
+    #[ignore = "live host check: requires tmux"]
+    fn an_agent_starts_only_in_a_folder_tmux_entered() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = disposable_home("launch-cwd-");
+        // One that exists but can't be entered stands for one removed just before the spawn.
+        let [gone, locked, spaced] =
+            ["gone", "locked", "ends in a space "].map(|f| home.path().join(f));
+        for folder in [&locked, &spaced] {
+            fs::create_dir(folder).unwrap();
+        }
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        for (cwd, starts) in [(&gone, false), (&locked, false), (&spaced, true)] {
+            let ran = home.path().join(format!("ran-{starts}"));
+            let mut host = Multiplexer::new(home.path()).unwrap();
+            let started = host.start(&touching(&ran, cwd)).map_err(|e| e.to_string());
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let panes = host.run(&["list-panes", "-a"]).unwrap_or_default();
+            assert_eq!(
+                ran.exists() && !panes.is_empty(),
+                starts,
+                "{cwd:?}: {panes}"
+            );
+            assert!(
+                started
+                    .as_ref()
+                    .map_or_else(|e| e.contains("can't be entered"), |_| starts),
+                "{started:?}"
+            );
+        }
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
     }
     fn disposable_home(prefix: &str) -> tempfile::TempDir {
         // Under /tmp, whatever KITCHEN_HOME says, so the socket path stays short.
