@@ -3437,10 +3437,8 @@ fn a_cook_whose_folder_is_gone_keeps_running_until_it_is_back() {
     let folder = k.home.path().join("worktree");
     fs::create_dir(&folder).unwrap();
     k.call(&["hire", "worker", "--cwd", folder.to_str().unwrap()]);
-    let state = k.wait(|s| agent(s, "worker")["ready"] == true);
-    let pid = state["supervisor_pid"].as_i64().unwrap();
-    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
-    wait_for_exit(pid);
+    k.wait(|s| agent(s, "worker")["ready"] == true);
+    let state = kill_supervisor(&k);
     let old = agent(&state, "worker");
     let execution = old["execution"].as_str().unwrap().to_owned();
     fs::remove_dir_all(k.instance().join("agents").join(&execution).join("mailbox")).unwrap();

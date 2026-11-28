@@ -928,12 +928,15 @@ impl Supervisor {
                     }
                 }
                 self.drain_events()?;
-                let processes: Vec<_> = self
+                let mut processes: Vec<_> = self
                     .state
                     .agents
                     .values()
                     .filter_map(|a| a.handle.process(&*self.host).map(|p| (a.name.clone(), p)))
                     .collect();
+                // A session a relaunch stopped has no pane, but its Claude may still be exiting.
+                let exiting = self.relaunch.as_ref().filter(|r| r.login.is_none());
+                processes.extend(exiting.and_then(|r| Some((r.name.clone(), r.process.clone()?))));
                 for a in self.state.agents.values() {
                     if let Err(error) = a.handle.stop(&mut *self.host) {
                         unconfirmed.insert(a.name.clone());

@@ -1389,7 +1389,7 @@ fn a_session_with_a_turn_that_may_still_run_is_not_relaunched() {
 struct SlowExit(std::process::Child, bool);
 impl Host for SlowExit {
     fn process(&self, _: &str) -> Option<platform::Process> {
-        platform::Process::capture(self.0.id()).ok()
+        (!self.1).then(|| platform::Process::capture(self.0.id()).ok())?
     }
     fn start(&mut self, _: &crate::session::Launch) -> Result<String> {
         Ok("new".into())
@@ -1500,4 +1500,17 @@ fn a_notice_without_an_answer_is_summarized_by_its_reason() {
         "kitchen · eng · No startup check-in within 30 seconds."
     );
     assert!(delivery["text"].as_str().unwrap().contains(reason));
+}
+#[test]
+fn close_waits_for_a_claude_the_relaunch_stopped() {
+    let (_home, mut s, pid) = slow_relaunch(|| Ok(()));
+    relaunch(&mut s);
+    assert!(s.relaunch.as_ref().is_some_and(|r| r.login.is_none()));
+    let closed = s.command(&request(json!({"op":"close"}))).unwrap();
+    assert_eq!(closed["stopped"], false, "{closed}");
+    assert!(
+        s.state.agents.contains_key("eng"),
+        "its record is kept for a later close"
+    );
+    platform::kill(pid);
 }
