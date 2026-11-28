@@ -210,9 +210,14 @@ impl Supervisor {
             fs::create_dir_all(claude::mailbox(&self.home, a))?;
             match ready.and_then(|()| a.handle.stop(&mut *self.host)) {
                 Ok(()) => {
+                    // Until its old Claude exits, the agent is that process to status, open and
+                    // close, as a saved handle survives a restart.
+                    let a = self.state.agents.get_mut(&r.name).unwrap();
+                    (a.handle, a.startup_deadline) =
+                        (Handle::Terminal(r.process.clone().unwrap()), None);
                     r.since = std::time::Instant::now();
                     self.relaunch = Some(r);
-                    return Ok(());
+                    return self.save();
                 }
                 Err(e) => cant_restart(&r.name, &e),
             }
@@ -250,10 +255,6 @@ impl Supervisor {
             && a.released.is_none()
             && matches!(a.handle, Handle::Hosted(_))
             && !claude::mailbox(&self.home, a).exists()
-    }
-    /// The agent the current relaunch has stopped or is about to stop.
-    fn relaunching(&self, name: &str) -> bool {
-        self.relaunch.as_ref().is_some_and(|r| r.name == name)
     }
     /// Starts relaunching the next idle session that predates the delivery mod, or returns the
     /// block for one that can't be.
@@ -596,9 +597,7 @@ impl Supervisor {
                         .cloned()
                         .collect();
                     for name in names {
-                        // A relaunch resumes the session it stopped itself.
-                        if !self.relaunching(&name)
-                            && !self.state.agents[&name].handle.alive(&mut *self.host)
+                        if !self.state.agents[&name].handle.alive(&mut *self.host)
                             && let Err(error) = self.resume_agent(&name, None)
                         {
                             let message = format!(
@@ -616,9 +615,8 @@ impl Supervisor {
                     }
                 }
 
-                // A sous the relaunch stopped is still running as far as an open goes.
                 if let Some(a) = self.state.agents.get("sous")
-                    && (a.handle.alive(&mut *self.host) || self.relaunching("sous"))
+                    && a.handle.alive(&mut *self.host)
                 {
                     if *attach && let Handle::Hosted(h) = &a.handle {
                         let attach = self.host.attach(h)?;
@@ -804,8 +802,7 @@ impl Supervisor {
                 });
                 if !*full {
                     let agents:Vec<_>=self.state.agents.values().map(|a| {
-                        // A session the relaunch stopped is starting again, not gone.
-                        let alive=a.handle.alive(&mut *self.host) || self.relaunch.as_ref().is_some_and(|r| r.name == a.name);
+                        let alive=a.handle.alive(&mut *self.host);
                         let mut row = json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":a.state(alive),"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"blocked":a.blocked,"ready":a.ready});
                         let queued_at = self.state.tickets.iter().find(|t| a.active.as_ref() == Some(&t.id)).and_then(|t| t.queued_at);
                         if let Some(at) = queued_at {
@@ -928,15 +925,12 @@ impl Supervisor {
                     }
                 }
                 self.drain_events()?;
-                let mut processes: Vec<_> = self
+                let processes: Vec<_> = self
                     .state
                     .agents
                     .values()
                     .filter_map(|a| a.handle.process(&*self.host).map(|p| (a.name.clone(), p)))
                     .collect();
-                // A session a relaunch stopped has no pane, but its Claude may still be exiting.
-                let exiting = self.relaunch.as_ref().filter(|r| r.login.is_none());
-                processes.extend(exiting.and_then(|r| Some((r.name.clone(), r.process.clone()?))));
                 for a in self.state.agents.values() {
                     if let Err(error) = a.handle.stop(&mut *self.host) {
                         unconfirmed.insert(a.name.clone());
@@ -1304,7 +1298,6 @@ impl Supervisor {
                 a.startup_deadline.is_some_and(|deadline| now >= deadline)
                     && a.blocked.is_none()
                     && !self.awaits_relaunch(a)
-                    && !self.relaunching(&a.name)
             })
             .map(|a| a.name.clone())
             .collect();
@@ -1339,8 +1332,7 @@ impl Supervisor {
                         && ["queued", "delivering", "delivered"].contains(&t.status.as_str())
                         && (t.status != "queued" || a.backend != Backend::Claude)
                 });
-                // The relaunch resumes the session it stopped.
-                if matches!(a.handle, Handle::Starting) || self.relaunching(name) {
+                if matches!(a.handle, Handle::Starting) {
                     continue;
                 }
                 if (a.ready || outstanding || a.startup_deadline.is_some())

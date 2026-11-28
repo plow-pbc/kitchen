@@ -1413,8 +1413,10 @@ impl Host for SlowExit {
 fn slow_relaunch(login: fn() -> Result<()>) -> (TestHome, Supervisor, u32) {
     let (home, mut s) = active();
     s.login = login;
-    let claude = std::process::Command::new("sleep")
-        .arg("30")
+    // A Claude that a stop's SIGTERM doesn't end.
+    let ignoring = r#"$SIG{TERM} = "IGNORE"; sleep 30"#;
+    let claude = std::process::Command::new("perl")
+        .args(["-e", ignoring])
         .spawn()
         .unwrap();
     let pid = claude.id();
@@ -1502,10 +1504,13 @@ fn a_notice_without_an_answer_is_summarized_by_its_reason() {
     assert!(delivery["text"].as_str().unwrap().contains(reason));
 }
 #[test]
-fn close_waits_for_a_claude_the_relaunch_stopped() {
-    let (_home, mut s, pid) = slow_relaunch(|| Ok(()));
+fn close_waits_for_a_claude_the_relaunch_stopped_even_after_a_restart() {
+    let (home, mut s, pid) = slow_relaunch(|| Ok(()));
     relaunch(&mut s);
     assert!(s.relaunch.as_ref().is_some_and(|r| r.login.is_none()));
+    // A supervisor started anew knows the old Claude only from the saved state.
+    let none = std::process::Command::new("true").spawn().unwrap();
+    let mut s = Supervisor::new(home.path().into(), Box::new(SlowExit(none, true))).unwrap();
     let closed = s.command(&request(json!({"op":"close"}))).unwrap();
     assert_eq!(closed["stopped"], false, "{closed}");
     assert!(

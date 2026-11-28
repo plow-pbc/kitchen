@@ -8,8 +8,6 @@ use std::{
 #[derive(Default)]
 pub struct ProcessHost {
     children: HashMap<String, Child>,
-    /// Handles stopped while their process still exits, gone as a closed tmux pane is.
-    stopped: std::collections::HashSet<String>,
 }
 impl Host for ProcessHost {
     fn process(&self, handle: &str) -> Option<crate::platform::Process> {
@@ -27,9 +25,6 @@ impl Host for ProcessHost {
         Ok(id)
     }
     fn alive(&mut self, h: &str) -> bool {
-        if self.stopped.contains(h) {
-            return false;
-        }
         if let Some(c) = self.children.get_mut(h) {
             return matches!(c.try_wait(), Ok(None));
         }
@@ -45,7 +40,6 @@ impl Host for ProcessHost {
             c.wait()?;
         } else if let Ok(p) = h.parse() {
             crate::platform::stop(p);
-            self.stopped.insert(h.into());
         }
         Ok(())
     }

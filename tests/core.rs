@@ -3515,13 +3515,7 @@ fn a_live_claude_from_before_the_mod_is_resumed_on_it_once() {
     k.command().args(["open", "--detach"]).output().unwrap();
     // The sous, then the cook; an open --resume arrives while each old one is exiting.
     for name in ["sous", "worker"] {
-        k.wait(|s| {
-            (s["agents"].as_array().unwrap().iter()).any(|a| {
-                a["agent"]["name"] == name
-                    && a["agent"]["execution"] == execution(&before, name).as_str()
-                    && a["alive"] == false
-            })
-        });
+        k.wait(|s| agent(s, name)["handle"]["Terminal"].is_object());
         k.call(&["open", "--resume", "--detach"]);
     }
     let after = k.wait(|s| {
