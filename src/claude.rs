@@ -319,26 +319,34 @@ pub fn check_login() -> Result<()> {
 }
 /// Runs `claude auth status`, killing it if it hasn't finished within `timeout`.
 fn login_status(mut command: Command, timeout: std::time::Duration) -> Result<()> {
+    use std::io::Seek;
     let deadline = std::time::Instant::now() + timeout;
+    // A file, not a pipe: a descendant that keeps its output open can't hold up the read.
+    let mut output = tempfile::tempfile()?;
     let mut child = (command.args(["auth", "status"]))
-        .stdout(std::process::Stdio::piped())
+        .stdout(output.try_clone()?)
         .spawn()
         .with_context(|| {
             let path = env::var("PATH").unwrap_or_default();
             format!("Claude Code not found in PATH {path}; install it or add its directory to PATH")
         })?;
-    while child.try_wait()?.is_none() {
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
         if std::time::Instant::now() >= deadline {
             let _ = child.kill();
             child.wait()?;
             bail!("claude auth status didn't finish in time");
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    let out = child.wait_with_output()?;
-    let v: Value = serde_json::from_slice(&out.stdout)
+    };
+    let mut stdout = Vec::new();
+    output.rewind()?;
+    output.read_to_end(&mut stdout)?;
+    let v: Value = serde_json::from_slice(&stdout)
         .context("cannot read Claude login status; check claude auth status")?;
-    if !out.status.success() || v["loggedIn"] != true {
+    if !status.success() || v["loggedIn"] != true {
         bail!("Claude is not logged in; sign in before opening a kitchen");
     }
     Ok(())
@@ -824,18 +832,34 @@ pub fn can_resume(agent: &crate::state::Agent) -> bool {
 mod tests {
     use super::*;
     #[test]
-    fn a_login_check_that_hangs_is_killed() {
+    fn a_login_check_ends_by_its_deadline_whatever_its_descendants_do() {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("claude");
-        fs::write(&script, "#!/bin/sh\necho $$ > \"$0.pid\"\nexec sleep 60\n").unwrap();
-        fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        let error = login_status(Command::new(&script), std::time::Duration::from_millis(500));
-        assert!(error.unwrap_err().to_string().contains("didn't finish"));
-        let pid = fs::read_to_string(dir.path().join("claude.pid")).unwrap();
-        assert!(
-            !platform::alive(pid.trim().parse().unwrap()),
-            "claude auth status still runs"
-        );
+        let run = |body: &str| {
+            fs::write(
+                &script,
+                format!("#!/bin/sh\necho $$ > \"$0.pid\"\n{body}\n"),
+            )
+            .unwrap();
+            fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
+            let started = std::time::Instant::now();
+            let result = login_status(Command::new(&script), std::time::Duration::from_millis(500));
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(2),
+                "{body}"
+            );
+            let pid = fs::read_to_string(dir.path().join("claude.pid")).unwrap();
+            (
+                result.map_err(|e| e.to_string()),
+                platform::alive(pid.trim().parse().unwrap()),
+            )
+        };
+        // One that exits while a descendant keeps its output open, then one that hangs.
+        let (answered, _) = run("sleep 5 & echo '{\"loggedIn\":true}'");
+        assert!(answered.is_ok(), "{answered:?}");
+        let (hung, alive) = run("exec sleep 60");
+        assert!(hung.is_err_and(|e| e.contains("didn't finish")) && !alive);
     }
 
     #[test]
