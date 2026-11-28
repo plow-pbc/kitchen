@@ -1061,6 +1061,10 @@ impl Supervisor {
                 a.busy = true;
                 a.paused = None;
                 a.prompt = prompt.map(String::from);
+                // A turn starts only once the one before it ended, so a released turn is over.
+                if prompt.is_some() && a.released.is_some() && a.prompt != a.released {
+                    a.released = None;
+                }
                 // Another prompt hook may still refuse the ticket: the mod's accepted file, not
                 // this hook, says its turn started.
                 if let Some(id) = &a.active
@@ -1305,9 +1309,14 @@ impl Supervisor {
         for name in overdue {
             let a = self.state.agents.get_mut(&name).unwrap();
             let reason = match a.backend {
-                Backend::Claude if !claude::mailbox(&self.home, a).exists() => format!(
-                    "{name}'s Claude is still in a turn it began before kitchen's update, so it can't take tickets yet. Kitchen restarts it on the delivery mod, with its conversation, when the turn ends."
-                ),
+                Backend::Claude if !claude::mailbox(&self.home, a).exists() => match a.released {
+                    Some(_) => format!(
+                        "{name}'s Claude has a turn that was released or interrupted, and kitchen hasn't seen it end, so it can't restart {name} on the delivery mod. To restart it with its conversation: run kitchen attach {name}, type /exit at its prompt, press Ctrl-b then d to leave the kitchen's window, then run kitchen open --resume."
+                    ),
+                    None => format!(
+                        "{name}'s Claude is still in a turn it began before kitchen's update, so it can't take tickets yet. Kitchen restarts it on the delivery mod, with its conversation, when the turn ends."
+                    ),
+                },
                 Backend::Claude => claude::startup_problem(),
                 _ => "No startup check-in within 30 seconds; the agent may be waiting at a popup."
                     .into(),
