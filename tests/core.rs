@@ -5368,7 +5368,7 @@ fn a_supervisor_refused_by_the_kitchen_lock_writes_nothing_in_the_kitchen() {
 }
 
 #[test]
-fn reports_reach_the_sous_with_a_one_line_summary_for_kitchen_view() {
+fn reports_reach_the_sous_in_the_layout_kitchen_view_reads() {
     let k = Kitchen::new();
     k.open();
     k.call(&["hire", "worker"]);
@@ -5406,12 +5406,14 @@ fn reports_reach_the_sous_with_a_one_line_summary_for_kitchen_view() {
         thread::sleep(Duration::from_millis(30));
     };
     let text = delivery["text"].as_str().unwrap();
-    // What the model reads is the report as before; the summary only names its first line.
+    // kitchen-view draws the row from the text: its header lines, the answer, the ack line.
+    let lines: Vec<_> = text.lines().collect();
     assert!(
-        text.starts_with("From: kitchen-supervisor\nCook worker · ticket "),
+        lines[0] == "From: kitchen-supervisor"
+            && lines[1].starts_with("Cook worker · ticket ")
+            && lines[2].starts_with("Report ")
+            && lines[3].starts_with("Completed by worker: ")
+            && lines[lines.len() - 1].starts_with("Acknowledge with: kitchen reports --ack "),
         "{text}"
     );
-    assert!(text.contains("\nCompleted by worker: "), "{text}");
-    let first = text.lines().nth(3).unwrap();
-    assert_eq!(delivery["summary"], format!("kitchen · worker · {first}"));
 }

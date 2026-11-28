@@ -1,52 +1,44 @@
-import { expect, mock, test } from 'claude-code/testing'
+import { expect, test } from 'claude-code/testing'
 
-const BOX = '/k/agents/e1/mailbox'
-const REPORT = 'From: kitchen-supervisor\nCook eng · ticket 1a2b3c4d · ctx=3%\nReport 9f8e (completed)\nDone.'
-const TICKET = 'Kitchen ticket 5e6f\nDo the thing.'
-const files: Record<string, string> = {
-  'report-a.json': JSON.stringify({ execution: 'e1', text: REPORT, summary: 'kitchen · eng · Done.' }),
-  'report-b.json': '{ half written',
-  'ticket.json': JSON.stringify({ execution: 'e1', text: TICKET }),
-}
-const row = (text: string, isExpanded = false) => ({
+// The text src/supervisor/tests.rs pins as the supervisor's report layout; change both together.
+const NOTICE =
+  'From: kitchen-supervisor\nCook eng · ticket untracked · ctx=unknown\nReport 9f8e (blocked)\n\n' +
+  'No startup check-in within 30 seconds.\nLook at its screen with kitchen peek eng.\n' +
+  'Acknowledge with: kitchen reports --ack 9f8e'
+const REPORT =
+  'From: kitchen-supervisor\nCook eng-2 · ticket 1a2b3c4d · ctx=3%\nReport 7c6d (completed)\n' +
+  '  Done: parser fixed.  \nSecond line.\nAcknowledge with: kitchen reports --ack 7c6d'
+const row = (text: string, isExpanded = false, name = 'kitchen') => ({
   plugin: 'kitchen-view',
   component: 'UserMessage',
-  props: { text, isExpanded, origin: { kind: 'plugin', name: 'kitchen', asUser: true } },
+  props: { text, isExpanded, origin: { kind: 'plugin', name, asUser: true } },
 }) as const
 
 for (const surface of ['terminal', 'desktop'] as const) {
-  // Claude Code draws a submitted prompt's row before any prompt.submit hook runs, so the first
-  // drawing has to find the summary itself.
-  test(`${surface}: a report row is its summary from its first drawing; ctrl+o and other rows keep Claude's`, async ($, on) => {
-    mock.env(on, { KITCHEN_INSTANCE: '/k', KITCHEN_EXECUTION: 'e1' })
-    let lists = 0
-    const reads: string[] = []
-    on('fs.list', () => {
-      lists += 1
-      return { value: Object.keys(files).map(name => ({ name, kind: 'file' as const, size: 1 })) }
-    })
-    on('fs.read', (_, e) => {
-      const name = e.path.slice(BOX.length + 1)
-      reads.push(name)
-      if (name === 'ticket.json') throw new Error('unreadable')
-      return { value: files[name] }
-    })
-    // Two rows drawn at once share one read of the mailbox.
-    const [shown, again] = await Promise.all([$.ui.mount({ ...row(REPORT), surface }), $.ui.mount({ ...row(REPORT), surface })])
-    for (const view of [shown, again]) {
-      expect(await view.find({ type: 'Text' })).toEqual(expect.objectContaining({ text: 'kitchen · eng · Done.' }))
-      await view.unmount()
+  // Claude Code draws a submitted prompt's row before any prompt.submit hook runs, so the row
+  // comes from the text alone, with nothing to look up.
+  test(`${surface}: a report row is one line from its first drawing`, async $ => {
+    for (const [text, line] of [
+      [NOTICE, 'kitchen · eng · No startup check-in within 30 seconds.'],
+      [REPORT, 'kitchen · eng-2 · Done: parser fixed.'],
+    ]) {
+      const shown = await $.ui.mount({ ...row(text), surface })
+      expect(await shown.find({ type: 'Text' })).toEqual(expect.objectContaining({ text: line }))
+      await shown.unmount()
     }
-    expect(lists).toBe(1)
-    // A file that can't be read or parsed is passed over, and the rest are still read, once each.
-    expect(reads.sort()).toEqual(['report-a.json', 'report-b.json', 'ticket.json'])
-    for (const props of [row(TICKET), row(TICKET), row(REPORT, true)]) {
+  })
+  test(`${surface}: ctrl+o, tickets and other plugins' prompts keep Claude's row`, async $ => {
+    const kept = [
+      row(REPORT, true),
+      row(REPORT, false, 'other'),
+      row('Kitchen ticket 5e6f\nFrom: sous\nDo the thing.'),
+      row(REPORT.replace('From: kitchen-supervisor', 'From: sous')),
+      row(REPORT.slice(0, REPORT.lastIndexOf('\nAcknowledge'))),
+    ]
+    for (const props of kept) {
       const native = await $.ui.mount({ ...props, surface })
-      expect(await native.find({ text: 'kitchen · eng · Done.' })).toBeUndefined()
+      expect(await native.find({ text: 'kitchen · eng' })).toBeUndefined()
       await native.unmount()
     }
-    // A row with no summary is looked up once; its delivery file was written before it was drawn.
-    expect(lists).toBe(2)
-    expect(reads.length).toBe(3)
   })
 }

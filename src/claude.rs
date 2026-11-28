@@ -166,7 +166,7 @@ impl Adapter for Claude {
         };
         let short = crate::state::short(&t.id);
         let text = format!("Kitchen ticket {short}\nFrom: {sender}{reply}\n{}", t.text);
-        post(home, agent, &t.id, &text, None)?;
+        post(home, agent, &t.id, &text)?;
         Ok(None)
     }
     fn context(&self, home: &Path, agent: &Agent) -> Option<crate::context::Usage> {
@@ -601,19 +601,9 @@ pub fn mailbox(home: &Path, agent: &Agent) -> PathBuf {
     home.join("agents").join(&agent.execution).join("mailbox")
 }
 
-/// Leaves `text` for the agent's delivery mod to submit as a prompt of its own. A `summary` is
-/// the one line kitchen-view draws for that prompt's row; the model still reads `text`.
-pub fn post(
-    home: &Path,
-    agent: &Agent,
-    key: &str,
-    text: &str,
-    summary: Option<&str>,
-) -> Result<()> {
-    let mut delivery = json!({"execution": agent.execution, "text": text});
-    if let Some(summary) = summary {
-        delivery["summary"] = json!(summary);
-    }
+/// Leaves `text` for the agent's delivery mod to submit as a prompt of its own.
+pub fn post(home: &Path, agent: &Agent, key: &str, text: &str) -> Result<()> {
+    let delivery = json!({"execution": agent.execution, "text": text});
     platform::atomic(
         &mailbox(home, agent).join(format!("{key}.json")),
         &serde_json::to_vec(&delivery)?,
