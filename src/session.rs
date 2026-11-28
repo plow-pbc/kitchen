@@ -30,7 +30,11 @@ impl Launch {
                 crate::platform::quote(&Path::new(home).join("bin").to_string_lossy())
             ));
         }
-        script.push_str("exec ");
+        // tmux starts a pane in $HOME when its folder is missing; the agent must not run there.
+        script.push_str(&format!(
+            "builtin cd -- {} || exit 1; exec ",
+            crate::platform::quote(&self.cwd.to_string_lossy())
+        ));
         script.push_str(&crate::platform::quote(&self.program));
         for arg in &self.args {
             script.push(' ');
