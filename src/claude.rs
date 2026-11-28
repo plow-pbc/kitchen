@@ -106,7 +106,11 @@ pub fn signals<'a>(state: &State, event: &'a Value, key: &'a str) -> Events<'a> 
     facts
 }
 
-pub struct Claude;
+#[derive(Default)]
+pub struct Claude {
+    /// Set for one launch whose caller has just checked the login itself.
+    pub login_checked: bool,
+}
 impl Adapter for Claude {
     fn hire(&mut self, home: &Path, _: &State, agent: &mut Agent) -> Result<Option<Launch>> {
         self.launch(home, agent, false).map(Some)
@@ -118,7 +122,9 @@ impl Adapter for Claude {
         Ok(())
     }
     fn launch(&mut self, home: &Path, agent: &Agent, resume: bool) -> Result<Launch> {
-        check_login()?;
+        if !std::mem::take(&mut self.login_checked) {
+            check_login()?;
+        }
         launch(home, agent, agent.session.as_deref().filter(|_| resume))
     }
     fn turns_outlive_ui(&self) -> bool {
@@ -309,12 +315,6 @@ pub fn check_login() -> Result<()> {
     if env::var_os("KITCHEN_TEST_AGENT").is_some() {
         return Ok(());
     }
-    // A relaunch checks on a thread, then launches at once; the launch needn't wait on it again.
-    static CHECKED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
-    let fresh = |at: &std::time::Instant| at.elapsed() < std::time::Duration::from_secs(60);
-    if CHECKED.lock().unwrap().as_ref().is_some_and(fresh) {
-        return Ok(());
-    }
     let out = Command::new("claude")
         .args(["auth", "status"])
         .output()
@@ -327,7 +327,6 @@ pub fn check_login() -> Result<()> {
     if !out.status.success() || v["loggedIn"] != true {
         bail!("Claude is not logged in; sign in before opening a kitchen");
     }
-    *CHECKED.lock().unwrap() = Some(std::time::Instant::now());
     Ok(())
 }
 pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) -> Result<Launch> {

@@ -35,9 +35,9 @@ struct Relaunch {
     process: Option<platform::Process>,
     /// The login check, run on its own thread while the old session still runs.
     login: Option<std::thread::JoinHandle<Result<()>>>,
-    /// When the old session was stopped; it is resumed once its process has exited, which is
-    /// forced after 10 seconds.
-    stopped: Option<std::time::Instant>,
+    /// When the login check started, given up after 30 s, or the old session was stopped; it is
+    /// resumed once its process has exited, which is forced after 10 seconds.
+    since: std::time::Instant,
 }
 fn cant_restart(name: &str, e: &anyhow::Error) -> String {
     format!(
@@ -86,7 +86,7 @@ impl Supervisor {
             last_liveness: None,
             login: claude::check_login,
             relaunch: None,
-            claude: claude::Claude,
+            claude: claude::Claude::default(),
             codex: codex::Runtime::default(),
             agy: agy::Agy::default(),
         })
@@ -191,13 +191,17 @@ impl Supervisor {
             return Ok(());
         }
         let why = if let Some(login) = r.login.take() {
-            if !login.is_finished() {
+            let late = r.since.elapsed() >= Duration::from_secs(30);
+            if !login.is_finished() && !late {
                 r.login = Some(login);
                 self.relaunch = Some(r);
                 return Ok(());
             }
-            let ready = (login.join())
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("its login check failed")))
+            let ready = (login.is_finished().then(|| login.join()))
+                .context("its Claude login check didn't finish in 30 seconds")
+                .and_then(|joined| {
+                    joined.unwrap_or_else(|_| Err(anyhow::anyhow!("its login check failed")))
+                })
                 .and_then(|()| {
                     r.process
                         .as_ref()
@@ -207,21 +211,21 @@ impl Supervisor {
             // A prompt submitted during the check makes it busy; it is retried on a later tick.
             self.drain_events()?;
             let a = &self.state.agents[&r.name];
-            if ready.is_ok() && (a.busy || a.released.is_some()) {
+            // A folder deleted during the check is blocked on the next tick, before anything stops.
+            if ready.is_ok() && (a.busy || a.released.is_some() || !a.cwd.is_dir()) {
                 return Ok(());
             }
             fs::create_dir_all(claude::mailbox(&self.home, a))?;
             match ready.and_then(|()| a.handle.stop(&mut *self.host)) {
                 Ok(()) => {
-                    r.stopped = Some(std::time::Instant::now());
+                    r.since = std::time::Instant::now();
                     self.relaunch = Some(r);
                     return Ok(());
                 }
                 Err(e) => cant_restart(&r.name, &e),
             }
         } else {
-            let (process, stopped) = (r.process.as_ref().unwrap(), r.stopped.unwrap());
-            let waited = stopped.elapsed();
+            let (process, waited) = (r.process.as_ref().unwrap(), r.since.elapsed());
             if process.alive() && waited < Duration::from_secs(12) {
                 if waited >= Duration::from_secs(10) {
                     platform::kill(process.pid);
@@ -235,7 +239,11 @@ impl Supervisor {
                     process.pid
                 ))
             } else {
-                self.resume_agent(&r.name, None).map(drop)
+                // The relaunch checked the login just before it stopped the session.
+                self.claude.login_checked = true;
+                let resumed = self.resume_agent(&r.name, None).map(drop);
+                self.claude.login_checked = false;
+                resumed
             };
             match resumed {
                 Ok(()) => return Ok(()),
@@ -298,7 +306,7 @@ impl Supervisor {
                 execution: a.execution.clone(),
                 process,
                 login: Some(std::thread::spawn(self.login)),
-                stopped: None,
+                since: std::time::Instant::now(),
             });
             return Ok(None);
         }
@@ -598,7 +606,9 @@ impl Supervisor {
                         .cloned()
                         .collect();
                     for name in names {
-                        if !self.state.agents[&name].handle.alive(&mut *self.host)
+                        // A relaunch resumes the session it stopped itself.
+                        if !self.relaunching(&name)
+                            && !self.state.agents[&name].handle.alive(&mut *self.host)
                             && let Err(error) = self.resume_agent(&name, None)
                         {
                             let message = format!(
@@ -803,7 +813,8 @@ impl Supervisor {
                 });
                 if !*full {
                     let agents:Vec<_>=self.state.agents.values().map(|a| {
-                        let alive=a.handle.alive(&mut *self.host);
+                        // A session the relaunch stopped is starting again, not gone.
+                        let alive=a.handle.alive(&mut *self.host) || self.relaunch.as_ref().is_some_and(|r| r.name == a.name);
                         let mut row = json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":a.state(alive),"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"blocked":a.blocked,"ready":a.ready});
                         let queued_at = self.state.tickets.iter().find(|t| a.active.as_ref() == Some(&t.id)).and_then(|t| t.queued_at);
                         if let Some(at) = queued_at {

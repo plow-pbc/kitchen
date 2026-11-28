@@ -1376,55 +1376,129 @@ fn pre_mod_idle_session(home: &TestHome, s: &mut Supervisor) {
     let a = s.state.agents.get_mut("eng").unwrap();
     (a.busy, a.active, a.handle) = (false, None, Handle::Hosted("pane".into()));
     (a.session, a.transcript) = (Some("main-session".into()), Some(transcript));
+    a.ready = false;
 }
 #[test]
 fn a_session_with_a_turn_that_may_still_run_is_not_relaunched() {
-    // Stands in for the session's Claude process; a stop ends it.
-    struct StopCounter(std::rc::Rc<std::cell::Cell<usize>>, std::process::Child);
-    impl Host for StopCounter {
-        fn process(&self, _: &str) -> Option<platform::Process> {
-            platform::Process::capture(self.1.id()).ok()
-        }
-        fn start(&mut self, _: &crate::session::Launch) -> Result<String> {
-            Ok("new".into())
-        }
-        fn alive(&mut self, _: &str) -> bool {
-            true
-        }
-        fn stop(&mut self, _: &str) -> Result<()> {
-            self.0.set(self.0.get() + 1);
-            self.1.kill()?;
-            self.1.wait()?;
-            Ok(())
-        }
-        fn view(&self, _: &str) -> String {
-            String::new()
-        }
-        fn close(&mut self) -> Result<()> {
-            Ok(())
-        }
-    }
-    let (home, mut s) = active();
-    s.login = || Ok(());
-    let stops = std::rc::Rc::new(std::cell::Cell::new(0));
-    let claude = std::process::Command::new("sleep")
-        .arg("30")
-        .spawn()
-        .unwrap();
-    s.host = Box::new(StopCounter(stops.clone(), claude));
-    pre_mod_idle_session(&home, &mut s);
+    let (home, mut s, pid) = slow_relaunch(|| Ok(()));
     // Its prompt hook lands while the relaunch's prerequisites are checked.
     fs::write(home.path().join("events/prompt.json"), json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"p9","prompt":"a human prompt"}}).to_string()).unwrap();
     relaunch(&mut s);
-    assert_eq!(stops.get(), 0);
+    assert!(s.host.alive("pane"), "not stopped");
     let a = &s.state.agents["eng"];
     assert!(a.busy && a.execution == "main-session" && a.blocked.is_none());
     // A turn the sous released is not busy, but its reply may still come.
     let a = s.state.agents.get_mut("eng").unwrap();
     (a.busy, a.prompt, a.released) = (false, None, Some("p9".into()));
     relaunch(&mut s);
-    assert_eq!(stops.get(), 0);
+    assert!(s.host.alive("pane"), "not stopped");
     assert!(!claude::mailbox(&s.home, &s.state.agents["eng"]).exists());
+    platform::kill(pid);
+}
+/// A session whose pane a stop closes and whose Claude a stop leaves running, as one slow to exit.
+struct SlowExit(std::process::Child, bool);
+impl Host for SlowExit {
+    fn process(&self, _: &str) -> Option<platform::Process> {
+        platform::Process::capture(self.0.id()).ok()
+    }
+    fn start(&mut self, _: &crate::session::Launch) -> Result<String> {
+        Ok("new".into())
+    }
+    fn alive(&mut self, _: &str) -> bool {
+        !self.1
+    }
+    fn stop(&mut self, _: &str) -> Result<()> {
+        self.1 = true;
+        Ok(())
+    }
+    fn view(&self, _: &str) -> String {
+        String::new()
+    }
+    fn close(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+/// An idle session from before the mod on a SlowExit host, whose login check takes `login`.
+fn slow_relaunch(login: fn() -> Result<()>) -> (TestHome, Supervisor, u32) {
+    let (home, mut s) = active();
+    s.login = login;
+    let claude = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let pid = claude.id();
+    s.host = Box::new(SlowExit(claude, false));
+    pre_mod_idle_session(&home, &mut s);
+    let folder = home.path().join("worktree");
+    fs::create_dir(&folder).unwrap();
+    s.state.agents.get_mut("eng").unwrap().cwd = folder;
+    (home, s, pid)
+}
+#[test]
+fn a_relaunch_keeps_answering_through_a_slow_login_check_and_exit() {
+    let (_home, mut s, pid) = slow_relaunch(|| {
+        std::thread::sleep(Duration::from_millis(600));
+        Ok(())
+    });
+    let quick = |s: &mut Supervisor| {
+        let started = std::time::Instant::now();
+        s.relaunch_without_mod().unwrap();
+        assert!(started.elapsed() < Duration::from_millis(200));
+        let woke = s.command(&request(json!({"op":"wake"}))).unwrap();
+        assert_eq!(woke["ok"], true);
+    };
+    quick(&mut s);
+    assert!(s.relaunch.as_ref().is_some_and(|r| r.login.is_some()));
+    while s.relaunch.as_ref().is_some_and(|r| r.login.is_some()) {
+        std::thread::sleep(Duration::from_millis(50));
+        quick(&mut s);
+    }
+    assert!(s.relaunch.as_ref().is_some_and(|r| r.login.is_none()));
+    quick(&mut s);
+    assert!(s.relaunch.as_ref().is_some_and(|r| r.login.is_none()));
+    let status = s.command(&request(json!({"op":"status"}))).unwrap();
+    assert_eq!(
+        status["agents"][0]["state"], "starting",
+        "its pane is gone, but not the cook"
+    );
+    platform::kill(pid);
+}
+#[test]
+fn a_folder_deleted_during_the_login_check_stops_nothing() {
+    let (home, mut s, pid) = slow_relaunch(|| {
+        std::thread::sleep(Duration::from_millis(300));
+        Ok(())
+    });
+    s.relaunch_without_mod().unwrap();
+    fs::remove_dir(home.path().join("worktree")).unwrap();
+    relaunch(&mut s);
+    relaunch(&mut s);
+    let a = &s.state.agents["eng"];
+    assert!(s.relaunch.is_none() && !claude::mailbox(&s.home, a).exists());
+    assert!(
+        a.blocked
+            .as_ref()
+            .unwrap()
+            .reason
+            .contains("no longer exists")
+    );
+    assert!(a.handle.alive(&mut *s.host), "the session was not stopped");
+    platform::kill(pid);
+}
+#[test]
+fn a_login_check_that_hangs_gives_up_and_leaves_the_session_running() {
+    let (_home, mut s, pid) = slow_relaunch(|| {
+        std::thread::sleep(Duration::from_secs(3600));
+        Ok(())
+    });
+    s.relaunch_without_mod().unwrap();
+    s.relaunch.as_mut().unwrap().since -= Duration::from_secs(31);
+    s.relaunch_without_mod().unwrap();
+    let a = &s.state.agents["eng"];
+    assert!(s.relaunch.is_none() && a.handle.alive(&mut *s.host));
+    let reason = &a.blocked.as_ref().unwrap().reason;
+    assert!(reason.contains("didn't finish in 30 seconds"), "{reason}");
+    platform::kill(pid);
 }
 #[test]
 fn a_notice_without_an_answer_is_summarized_by_its_reason() {
@@ -1449,58 +1523,4 @@ fn a_notice_without_an_answer_is_summarized_by_its_reason() {
         "kitchen · eng · No startup check-in within 30 seconds."
     );
     assert!(delivery["text"].as_str().unwrap().contains(reason));
-}
-#[test]
-fn a_relaunch_keeps_answering_through_a_slow_login_check_and_exit() {
-    // A Claude that a stop leaves running, as one slow to exit.
-    struct SlowExit(std::process::Child);
-    impl Host for SlowExit {
-        fn process(&self, _: &str) -> Option<platform::Process> {
-            platform::Process::capture(self.0.id()).ok()
-        }
-        fn start(&mut self, _: &crate::session::Launch) -> Result<String> {
-            Ok("new".into())
-        }
-        fn alive(&mut self, _: &str) -> bool {
-            true
-        }
-        fn stop(&mut self, _: &str) -> Result<()> {
-            Ok(())
-        }
-        fn view(&self, _: &str) -> String {
-            String::new()
-        }
-        fn close(&mut self) -> Result<()> {
-            Ok(())
-        }
-    }
-    let (home, mut s) = active();
-    s.login = || {
-        std::thread::sleep(Duration::from_millis(600));
-        Ok(())
-    };
-    let claude = std::process::Command::new("sleep")
-        .arg("30")
-        .spawn()
-        .unwrap();
-    let pid = claude.id();
-    s.host = Box::new(SlowExit(claude));
-    pre_mod_idle_session(&home, &mut s);
-    let quick = |s: &mut Supervisor| {
-        let started = std::time::Instant::now();
-        s.relaunch_without_mod().unwrap();
-        assert!(started.elapsed() < Duration::from_millis(200));
-        let woke = s.command(&request(json!({"op":"wake"}))).unwrap();
-        assert_eq!(woke["ok"], true);
-    };
-    quick(&mut s);
-    assert!(s.relaunch.as_ref().is_some_and(|r| r.login.is_some()));
-    while s.relaunch.as_ref().is_some_and(|r| r.login.is_some()) {
-        std::thread::sleep(Duration::from_millis(50));
-        quick(&mut s);
-    }
-    assert!(s.relaunch.as_ref().is_some_and(|r| r.stopped.is_some()));
-    quick(&mut s);
-    assert!(s.relaunch.as_ref().is_some_and(|r| r.stopped.is_some()));
-    platform::kill(pid);
 }
