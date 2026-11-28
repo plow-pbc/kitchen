@@ -125,4 +125,5 @@ just test
 ```
 
 The binary is `target/debug/kitchen`. `cargo test --all-features -- --ignored` also runs the tests that need tmux.
+To open a kitchen on this checkout's build, run `bin/kitchen open` in a scratch folder; every agent in that kitchen uses the same build.
 CI runs the same checks as `just test` on Linux and macOS for every pull request.

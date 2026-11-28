@@ -1,0 +1,15 @@
+#!/bin/sh
+# Runs kitchen built from this checkout, for testing a local build; see local-builds.md in the kitchen wiki.
+# Each build is kept under .builds/ by commit and checksum, so a kitchen started on
+# it keeps its binary through later rebuilds and cargo clean.
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+cargo build --release --quiet --manifest-path "$root/Cargo.toml" >&2
+built=${CARGO_TARGET_DIR:-$root/target}/release/kitchen
+dir=$root/.builds/$(git -C "$root" rev-parse --short HEAD)-$(cksum <"$built" | cut -d' ' -f1)
+if [ ! -x "$dir/kitchen" ]; then
+	mkdir -p "$dir"
+	cp "$built" "$dir/kitchen.tmp"
+	mv "$dir/kitchen.tmp" "$dir/kitchen"
+fi
+exec "$dir/kitchen" "$@"
