@@ -1,51 +1,41 @@
-import type { EngineInterface, Register } from 'claude-code'
+import type { Register } from 'claude-code'
 
-// Draws a prompt the kitchen plugin submitted as the one-line summary kitchen's supervisor wrote
-// beside it in this session's mailbox. The kitchen plugin can't draw its own prompts' rows (a
-// plugin's hooks never run on what it submitted), so this separate plugin does. ctrl+o, or a
-// prompt with no summary, keeps Claude's own row; the model reads the full text either way.
-//
-// Claude Code draws a submitted prompt's row before prompt.submit hooks run, and keeps that first
-// drawing until the submit settles, so the row's own first drawing reads the mailbox. Each
-// delivery file is written once before its prompt is submitted, so a row found in no file
-// never gains a summary, and the mailbox is read again only for a row not looked up before.
-const summaries = new Map<string, string>()
-const read = new Set<string>()
-const looked = new Set<string>()
-let reading: Promise<void> | undefined
-
-function readMailbox($: EngineInterface) {
-  reading ??= readNew($).finally(() => (reading = undefined))
-  return reading
-}
-
-// A file that can't be read is passed over; its row keeps Claude's drawing.
-async function readNew($: EngineInterface) {
-  const home = await $.env.get('KITCHEN_INSTANCE')
-  const execution = await $.env.get('KITCHEN_EXECUTION')
-  if (!home || !execution) return
-  const box = `${home}/agents/${execution}/mailbox`
-  for (const { name } of await $.fs.list(box).catch(() => [])) {
-    if (!name.endsWith('.json') || read.has(name)) continue
-    read.add(name)
-    try {
-      const delivery = JSON.parse(await $.fs.read(`${box}/${name}`))
-      if (typeof delivery.summary === 'string') summaries.set(delivery.text, delivery.summary)
-    } catch {}
-  }
-}
-
+// Draws a report kitchen's supervisor sent through the kitchen plugin as one line:
+// `kitchen · <cook> · <first line of the cook's answer>`. The kitchen plugin can't draw its own
+// prompts' rows (a plugin's hooks never run on what it submitted), so this separate plugin does.
+// The row is read from the report's own text, so its first drawing is already one line. ctrl+o,
+// or any other prompt, keeps Claude's own row; the model reads the full text either way.
 export const register: Register = on => {
   on('ui.render', { component: 'UserMessage' }, ($, e, next) => {
     const { origin, isExpanded, text } = e.props
-    if (isExpanded || origin.kind !== 'plugin' || origin.name !== 'kitchen') return next(e)
-    const draw = () => {
-      looked.add(text)
-      const summary = summaries.get(text)
-      if (summary === undefined) return next(e)
-      const { Text } = $.ui.resolve(e)
-      return <Text wrap="truncate-end">{summary}</Text>
-    }
-    return looked.has(text) ? draw() : readMailbox($).then(draw)
+    const summary = origin.kind === 'plugin' && origin.name === 'kitchen' && !isExpanded && summarize(text)
+    if (!summary) return next(e)
+    const { Text } = $.ui.resolve(e)
+    return <Text wrap="truncate-end">{summary}</Text>
   })
+}
+
+// A report as the supervisor writes it (src/supervisor.rs):
+//   From: kitchen-supervisor
+//   Cook <name> · ticket <id> · ctx=<n>
+//   Report <id> (<outcome>)
+//   <the cook's answer, or a notice's reason>
+//   Acknowledge with: kitchen reports --ack <id>
+// Only that whole envelope collapses: any other text, or a malformed one, keeps Claude's row.
+function summarize(text: string): string | undefined {
+  const lines = text.split('\n')
+  const last = lines.length - 1
+  const cook = /^Cook (\S+) · ticket \S+ · ctx=\S+$/.exec(lines[1] ?? '')?.[1]
+  const id = /^Report (\S+) \([^()\s]+\)$/.exec(lines[2] ?? '')?.[1]
+  if (
+    lines[0] !== 'From: kitchen-supervisor' ||
+    !cook ||
+    !id ||
+    last < 3 ||
+    lines[last] !== `Acknowledge with: kitchen reports --ack ${id}`
+  ) {
+    return undefined
+  }
+  const first = lines.slice(3, last).find(l => l.trim() !== '') ?? ''
+  return `kitchen · ${cook} · ${first.trim()}`
 }

@@ -1479,8 +1479,9 @@ fn a_folder_deleted_during_the_login_check_stops_nothing() {
     assert!(a.handle.alive(&mut *s.host), "the session was not stopped");
     platform::kill(pid);
 }
+// plugin-view/view.test.tsx draws its one-line row from this exact text; change both together.
 #[test]
-fn a_notice_without_an_answer_is_summarized_by_its_reason() {
+fn a_report_reaches_the_sous_in_the_layout_kitchen_view_reads() {
     let (home, mut s) = active();
     let mut sous = s.state.agents["eng"].clone();
     (sous.name, sous.execution) = ("sous".into(), "sous-session".into());
@@ -1492,16 +1493,19 @@ fn a_notice_without_an_answer_is_summarized_by_its_reason() {
         .untracked("eng", "k".into(), reason.into(), "blocked");
     s.tick().unwrap();
     let id = &s.state.reports[0].id;
+    let prefix = s.state.reports[0].prefix(&s.state.reports);
     let session = s.state.agents["sous"].execution.clone();
     let path = home.path().join(format!(
         "agents/sous-session/mailbox/report-{id}-{session}.json"
     ));
     let delivery: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     assert_eq!(
-        delivery["summary"],
-        "kitchen · eng · No startup check-in within 30 seconds."
+        delivery["text"].as_str().unwrap().replace(prefix, "<id>"),
+        "From: kitchen-supervisor\nCook eng · ticket untracked · ctx=unknown\nReport <id> (blocked)\n\n\
+         No startup check-in within 30 seconds.\nLook at its screen with kitchen peek eng.\n\
+         Acknowledge with: kitchen reports --ack <id>"
     );
-    assert!(delivery["text"].as_str().unwrap().contains(reason));
+    assert_eq!(delivery.as_object().unwrap().len(), 2, "{delivery}");
 }
 #[test]
 fn a_new_prompt_ends_the_released_turn() {
