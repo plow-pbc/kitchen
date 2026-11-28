@@ -21,17 +21,18 @@ export const register: Register = on => {
 //   Report <id> (<outcome>)
 //   <the cook's answer, or a notice's reason>
 //   Acknowledge with: kitchen reports --ack <id>
-// Anything else is not a report and keeps Claude's row.
+// Only that whole envelope collapses: any other text, or a malformed one, keeps Claude's row.
 function summarize(text: string): string | undefined {
   const lines = text.split('\n')
-  const cook = /^Cook (\S+) · ticket \S+ · ctx=/.exec(lines[1] ?? '')?.[1]
   const last = lines.length - 1
+  const cook = /^Cook (\S+) · ticket \S+ · ctx=\S+$/.exec(lines[1] ?? '')?.[1]
+  const id = /^Report (\S+) \([^()]+\)$/.exec(lines[2] ?? '')?.[1]
   if (
     lines[0] !== 'From: kitchen-supervisor' ||
     !cook ||
-    !/^Report \S+ \(.*\)$/.test(lines[2] ?? '') ||
+    !id ||
     last < 3 ||
-    !lines[last]!.startsWith('Acknowledge with: kitchen reports --ack ')
+    lines[last] !== `Acknowledge with: kitchen reports --ack ${id}`
   ) {
     return undefined
   }

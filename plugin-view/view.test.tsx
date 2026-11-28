@@ -34,6 +34,16 @@ for (const surface of ['terminal', 'desktop'] as const) {
       row('Kitchen ticket 5e6f\nFrom: sous\nDo the thing.'),
       row(REPORT.replace('From: kitchen-supervisor', 'From: sous')),
       row(REPORT.slice(0, REPORT.lastIndexOf('\nAcknowledge'))),
+      // A kitchen row whose envelope is malformed anywhere stays in full, so the fault shows.
+      ...[
+        ['--ack 7c6d', '--ack '],
+        ['--ack 7c6d', '--ack 7c6e'],
+        [' · ctx=3%', ' · ctx='],
+        [' (completed)', ' ()'],
+        ['Report 7c6d', 'Report '],
+        [' · ticket 1a2b3c4d', ' · ticket '],
+        ['Cook eng-2', 'Cook '],
+      ].map(([from, to]) => row(REPORT.replace(from!, to!))),
     ]
     for (const props of kept) {
       const native = await $.ui.mount({ ...props, surface })
