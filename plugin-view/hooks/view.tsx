@@ -67,8 +67,10 @@ function ticket(text: string): string | undefined {
   if (!id || !sender || lines.length < 3) return undefined
   const route = lines[2]!
   const peer = sender === 'sous' || sender.endsWith('/sous')
+  // Kitchen ends a route line with a newline even before an empty text, so a last line is body.
   const routed =
-    (sender === 'outside' && route === OUTSIDE) ||
-    (peer && (ANSWER.test(route) || REPLY.exec(route)?.[1] === id))
+    lines.length > 3 &&
+    ((sender === 'outside' && route === OUTSIDE) ||
+      (peer && (ANSWER.test(route) || REPLY.exec(route)?.[1] === id)))
   return row(sender, lines.slice(routed ? 3 : 2))
 }

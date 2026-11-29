@@ -19,6 +19,11 @@ const TICKETS = [
   ['Kitchen ticket 5e6f1a2b\nFrom: sous\n\n Do the thing. \nThen more.', 'kitchen · sous · Do the thing.'],
   ['Kitchen ticket 5e6f1a2b\nFrom: outside\nFix it.', 'kitchen · outside · Fix it.'],
   [`Kitchen ticket 5e6f1a2b\nFrom: eng\nAnswer to your ticket 1a2b3c4d. ${ANSWER}`, `kitchen · eng · Answer to your ticket 1a2b3c4d. ${ANSWER}`],
+  // A route line is always followed by a newline, so a whole body shaped like one is the body.
+  [`Kitchen ticket 5e6f1a2b\nFrom: outside\n${OUTSIDE}`, `kitchen · outside · ${OUTSIDE}`],
+  [`Kitchen ticket 5e6f1a2b\nFrom: web/sous\nAnswer to your ticket the one from noon. ${ANSWER}`, `kitchen · web/sous · Answer to your ticket the one from noon. ${ANSWER}`],
+  // To a sous from outside with an empty text: the route line still ends in a newline.
+  [`Kitchen ticket c6f69faa\nFrom: outside\n${OUTSIDE}\n`, 'kitchen · outside · '],
   [`Kitchen ticket 5e6f1a2b\nFrom: web/eng\n${OUTSIDE}`, `kitchen · web/eng · ${OUTSIDE}`],
   [`Kitchen ticket 5e6f1a2b\nFrom: web/sous\n${OUTSIDE}`, `kitchen · web/sous · ${OUTSIDE}`],
   [`Kitchen ticket 5e6f1a2b\nFrom: web/sous\n${reply("'9f8e7d6c'", '1a2b3c4d')}`, `kitchen · web/sous · ${reply("'9f8e7d6c'", '1a2b3c4d')}`],
