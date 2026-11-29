@@ -8,32 +8,37 @@ const NOTICE =
 const REPORT =
   'From: kitchen-supervisor\nCook eng-2 · ticket 1a2b3c4d · ctx=3%\nReport 7c6d (completed)\n' +
   '  Done: parser fixed.  \nSecond line.\nAcknowledge with: kitchen reports --ack 7c6d'
-// Tickets as src/claude.rs delivers them: to a cook, from outside, from a peer sous, an answer.
+// Tickets as src/claude.rs delivers them, each with the row it draws.
 const OUTSIDE =
   'From outside any kitchen (a shell or script). There is no reply route; report the result to the head chef.'
+const ANSWER = 'This is not a new work ticket; do not answer it.'
+const reply = (kitchen: string, id: string) =>
+  `Reply when ready: kitchen ticket sous --kitchen-id ${kitchen} --reply-to ${id} "your answer"`
 const TICKETS = [
+  // To a cook: no route line, so even a line shaped like one is the body.
   ['Kitchen ticket 5e6f1a2b\nFrom: sous\n\n Do the thing. \nThen more.', 'kitchen · sous · Do the thing.'],
   ['Kitchen ticket 5e6f1a2b\nFrom: outside\nFix it.', 'kitchen · outside · Fix it.'],
+  [`Kitchen ticket 5e6f1a2b\nFrom: eng\nAnswer to your ticket 1a2b3c4d. ${ANSWER}`, `kitchen · eng · Answer to your ticket 1a2b3c4d. ${ANSWER}`],
+  [`Kitchen ticket 5e6f1a2b\nFrom: web/eng\n${OUTSIDE}`, `kitchen · web/eng · ${OUTSIDE}`],
+  [`Kitchen ticket 5e6f1a2b\nFrom: web/sous\n${OUTSIDE}`, `kitchen · web/sous · ${OUTSIDE}`],
+  [`Kitchen ticket 5e6f1a2b\nFrom: web/sous\n${reply("'9f8e7d6c'", '1a2b3c4d')}`, `kitchen · web/sous · ${reply("'9f8e7d6c'", '1a2b3c4d')}`],
+  // To a sous from outside any kitchen.
   [
     `Kitchen ticket c6f69faa\nFrom: outside\n${OUTSIDE}\n[A12] About Q24: change it on preview?\nMore.`,
     'kitchen · outside · [A12] About Q24: change it on preview?',
   ],
-  [
-    'Kitchen ticket 1a2b3c4d\nFrom: plain folder/sous\nReply when ready: kitchen ticket sous ' +
-      `--kitchen-id '9f8e7d6c' --reply-to 1a2b3c4d "your answer"\nCheck the build.`,
-    'kitchen · plain folder/sous · Check the build.',
-  ],
-  [
-    'Kitchen ticket 2b3c4d5e\nFrom: web/sous\nAnswer to your ticket 1a2b3c4d. ' +
-      'This is not a new work ticket; do not answer it.\nIt builds.',
-    'kitchen · web/sous · It builds.',
-  ],
+  // To a sous from a peer kitchen's sous, whose folder names may hold spaces and quotes.
+  [`Kitchen ticket 1a2b3c4d\nFrom: plain folder/sous\n${reply("'9f8e7d6c'", '1a2b3c4d')}\nCheck it.`, 'kitchen · plain folder/sous · Check it.'],
+  [`Kitchen ticket 1a2b3c4d\nFrom:  odd/sous\n${reply("'my kitchen'", '1a2b3c4d')}\nCheck it.`, 'kitchen ·  odd/sous · Check it.'],
+  [`Kitchen ticket 1a2b3c4d\nFrom: it's/sous\n${reply("'it'\\''s'", '1a2b3c4d')}\nCheck it.`, "kitchen · it's/sous · Check it."],
+  [`Kitchen ticket 2b3c4d5e\nFrom: web/sous\nAnswer to your ticket 1a2b3c4d. ${ANSWER}\nIt builds.`, 'kitchen · web/sous · It builds.'],
+  [`Kitchen ticket 2b3c4d5e\nFrom: web/sous\nAnswer to your ticket the one from noon. ${ANSWER}\nOk.`, 'kitchen · web/sous · Ok.'],
 ] as const
 const row = (text: string, isExpanded = false, name = 'kitchen') => ({
   plugin: 'kitchen-view',
   component: 'UserMessage',
-  props: { text, isExpanded, origin: { kind: 'plugin', name, asUser: true } },
-}) as const
+  props: { text, isExpanded, origin: { kind: 'plugin', name, asUser: true } as const },
+})
 
 for (const surface of ['terminal', 'desktop'] as const) {
   // Claude Code draws a submitted prompt's row before any prompt.submit hook runs, so the row
@@ -61,12 +66,20 @@ for (const surface of ['terminal', 'desktop'] as const) {
       row(REPORT, false, 'other'),
       row(TICKETS[0][0], true),
       row(TICKETS[0][0], false, 'other'),
-      row('Kitchen ticket 5e6f\nFrom: sous'),
-      row('Kitchen ticket \nFrom: sous\nDo the thing.'),
-      row('Kitchen ticket 5e6f\nFrom: \nDo the thing.'),
-      row('Kitchen ticket 5e6f\nFrom:  sous\nDo the thing.'),
-      row('Kitchen ticket 5e6f\nDo the thing.\nMore.'),
-      row('Ticket 5e6f\nFrom: sous\nDo the thing.'),
+      { ...row(TICKETS[0][0]), props: { ...row(TICKETS[0][0]).props, origin: { kind: 'composer' } as const } },
+      ...[
+        'Kitchen ticket 5e6f1a2b\nFrom: sous',
+        'Kitchen ticket \nFrom: sous\nDo the thing.',
+        'Kitchen ticket INVALID\nFrom: sous\nDo the thing.',
+        'Kitchen ticket 5E6F1A2B\nFrom: sous\nDo the thing.',
+        'Kitchen ticket 5e6f1a2\nFrom: sous\nDo the thing.',
+        'Kitchen ticket 5e6f1a2b\nFrom: \nDo the thing.',
+        'Kitchen ticket 5e6f1a2b\nFrom:  sous\nDo the thing.',
+        'Kitchen ticket 5e6f1a2b\nFrom: web/\nDo the thing.',
+        'Kitchen ticket 5e6f1a2b\nFrom: a/b/sous\nDo the thing.',
+        'Kitchen ticket 5e6f1a2b\nDo the thing.\nMore.',
+        'Ticket 5e6f1a2b\nFrom: sous\nDo the thing.',
+      ].map(text => row(text)),
       row(REPORT.replace('From: kitchen-supervisor', 'From: sous')),
       row(REPORT.slice(0, REPORT.lastIndexOf('\nAcknowledge'))),
       // A kitchen row whose envelope is malformed anywhere stays in full, so the fault shows.

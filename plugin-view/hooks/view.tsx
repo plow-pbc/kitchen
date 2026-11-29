@@ -45,20 +45,30 @@ function report(text: string): string | undefined {
 
 const OUTSIDE =
   'From outside any kitchen (a shell or script). There is no reply route; report the result to the head chef.'
-const ROUTE = [
-  /^Answer to your ticket \S+\. This is not a new work ticket; do not answer it\.$/,
-  /^Reply when ready: kitchen ticket sous --kitchen-id \S+ --reply-to \S+ "your answer"$/,
-]
+// A sender is an agent (`outside` included) or `<kitchen>/<agent>`; a kitchen is named after its
+// folder (src/project.rs), so it may hold spaces anywhere but no `/`.
+const SENDER = /^From: ((?:[^/]+\/)?[A-Za-z0-9_-]+)$/
+// The answer names the peer's ticket as its sous typed it; platform::quote wraps the kitchen id.
+const ANSWER = /^Answer to your ticket .+\. This is not a new work ticket; do not answer it\.$/
+const REPLY = /^Reply when ready: kitchen ticket sous --kitchen-id '(?:[^']|'\\'')*' --reply-to (\S+) "your answer"$/
 
 // A ticket as kitchen delivers it (Claude::deliver in src/claude.rs):
-//   Kitchen ticket <id>
-//   From: <sender>            (a kitchen name, and so the sender, may hold spaces)
-//   [an answer's line, a peer sous's reply command, or OUTSIDE when the sender is `outside`]
+//   Kitchen ticket <id>        (eight hex digits, src/state.rs short_id)
+//   From: <sender>
+//   [a route line, only to a sous: OUTSIDE when the sender is `outside`; from a peer kitchen's
+//    sous, ANSWER when the ticket answers one, else REPLY naming this ticket's own id]
 //   <the ticket's text>
+// A cook's ticket has no route line, so a body that starts with exactly OUTSIDE (from `outside`)
+// or ANSWER (from a sous) reads as one; nothing in the text tells those apart.
 function ticket(text: string): string | undefined {
   const lines = text.split('\n')
-  const sender = /^From: (\S(?:.*\S)?)$/.exec(lines[1] ?? '')?.[1]
-  if (!/^Kitchen ticket \S+$/.test(lines[0] ?? '') || !sender || lines.length < 3) return undefined
-  const routed = (sender === 'outside' && lines[2] === OUTSIDE) || ROUTE.some(r => r.test(lines[2]!))
+  const id = /^Kitchen ticket ([0-9a-f]{8})$/.exec(lines[0] ?? '')?.[1]
+  const sender = SENDER.exec(lines[1] ?? '')?.[1]
+  if (!id || !sender || lines.length < 3) return undefined
+  const route = lines[2]!
+  const peer = sender === 'sous' || sender.endsWith('/sous')
+  const routed =
+    (sender === 'outside' && route === OUTSIDE) ||
+    (peer && (ANSWER.test(route) || REPLY.exec(route)?.[1] === id))
   return row(sender, lines.slice(routed ? 3 : 2))
 }
