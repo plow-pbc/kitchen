@@ -8,6 +8,27 @@ const NOTICE =
 const REPORT =
   'From: kitchen-supervisor\nCook eng-2 · ticket 1a2b3c4d · ctx=3%\nReport 7c6d (completed)\n' +
   '  Done: parser fixed.  \nSecond line.\nAcknowledge with: kitchen reports --ack 7c6d'
+// Tickets as src/claude.rs delivers them: to a cook, from outside, from a peer sous, an answer.
+const OUTSIDE =
+  'From outside any kitchen (a shell or script). There is no reply route; report the result to the head chef.'
+const TICKETS = [
+  ['Kitchen ticket 5e6f1a2b\nFrom: sous\n\n Do the thing. \nThen more.', 'kitchen · sous · Do the thing.'],
+  ['Kitchen ticket 5e6f1a2b\nFrom: outside\nFix it.', 'kitchen · outside · Fix it.'],
+  [
+    `Kitchen ticket c6f69faa\nFrom: outside\n${OUTSIDE}\n[A12] About Q24: change it on preview?\nMore.`,
+    'kitchen · outside · [A12] About Q24: change it on preview?',
+  ],
+  [
+    'Kitchen ticket 1a2b3c4d\nFrom: plain folder/sous\nReply when ready: kitchen ticket sous ' +
+      `--kitchen-id '9f8e7d6c' --reply-to 1a2b3c4d "your answer"\nCheck the build.`,
+    'kitchen · plain folder/sous · Check the build.',
+  ],
+  [
+    'Kitchen ticket 2b3c4d5e\nFrom: web/sous\nAnswer to your ticket 1a2b3c4d. ' +
+      'This is not a new work ticket; do not answer it.\nIt builds.',
+    'kitchen · web/sous · It builds.',
+  ],
+] as const
 const row = (text: string, isExpanded = false, name = 'kitchen') => ({
   plugin: 'kitchen-view',
   component: 'UserMessage',
@@ -17,6 +38,13 @@ const row = (text: string, isExpanded = false, name = 'kitchen') => ({
 for (const surface of ['terminal', 'desktop'] as const) {
   // Claude Code draws a submitted prompt's row before any prompt.submit hook runs, so the row
   // comes from the text alone, with nothing to look up.
+  test(`${surface}: a ticket row is one line from its first drawing`, async $ => {
+    for (const [text, line] of TICKETS) {
+      const shown = await $.ui.mount({ ...row(text), surface })
+      expect(await shown.find({ type: 'Text' })).toEqual(expect.objectContaining({ text: line }))
+      await shown.unmount()
+    }
+  })
   test(`${surface}: a report row is one line from its first drawing`, async $ => {
     for (const [text, line] of [
       [NOTICE, 'kitchen · eng · No startup check-in within 30 seconds.'],
@@ -27,11 +55,18 @@ for (const surface of ['terminal', 'desktop'] as const) {
       await shown.unmount()
     }
   })
-  test(`${surface}: ctrl+o, tickets and other plugins' prompts keep Claude's row`, async $ => {
+  test(`${surface}: ctrl+o, malformed envelopes and other plugins' prompts keep Claude's row`, async $ => {
     const kept = [
       row(REPORT, true),
       row(REPORT, false, 'other'),
-      row('Kitchen ticket 5e6f\nFrom: sous\nDo the thing.'),
+      row(TICKETS[0][0], true),
+      row(TICKETS[0][0], false, 'other'),
+      row('Kitchen ticket 5e6f\nFrom: sous'),
+      row('Kitchen ticket \nFrom: sous\nDo the thing.'),
+      row('Kitchen ticket 5e6f\nFrom: \nDo the thing.'),
+      row('Kitchen ticket 5e6f\nFrom:  sous\nDo the thing.'),
+      row('Kitchen ticket 5e6f\nDo the thing.\nMore.'),
+      row('Ticket 5e6f\nFrom: sous\nDo the thing.'),
       row(REPORT.replace('From: kitchen-supervisor', 'From: sous')),
       row(REPORT.slice(0, REPORT.lastIndexOf('\nAcknowledge'))),
       // A kitchen row whose envelope is malformed anywhere stays in full, so the fault shows.
@@ -55,7 +90,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     ]
     for (const props of kept) {
       const native = await $.ui.mount({ ...props, surface })
-      expect(await native.find({ text: 'kitchen · eng' })).toBeUndefined()
+      expect(await native.find({ text: /^kitchen · / })).toBeUndefined()
       await native.unmount()
     }
   })
