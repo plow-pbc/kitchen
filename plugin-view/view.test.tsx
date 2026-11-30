@@ -10,7 +10,7 @@ const REPORT =
   '  Done: parser fixed.  \nSecond line.\nAcknowledge with: kitchen reports --ack 7c6d'
 // Tickets as src/claude.rs delivers them, each with the row it draws.
 const OUTSIDE =
-  'From outside any kitchen (a shell or script). There is no reply route; report the result to the head chef.'
+  'From outside any kitchen (a shell or script). If the text says how to reply, reply that way; otherwise report the result to the head chef.'
 const ANSWER = 'This is not a new work ticket; do not answer it.'
 const reply = (kitchen: string, id: string) =>
   `Reply when ready: kitchen ticket sous --kitchen-id ${kitchen} --reply-to ${id} "your answer"`
@@ -31,6 +31,10 @@ const TICKETS = [
   [
     `Kitchen ticket c6f69faa\nFrom: outside\n${OUTSIDE}\n[A12] About Q24: change it on preview?\nMore.`,
     'kitchen · outside · [A12] About Q24: change it on preview?',
+  ],
+  [
+    `Kitchen ticket c6f69faa\nFrom: outside\n${OUTSIDE}\nShip it?\nReply with: kboard reply 12 "your answer"`,
+    'kitchen · outside · Ship it?',
   ],
   // To a sous from a peer kitchen's sous, whose folder names may hold spaces and quotes.
   [`Kitchen ticket 1a2b3c4d\nFrom: plain folder/sous\n${reply("'9f8e7d6c'", '1a2b3c4d')}\nCheck it.`, 'kitchen · plain folder/sous · Check it.'],

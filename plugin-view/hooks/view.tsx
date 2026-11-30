@@ -44,7 +44,7 @@ function report(text: string): string | undefined {
 }
 
 const OUTSIDE =
-  'From outside any kitchen (a shell or script). There is no reply route; report the result to the head chef.'
+  'From outside any kitchen (a shell or script). If the text says how to reply, reply that way; otherwise report the result to the head chef.'
 // A sender is an agent (`outside` included) or `<kitchen>/<agent>`; a kitchen is named after its
 // folder (src/project.rs), so it may hold spaces anywhere but no `/`.
 const SENDER = /^From: ((?:[^/]+\/)?[A-Za-z0-9_-]+)$/

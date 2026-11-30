@@ -1352,7 +1352,7 @@ fn shell_tickets_the_sous_from_outside_any_kitchen_and_its_own_folder() {
         let content = frame["text"].as_str().unwrap();
         assert!(content.contains("\nFrom: outside\n"), "{content}");
         assert!(
-            content.contains("From outside any kitchen (a shell or script). There is no reply route; report the result to the head chef."),
+            content.contains("From outside any kitchen (a shell or script). If the text says how to reply, reply that way; otherwise report the result to the head chef."),
             "{content}"
         );
         assert!(!content.contains("Reply when ready"), "{content}");

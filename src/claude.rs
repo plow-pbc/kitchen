@@ -154,7 +154,7 @@ impl Adapter for Claude {
         // A ticket to the sous with no sending kitchen came from a shell or a script.
         let outside = agent.name == "sous" && t.origin.is_none();
         let reply = if outside {
-            "\nFrom outside any kitchen (a shell or script). There is no reply route; report the result to the head chef.".into()
+            "\nFrom outside any kitchen (a shell or script). If the text says how to reply, reply that way; otherwise report the result to the head chef.".into()
         } else {
             reply
         };
