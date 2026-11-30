@@ -165,6 +165,7 @@ impl Adapter for Claude {
             (None, None) => "sous".into(),
         };
         let short = crate::state::short(&t.id);
+        // kitchen-view (plugin-view/hooks/view.tsx) draws the row from this text's layout.
         let text = format!("Kitchen ticket {short}\nFrom: {sender}{reply}\n{}", t.text);
         post(home, agent, &t.id, &text)?;
         Ok(None)

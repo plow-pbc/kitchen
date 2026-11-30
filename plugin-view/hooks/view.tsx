@@ -1,19 +1,23 @@
 import type { Register } from 'claude-code'
 
-// Draws a report kitchen's supervisor sent through the kitchen plugin as one line:
-// `kitchen · <cook> · <first line of the cook's answer>`. The kitchen plugin can't draw its own
+// Draws a ticket or report the kitchen plugin submitted as one line:
+// `kitchen · <sender or cook> · <first line of its body>`. The kitchen plugin can't draw its own
 // prompts' rows (a plugin's hooks never run on what it submitted), so this separate plugin does.
-// The row is read from the report's own text, so its first drawing is already one line. ctrl+o,
+// The row is read from the prompt's own text, so its first drawing is already one line. ctrl+o,
 // or any other prompt, keeps Claude's own row; the model reads the full text either way.
 export const register: Register = on => {
   on('ui.render', { component: 'UserMessage' }, ($, e, next) => {
     const { origin, isExpanded, text } = e.props
-    const summary = origin.kind === 'plugin' && origin.name === 'kitchen' && !isExpanded && summarize(text)
+    const summary =
+      origin.kind === 'plugin' && origin.name === 'kitchen' && !isExpanded && (report(text) ?? ticket(text))
     if (!summary) return next(e)
     const { Text } = $.ui.resolve(e)
     return <Text wrap="truncate-end">{summary}</Text>
   })
 }
+
+const row = (who: string, body: string[]) =>
+  `kitchen · ${who} · ${(body.find(l => l.trim() !== '') ?? '').trim()}`
 
 // A report as the supervisor writes it (src/supervisor.rs):
 //   From: kitchen-supervisor
@@ -22,7 +26,7 @@ export const register: Register = on => {
 //   <the cook's answer, or a notice's reason>
 //   Acknowledge with: kitchen reports --ack <id>
 // Only that whole envelope collapses: any other text, or a malformed one, keeps Claude's row.
-function summarize(text: string): string | undefined {
+function report(text: string): string | undefined {
   const lines = text.split('\n')
   const last = lines.length - 1
   const cook = /^Cook (\S+) · ticket \S+ · ctx=\S+$/.exec(lines[1] ?? '')?.[1]
@@ -36,6 +40,37 @@ function summarize(text: string): string | undefined {
   ) {
     return undefined
   }
-  const first = lines.slice(3, last).find(l => l.trim() !== '') ?? ''
-  return `kitchen · ${cook} · ${first.trim()}`
+  return row(cook, lines.slice(3, last))
+}
+
+const OUTSIDE =
+  'From outside any kitchen (a shell or script). There is no reply route; report the result to the head chef.'
+// A sender is an agent (`outside` included) or `<kitchen>/<agent>`; a kitchen is named after its
+// folder (src/project.rs), so it may hold spaces anywhere but no `/`.
+const SENDER = /^From: ((?:[^/]+\/)?[A-Za-z0-9_-]+)$/
+// The answer names the peer's ticket as its sous typed it; platform::quote wraps the kitchen id.
+const ANSWER = /^Answer to your ticket .+\. This is not a new work ticket; do not answer it\.$/
+const REPLY = /^Reply when ready: kitchen ticket sous --kitchen-id '(?:[^']|'\\'')*' --reply-to (\S+) "your answer"$/
+
+// A ticket as kitchen delivers it (Claude::deliver in src/claude.rs):
+//   Kitchen ticket <id>        (eight hex digits, src/state.rs short_id)
+//   From: <sender>
+//   [a route line, only to a sous: OUTSIDE when the sender is `outside`; from a peer kitchen's
+//    sous, ANSWER when the ticket answers one, else REPLY naming this ticket's own id]
+//   <the ticket's text>
+// A cook's ticket has no route line, so a body that starts with exactly OUTSIDE (from `outside`)
+// or ANSWER (from a sous) reads as one; nothing in the text tells those apart.
+function ticket(text: string): string | undefined {
+  const lines = text.split('\n')
+  const id = /^Kitchen ticket ([0-9a-f]{8})$/.exec(lines[0] ?? '')?.[1]
+  const sender = SENDER.exec(lines[1] ?? '')?.[1]
+  if (!id || !sender || lines.length < 3) return undefined
+  const route = lines[2]!
+  const peer = sender === 'sous' || sender.endsWith('/sous')
+  // Kitchen ends a route line with a newline even before an empty text, so a last line is body.
+  const routed =
+    lines.length > 3 &&
+    ((sender === 'outside' && route === OUTSIDE) ||
+      (peer && (ANSWER.test(route) || REPLY.exec(route)?.[1] === id)))
+  return row(sender, lines.slice(routed ? 3 : 2))
 }
