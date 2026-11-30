@@ -151,13 +151,9 @@ impl Adapter for Claude {
             ),
             _ => String::new(),
         };
-        // A ticket to the sous with no sending kitchen came from a shell or a script.
+        // A ticket to the sous with no sending kitchen came from a shell or a script; the sous role
+        // says how to answer one.
         let outside = agent.name == "sous" && t.origin.is_none();
-        let reply = if outside {
-            "\nFrom outside any kitchen (a shell or script). If the text says how to reply, reply that way; otherwise report the result to the head chef.".into()
-        } else {
-            reply
-        };
         let sender = match (&t.from, sender) {
             (Some(from), _) => from.clone(),
             (None, Some(p)) => format!("{}/sous", p.name),
