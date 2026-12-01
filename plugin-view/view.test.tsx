@@ -9,8 +9,6 @@ const REPORT =
   'From: kitchen-supervisor\nCook eng-2 · ticket 1a2b3c4d · ctx=3%\nReport 7c6d (completed)\n' +
   '  Done: parser fixed.  \nSecond line.\nAcknowledge with: kitchen reports --ack 7c6d'
 // Tickets as src/claude.rs delivers them, each with the row it draws.
-const OUTSIDE =
-  'From outside any kitchen (a shell or script). There is no reply route; report the result to the head chef.'
 const ANSWER = 'This is not a new work ticket; do not answer it.'
 const reply = (kitchen: string, id: string) =>
   `Reply when ready: kitchen ticket sous --kitchen-id ${kitchen} --reply-to ${id} "your answer"`
@@ -20,17 +18,17 @@ const TICKETS = [
   ['Kitchen ticket 5e6f1a2b\nFrom: outside\nFix it.', 'kitchen · outside · Fix it.'],
   [`Kitchen ticket 5e6f1a2b\nFrom: eng\nAnswer to your ticket 1a2b3c4d. ${ANSWER}`, `kitchen · eng · Answer to your ticket 1a2b3c4d. ${ANSWER}`],
   // A route line is always followed by a newline, so a whole body shaped like one is the body.
-  [`Kitchen ticket 5e6f1a2b\nFrom: outside\n${OUTSIDE}`, `kitchen · outside · ${OUTSIDE}`],
   [`Kitchen ticket 5e6f1a2b\nFrom: web/sous\nAnswer to your ticket the one from noon. ${ANSWER}`, `kitchen · web/sous · Answer to your ticket the one from noon. ${ANSWER}`],
-  // To a sous from outside with an empty text: the route line still ends in a newline.
-  [`Kitchen ticket c6f69faa\nFrom: outside\n${OUTSIDE}\n`, 'kitchen · outside · '],
-  [`Kitchen ticket 5e6f1a2b\nFrom: web/eng\n${OUTSIDE}`, `kitchen · web/eng · ${OUTSIDE}`],
-  [`Kitchen ticket 5e6f1a2b\nFrom: web/sous\n${OUTSIDE}`, `kitchen · web/sous · ${OUTSIDE}`],
+  // To a sous from outside any kitchen (no route line; the sous role says how to answer one).
+  ['Kitchen ticket c6f69faa\nFrom: outside\n', 'kitchen · outside · '],
   [`Kitchen ticket 5e6f1a2b\nFrom: web/sous\n${reply("'9f8e7d6c'", '1a2b3c4d')}`, `kitchen · web/sous · ${reply("'9f8e7d6c'", '1a2b3c4d')}`],
-  // To a sous from outside any kitchen.
   [
-    `Kitchen ticket c6f69faa\nFrom: outside\n${OUTSIDE}\n[A12] About Q24: change it on preview?\nMore.`,
+    `Kitchen ticket c6f69faa\nFrom: outside\n[A12] About Q24: change it on preview?\nMore.`,
     'kitchen · outside · [A12] About Q24: change it on preview?',
+  ],
+  [
+    `Kitchen ticket c6f69faa\nFrom: outside\nShip it?\nReply with: kboard reply 12 "your answer"`,
+    'kitchen · outside · Ship it?',
   ],
   // To a sous from a peer kitchen's sous, whose folder names may hold spaces and quotes.
   [`Kitchen ticket 1a2b3c4d\nFrom: plain folder/sous\n${reply("'9f8e7d6c'", '1a2b3c4d')}\nCheck it.`, 'kitchen · plain folder/sous · Check it.'],

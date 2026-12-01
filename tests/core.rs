@@ -1350,12 +1350,12 @@ fn shell_tickets_the_sous_from_outside_any_kitchen_and_its_own_folder() {
         let frame: Value =
             serde_json::from_str(received.lines().find(|l| l.contains(text)).unwrap()).unwrap();
         let content = frame["text"].as_str().unwrap();
-        assert!(content.contains("\nFrom: outside\n"), "{content}");
-        assert!(
-            content.contains("From outside any kitchen (a shell or script). There is no reply route; report the result to the head chef."),
-            "{content}"
+        // No route line, so a kitchen-view of any release draws the text's first line.
+        let id = &content["Kitchen ticket ".len()..][..8];
+        assert_eq!(
+            content,
+            format!("Kitchen ticket {id}\nFrom: outside\n{text}")
         );
-        assert!(!content.contains("Reply when ready"), "{content}");
     }
     fs::remove_file(alias).unwrap();
 }

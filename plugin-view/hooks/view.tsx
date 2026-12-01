@@ -43,8 +43,6 @@ function report(text: string): string | undefined {
   return row(cook, lines.slice(3, last))
 }
 
-const OUTSIDE =
-  'From outside any kitchen (a shell or script). There is no reply route; report the result to the head chef.'
 // A sender is an agent (`outside` included) or `<kitchen>/<agent>`; a kitchen is named after its
 // folder (src/project.rs), so it may hold spaces anywhere but no `/`.
 const SENDER = /^From: ((?:[^/]+\/)?[A-Za-z0-9_-]+)$/
@@ -55,11 +53,11 @@ const REPLY = /^Reply when ready: kitchen ticket sous --kitchen-id '(?:[^']|'\\'
 // A ticket as kitchen delivers it (Claude::deliver in src/claude.rs):
 //   Kitchen ticket <id>        (eight hex digits, src/state.rs short_id)
 //   From: <sender>
-//   [a route line, only to a sous: OUTSIDE when the sender is `outside`; from a peer kitchen's
-//    sous, ANSWER when the ticket answers one, else REPLY naming this ticket's own id]
+//   [a route line, only to a sous from a peer kitchen's sous: ANSWER when the ticket answers
+//    one, else REPLY naming this ticket's own id]
 //   <the ticket's text>
-// A cook's ticket has no route line, so a body that starts with exactly OUTSIDE (from `outside`)
-// or ANSWER (from a sous) reads as one; nothing in the text tells those apart.
+// A cook's ticket has no route line, so a body from a sous that starts with exactly ANSWER reads
+// as one; nothing in the text tells those apart.
 function ticket(text: string): string | undefined {
   const lines = text.split('\n')
   const id = /^Kitchen ticket ([0-9a-f]{8})$/.exec(lines[0] ?? '')?.[1]
@@ -70,7 +68,7 @@ function ticket(text: string): string | undefined {
   // Kitchen ends a route line with a newline even before an empty text, so a last line is body.
   const routed =
     lines.length > 3 &&
-    ((sender === 'outside' && route === OUTSIDE) ||
-      (peer && (ANSWER.test(route) || REPLY.exec(route)?.[1] === id)))
+    peer &&
+    (ANSWER.test(route) || REPLY.exec(route)?.[1] === id)
   return row(sender, lines.slice(routed ? 3 : 2))
 }
