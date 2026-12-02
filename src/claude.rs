@@ -141,6 +141,7 @@ impl Adapter for Claude {
             .and_then(|p| p.file_name())
             .map(|id| id.to_string_lossy());
         let reply = match (&t.reply_to, &selector) {
+            _ if t.notice => format!("\n{NOTICE}"),
             (Some(id), _) => format!(
                 "\nAnswer to your ticket {id}. This is not a new work ticket; do not answer it."
             ),
@@ -442,6 +443,8 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     Ok(launch)
 }
 
+/// The route line of a notice; kitchen-view (plugin-view/hooks/view.tsx) matches it exactly.
+const NOTICE: &str = "Notice: information only. This is not a new work ticket; do not answer it.";
 const MCP_CONFIG_LIMIT: u64 = 1024 * 1024;
 
 /// Names of the servers in every `.mcp.json` Claude loads for `cwd`: the folder's own and each

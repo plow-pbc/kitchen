@@ -38,6 +38,9 @@ completes delivery. Answer with
 `kitchen ticket sous --kitchen-id 0123456789abcdef --reply-to a1b2c3d4 "Review complete."`,
 reusing the selector flag, kitchen and ticket ID from the request's reply line. The reply ends the exchange; do not
 answer it again.
+To tell another sous something that needs no reply, send a notice:
+`kitchen ticket sous --kitchen review --notice -- "Release 17 is out."`. It arrives with no reply line
+and asks not to be answered.
 
 Direct messages from the head chef appear as untracked reports. `$KITCHEN_WIKI`
 persists; `$KITCHEN_NOTES` is cleared on close. Unknown context use stays unknown.

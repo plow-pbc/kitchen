@@ -49,15 +49,19 @@ const SENDER = /^From: ((?:[^/]+\/)?[A-Za-z0-9_-]+)$/
 // The answer names the peer's ticket as its sous typed it; platform::quote wraps the kitchen id.
 const ANSWER = /^Answer to your ticket .+\. This is not a new work ticket; do not answer it\.$/
 const REPLY = /^Reply when ready: kitchen ticket sous --kitchen-id '(?:[^']|'\\'')*' --reply-to (\S+) "your answer"$/
+// A notice's route line (NOTICE in src/claude.rs), to a sous from a peer kitchen's sous or outside.
+const NOTICE = 'Notice: information only. This is not a new work ticket; do not answer it.'
 
 // A ticket as kitchen delivers it (Claude::deliver in src/claude.rs):
 //   Kitchen ticket <id>        (eight hex digits, src/state.rs short_id)
 //   From: <sender>
-//   [a route line, only to a sous from a peer kitchen's sous: ANSWER when the ticket answers
-//    one, else REPLY naming this ticket's own id]
+//   [a route line, only to a sous: NOTICE for a notice from a peer kitchen's sous or outside;
+//    otherwise from a peer kitchen's sous, ANSWER when the ticket answers one, else REPLY naming
+//    this ticket's own id]
 //   <the ticket's text>
-// A cook's ticket has no route line, so a body from a sous that starts with exactly ANSWER reads
-// as one; nothing in the text tells those apart.
+// A cook's ticket has no route line, so a body from a sous that starts with exactly ANSWER, or
+// one from a sous or outside that starts with exactly NOTICE, reads as one; nothing in the text
+// tells those apart.
 function ticket(text: string): string | undefined {
   const lines = text.split('\n')
   const id = /^Kitchen ticket ([0-9a-f]{8})$/.exec(lines[0] ?? '')?.[1]
@@ -68,7 +72,7 @@ function ticket(text: string): string | undefined {
   // Kitchen ends a route line with a newline even before an empty text, so a last line is body.
   const routed =
     lines.length > 3 &&
-    peer &&
-    (ANSWER.test(route) || REPLY.exec(route)?.[1] === id)
+    (((peer || sender === 'outside') && route === NOTICE) ||
+      (peer && (ANSWER.test(route) || REPLY.exec(route)?.[1] === id)))
   return row(sender, lines.slice(routed ? 3 : 2))
 }

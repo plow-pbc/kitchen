@@ -91,6 +91,9 @@ pub struct Ticket {
     pub reply_to: Option<String>,
     #[serde(default)]
     pub from: Option<String>,
+    /// Information for a sous: delivered asking for no reply.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notice: bool,
     /// When the ticket was queued, unix seconds; absent on tickets saved before it was recorded.
     #[serde(default)]
     pub queued_at: Option<u64>,
