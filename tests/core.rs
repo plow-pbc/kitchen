@@ -365,7 +365,8 @@ fn hook_ignores_state_from_a_newer_kitchen() {
         (2, true),
         (3, true),
         (4, true),
-        (5, false),
+        (5, true),
+        (6, false),
         (0, false),
     ] {
         let home = k.home.path().join(format!("kitchens/v{version}"));
@@ -841,7 +842,7 @@ fn control_request_can_arrive_after_accept() {
     assert!(response.ends_with('\n'), "{response}");
     assert_eq!(
         serde_json::from_str::<Value>(&response).unwrap(),
-        json!({"ok":true,"backends":["claude","codex","agy"],"version":4})
+        json!({"ok":true,"backends":["claude","codex","agy"],"version":5})
     );
 }
 
@@ -850,10 +851,10 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     use std::{io::Read, os::unix::net::UnixStream};
     let k = Kitchen::new();
     k.open();
-    assert_eq!(k.call(&["status"])["version"], 4);
+    assert_eq!(k.call(&["status"])["version"], 5);
     let state_path = k.instance().join("state.json");
     let state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
-    assert_eq!(state["version"], 4);
+    assert_eq!(state["version"], 5);
     let send = |line: &str| {
         let mut stream =
             UnixStream::connect(runtime::socket_path(&k.instance(), "control.sock").unwrap())
@@ -872,7 +873,7 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
         r#"UNSUPPORTED: this kitchen doesn't know the request op "frobnicate"."#
     );
     let before = k.call(&["status", "--full"]);
-    let refused = send(r#"{"op":"wake","version":5}"#)["error"]
+    let refused = send(r#"{"op":"wake","version":6}"#)["error"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -881,7 +882,7 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     assert_eq!(
         refused,
         format!(
-            "UNSUPPORTED: this kitchen's supervisor (pid {pid}) runs an older build and reads up to format version 4, but the request uses version 5. Restart it with kill {pid}, then kitchen --kitchen-id {id} open --resume."
+            "UNSUPPORTED: this kitchen's supervisor (pid {pid}) runs an older build and reads up to format version 5, but the request uses version 6. Restart it with kill {pid}, then kitchen --kitchen-id {id} open --resume."
         )
     );
     // Run the two commands the refusal prints, from a folder that belongs to no kitchen.
@@ -935,13 +936,13 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     let saved = fs::read(&state_path).unwrap();
     close_keeping_record(&k);
     let mut state: Value = serde_json::from_slice(&saved).unwrap();
-    state["version"] = json!(5);
+    state["version"] = json!(6);
     fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let out = k.command().args(["open", "--detach"]).output().unwrap();
     assert!(!out.status.success());
     let log = fs::read_to_string(k.instance().join("supervisor.log")).unwrap();
     assert!(
-        log.contains("UNSUPPORTED: state file") && log.contains("uses kitchen format version 5"),
+        log.contains("UNSUPPORTED: state file") && log.contains("uses kitchen format version 6"),
         "{log}"
     );
 }
@@ -1358,6 +1359,101 @@ fn shell_tickets_the_sous_from_outside_any_kitchen_and_its_own_folder() {
         );
     }
     fs::remove_file(alias).unwrap();
+}
+
+#[test]
+fn notices_from_a_peer_agent_and_from_outside_ask_for_no_reply() {
+    let k = Kitchen::new();
+    k.open();
+    let peer_dir = k.home.path().join("peer");
+    fs::create_dir(&peer_dir).unwrap();
+    assert!(
+        k.command()
+            .current_dir(&peer_dir)
+            .args(["open", "--detach"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let kitchen = |folder: &str| {
+        fs::read_dir(k.home.path().join("kitchens"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| {
+                fs::read_to_string(p.join("project.json"))
+                    .unwrap()
+                    .contains(folder)
+            })
+            .unwrap()
+    };
+    let (main, peer) = (kitchen("plain folder"), kitchen("\"peer\""));
+    let id = main.file_name().unwrap().to_str().unwrap();
+    let elsewhere = k.home.path().join("no kitchen here");
+    fs::create_dir(&elsewhere).unwrap();
+    let notice = |marker: Option<&Path>, to: &str, extra: &[&str], text: &str| {
+        let mut c = k.command();
+        if let Some(marker) = marker {
+            c.env("KITCHEN_INSTANCE", marker);
+        }
+        c.current_dir(&elsewhere)
+            .args(["--kitchen-id", id, "ticket", to, "--notice"])
+            .args(extra)
+            .args(["--", text])
+            .output()
+            .unwrap()
+    };
+    for (marker, text) in [
+        (Some(peer.as_path()), "PEER_NOTICE"),
+        (None, "OUTSIDE_NOTICE"),
+    ] {
+        let out = notice(marker, "sous", &[], text);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let refused = notice(None, "eng", &[], "TO_A_COOK");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("--notice is for tickets to a sous only")
+    );
+    let both = notice(Some(&peer), "sous", &["--reply-to", "abc"], "BOTH");
+    assert!(!both.status.success());
+    // A notice completes on delivery and asks for no reply, so none comes back as a report.
+    let state = k.wait(|s| {
+        let tickets = s["tickets"].as_array().unwrap();
+        tickets.len() == 2 && tickets.iter().all(|t| t["status"] == "completed")
+    });
+    assert!(
+        state["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["notice"] == true)
+    );
+    assert_eq!(
+        k.call(&["reports", "--kitchen-id", id])["reports"],
+        json!([])
+    );
+    let received = fs::read_to_string(
+        main.join("agents")
+            .join(agent(&state, "sous")["execution"].as_str().unwrap())
+            .join("received.jsonl"),
+    )
+    .unwrap();
+    for (from, text) in [("peer/sous", "PEER_NOTICE"), ("outside", "OUTSIDE_NOTICE")] {
+        let frame: Value =
+            serde_json::from_str(received.lines().find(|l| l.contains(text)).unwrap()).unwrap();
+        let content = frame["text"].as_str().unwrap();
+        let short = &content["Kitchen ticket ".len()..][..8];
+        assert_eq!(
+            content,
+            format!(
+                "Kitchen ticket {short}\nFrom: {from}\nNotice: information only. This is not a new work ticket; do not answer it.\n{text}"
+            )
+        );
+    }
 }
 
 #[test]
@@ -4501,7 +4597,7 @@ fn release_state_from_version_1_resumes_its_agents_as_auto() {
     }
     let saved: Value =
         serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved["version"], 4);
+    assert_eq!(saved["version"], 5);
 }
 
 fn wait_for_exit(pid: i64) {
@@ -4656,7 +4752,7 @@ fn release_state_from_version_2_resumes_its_agents() {
     }
     let saved: Value =
         serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved["version"], 4);
+    assert_eq!(saved["version"], 5);
 }
 
 #[test]

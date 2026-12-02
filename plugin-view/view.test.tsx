@@ -10,6 +10,7 @@ const REPORT =
   '  Done: parser fixed.  \nSecond line.\nAcknowledge with: kitchen reports --ack 7c6d'
 // Tickets as src/claude.rs delivers them, each with the row it draws.
 const ANSWER = 'This is not a new work ticket; do not answer it.'
+const INFO = 'Notice: information only. This is not a new work ticket; do not answer it.'
 const reply = (kitchen: string, id: string) =>
   `Reply when ready: kitchen ticket sous --kitchen-id ${kitchen} --reply-to ${id} "your answer"`
 const TICKETS = [
@@ -35,6 +36,11 @@ const TICKETS = [
   [`Kitchen ticket 1a2b3c4d\nFrom:  odd/sous\n${reply("'my kitchen'", '1a2b3c4d')}\nCheck it.`, 'kitchen ·  odd/sous · Check it.'],
   [`Kitchen ticket 1a2b3c4d\nFrom: it's/sous\n${reply("'it'\\''s'", '1a2b3c4d')}\nCheck it.`, "kitchen · it's/sous · Check it."],
   [`Kitchen ticket 2b3c4d5e\nFrom: web/sous\nAnswer to your ticket 1a2b3c4d. ${ANSWER}\nIt builds.`, 'kitchen · web/sous · It builds.'],
+  // A notice, from a peer kitchen's sous or from outside: its route line is not the row.
+  [`Kitchen ticket 2b3c4d5e\nFrom: web/sous\n${INFO}\nRelease 17 is out.`, 'kitchen · web/sous · Release 17 is out.'],
+  [`Kitchen ticket 2b3c4d5e\nFrom: outside\n${INFO}\nRelease 17 is out.`, 'kitchen · outside · Release 17 is out.'],
+  // A cook gets no notices, so the line is its body.
+  [`Kitchen ticket 2b3c4d5e\nFrom: web/eng\n${INFO}\nRelease 17 is out.`, `kitchen · web/eng · ${INFO}`],
   [`Kitchen ticket 2b3c4d5e\nFrom: web/sous\nAnswer to your ticket the one from noon. ${ANSWER}\nOk.`, 'kitchen · web/sous · Ok.'],
 ] as const
 const row = (text: string, isExpanded = false, name = 'kitchen') => ({

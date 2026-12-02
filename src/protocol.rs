@@ -18,7 +18,8 @@ use std::path::PathBuf;
 /// Version 3 replaces the `unpause` request with `release` and drops `pause_until`.
 /// Version 4 delivers to Claude through its mailbox and drops each agent's `socket`; a version 3
 /// binary would wait for a socket and never deliver.
-pub const VERSION: u64 = 4;
+/// Version 5 adds a ticket's `notice`; a version 4 supervisor would deliver it with a reply line.
+pub const VERSION: u64 = 5;
 /// One control-socket request. Variant and field names are the wire format; old clients send them
 /// without `version`, so fields they never sent need a default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -64,6 +65,8 @@ pub enum Request {
         /// Who sent a cook's ticket: an agent of its kitchen, `<kitchen>/<agent>`, or `outside`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        notice: bool,
     },
     Reports {
         #[serde(default)]

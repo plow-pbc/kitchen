@@ -102,6 +102,9 @@ enum Action {
         /// Peer ticket ID to answer without asking for another reply.
         #[arg(long)]
         reply_to: Option<String>,
+        /// Information for a sous that needs no reply: its envelope asks for none.
+        #[arg(long, conflicts_with = "reply_to")]
+        notice: bool,
     },
     /// List unread reports or acknowledge one.
     Reports {
@@ -351,9 +354,13 @@ fn run(cli: Cli) -> Result<()> {
             name,
             text,
             reply_to,
+            notice,
         } => {
             if reply_to.is_some() && name != "sous" {
                 bail!("--reply-to is for sous-to-sous answers only");
+            }
+            if notice && name != "sous" {
+                bail!("--notice is for tickets to a sous only");
             }
             let origin = if name == "sous" {
                 // Kitchens are compared canonically, so an alias of the target is the target.
@@ -399,6 +406,7 @@ fn run(cli: Cli) -> Result<()> {
                 origin,
                 reply_to,
                 from,
+                notice,
             }
         }
         Action::Reports { ack } => Request::Reports { ack },

@@ -37,6 +37,7 @@ fn active() -> (TestHome, Supervisor) {
         origin: None,
         reply_to: None,
         from: None,
+        notice: false,
         queued_at: None,
     });
     // Each Claude execution the tests name has checked in through its delivery mod.
@@ -65,6 +66,7 @@ fn status_metadata_has_names_states_ids_and_times_but_no_text() {
         origin: Some("/k/kitchens/other-kitchen".into()),
         reply_to: None,
         from: None,
+        notice: false,
         queued_at: Some(1_795_000_100),
     });
     s.state

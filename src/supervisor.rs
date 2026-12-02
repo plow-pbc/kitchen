@@ -688,6 +688,7 @@ impl Supervisor {
                 origin,
                 reply_to,
                 from,
+                notice,
             } => {
                 let a = self
                     .state
@@ -726,6 +727,7 @@ impl Supervisor {
                     origin: origin.clone(),
                     reply_to: reply_to.clone(),
                     from: from.clone(),
+                    notice: *notice,
                     queued_at: Some(crate::pause::now()),
                 });
                 self.save()?;
