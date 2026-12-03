@@ -407,37 +407,22 @@ mod tests {
     }
 
     #[test]
-    fn unversioned_state_loads_and_round_trips_stamped() {
-        let state = read_state(
-            serde_json::from_str(&fixture("state.json")).unwrap(),
-            "state file",
-        )
-        .unwrap();
-        assert_eq!(state.agents["worker"].active.as_deref(), Some("7c8a599a"));
-        assert_eq!(state.tickets.len(), 4);
-        assert_eq!(state.reports.len(), 1);
-        let saved = stamp_state(&state).unwrap();
-        assert_eq!(saved["version"], json!(STATE_VERSION));
-        let reloaded = read_state(saved.clone(), "state file").unwrap();
-        assert_eq!(stamp_state(&reloaded).unwrap(), saved);
-    }
-
-    #[test]
-    fn state_from_before_schedules_loads_unchanged_and_saves_with_none() {
-        let mut state: Value = serde_json::from_str(&fixture("state.json")).unwrap();
-        state["version"] = json!(5);
-        let loaded = read_state(state, "state file").unwrap();
-        assert!(loaded.schedules.is_empty());
-        assert_eq!(loaded.agents["worker"].active.as_deref(), Some("7c8a599a"));
-        assert_eq!((loaded.tickets.len(), loaded.reports.len()), (4, 1));
-        // Saving adds only the new version and an empty list.
-        let mut saved = stamp_state(&loaded).unwrap();
-        let saved = saved.as_object_mut().unwrap();
-        assert_eq!(saved.remove("version"), Some(json!(6)));
-        assert_eq!(saved.remove("schedules"), Some(json!([])));
-        let mut plain = serde_json::to_value(&loaded).unwrap();
-        plain.as_object_mut().unwrap().remove("schedules");
-        assert_eq!(Value::Object(saved.clone()), plain);
+    fn state_from_before_schedules_loads_and_round_trips_with_none() {
+        for version in [None, Some(5)] {
+            let mut input: Value = serde_json::from_str(&fixture("state.json")).unwrap();
+            if let Some(version) = version {
+                input["version"] = json!(version);
+            }
+            let state = read_state(input, "state file").unwrap();
+            assert!(state.schedules.is_empty());
+            assert_eq!(state.agents["worker"].active.as_deref(), Some("7c8a599a"));
+            assert_eq!((state.tickets.len(), state.reports.len()), (4, 1));
+            let saved = stamp_state(&state).unwrap();
+            assert_eq!(saved["version"], json!(STATE_VERSION));
+            assert_eq!(saved["schedules"], json!([]));
+            let reloaded = read_state(saved.clone(), "state file").unwrap();
+            assert_eq!(stamp_state(&reloaded).unwrap(), saved);
+        }
     }
 
     #[test]

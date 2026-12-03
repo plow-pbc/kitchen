@@ -114,9 +114,7 @@ impl Supervisor {
             .state
             .tickets
             .iter()
-            .filter(|t| {
-                t.cook == name && ["queued", "delivering", "delivered"].contains(&t.status.as_str())
-            })
+            .filter(|t| t.cook == name && t.is_pending())
             .map(|t| t.id.clone())
             .collect();
         for id in ids {
@@ -1344,10 +1342,6 @@ impl Supervisor {
     /// Takes in each schedule's last result, then fires each one due at `now`. A firing's ticket
     /// and the schedule's new state are saved together, so a restart neither repeats nor loses it.
     fn fire_schedules(&mut self, now: u64) -> Result<()> {
-        // Nothing fires while the kitchen is suspended; its first tick after opening fires once.
-        if self.state.suspended {
-            return Ok(());
-        }
         for index in 0..self.state.schedules.len() {
             let mut s = self.state.schedules[index].clone();
             if s.paused.is_some() {
@@ -1370,9 +1364,7 @@ impl Supervisor {
                 s.next_run = schedule::next_run(&s.when, s.next_run, now);
                 let waiting = |id: &String| {
                     let t = self.state.tickets.iter().find(|t| t.id == *id);
-                    t.is_some_and(|t| {
-                        ["queued", "delivering", "delivered"].contains(&t.status.as_str())
-                    })
+                    t.is_some_and(Ticket::is_pending)
                 };
                 let skip = match self.state.agents.get(&s.to) {
                     None => {
@@ -1483,7 +1475,7 @@ impl Supervisor {
                 // A Claude cook's queued tickets wait for its next execution.
                 let outstanding = self.state.tickets.iter().any(|t| {
                     t.cook == *name
-                        && ["queued", "delivering", "delivered"].contains(&t.status.as_str())
+                        && t.is_pending()
                         && (t.status != "queued" || a.backend != Backend::Claude)
                 });
                 if matches!(a.handle, Handle::Starting) {
@@ -1739,8 +1731,10 @@ fn count(s: &mut Schedule, tickets: &[Ticket]) -> Option<String> {
         .as_ref()
         .filter(|id| s.to != "sous" && s.counted.as_ref() != Some(id))?;
     let t = tickets.iter().find(|t| t.id == *id)?;
+    if t.is_pending() {
+        return None;
+    }
     match t.status.as_str() {
-        "queued" | "delivering" | "delivered" => return None,
         "completed" => s.failures = 0,
         "interrupted" => {}
         _ => s.failures += 1,

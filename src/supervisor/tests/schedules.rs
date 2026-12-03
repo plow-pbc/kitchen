@@ -272,18 +272,18 @@ fn a_long_gap_fires_once_then_keeps_the_cadence_from_now() {
 }
 
 #[test]
-fn nothing_fires_while_suspended_and_one_firing_follows_the_open() {
-    let (_home, mut s) = active();
+fn a_kitchen_reopened_after_a_suspend_fires_once() {
+    // Suspend stops the supervisor, so nothing fires until open starts a new one.
+    let (home, mut s) = active();
     hourly(&mut s, "eng");
     s.state.suspended = true;
-    for hours in 0..5 {
-        s.fire_schedules(DUE + hours * HOUR).unwrap();
-    }
-    assert!(scheduled(&s).is_empty());
-    assert_eq!(s.state.schedules[0].next_run, DUE);
+    s.save().unwrap();
+    let mut s = reload(&home);
     s.opened(json!({})).unwrap();
     s.fire_schedules(DUE + 5 * HOUR).unwrap();
+    s.fire_schedules(DUE + 5 * HOUR + 1).unwrap();
     assert_eq!(runs(&s).len(), 1);
+    assert_eq!(s.state.schedules[0].next_run, DUE + 6 * HOUR);
 }
 
 #[test]

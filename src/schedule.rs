@@ -44,16 +44,16 @@ impl When {
     pub fn parse(every: Option<&str>, at: Option<&str>, days: Option<&str>) -> Result<Self> {
         match (every, at) {
             (Some(every), None) if days.is_none() => {
-                let (n, unit) = every.split_at(every.len().saturating_sub(1));
-                let unit = match unit {
-                    "m" => 60,
-                    "h" => 3600,
-                    "d" => 86400,
+                let unit = match every.chars().last() {
+                    Some('m') => 60,
+                    Some('h') => 3600,
+                    Some('d') => 86400,
                     _ => {
                         bail!("--every takes a number and a unit m, h or d, such as 30m, 2h or 1d")
                     }
                 };
-                let n: u64 = n
+                // The unit is one ASCII byte, so the number is everything before it.
+                let n: u64 = every[..every.len() - 1]
                     .parse()
                     .context("--every takes a whole number, such as 30m")?;
                 if n == 0 {

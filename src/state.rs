@@ -287,6 +287,10 @@ impl Report {
     }
 }
 impl Ticket {
+    /// Not finished yet: waiting in the queue, being delivered, or with its agent.
+    pub fn is_pending(&self) -> bool {
+        matches!(self.status.as_str(), "queued" | "delivering" | "delivered")
+    }
     pub fn public(&self) -> serde_json::Value {
         let mut value = serde_json::to_value(self).unwrap();
         value["id"] = serde_json::json!(short(&self.id));

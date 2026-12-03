@@ -63,7 +63,9 @@ fn every_takes_whole_minutes_hours_or_days_from_one_minute() {
     assert_eq!(every("90m").human(), "every 90m");
     assert_eq!(every("120m").human(), "every 2h");
     assert_eq!(every("1d").human(), "every 1d");
-    for short in ["0m", "0h", "30s", "1", "m", "-1m", "1.5h", ""] {
+    for short in [
+        "0m", "0h", "30s", "1", "m", "-1m", "1.5h", "", "1小时", "2é",
+    ] {
         assert!(
             When::parse(Some(short), None, None).is_err(),
             "{short} was accepted"
