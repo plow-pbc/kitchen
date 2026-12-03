@@ -194,6 +194,39 @@ fn metadata_is_refused_by_an_older_supervisor_not_answered_with_a_full_status() 
 }
 
 #[test]
+fn schedule_commands_name_an_older_supervisor_that_lacks_them() {
+    let k = Kitchen::new();
+    let home = k.home.path().join("kitchens/legacy");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join("project.json"),
+        json!({"name":"legacy","cwd":k.cwd}).to_string(),
+    )
+    .unwrap();
+    let socket = runtime::socket_path(&home, "control.sock").unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let old = thread::spawn(move || {
+        use std::io::{BufRead, BufReader};
+        let (stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        let refused = json!({"version":5,"error":"UNSUPPORTED: this kitchen doesn't know the request op \"schedule-ls\"."});
+        writeln!(&stream, "{refused}").unwrap();
+    });
+    let out = k
+        .command()
+        .args(["--kitchen", "legacy", "schedule", "ls"])
+        .output()
+        .unwrap();
+    old.join().unwrap();
+    assert!(!out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim(),
+        "ERR_KITCHEN UNSUPPORTED: This kitchen's supervisor does not support schedules. Restart the supervisor with a version that supports `kitchen schedule`."
+    );
+}
+
+#[test]
 fn plain_process_roundtrip_queue_replay_and_nested_hooks() {
     let k = Kitchen::new();
     k.open();
@@ -5572,7 +5605,9 @@ fn schedule_commands_add_list_and_remove_through_the_cli() {
         ])
         .output()
         .unwrap();
-    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown cook nobody"));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("No agent named nobody in this kitchen.")
+    );
     k.call(&["schedule", "rm", "standup"]);
     assert_eq!(k.call(&["schedule", "ls"]).as_array().unwrap().len(), 1);
 }

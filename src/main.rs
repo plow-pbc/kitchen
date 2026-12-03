@@ -456,9 +456,22 @@ fn run(cli: Cli) -> Result<()> {
     // A stopped kitchen still has saved agents, and possibly leftover agent processes or a Codex
     // thread. Close stops and retires them here as its supervisor would, without delivering a
     // queued ticket first.
+    let schedules = matches!(
+        request,
+        Request::ScheduleAdd(_)
+            | Request::ScheduleRm { .. }
+            | Request::ScheduleLs
+            | Request::ScheduleResume { .. }
+    );
     let mut response = match stopped {
         Some(_locks) => supervisor::close_stopped(&home)?,
-        None => platform::request(&home, &request)?,
+        None => platform::request(&home, &request).map_err(|e| {
+            if schedules && format!("{e:#}").contains("doesn't know the request op") {
+                anyhow::anyhow!("UNSUPPORTED: This kitchen's supervisor does not support schedules. Restart the supervisor with a version that supports `kitchen schedule`.")
+            } else {
+                e
+            }
+        })?,
     };
     if request == Request::ScheduleLs {
         return output(&response["schedules"]);

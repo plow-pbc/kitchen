@@ -116,7 +116,7 @@ fn add_ls_rm_and_resume_round_trip() {
     // A paused schedule resumes with no failures and a next run counted from now.
     let paused = &mut restarted.state.schedules[0];
     (paused.paused, paused.failures, paused.next_run) =
-        (Some("3 failed runs in a row".into()), 3, 5);
+        (Some("three unsuccessful cook runs".into()), 3, 5);
     assert_eq!(ls(&mut restarted)[0]["next_run"], Value::Null);
     let resumed = restarted
         .command(&request(json!({"op":"schedule-resume","name":"standup"})))
@@ -141,7 +141,8 @@ fn add_rm_and_resume_refuse_what_they_cant_do() {
     let (_home, mut s) = active();
     let refused = |s: &mut Supervisor, args: Value| format!("{:#}", add(s, args).unwrap_err());
     assert!(
-        refused(&mut s, json!({"every":"1h","to":"nobody"})).starts_with("unknown cook nobody")
+        refused(&mut s, json!({"every":"1h","to":"nobody"}))
+            == "No agent named nobody in this kitchen. Run `kitchen status` to find a name for `--to`."
     );
     assert_eq!(
         refused(&mut s, json!({})),
@@ -184,7 +185,7 @@ fn add_rm_and_resume_refuse_what_they_cant_do() {
     add(&mut s, json!({"every":"1h"})).unwrap();
     assert_eq!(
         refused(&mut s, json!({"every":"2h"})),
-        "schedule standup already exists; remove it with kitchen schedule rm standup first"
+        "Schedule standup already exists. Use a different name, or run `kitchen schedule rm -- standup` before adding a replacement."
     );
     assert_eq!(s.state.schedules.len(), 1);
     for op in ["schedule-rm", "schedule-resume"] {
@@ -198,13 +199,13 @@ fn add_rm_and_resume_refuse_what_they_cant_do() {
     }
     // Resume refuses a target that still doesn't exist, and leaves the pause.
     s.state.schedules[0].to = "gone".into();
-    s.state.schedules[0].paused = Some("gone no longer exists".into());
+    s.state.schedules[0].paused = Some("gone is no longer in this kitchen".into());
     let error = s
         .command(&request(json!({"op":"schedule-resume","name":"standup"})))
         .unwrap_err();
     assert_eq!(
         format!("{error:#}"),
-        "schedule standup still can't fire: gone doesn't exist; hire it, or remove the schedule"
+        "Could not resume schedule standup because gone is no longer in this kitchen."
     );
     assert!(s.state.schedules[0].paused.is_some());
 }
@@ -261,7 +262,7 @@ fn a_firing_is_skipped_while_the_last_run_waits() {
         let entry = &ls(&mut s)[0];
         assert_eq!(
             entry["last_skip"],
-            json!({"at": schedule::local(at), "reason": "previous run still waiting"})
+            json!({"at": schedule::local(at), "reason": "previous ticket unfinished"})
         );
         assert_eq!(entry["last_ticket"], json!({"id": first, "state": state}));
         assert_eq!(s.state.schedules[0].next_run, at + HOUR);
@@ -321,11 +322,11 @@ fn a_missing_target_pauses_with_one_notice_that_waits_for_a_stopped_sous() {
         (
             "sous",
             "queued",
-            "schedule standup can't fire: gone no longer exists; paused. Resume with kitchen schedule resume standup after fixing the target, or remove it."
+            "Schedule standup paused because gone is no longer in this kitchen. Add the agent again before running `kitchen schedule resume -- standup`, or remove the schedule with `kitchen schedule rm -- standup`."
         )
     );
     assert!(runs(&s).is_empty());
-    assert_eq!(ls(&mut s)[0]["paused"], "gone no longer exists");
+    assert_eq!(ls(&mut s)[0]["paused"], "gone is no longer in this kitchen");
 }
 
 #[test]
@@ -364,16 +365,17 @@ fn three_failed_cook_runs_in_a_row_pause_with_one_notice() {
     let [notice] = notices(&s)[..] else {
         panic!("{:?}", s.state.tickets)
     };
-    let last = format!("ticket {last} ended failed");
     assert_eq!(
         notice.text,
         format!(
-            "schedule standup paused after 3 failed runs in a row; the last {last}. Read its report, then resume with kitchen schedule resume standup, or remove it."
+            "Schedule standup paused after three unsuccessful cook runs without a completed run between them. Check ticket {last}. After fixing the cause, run `kitchen schedule resume -- standup`."
         )
     );
     assert_eq!(
         s.state.schedules[0].paused,
-        Some(format!("3 failed runs in a row; the last {last}"))
+        Some(format!(
+            "three unsuccessful cook runs without a completed run between them; the last ticket {last} ended failed"
+        ))
     );
     s.fire_schedules(DUE + 9 * HOUR).unwrap();
     assert_eq!((runs(&s).len(), notices(&s).len()), (4, 1));

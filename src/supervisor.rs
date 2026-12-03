@@ -837,13 +837,15 @@ impl Supervisor {
             }
             Request::ScheduleAdd(add) => {
                 let schedule = Schedule::new(add, crate::pause::now())?;
-                if !self.state.agents.contains_key(&add.to) {
-                    bail!("{}", self.unknown_agent(&add.to));
-                }
-                if self.state.schedules.iter().any(|s| s.name == add.name) {
-                    let name = &add.name;
+                let (name, to) = (&add.name, &add.to);
+                if !self.state.agents.contains_key(to) {
                     bail!(
-                        "schedule {name} already exists; remove it with kitchen schedule rm {name} first"
+                        "No agent named {to} in this kitchen. Run `kitchen status` to find a name for `--to`."
+                    );
+                }
+                if self.state.schedules.iter().any(|s| s.name == *name) {
+                    bail!(
+                        "Schedule {name} already exists. Use a different name, or run `kitchen schedule rm -- {name}` before adding a replacement."
                     );
                 }
                 self.state.schedules.push(schedule);
@@ -862,7 +864,7 @@ impl Supervisor {
                 let s = &mut self.state.schedules[index];
                 if !self.state.agents.contains_key(&s.to) {
                     bail!(
-                        "schedule {name} still can't fire: {} doesn't exist; hire it, or remove the schedule",
+                        "Could not resume schedule {name} because {} is no longer in this kitchen.",
                         s.to
                     );
                 }
@@ -1357,10 +1359,16 @@ impl Supervisor {
                 .as_ref()
                 .filter(|_| s.failures >= schedule::FAILURES)
             {
-                let reason = format!("{} failed runs in a row; the last {last}", s.failures);
+                let reason = format!(
+                    "three unsuccessful cook runs without a completed run between them; the last {last}"
+                );
                 let notice = format!(
-                    "schedule {} paused after {reason}. Read its report, then resume with kitchen schedule resume {}, or remove it.",
-                    s.name, s.name
+                    "Schedule {0} paused after three unsuccessful cook runs without a completed run between them. Check ticket {1}. After fixing the cause, run `kitchen schedule resume -- {0}`.",
+                    s.name,
+                    s.counted
+                        .as_deref()
+                        .map(crate::state::short)
+                        .unwrap_or_default()
                 );
                 pause = Some((reason, notice));
             } else if now >= s.next_run {
@@ -1372,10 +1380,10 @@ impl Supervisor {
                 let skip = match self.state.agents.get(&s.to) {
                     None => {
                         let notice = format!(
-                            "schedule {0} can't fire: {1} no longer exists; paused. Resume with kitchen schedule resume {0} after fixing the target, or remove it.",
+                            "Schedule {0} paused because {1} is no longer in this kitchen. Add the agent again before running `kitchen schedule resume -- {0}`, or remove the schedule with `kitchen schedule rm -- {0}`.",
                             s.name, s.to
                         );
-                        pause = Some((format!("{} no longer exists", s.to), notice));
+                        pause = Some((format!("{} is no longer in this kitchen", s.to), notice));
                         None
                     }
                     Some(a)
@@ -1385,7 +1393,7 @@ impl Supervisor {
                         Some("target stopped")
                     }
                     Some(_) if s.last_ticket.as_ref().is_some_and(waiting) => {
-                        Some("previous run still waiting")
+                        Some("previous ticket unfinished")
                     }
                     Some(_) => {
                         let text = format!("Scheduled run: {}\n{}", s.name, s.text);
