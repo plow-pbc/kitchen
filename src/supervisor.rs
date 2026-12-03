@@ -806,9 +806,15 @@ impl Supervisor {
                     let agents:Vec<_>=self.state.agents.values().map(|a| {
                         let alive=a.handle.alive(&mut *self.host);
                         let mut row = json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":a.state(alive),"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"blocked":a.blocked,"ready":a.ready});
-                        let queued_at = self.state.tickets.iter().find(|t| a.active.as_ref() == Some(&t.id)).and_then(|t| t.queued_at);
-                        if let Some(at) = queued_at {
+                        let active = self.state.tickets.iter().find(|t| a.active.as_ref() == Some(&t.id));
+                        if let Some(at) = active.and_then(|t| t.queued_at) {
                             row["active_seconds"] = json!(crate::pause::now().saturating_sub(at));
+                        }
+                        // A Claude ticket its mod has left unconfirmed this long is stuck in delivery.
+                        if let Some(t) = active.filter(|t| t.status == "delivering" && a.backend == Backend::Claude)
+                            && let Some(age) = claude::posted_for(&self.home, a, &t.id).filter(|age| *age > claude::UNCONFIRMED)
+                        {
+                            row["delivering_seconds"] = json!(age.as_secs());
                         }
                         if a.permissions != Permissions::Auto {
                             row["permissions"] = json!(a.permissions);
@@ -1161,6 +1167,22 @@ impl Supervisor {
                         let why = format!("Claude refused the ticket: {why}");
                         self.state.report(&ticket, why, "failed");
                     }
+                }
+            }
+            // The sous's turn, if it ran, needs nothing more, so its queue moves on. A cook's
+            // reply would end its ticket, so a cook with no ticket turn waits for the operator.
+            Lifecycle::Unconfirmed { ticket } => {
+                let short = crate::state::short(&ticket);
+                let lost = format!(
+                    "Claude took ticket {short} but its turn was not seen to start within 2 minutes"
+                );
+                if name == "sous" {
+                    self.free(name, &format!("{lost}; it may have run"));
+                } else if a.ticket_prompt.is_none() {
+                    let text = format!(
+                        "{lost}. If it did not run, free the cook with kitchen release {name}."
+                    );
+                    self.state.block(name, ticket, text);
                 }
             }
             Lifecycle::Notice { key, text, outcome } => {
@@ -1521,8 +1543,9 @@ impl Supervisor {
         }
         // Hooks may confirm a send or finish a turn while the supervisor is down.
         self.drain_events()?;
-        // Only a send without a confirmed prompt has an uncertain outcome. A Claude ticket is
-        // posted or not: a posted one stays for the cook's mod, and one never posted is queued.
+        // Only a send without a confirmed prompt has an uncertain outcome. A posted Claude ticket
+        // stays for the agent's mod. One with nothing posted may have been sent by a build from
+        // before the mailbox, so like any other it is reported, never sent twice.
         let active: Vec<_> = self
             .state
             .tickets
@@ -1536,11 +1559,7 @@ impl Supervisor {
                 .agents
                 .values()
                 .find(|a| a.active.as_deref() == Some(&id) && a.backend == Backend::Claude);
-            if let Some(a) = claude {
-                if !claude::posted(&self.home, a, &id) {
-                    let name = a.name.clone();
-                    self.settle(&name, "supervisor restarted during delivery");
-                }
+            if claude.is_some_and(|a| claude::posted(&self.home, a, &id)) {
                 continue;
             }
             self.state.report(
