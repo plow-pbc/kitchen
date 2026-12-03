@@ -52,10 +52,6 @@ struct Changes {
     seq: u64,
     tickets: Vec<(u64, Ticket)>,
     reports: Vec<(u64, crate::state::Report)>,
-    /// Each report ID with one more than the longest prefix it shares with another; a report
-    /// shows that many characters of its ID, at least 8. A report's ID never changes, so only the
-    /// IDs next to a new one in sorted order can grow, and a read looks up each ID once.
-    ids: std::collections::BTreeMap<String, usize>,
     /// Each report's shown ID length, which grows when a later report shares its prefix.
     shown: Vec<usize>,
 }
@@ -75,16 +71,10 @@ impl Changes {
             changed
         }
         let next = self.seq + 1;
-        for r in &state.reports {
-            self.add_id(&r.id);
-        }
         let mut changed = diff(&mut self.tickets, &state.tickets, next);
         changed |= diff(&mut self.reports, &state.reports, next);
-        let shown = state
-            .reports
-            .iter()
-            .map(|r| self.ids[&r.id].max(8).min(r.id.len()));
-        let shown: Vec<_> = shown.collect();
+        let shown = crate::state::shown_ids(&state.reports);
+        let shown: Vec<_> = shown.iter().map(|id| id.len()).collect();
         for (i, len) in shown.iter().enumerate() {
             if self.shown.get(i).is_some_and(|old| old != len) {
                 self.reports[i].0 = next;
@@ -96,34 +86,6 @@ impl Changes {
         if changed || self.seq == 0 {
             self.seq = next;
         }
-    }
-    fn add_id(&mut self, id: &str) {
-        use std::ops::Bound::{Excluded, Unbounded};
-        if self.ids.contains_key(id) {
-            return;
-        }
-        let before = self
-            .ids
-            .range::<str, _>((Unbounded, Excluded(id)))
-            .next_back();
-        let after = self.ids.range::<str, _>((Excluded(id), Unbounded)).next();
-        let neighbours: Vec<_> = [before, after]
-            .into_iter()
-            .flatten()
-            .map(|(k, _)| k.clone())
-            .collect();
-        let mut longest = 0;
-        for other in neighbours {
-            let shared = 1 + id
-                .bytes()
-                .zip(other.bytes())
-                .take_while(|(a, b)| a == b)
-                .count();
-            longest = longest.max(shared);
-            let theirs = self.ids.get_mut(&other).unwrap();
-            *theirs = (*theirs).max(shared);
-        }
-        self.ids.insert(id.to_owned(), longest);
     }
     /// The read a cursor names, refused unless this run gave it out.
     fn after(&self, cursor: &str, kitchen: &str) -> Result<u64> {
@@ -226,6 +188,7 @@ impl Supervisor {
     ) -> Result<Value> {
         let attach = self.attach_command();
         let (all, reports) = (&self.state.tickets, &self.state.reports);
+        let shown = crate::state::shown_ids(reports);
         let tickets: Vec<_> = (0..all.len())
             .filter(|i| ticket(*i))
             .map(|i| all[i].public())
@@ -233,7 +196,7 @@ impl Supervisor {
         let reports: Vec<_> = (0..reports.len())
             .filter(|i| report(*i))
             .map(|i| {
-                let mut report = reports[i].public(reports);
+                let mut report = reports[i].public(shown[i]);
                 report["full_id"] = json!(reports[i].id);
                 report
             })
@@ -701,11 +664,12 @@ impl Supervisor {
             .state
             .reports
             .iter()
-            .map(|r| {
+            .zip(crate::state::shown_ids(&self.state.reports))
+            .map(|(r, shown)| {
                 // To whoever sent its ticket: another kitchen, or the sous.
                 let origin = r.ticket.as_ref().and_then(|id| self.state.tickets.iter().find(|t| &t.id == id)).and_then(|t| other(&t.origin));
                 let to = origin.or_else(|| sous.clone().filter(|s| *s != r.cook));
-                json!({"id": r.prefix(&self.state.reports), "from": r.cook, "to": to, "ticket": r.ticket.as_deref().map(crate::state::short), "outcome": r.outcome, "first_seen": r.received_at})
+                json!({"id": shown, "from": r.cook, "to": to, "ticket": r.ticket.as_deref().map(crate::state::short), "outcome": r.outcome, "first_seen": r.received_at})
             })
             .collect();
         json!({"kitchen_id": kitchen, "sous": sous, "agents": agents, "tickets": tickets, "reports": reports})
@@ -895,7 +859,7 @@ impl Supervisor {
                     return Ok(json!({"acknowledged":id}));
                 }
                 Ok(
-                    json!({"reports":self.state.reports.iter().filter(|x|!x.acknowledged).map(|r|r.public(&self.state.reports)).collect::<Vec<_>>()}),
+                    json!({"reports":self.state.reports.iter().zip(crate::state::shown_ids(&self.state.reports)).filter(|(x, _)|!x.acknowledged).map(|(r, shown)|r.public(shown)).collect::<Vec<_>>()}),
                 )
             }
             Request::Statusline => {
@@ -1672,6 +1636,7 @@ impl Supervisor {
                 .or_else(|| r.context.as_ref().and_then(|c| c.percent))
                 .map(|n| format!("{n}%"))
                 .unwrap_or("unknown".into());
+            let shown = crate::state::shown_ids(&self.state.reports)[index];
             let text = format!(
                 "From: kitchen-supervisor\nCook {} · ticket {} · ctx={}\nReport {} ({})\n{}\nAcknowledge with: kitchen reports --ack {}",
                 r.cook,
@@ -1680,10 +1645,10 @@ impl Supervisor {
                     .map(crate::state::short)
                     .unwrap_or("untracked"),
                 ctx,
-                r.prefix(&self.state.reports),
+                shown,
                 r.outcome,
                 r.text,
-                r.prefix(&self.state.reports)
+                shown
             );
             // kitchen-view (plugin-view/hooks/view.tsx) draws the row from this text's layout.
             let _ = claude::post(&self.home, &sous, &key, &text);

@@ -259,27 +259,28 @@ pub fn short(id: &str) -> &str {
     id.get(..8).unwrap_or(id)
 }
 
-impl Report {
-    pub fn prefix<'a>(&'a self, reports: &[Report]) -> &'a str {
-        let len = reports
-            .iter()
-            .filter(|r| r.id != self.id)
-            .map(|r| {
-                r.id.bytes()
-                    .zip(self.id.bytes())
-                    .take_while(|(a, b)| a == b)
-                    .count()
-                    + 1
-            })
-            .max()
-            .unwrap_or(0)
-            .max(8)
-            .min(self.id.len());
-        &self.id[..len]
+/// Each report's shown ID: the shortest prefix, at least 8 characters, that no other report's ID
+/// starts with. An ID shares its longest prefix with a neighbour in sorted order, so one sort
+/// finds every length.
+pub fn shown_ids(reports: &[Report]) -> Vec<&str> {
+    let mut ids: Vec<&str> = reports.iter().map(|r| r.id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let mut shared = vec![0; ids.len()];
+    for i in 1..ids.len() {
+        let common = ids[i - 1].bytes().zip(ids[i].bytes());
+        let len = 1 + common.take_while(|(a, b)| a == b).count();
+        shared[i - 1] = shared[i - 1].max(len);
+        shared[i] = len;
     }
-    pub fn public(&self, reports: &[Report]) -> serde_json::Value {
+    let shown = |id: &'_ str| shared[ids.binary_search(&id).unwrap()].max(8).min(id.len());
+    reports.iter().map(|r| &r.id[..shown(&r.id)]).collect()
+}
+impl Report {
+    /// The report as status and reports show it, with `shown` from `shown_ids` as its ID.
+    pub fn public(&self, shown: &str) -> serde_json::Value {
         let mut value = serde_json::to_value(self).unwrap();
-        value["id"] = serde_json::json!(self.prefix(reports));
+        value["id"] = serde_json::json!(shown);
         value["ticket"] = serde_json::json!(self.ticket.as_deref().map(short));
         value
     }
@@ -289,5 +290,39 @@ impl Ticket {
         let mut value = serde_json::to_value(self).unwrap();
         value["id"] = serde_json::json!(short(&self.id));
         value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shown_ids_are_the_shortest_prefix_no_other_report_shares() {
+        let ids: Vec<_> = concat!(
+            "aaaaaaaa1 bbbbbbbbbbbb aaaaaaaa2 aaaaaaaa1 bbbbbbbbbbbbc abc aaaaaaaa1x bbbbbbbb",
+            " bbbbbbbbbbbbcd zzzz 12345678a0 12345678b0"
+        )
+        .split(' ')
+        .collect();
+        let reports: Vec<_> = ids
+            .iter()
+            .map(|id| serde_json::from_value::<Report>(serde_json::json!({"id":id,"cook":"eng","ticket":null,"text":"","outcome":"completed","acknowledged":false,"sent_to":null})).unwrap())
+            .collect();
+        // Compared with every other ID, as the definition reads.
+        let expected: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                let shared = ids.iter().filter(|o| *o != id);
+                let len = shared.map(|o| {
+                    1 + o
+                        .bytes()
+                        .zip(id.bytes())
+                        .take_while(|(a, b)| a == b)
+                        .count()
+                });
+                &id[..len.max().unwrap_or(0).max(8).min(id.len())]
+            })
+            .collect();
+        assert_eq!(shown_ids(&reports), expected);
     }
 }

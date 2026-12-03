@@ -434,10 +434,7 @@ fn report_prefixes_are_unambiguous_and_ids_remain_full() {
     let mut second = s.state.reports[0].clone();
     second.id = "12345678b00000000000000000000000".into();
     s.state.reports.push(second);
-    assert_eq!(
-        s.state.reports[0].public(&s.state.reports)["id"],
-        "12345678a"
-    );
+    assert_eq!(crate::state::shown_ids(&s.state.reports)[0], "12345678a");
     assert!(
         s.command(&request(json!({"op":"reports","ack":"12345678"})))
             .is_err()
@@ -1495,7 +1492,7 @@ fn a_report_reaches_the_sous_in_the_layout_kitchen_view_reads() {
         .untracked("eng", "k".into(), reason.into(), "blocked");
     s.tick().unwrap();
     let id = &s.state.reports[0].id;
-    let prefix = s.state.reports[0].prefix(&s.state.reports);
+    let prefix = crate::state::shown_ids(&s.state.reports)[0];
     let session = s.state.agents["sous"].execution.clone();
     let path = home.path().join(format!(
         "agents/sous-session/mailbox/report-{id}-{session}.json"
@@ -1683,33 +1680,6 @@ fn status_since_returns_a_report_whose_shown_id_grew() {
     // The full ID stays the same while the shown one grows.
     assert_eq!(full["reports"][0]["full_id"], s.state.reports[0].id);
     assert_eq!(v["reports"][0]["full_id"], s.state.reports[0].id);
-}
-#[test]
-fn status_reads_track_shown_report_ids_as_reports_arrive() {
-    let (_home, mut s) = active();
-    let template = {
-        s.state.report("t1", "first".into(), "completed");
-        s.state.reports.pop().unwrap()
-    };
-    let batches: [&[&str]; 4] = [
-        &["aaaaaaaa1", "bbbbbbbbbbbb"],
-        &["aaaaaaaa2", "aaaaaaaa1"],
-        &["bbbbbbbbbbbbc", "abc", "aaaaaaaa1x", "bbbbbbbb"],
-        &["bbbbbbbbbbbbcd", "zzzz"],
-    ];
-    for batch in batches {
-        for id in batch {
-            let mut r = template.clone();
-            r.id = (*id).into();
-            s.state.reports.push(r);
-        }
-        s.command(&request(json!({"op":"status","full":true})))
-            .unwrap();
-        let expected: Vec<_> = (s.state.reports.iter())
-            .map(|r| r.prefix(&s.state.reports).len())
-            .collect();
-        assert_eq!(s.changes.shown, expected, "after {batch:?}");
-    }
 }
 /// The shape a lost outcome leaves, as seen on a sous stuck for a day: `<id>.json` and the
 /// `<id>.claimed` folder with no `.accepted` or `.refused`, while its mod kept delivering reports.
