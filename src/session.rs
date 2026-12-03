@@ -302,6 +302,10 @@ pub enum Lifecycle<'a> {
         ticket: String,
         refused: Option<String>,
     },
+    /// A posted ticket was claimed but its turn was not seen to start within `UNCONFIRMED`.
+    Unconfirmed {
+        ticket: String,
+    },
 }
 
 pub type Events<'a> = Vec<(String, Lifecycle<'a>)>;

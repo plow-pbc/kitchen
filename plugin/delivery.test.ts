@@ -1,0 +1,49 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+const BOX = '/k/agents/x/mailbox'
+
+// A mailbox in memory beneath the mod: file name to contents, folders as ''.
+function mailbox(on: Parameters<Parameters<typeof test>[1]>[1], files: Record<string, string>) {
+  const box = new Map(Object.entries(files))
+  mock.env(on, { KITCHEN_INSTANCE: '/k', KITCHEN_EXECUTION: 'x' })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.version', () => ({ value: { version: 'test' } }))
+  on('fs.list', () => ({
+    value: [...box.keys()].map(name => ({ name, kind: 'file' as const, size: 0, mtimeMs: 0 })),
+  }))
+  on('fs.read', (_, e) => ({ value: box.get(e.path.slice(BOX.length + 1)) ?? '' }))
+  on('fs.write', (_, e) => (box.set(e.path.slice(BOX.length + 1), e.text), { value: undefined }))
+  on('process.run', (_, e) => {
+    const name = e.argv[1].slice(BOX.length + 1)
+    if (box.has(name)) return { value: { exitCode: 1, stdout: '', stderr: 'File exists' } }
+    box.set(name, '')
+    return { value: { exitCode: 0, stdout: '', stderr: '' } }
+  })
+  return box
+}
+const delivery = (text: string) => JSON.stringify({ execution: 'x', text })
+
+test('a submit held past the timeout lets the mailbox go on and still records its outcome', async ($, on) => {
+  const clock = mock.clock(on)
+  const box = mailbox(on, { 't1.json': delivery('first'), 't2.json': delivery('second') })
+  const submitted: string[] = []
+  let settle = () => {}
+  on('prompt.submit', (_, e) => {
+    submitted.push(e.text)
+    if (e.text !== 'first') return { text: e.text }
+    return new Promise(resolve => (settle = () => resolve({ text: e.text })))
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  expect(submitted).toEqual(['first'])
+  await clock.advance(60_000)
+  await clock.advance(1000)
+  // The held submit is never refused; the next delivery goes ahead of it.
+  expect(submitted).toEqual(['first', 'second'])
+  expect(box.has('t2.accepted')).toBe(true)
+  expect(box.has('t1.accepted') || box.has('t1.refused')).toBe(false)
+  settle()
+  await clock.settle()
+  expect(box.has('t1.accepted')).toBe(true)
+  expect(box.has('t1.refused')).toBe(false)
+})
