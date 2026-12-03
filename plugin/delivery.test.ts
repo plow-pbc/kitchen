@@ -23,37 +23,27 @@ function mailbox(on: Parameters<Parameters<typeof test>[1]>[1], files: Record<st
 }
 const delivery = (text: string) => JSON.stringify({ execution: 'x', text })
 
-test('a submit that never settles is refused and the mailbox goes on', async ($, on) => {
+test('a submit held past the timeout lets the mailbox go on and still records its outcome', async ($, on) => {
   const clock = mock.clock(on)
   const box = mailbox(on, { 't1.json': delivery('first'), 't2.json': delivery('second') })
   const submitted: string[] = []
+  let settle = () => {}
   on('prompt.submit', (_, e) => {
     submitted.push(e.text)
-    return e.text === 'first' ? new Promise(() => {}) : { text: e.text }
+    if (e.text !== 'first') return { text: e.text }
+    return new Promise(resolve => (settle = () => resolve({ text: e.text })))
   })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.advance(1000)
   expect(submitted).toEqual(['first'])
-  await clock.advance(59_000)
-  expect(box.has('t1.refused')).toBe(false)
+  await clock.advance(60_000)
   await clock.advance(1000)
-  expect(box.get('t1.refused')).toBe('the submit did not settle within 60 s')
-  await clock.advance(1000)
+  // The held submit is never refused; the next delivery goes ahead of it.
   expect(submitted).toEqual(['first', 'second'])
   expect(box.has('t2.accepted')).toBe(true)
-})
-
-test('a claim left without an outcome by an earlier load is refused as lost', async ($, on) => {
-  mock.clock(on)
-  const box = mailbox(on, {
-    't1.json': delivery('lost'),
-    't1.claimed': '',
-    't2.json': delivery('done'),
-    't2.claimed': '',
-    't2.accepted': '',
-  })
-  on('prompt.submit', (_, e) => ({ text: e.text }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  expect(box.get('t1.refused')).toBe('claim lost across a reload')
-  expect(box.has('t2.refused')).toBe(false)
+  expect(box.has('t1.accepted') || box.has('t1.refused')).toBe(false)
+  settle()
+  await clock.settle()
+  expect(box.has('t1.accepted')).toBe(true)
+  expect(box.has('t1.refused')).toBe(false)
 })

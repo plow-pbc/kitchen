@@ -646,8 +646,8 @@ pub fn posted_for(home: &Path, agent: &Agent, key: &str) -> Option<std::time::Du
     let posted = fs::metadata(file).and_then(|m| m.modified()).ok()?;
     Some(posted.elapsed().unwrap_or_default())
 }
-/// How long a claimed delivery may go without an outcome. The mod gives up on a submit after 60
-/// seconds, so a claim this old lost its outcome: the mod reloaded or could not write it.
+/// How long a claimed delivery may go without an outcome before it counts as unconfirmed: its
+/// prompt may have run, may still run, or never will (the mod reloaded or could not write it).
 pub const UNCONFIRMED: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Whether the delivery mod has loaded in the agent's Claude.
