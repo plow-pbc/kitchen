@@ -1550,8 +1550,10 @@ fn close_waits_for_a_claude_the_relaunch_stopped_even_after_a_restart() {
     );
     platform::kill(pid);
 }
+/// The shape a lost outcome leaves, as seen on a sous stuck for a day: `<id>.json` and the
+/// `<id>.claimed` folder with no `.accepted` or `.refused`, while its mod kept delivering reports.
 #[test]
-fn a_claim_left_without_an_outcome_frees_the_sous_and_blocks_a_cook() {
+fn a_claimed_ticket_whose_outcome_was_lost_frees_the_sous_and_blocks_a_cook() {
     for name in ["sous", "eng"] {
         let (_home, mut s) = active();
         let mut mailbox = idle_with_queued_ticket(&mut s);
