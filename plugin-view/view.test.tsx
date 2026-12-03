@@ -47,6 +47,8 @@ const TICKETS = [
   // A run line naming another schedule, or a run whose text is that line alone, is the body.
   ['Kitchen ticket 3c4d5e6f\nFrom: schedule:a\nScheduled run: b\nPlan.', 'kitchen · schedule:a · Scheduled run: b'],
   ['Kitchen ticket 3c4d5e6f\nFrom: schedule:a\nScheduled run: a', 'kitchen · schedule:a · Scheduled run: a'],
+  // Only a schedule's own ticket has a run line; from anyone else it is the text.
+  ['Kitchen ticket 3c4d5e6f\nFrom: sous\nScheduled run: undefined\nPlan.', 'kitchen · sous · Scheduled run: undefined'],
   // A schedule's pause notice to the sous.
   [`Kitchen ticket 4d5e6f7a\nFrom: schedule:a\n${INFO}\nschedule a can't fire: eng no longer exists; paused.`, "kitchen · schedule:a · schedule a can't fire: eng no longer exists; paused."],
 ] as const

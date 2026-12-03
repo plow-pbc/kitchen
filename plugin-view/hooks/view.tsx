@@ -76,7 +76,7 @@ function ticket(text: string): string | undefined {
   const routed =
     lines.length > 3 &&
     (((peer || sender === 'outside' || schedule) && route === NOTICE) ||
-      route === `Scheduled run: ${schedule}` ||
+      (schedule !== undefined && route === `Scheduled run: ${schedule}`) ||
       (peer && (ANSWER.test(route) || REPLY.exec(route)?.[1] === id)))
   return row(sender, lines.slice(routed ? 3 : 2))
 }

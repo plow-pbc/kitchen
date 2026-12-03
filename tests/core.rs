@@ -5557,6 +5557,14 @@ fn schedule_commands_add_list_and_remove_through_the_cli() {
         let out = k.command().args(args).output().unwrap();
         assert!(!out.status.success(), "{args:?}");
     }
+    // Neither timing flag: the usage offers them as alternatives.
+    let out = k
+        .command()
+        .args(["schedule", "add", "x", "--", "text"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("<--every <EVERY>|--at <AT>>"), "{err}");
     let out = k
         .command()
         .args([

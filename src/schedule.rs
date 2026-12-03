@@ -38,6 +38,8 @@ pub struct Schedule {
 pub const FAILURES: u32 = 3;
 const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const ALL: u8 = 0b111_1111;
+/// The longest `--every`, which keeps every run time a date `schedule ls` can show.
+const MAX_EVERY: u64 = 36500 * 86400;
 
 impl When {
     /// Reads `--every`, or `--at` with `--days`, refusing both or neither.
@@ -59,13 +61,20 @@ impl When {
                 if n == 0 {
                     bail!("--every must be at least 1m");
                 }
-                Ok(When::Every(n * unit))
+                match n.checked_mul(unit) {
+                    Some(interval) if interval <= MAX_EVERY => Ok(When::Every(interval)),
+                    _ => bail!("--every is at most 36500d, about 100 years"),
+                }
             }
             (Some(_), None) => bail!("--days goes with --at, not --every"),
             (None, Some(at)) => {
+                let digits = at
+                    .bytes()
+                    .enumerate()
+                    .all(|(i, b)| (i == 2) == (b == b':') && (i == 2 || b.is_ascii_digit()));
                 let time = NaiveTime::parse_from_str(at, "%H:%M")
                     .ok()
-                    .filter(|_| at.len() == 5)
+                    .filter(|_| at.len() == 5 && digits)
                     .context("--at takes a 24-hour local time HH:MM, such as 09:00")?;
                 let days = match days.unwrap_or("daily") {
                     "daily" => ALL,
@@ -172,11 +181,12 @@ impl Schedule {
         let when = When::parse(add.every.as_deref(), add.at.as_deref(), add.days.as_deref())?;
         let name = &add.name;
         if name.is_empty()
+            || name.starts_with('-')
             || !name
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
         {
-            bail!("a schedule name takes letters, digits, '.', '_' and '-'");
+            bail!("a schedule name takes letters, digits, '.', '_' and '-', not starting with '-'");
         }
         Ok(Schedule {
             name: name.clone(),

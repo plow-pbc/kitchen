@@ -717,7 +717,7 @@ impl Supervisor {
                     }
                     bail!("Cook {name} isn't running. Hire it again with kitchen hire {name}.");
                 }
-                let id = crate::state::short_id();
+                let id = self.state.ticket_id();
                 self.state.tickets.push(Ticket {
                     id: id.clone(),
                     cook: name.clone(),
@@ -1343,11 +1343,14 @@ impl Supervisor {
     /// and the schedule's new state are saved together, so a restart neither repeats nor loses it.
     fn fire_schedules(&mut self, now: u64) -> Result<()> {
         for index in 0..self.state.schedules.len() {
-            let mut s = self.state.schedules[index].clone();
-            if s.paused.is_some() {
+            // Most ticks have nothing to do: look before copying the schedule.
+            let s = &self.state.schedules[index];
+            let ended = ended(s, &self.state.tickets).map(|t| (t.id.clone(), t.status.clone()));
+            if s.paused.is_some() || (ended.is_none() && now < s.next_run) {
                 continue;
             }
-            let counted = count(&mut s, &self.state.tickets);
+            let mut s = s.clone();
+            let counted = ended.map(|(id, status)| count(&mut s, id, &status));
             // Why it pauses, and the notice that tells the sous.
             let mut pause = None;
             if let Some(last) = counted
@@ -1396,8 +1399,6 @@ impl Supervisor {
                         reason: reason.into(),
                     });
                 }
-            } else if counted.is_none() {
-                continue;
             }
             if let Some((reason, notice)) = pause {
                 s.paused = Some(reason);
@@ -1411,7 +1412,7 @@ impl Supervisor {
     /// Queues a schedule's ticket without the admission check, so a notice waits for a sous
     /// that is down.
     fn queue(&mut self, to: &str, schedule: &str, text: String, notice: bool, now: u64) -> String {
-        let id = crate::state::short_id();
+        let id = self.state.ticket_id();
         self.state.tickets.push(Ticket {
             id: id.clone(),
             cook: to.into(),
@@ -1722,29 +1723,29 @@ impl Supervisor {
         Ok(())
     }
 }
-/// Takes in the result of a schedule's last cook ticket once it has one, and describes it.
-/// Completed resets the failure streak; interrupted (suspend, close, clock-out, release, update)
-/// leaves it; any other outcome adds to it. A sous's tickets complete on delivery and don't count.
-fn count(s: &mut Schedule, tickets: &[Ticket]) -> Option<String> {
+/// A schedule's last cook ticket once it has ended, if its result isn't counted yet. A sous's
+/// tickets complete on delivery and don't count.
+fn ended<'a>(s: &Schedule, tickets: &'a [Ticket]) -> Option<&'a Ticket> {
     let id = s
         .last_ticket
         .as_ref()
         .filter(|id| s.to != "sous" && s.counted.as_ref() != Some(id))?;
-    let t = tickets.iter().find(|t| t.id == *id)?;
-    if t.is_pending() {
-        return None;
-    }
-    match t.status.as_str() {
+    tickets
+        .iter()
+        .find(|t| t.id == *id)
+        .filter(|t| !t.is_pending())
+}
+/// Takes in an ended run's result and describes it. Completed resets the failure streak;
+/// interrupted (suspend, close, clock-out, release, update) leaves it; any other outcome adds to it.
+fn count(s: &mut Schedule, id: String, status: &str) -> String {
+    match status {
         "completed" => s.failures = 0,
         "interrupted" => {}
         _ => s.failures += 1,
     }
-    s.counted = Some(id.clone());
-    Some(format!(
-        "ticket {} ended {}",
-        crate::state::short(id),
-        t.status
-    ))
+    let last = format!("ticket {} ended {status}", crate::state::short(&id));
+    s.counted = Some(id);
+    last
 }
 /// The backend and its options for a new agent.
 struct Profile {

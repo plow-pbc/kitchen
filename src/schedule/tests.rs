@@ -78,6 +78,31 @@ fn every_takes_whole_minutes_hours_or_days_from_one_minute() {
 }
 
 #[test]
+fn every_is_at_most_a_hundred_years_and_never_wraps() {
+    let longest = When::parse(Some("36500d"), None, None).unwrap();
+    assert_eq!(longest, When::Every(36500 * 86400));
+    // Its next run is a date `schedule ls` shows.
+    let now = utc(2026, 12, 2, 0, 0);
+    assert!(local(next_run(&longest, now, now)).starts_with("2126-"));
+    // 4611686018427387904m times 60 wraps a u64 to 0 without a checked multiply.
+    for long in [
+        "36501d",
+        "876001h",
+        "52560001m",
+        "10000000000h",
+        "1000000000000d",
+        "4611686018427387904m",
+        "18446744073709551615m",
+    ] {
+        assert_eq!(
+            refusal(Some(long), None, None),
+            "--every is at most 36500d, about 100 years",
+            "{long}"
+        );
+    }
+}
+
+#[test]
 fn at_takes_a_local_time_and_a_set_of_days() {
     assert_eq!(
         at("09:00", None),
@@ -99,7 +124,9 @@ fn at_takes_a_local_time_and_a_set_of_days() {
         at("08:05", Some("mon,wed-thu")).human(),
         "mon,wed,thu at 08:05"
     );
-    for time in ["9:00", "24:00", "09:60", "0900", "09:00:00", "noon"] {
+    for time in [
+        "9:00", " 9:00", "+9:00", "09: 0", "09:+0", "24:00", "09:60", "0900", "09:00:00", "noon",
+    ] {
         assert!(
             When::parse(None, Some(time), None).is_err(),
             "{time} was accepted"

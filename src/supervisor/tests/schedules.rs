@@ -161,12 +161,26 @@ fn add_rm_and_resume_refuse_what_they_cant_do() {
     );
     assert!(refused(&mut s, json!({"at":"9am"})).starts_with("--at takes"));
     assert!(refused(&mut s, json!({"at":"09:00","days":"weekdays"})).starts_with("--days takes"));
-    for name in ["", "two words", "a:b", "line\nbreak"] {
+    for name in ["", "two words", "a:b", "line\nbreak", "-x", "--help"] {
         assert_eq!(
             refused(&mut s, json!({"name":name,"every":"1h"})),
-            "a schedule name takes letters, digits, '.', '_' and '-'"
+            "a schedule name takes letters, digits, '.', '_' and '-', not starting with '-'"
         );
     }
+    // An interval too long to overflow or to give a run time `ls` can't show is refused before
+    // anything is saved.
+    for every in [
+        "36501d",
+        "10000000000h",
+        "1000000000000d",
+        "4611686018427387904m",
+    ] {
+        assert_eq!(
+            refused(&mut s, json!({"every":every})),
+            "--every is at most 36500d, about 100 years"
+        );
+    }
+    assert!(s.state.schedules.is_empty());
     add(&mut s, json!({"every":"1h"})).unwrap();
     assert_eq!(
         refused(&mut s, json!({"every":"2h"})),
