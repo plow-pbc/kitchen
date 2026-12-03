@@ -637,7 +637,7 @@ fn one_home_hosts_two_project_folders() {
 }
 
 #[test]
-fn a_supervisor_crash_mid_delivery_resends_only_an_unclaimed_ticket() {
+fn a_supervisor_crash_mid_delivery_never_resends_a_ticket() {
     for claimed in [false, true] {
         let k = Kitchen::new();
         k.open();
@@ -663,6 +663,7 @@ fn a_supervisor_crash_mid_delivery_resends_only_an_unclaimed_ticket() {
         state["agents"]["worker"]["active"] = json!("uncertain");
         state["agents"]["worker"]["busy"] = json!(true);
         fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+        // Nothing posted: a build from before the mailbox sent it, or this one died before posting.
         // A claim left without its delivery: settling withdrew it, then the supervisor died.
         if claimed {
             fs::create_dir(mailbox.join("uncertain.claimed")).unwrap();
@@ -673,19 +674,14 @@ fn a_supervisor_crash_mid_delivery_resends_only_an_unclaimed_ticket() {
         let report = &state["reports"][0];
         let received = fs::read_to_string(mailbox.parent().unwrap().join("received.jsonl"))
             .unwrap_or_default();
-        if claimed {
-            assert_eq!(report["outcome"], "interrupted");
-            assert!(
-                report["text"]
-                    .as_str()
-                    .unwrap()
-                    .contains("may not have run")
-            );
-            assert!(!received.contains("must not resend"), "{received}");
-        } else {
-            assert_eq!(report["outcome"], "completed");
-            assert_eq!(received.matches("must not resend").count(), 1, "{received}");
-        }
+        assert_eq!(report["outcome"], "interrupted");
+        assert!(
+            report["text"]
+                .as_str()
+                .unwrap()
+                .contains("Kitchen did not resend it")
+        );
+        assert!(!received.contains("must not resend"), "{received}");
     }
 }
 
@@ -1438,9 +1434,19 @@ fn notices_from_a_peer_agent_and_from_outside_ask_for_no_reply() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+    // Refused as usage before any kitchen is looked up, so also where there is none.
+    let unselected = k
+        .command()
+        .current_dir(&elsewhere)
+        .args(["ticket", "eng", "--notice", "TO_A_COOK"])
+        .output()
+        .unwrap();
+    assert_eq!(unselected.status.code(), Some(2));
     let refused = notice(None, "eng", &[], "TO_A_COOK");
+    assert_eq!(refused.status.code(), Some(2));
     assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("--notice is for tickets to a sous only")
+        String::from_utf8_lossy(&refused.stderr)
+            .starts_with("ERR_USAGE Use `--notice` with `kitchen ticket sous`.")
     );
     let both = notice(Some(&peer), "sous", &["--reply-to", "abc"], "BOTH");
     assert!(!both.status.success());

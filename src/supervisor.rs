@@ -14,6 +14,21 @@ use std::{
     time::Duration,
 };
 
+/// Seconds since kitchen posted the agent's Claude ticket, once it has waited for confirmation
+/// longer than `claude::UNCONFIRMED`. That counts time in the mailbox before a claim, so it can
+/// appear while the claim itself is still within its timeout.
+fn delivering_seconds(home: &Path, state: &State, a: &Agent) -> Option<u64> {
+    let t = state
+        .tickets
+        .iter()
+        .find(|t| a.active.as_ref() == Some(&t.id))?;
+    if t.status != "delivering" || a.backend != Backend::Claude {
+        return None;
+    }
+    let age = claude::posted_for(home, a, &t.id)?;
+    (age > claude::UNCONFIRMED).then_some(age.as_secs())
+}
+
 pub struct Supervisor {
     pub home: PathBuf,
     pub state: State,
@@ -806,9 +821,12 @@ impl Supervisor {
                     let agents:Vec<_>=self.state.agents.values().map(|a| {
                         let alive=a.handle.alive(&mut *self.host);
                         let mut row = json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":a.state(alive),"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"blocked":a.blocked,"ready":a.ready});
-                        let queued_at = self.state.tickets.iter().find(|t| a.active.as_ref() == Some(&t.id)).and_then(|t| t.queued_at);
-                        if let Some(at) = queued_at {
+                        let active = self.state.tickets.iter().find(|t| a.active.as_ref() == Some(&t.id));
+                        if let Some(at) = active.and_then(|t| t.queued_at) {
                             row["active_seconds"] = json!(crate::pause::now().saturating_sub(at));
+                        }
+                        if let Some(seconds) = delivering_seconds(&self.home, &self.state, a) {
+                            row["delivering_seconds"] = json!(seconds);
                         }
                         if a.permissions != Permissions::Auto {
                             row["permissions"] = json!(a.permissions);
@@ -819,7 +837,7 @@ impl Supervisor {
                         json!({"kitchen":crate::project::read(&self.home)?,"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"agents":agents,"unread":self.state.reports.iter().filter(|r|!r.acknowledged).count()}),
                     );
                 }
-                let agents:Vec<_>=self.state.agents.values().map(|a|json!({"agent":a,"alive":a.handle.alive(&mut *self.host),"view":a.handle.view(&*self.host)})).collect();
+                let agents:Vec<_>=self.state.agents.values().map(|a|json!({"agent":a,"alive":a.handle.alive(&mut *self.host),"view":a.handle.view(&*self.host),"delivering_seconds":delivering_seconds(&self.home, &self.state, a)})).collect();
                 Ok(
                     json!({"kitchen":crate::project::read(&self.home).ok(),"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"supervisor_pid":std::process::id(),"agents":agents,"tickets":self.state.tickets.iter().map(crate::state::Ticket::public).collect::<Vec<_>>(),"reports":self.state.reports.iter().map(|r|r.public(&self.state.reports)).collect::<Vec<_>>()}),
                 )
@@ -1153,6 +1171,10 @@ impl Supervisor {
                 let Some(t) = self.state.tickets.iter_mut().find(|t| t.id == ticket) else {
                     return;
                 };
+                // An outcome after the timeout settles what the timeout left blocked.
+                if a.blocked.as_ref().is_some_and(|b| b.id == ticket) {
+                    a.blocked = None;
+                }
                 match refused {
                     None if name == "sous" => (t.status, a.active) = ("completed".into(), None),
                     None => t.status = "delivered".into(),
@@ -1161,6 +1183,32 @@ impl Supervisor {
                         let why = format!("Claude refused the ticket: {why}");
                         self.state.report(&ticket, why, "failed");
                     }
+                }
+            }
+            // The sous's turn, if it ran, needs nothing more, so its queue moves on; a turn of
+            // its own that is running stays tracked. A cook's reply would end its ticket, so a
+            // cook waits for the operator.
+            Lifecycle::Unconfirmed { ticket } => {
+                let short = crate::state::short(&ticket);
+                let lost = format!(
+                    "Kitchen could not confirm delivery of ticket {short} after two minutes."
+                );
+                if name == "sous" {
+                    a.active = None;
+                    if a.prompt.is_none() {
+                        a.busy = false;
+                    }
+                    let text = format!(
+                        "Kitchen stopped waiting for confirmation of ticket {short} after two minutes. The ticket may already have run or may still start. Check the sous's conversation before sending it again."
+                    );
+                    self.state.report(&ticket, text, "interrupted");
+                } else {
+                    let text = format!(
+                        "{lost}\nCheck the cook's screen with `kitchen peek {name}`. To let its queue continue, run `kitchen release {name}`. The original ticket may still start after release."
+                    );
+                    let reason =
+                        format!("{lost} Run `kitchen peek {name}` before releasing the cook.");
+                    self.state.block_with(name, ticket, reason, text);
                 }
             }
             Lifecycle::Notice { key, text, outcome } => {
@@ -1521,8 +1569,9 @@ impl Supervisor {
         }
         // Hooks may confirm a send or finish a turn while the supervisor is down.
         self.drain_events()?;
-        // Only a send without a confirmed prompt has an uncertain outcome. A Claude ticket is
-        // posted or not: a posted one stays for the cook's mod, and one never posted is queued.
+        // Only a send without a confirmed prompt has an uncertain outcome. A posted Claude ticket
+        // stays for the agent's mod. One with nothing posted may have been sent by a build from
+        // before the mailbox, so like any other it is reported, never sent twice.
         let active: Vec<_> = self
             .state
             .tickets
@@ -1536,18 +1585,14 @@ impl Supervisor {
                 .agents
                 .values()
                 .find(|a| a.active.as_deref() == Some(&id) && a.backend == Backend::Claude);
-            if let Some(a) = claude {
-                if !claude::posted(&self.home, a, &id) {
-                    let name = a.name.clone();
-                    self.settle(&name, "supervisor restarted during delivery");
-                }
+            if claude.is_some_and(|a| claude::posted(&self.home, a, &id)) {
                 continue;
             }
-            self.state.report(
-                &id,
-                "supervisor restarted during delivery; ticket was not resent".into(),
-                "interrupted",
+            let text = format!(
+                "After restarting, Kitchen could not confirm delivery of ticket {}. Kitchen did not resend it. Check the agent's conversation before sending it again.",
+                crate::state::short(&id)
             );
+            self.state.report(&id, text, "interrupted");
             for a in self.state.agents.values_mut() {
                 if a.active.as_deref() == Some(&id) {
                     a.active = None;
@@ -1573,7 +1618,7 @@ impl Supervisor {
                         Err(e) => json!({"error":format!("{e:#}")}),
                     };
                     let response = protocol::stamp(&response)?;
-                    let _ = writeln!(stream, "{response}");
+                    let _ = reply(&mut stream, &response);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(50))
@@ -1586,6 +1631,13 @@ impl Supervisor {
         }
         Ok(())
     }
+}
+/// Sends `response` and its newline in one write. The socket is unbuffered, and formatting a
+/// `Value` straight onto it costs a system call per JSON token.
+fn reply(stream: &mut impl Write, response: &Value) -> std::io::Result<()> {
+    let mut line = serde_json::to_vec(response)?;
+    line.push(b'\n');
+    stream.write_all(&line)
 }
 /// The backend and its options for a new agent.
 struct Profile {

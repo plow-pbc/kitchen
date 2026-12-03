@@ -102,7 +102,7 @@ enum Action {
         /// Peer ticket ID to answer without asking for another reply.
         #[arg(long)]
         reply_to: Option<String>,
-        /// Information for a sous that needs no reply: its envelope asks for none.
+        /// Send an update to a sous without asking for a reply.
         #[arg(long, conflicts_with = "reply_to")]
         notice: bool,
     },
@@ -113,6 +113,10 @@ enum Action {
         ack: Option<String>,
     },
     /// Show agent state and reports.
+    ///
+    /// After two minutes without confirmation, `delivering_seconds` shows how many seconds have
+    /// passed since Kitchen posted the Claude ticket. Until then, compact status omits the field
+    /// and `--full` shows `null`.
     Status {
         /// Include ticket and report history.
         #[arg(long)]
@@ -359,9 +363,6 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
             if reply_to.is_some() && name != "sous" {
                 bail!("--reply-to is for sous-to-sous answers only");
             }
-            if notice && name != "sous" {
-                bail!("--notice is for tickets to a sous only");
-            }
             let origin = if name == "sous" {
                 // Kitchens are compared canonically, so an alias of the target is the target.
                 let target = fs::canonicalize(&home)?;
@@ -583,6 +584,17 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // A notice to a cook is a usage mistake, refused before any kitchen is looked up.
+    if let Action::Ticket {
+        name, notice: true, ..
+    } = &cli.command
+        && name != "sous"
+    {
+        eprintln!(
+            "ERR_USAGE Use `--notice` with `kitchen ticket sous`. Remove `--notice` to send a cook a ticket."
+        );
+        std::process::exit(2);
+    }
     if let Err(e) = run(cli, rex_token) {
         eprintln!("ERR_KITCHEN {}", format!("{e:#}").replace('\n', " "));
         std::process::exit(1);

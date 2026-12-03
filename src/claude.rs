@@ -189,6 +189,16 @@ impl Adapter for Claude {
             let refused = match pickup(home, a, &t.id) {
                 Pickup::Accepted => None,
                 Pickup::Refused(why) => Some(why),
+                // Once the agent is blocked or its ticket turn started, the event changes nothing.
+                Pickup::Claimed
+                    if claimed_for(home, a, &t.id) > Some(UNCONFIRMED)
+                        && (a.name == "sous"
+                            || (a.ticket_prompt.is_none() && a.blocked.is_none())) =>
+                {
+                    let ticket = t.id.clone();
+                    facts.push((a.name.clone(), Lifecycle::Unconfirmed { ticket }));
+                    continue;
+                }
                 Pickup::Waiting | Pickup::Claimed => continue,
             };
             let ticket = t.id.clone();
@@ -634,6 +644,22 @@ pub fn pickup(home: &Path, agent: &Agent, key: &str) -> Pickup {
 pub fn posted(home: &Path, agent: &Agent, key: &str) -> bool {
     mailbox(home, agent).join(format!("{key}.json")).exists()
 }
+
+/// How long ago a delivery for `key` was posted, while it is still in the mailbox.
+pub fn posted_for(home: &Path, agent: &Agent, key: &str) -> Option<std::time::Duration> {
+    age(&mailbox(home, agent).join(format!("{key}.json")))
+}
+/// How long ago the mod claimed the delivery for `key`.
+pub fn claimed_for(home: &Path, agent: &Agent, key: &str) -> Option<std::time::Duration> {
+    age(&mailbox(home, agent).join(format!("{key}.claimed")))
+}
+fn age(path: &Path) -> Option<std::time::Duration> {
+    let made = fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    Some(made.elapsed().unwrap_or_default())
+}
+/// How long a claim may go without an outcome before its delivery counts as unconfirmed: its
+/// prompt may have run, may still run, or never will (the mod reloaded or could not write it).
+pub const UNCONFIRMED: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Whether the delivery mod has loaded in the agent's Claude.
 pub fn mod_ready(home: &Path, agent: &Agent) -> bool {
