@@ -1592,7 +1592,7 @@ impl Supervisor {
                         Err(e) => json!({"error":format!("{e:#}")}),
                     };
                     let response = protocol::stamp(&response)?;
-                    let _ = writeln!(stream, "{response}");
+                    let _ = reply(&mut stream, &response);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(50))
@@ -1605,6 +1605,13 @@ impl Supervisor {
         }
         Ok(())
     }
+}
+/// Sends `response` and its newline in one write. The socket is unbuffered, and formatting a
+/// `Value` straight onto it costs a system call per JSON token.
+fn reply(stream: &mut impl Write, response: &Value) -> std::io::Result<()> {
+    let mut line = serde_json::to_vec(response)?;
+    line.push(b'\n');
+    stream.write_all(&line)
 }
 /// The backend and its options for a new agent.
 struct Profile {

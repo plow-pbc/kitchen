@@ -1600,3 +1600,20 @@ fn a_claimed_ticket_whose_outcome_was_lost_frees_the_sous_and_blocks_a_cook() {
         assert_eq!(s.state.reports.len(), 1);
     }
 }
+#[test]
+fn a_reply_reaches_the_socket_in_one_write() {
+    struct Writes(Vec<Vec<u8>>);
+    impl Write for Writes {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.push(buf.to_vec());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let response = json!({"reports":[{"id":"t1","text":"done","tags":["a","b"]},{"id":"t2"}]});
+    let mut writes = Writes(Vec::new());
+    reply(&mut writes, &response).unwrap();
+    assert_eq!(writes.0, [format!("{response}\n").into_bytes()]);
+}
