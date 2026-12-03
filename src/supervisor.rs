@@ -3,7 +3,7 @@ use crate::{
     protocol::{self, Request},
     session::{Adapter, Backend, Handle, Host, Lifecycle},
     settings::{self, Permissions},
-    state::{Agent, State, Ticket},
+    state::{Agent, State, Ticket, short},
 };
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -26,6 +26,7 @@ pub struct Supervisor {
     claude: claude::Claude,
     codex: codex::Runtime,
     agy: agy::Agy,
+    changes: Changes,
 }
 /// A relaunch on the delivery mod in progress. Its slow steps are polled from tick to tick, so the
 /// supervisor keeps answering requests meanwhile.
@@ -38,6 +39,49 @@ struct Relaunch {
     /// When the old session was stopped; it is resumed once its process has exited, which is
     /// forced after 10 seconds.
     since: std::time::Instant,
+}
+/// What `status --since` counts as changed: each ticket and report as the last status read saw it,
+/// with the read that first saw it that way. Tickets and reports are only ever appended, so an
+/// index names the same one between reads. Kept in memory only: each supervisor run has its own
+/// epoch, so a cursor from an earlier run is refused rather than trusted against a state it
+/// never saw.
+#[derive(Default)]
+struct Changes {
+    epoch: String,
+    seq: u64,
+    tickets: Vec<(u64, Ticket)>,
+    reports: Vec<(u64, crate::state::Report)>,
+}
+impl Changes {
+    fn observe(&mut self, state: &State) {
+        fn diff<T: Clone + PartialEq>(seen: &mut Vec<(u64, T)>, now: &[T], seq: u64) -> bool {
+            seen.truncate(now.len());
+            let mut changed = false;
+            for (i, item) in now.iter().enumerate() {
+                match seen.get_mut(i) {
+                    Some((_, old)) if old == item => continue,
+                    Some(slot) => *slot = (seq, item.clone()),
+                    None => seen.push((seq, item.clone())),
+                }
+                changed = true;
+            }
+            changed
+        }
+        let next = self.seq + 1;
+        let tickets = diff(&mut self.tickets, &state.tickets, next);
+        if diff(&mut self.reports, &state.reports, next) || tickets {
+            self.seq = next;
+        }
+    }
+    /// The read a cursor names, refused unless this run gave it out.
+    fn after(&self, cursor: &str) -> Result<u64> {
+        cursor
+            .split_once('.')
+            .filter(|(epoch, _)| *epoch == self.epoch)
+            .and_then(|(_, seq)| seq.parse().ok())
+            .filter(|seq| *seq <= self.seq)
+            .with_context(|| format!("Refused: cursor {cursor:?} isn't from this supervisor (it may have restarted since); read kitchen status --full again and continue from its cursor"))
+    }
 }
 fn cant_restart(name: &str, e: &anyhow::Error) -> String {
     format!(
@@ -89,6 +133,10 @@ impl Supervisor {
             claude: claude::Claude::default(),
             codex: codex::Runtime::default(),
             agy: agy::Agy::default(),
+            changes: Changes {
+                epoch: crate::state::short_id(),
+                ..Changes::default()
+            },
         })
     }
     fn unknown_agent(&self, name: &str) -> String {
@@ -106,6 +154,37 @@ impl Supervisor {
         platform::atomic(
             &self.home.join("state.json"),
             &serde_json::to_vec_pretty(&protocol::stamp(&self.state)?)?,
+        )
+    }
+    fn attach_command(&mut self) -> Option<String> {
+        self.host.attach_kitchen().ok().map(|args| {
+            args.iter()
+                .map(|a| crate::platform::quote(a))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+    }
+    /// The full status, with only the tickets and reports whose index the filters keep, and the
+    /// cursor for a later `status --since`.
+    fn full(
+        &mut self,
+        ticket: impl Fn(usize) -> bool,
+        report: impl Fn(usize) -> bool,
+    ) -> Result<Value> {
+        let attach = self.attach_command();
+        let cursor = format!("{}.{}", self.changes.epoch, self.changes.seq);
+        let (all, reports) = (&self.state.tickets, &self.state.reports);
+        let tickets: Vec<_> = (0..all.len())
+            .filter(|i| ticket(*i))
+            .map(|i| all[i].public())
+            .collect();
+        let reports: Vec<_> = (0..reports.len())
+            .filter(|i| report(*i))
+            .map(|i| reports[i].public(reports))
+            .collect();
+        let agents:Vec<_>=self.state.agents.values().map(|a|json!({"agent":a,"alive":a.handle.alive(&mut *self.host),"view":a.handle.view(&*self.host)})).collect();
+        Ok(
+            json!({"kitchen":crate::project::read(&self.home).ok(),"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"supervisor_pid":std::process::id(),"agents":agents,"tickets":tickets,"reports":reports,"cursor":cursor}),
         )
     }
     fn interrupt(&mut self, name: &str, reason: &str) {
@@ -796,13 +875,8 @@ impl Supervisor {
             }
             Request::StatusMetadata => Ok(self.metadata()),
             Request::Status { full, .. } => {
-                let attach = self.host.attach_kitchen().ok().map(|args| {
-                    args.iter()
-                        .map(|a| crate::platform::quote(a))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                });
                 if !*full {
+                    let attach = self.attach_command();
                     let agents:Vec<_>=self.state.agents.values().map(|a| {
                         let alive=a.handle.alive(&mut *self.host);
                         let mut row = json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":a.state(alive),"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"blocked":a.blocked,"ready":a.ready});
@@ -819,10 +893,34 @@ impl Supervisor {
                         json!({"kitchen":crate::project::read(&self.home)?,"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"agents":agents,"unread":self.state.reports.iter().filter(|r|!r.acknowledged).count()}),
                     );
                 }
-                let agents:Vec<_>=self.state.agents.values().map(|a|json!({"agent":a,"alive":a.handle.alive(&mut *self.host),"view":a.handle.view(&*self.host)})).collect();
-                Ok(
-                    json!({"kitchen":crate::project::read(&self.home).ok(),"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"supervisor_pid":std::process::id(),"agents":agents,"tickets":self.state.tickets.iter().map(crate::state::Ticket::public).collect::<Vec<_>>(),"reports":self.state.reports.iter().map(|r|r.public(&self.state.reports)).collect::<Vec<_>>()}),
-                )
+                self.changes.observe(&self.state);
+                self.full(|_| true, |_| true)
+            }
+            Request::StatusChanges { since, tickets } => {
+                self.changes.observe(&self.state);
+                let (t, r): (Vec<_>, Vec<_>) = if let Some(since) = since {
+                    let after = self.changes.after(since)?;
+                    let t = self.changes.tickets.iter().map(|x| x.0 > after);
+                    (
+                        t.collect(),
+                        self.changes.reports.iter().map(|x| x.0 > after).collect(),
+                    )
+                } else {
+                    let is = |id: &str, t: &Ticket| t.id == id || short(&t.id) == id;
+                    let all = &self.state.tickets;
+                    if let Some(id) = tickets.iter().find(|id| !all.iter().any(|t| is(id, t))) {
+                        bail!("unknown ticket {id}");
+                    }
+                    let named = |t: &&Ticket| tickets.iter().any(|id| is(id, t));
+                    let ids: Vec<_> = all.iter().filter(named).map(|t| &t.id).collect();
+                    let r = self.state.reports.iter();
+                    let r = r.map(|r| r.ticket.as_ref().is_some_and(|id| ids.contains(&id)));
+                    (
+                        all.iter().map(|t| ids.contains(&&t.id)).collect(),
+                        r.collect(),
+                    )
+                };
+                self.full(|i| t[i], |i| r[i])
             }
             Request::Attach { name: None } => Ok(json!({"attach":self.host.attach_kitchen()?})),
             Request::Attach { name: Some(name) } => {

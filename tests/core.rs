@@ -194,6 +194,37 @@ fn metadata_is_refused_by_an_older_supervisor_not_answered_with_a_full_status() 
 }
 
 #[test]
+fn status_since_and_tickets_narrow_a_full_status() {
+    let k = Kitchen::new();
+    k.open();
+    let full = k.call(&["status", "--full"]);
+    let cursor = full["cursor"].as_str().unwrap();
+    let id = k.call(&["ticket", "sous", "since the cursor"])["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let changed = k.call(&["status", "--full", "--since", cursor]);
+    let ids: Vec<_> = changed["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| &t["id"])
+        .collect();
+    assert_eq!(ids, [&json!(id)]);
+    assert!(agent(&changed, "sous")["ready"] == true);
+    let named = k.call(&["status", "--full", "--tickets", &id]);
+    assert_eq!(named["tickets"][0]["id"], json!(id));
+    for args in [
+        &["status", "--since", cursor][..],
+        &["status", "--full", "--since", "stale.1"],
+        &["status", "--full", "--tickets", "nope"],
+    ] {
+        let out = k.command().args(args).output().unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
 fn plain_process_roundtrip_queue_replay_and_nested_hooks() {
     let k = Kitchen::new();
     k.open();

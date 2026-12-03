@@ -120,6 +120,13 @@ enum Action {
         /// Only names, states and ids: who is busy, and who ticketed or reported to whom and when. No text.
         #[arg(long, conflicts_with = "full")]
         metadata: bool,
+        /// Only tickets and reports added or changed since this cursor, from an earlier --full
+        /// reply's `cursor`. A cursor from before the supervisor restarted is refused.
+        #[arg(long, requires = "full", conflicts_with = "tickets")]
+        since: Option<String>,
+        /// Only these tickets (comma-separated IDs) and their reports.
+        #[arg(long, requires = "full", value_delimiter = ',')]
+        tickets: Option<Vec<String>>,
     },
     /// List cook roles.
     Roles {
@@ -412,7 +419,16 @@ fn run(cli: Cli) -> Result<()> {
         Action::Reports { ack } => Request::Reports { ack },
         Action::Attach { name } => Request::Attach { name },
         Action::Status { metadata: true, .. } => Request::StatusMetadata,
-        Action::Status { full, .. } => Request::Status { full },
+        Action::Status {
+            since: None,
+            tickets: None,
+            full,
+            ..
+        } => Request::Status { full },
+        Action::Status { since, tickets, .. } => Request::StatusChanges {
+            since,
+            tickets: tickets.unwrap_or_default(),
+        },
         Action::Release { name } => Request::Release { name },
         Action::Peek { name, full } => Request::Peek { name, full },
         Action::Press { name, key, expect } => Request::Press { name, key, expect },

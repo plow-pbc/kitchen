@@ -1550,3 +1550,94 @@ fn close_waits_for_a_claude_the_relaunch_stopped_even_after_a_restart() {
     );
     platform::kill(pid);
 }
+fn ids(v: &Value, key: &str) -> Vec<String> {
+    let items = v[key].as_array().unwrap().iter();
+    items
+        .map(|x| x["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+fn since(s: &mut Supervisor, cursor: &str) -> Result<Value> {
+    s.command(&request(json!({"op":"status-changes","since":cursor})))
+}
+#[test]
+fn status_since_lists_only_tickets_and_reports_changed_after_the_cursor() {
+    let (_home, mut s) = active();
+    let full = s
+        .command(&request(json!({"op":"status","full":true})))
+        .unwrap();
+    assert_eq!(ids(&full, "tickets"), ["t1"]);
+    let c0 = full["cursor"].as_str().unwrap().to_owned();
+    let v = since(&mut s, &c0).unwrap();
+    assert_eq!((ids(&v, "tickets"), ids(&v, "reports")), (vec![], vec![]));
+    assert_eq!(v["cursor"], c0.as_str());
+    assert_eq!(v["agents"][0]["agent"]["name"], "eng");
+
+    let mut queued = s.state.tickets[0].clone();
+    (queued.id, queued.status) = ("t2".into(), "queued".into());
+    s.state.tickets.push(queued);
+    let v = since(&mut s, &c0).unwrap();
+    assert_eq!(ids(&v, "tickets"), ["t2"]);
+    let c1 = v["cursor"].as_str().unwrap().to_owned();
+    assert_ne!(c1, c0);
+
+    s.state.report("t1", "done".into(), "completed");
+    let v = since(&mut s, &c1).unwrap();
+    assert_eq!(ids(&v, "tickets"), ["t1"]);
+    assert_eq!(v["tickets"][0]["status"], "completed");
+    assert_eq!(v["reports"][0]["ticket"], "t1");
+    let c2 = v["cursor"].as_str().unwrap().to_owned();
+    // An older cursor still gets everything changed after it.
+    assert_eq!(ids(&since(&mut s, &c0).unwrap(), "tickets"), ["t1", "t2"]);
+
+    s.state.reports[0].acknowledged = true;
+    let v = since(&mut s, &c2).unwrap();
+    assert_eq!(ids(&v, "tickets"), Vec::<String>::new());
+    assert_eq!(v["reports"][0]["acknowledged"], true);
+}
+#[test]
+fn status_since_refuses_a_cursor_this_supervisor_never_gave_out() {
+    let (home, mut s) = active();
+    let full = s
+        .command(&request(json!({"op":"status","full":true})))
+        .unwrap();
+    let cursor = full["cursor"].as_str().unwrap().to_owned();
+    let (epoch, _) = cursor.split_once('.').unwrap();
+    let mut restarted = Supervisor::new(
+        home.path().into(),
+        Box::new(crate::host::Multiplexer::new(home.path()).unwrap()),
+    )
+    .unwrap();
+    let errors = [
+        since(&mut s, "garbage"),
+        since(&mut s, &format!("{epoch}.99")),
+        since(&mut s, &format!("{epoch}.x")),
+        since(&mut restarted, &cursor),
+    ];
+    for error in errors {
+        let error = format!("{:#}", error.unwrap_err());
+        assert!(error.starts_with("Refused: cursor"), "{error}");
+        assert!(error.contains("kitchen status --full"), "{error}");
+    }
+}
+#[test]
+fn status_tickets_lists_only_the_named_tickets_and_their_reports() {
+    let (_home, mut s) = active();
+    let mut other = s.state.tickets[0].clone();
+    other.id = "0123456789abcdef".into();
+    s.state.tickets.push(other);
+    s.state.report("t1", "done".into(), "completed");
+    s.state
+        .report("0123456789abcdef", "other".into(), "completed");
+    let tickets = |s: &mut Supervisor, ids: &[&str]| {
+        s.command(&request(json!({"op":"status-changes","tickets":ids})))
+    };
+    let v = tickets(&mut s, &["01234567"]).unwrap();
+    assert_eq!(ids(&v, "tickets"), ["01234567"]);
+    assert_eq!(v["reports"].as_array().unwrap().len(), 1);
+    assert_eq!(v["reports"][0]["text"], "other");
+    assert!(v["cursor"].is_string());
+    let v = tickets(&mut s, &["t1", "01234567"]).unwrap();
+    assert_eq!(ids(&v, "tickets"), ["t1", "01234567"]);
+    let error = format!("{:#}", tickets(&mut s, &["t1", "nope"]).unwrap_err());
+    assert_eq!(error, "unknown ticket nope");
+}

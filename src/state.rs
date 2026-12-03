@@ -79,7 +79,7 @@ pub struct Blocked {
     /// Always true: a block is reported when it starts. Version 2 readers require the field.
     pub reported: bool,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ticket {
     pub id: String,
     pub cook: String,
@@ -98,7 +98,7 @@ pub struct Ticket {
     #[serde(default)]
     pub queued_at: Option<u64>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Report {
     pub id: String,
     pub cook: String,
