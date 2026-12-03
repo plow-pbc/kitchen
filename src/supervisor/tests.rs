@@ -1607,7 +1607,13 @@ fn a_claimed_ticket_whose_outcome_was_lost_frees_the_sous_and_blocks_a_cook() {
             assert!(mailbox.join("t2.json").exists());
         } else {
             assert_eq!(s.state.tickets[0].status, "delivering");
-            assert_eq!(a.blocked.as_ref().unwrap().id, "t1");
+            let blocked = a.blocked.as_ref().unwrap();
+            assert_eq!(blocked.id, "t1");
+            assert!(
+                blocked
+                    .reason
+                    .ends_with("Run `kitchen peek eng` before releasing the cook.")
+            );
             let peek = text.find("kitchen peek eng").unwrap();
             assert!(peek < text.find("kitchen release eng").unwrap(), "{text}");
             assert!(!mailbox.join("t2.json").exists());

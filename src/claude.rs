@@ -454,7 +454,7 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
 }
 
 /// The route line of a notice; kitchen-view (plugin-view/hooks/view.tsx) matches it exactly.
-const NOTICE: &str = "Notice. Read this update without replying.";
+const NOTICE: &str = "Notice: information only. This is not a new work ticket; do not answer it.";
 const MCP_CONFIG_LIMIT: u64 = 1024 * 1024;
 
 /// Names of the servers in every `.mcp.json` Claude loads for `cwd`: the folder's own and each

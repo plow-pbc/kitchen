@@ -14,8 +14,9 @@ use std::{
     time::Duration,
 };
 
-/// Seconds since kitchen posted the agent's Claude ticket, once it has gone unconfirmed past
-/// `claude::UNCONFIRMED`: the ticket is stuck in delivery.
+/// Seconds since kitchen posted the agent's Claude ticket, once it has waited for confirmation
+/// longer than `claude::UNCONFIRMED`. That counts time in the mailbox before a claim, so it can
+/// appear while the claim itself is still within its timeout.
 fn delivering_seconds(home: &Path, state: &State, a: &Agent) -> Option<u64> {
     let t = state
         .tickets
@@ -1205,7 +1206,9 @@ impl Supervisor {
                     let text = format!(
                         "{lost}\nCheck the cook's screen with `kitchen peek {name}`. To let its queue continue, run `kitchen release {name}`. The original ticket may still start after release."
                     );
-                    self.state.block_with(name, ticket, lost, text);
+                    let reason =
+                        format!("{lost} Run `kitchen peek {name}` before releasing the cook.");
+                    self.state.block_with(name, ticket, reason, text);
                 }
             }
             Lifecycle::Notice { key, text, outcome } => {

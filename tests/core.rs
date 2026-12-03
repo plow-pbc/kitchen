@@ -1456,7 +1456,7 @@ fn notices_from_a_peer_agent_and_from_outside_ask_for_no_reply() {
         assert_eq!(
             content,
             format!(
-                "Kitchen ticket {short}\nFrom: {from}\nNotice. Read this update without replying.\n{text}"
+                "Kitchen ticket {short}\nFrom: {from}\nNotice: information only. This is not a new work ticket; do not answer it.\n{text}"
             )
         );
     }

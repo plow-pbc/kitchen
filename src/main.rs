@@ -114,8 +114,9 @@ enum Action {
     },
     /// Show agent state and reports.
     ///
-    /// An agent's `delivering_seconds` is the time since Kitchen posted a Claude ticket for
-    /// delivery. It appears after two minutes if delivery is still unconfirmed.
+    /// After two minutes without confirmation, `delivering_seconds` shows how many seconds have
+    /// passed since Kitchen posted the Claude ticket. Until then, compact status omits the field
+    /// and `--full` shows `null`.
     Status {
         /// Include ticket and report history.
         #[arg(long)]
