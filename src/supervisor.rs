@@ -132,7 +132,7 @@ impl Changes {
             .filter(|(epoch, _)| *epoch == self.epoch)
             .and_then(|(_, seq)| seq.parse().ok())
             .filter(|seq| (1..=self.seq).contains(seq))
-            .with_context(|| format!("Refused: cursor {cursor:?} isn't from this supervisor (it may have restarted since); read kitchen --kitchen-id {kitchen} status --full again and continue from its cursor"))
+            .with_context(|| format!("Invalid status cursor {cursor}. Run `kitchen --kitchen-id {kitchen} status --full` and pass the new cursor to `--since`."))
     }
 }
 fn cant_restart(name: &str, e: &anyhow::Error) -> String {
@@ -978,7 +978,9 @@ impl Supervisor {
                         named = all.iter().filter(|t| short(&t.id) == id).collect();
                     }
                     match named.as_slice() {
-                        [] => bail!("unknown ticket {id}"),
+                        [] => bail!(
+                            "No ticket with ID {id} in this kitchen. Run `kitchen status --full` to find ticket IDs."
+                        ),
                         [t] => ids.push(&t.id),
                         _ => bail!(
                             "ambiguous ticket {id}: {} tickets have that ID; name one by its full ID",

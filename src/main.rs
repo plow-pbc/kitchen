@@ -120,12 +120,10 @@ enum Action {
         /// Only names, states and ids: who is busy, and who ticketed or reported to whom and when. No text.
         #[arg(long, conflicts_with = "full")]
         metadata: bool,
-        /// Only tickets and reports added or changed since this cursor. Polling starts from the
-        /// `cursor` of a plain --full reply and continues from each reply's own. A cursor this
-        /// supervisor never gave out, or one from before it restarted, is refused.
+        /// Filter ticket and report history to changes since the cursor from an earlier `kitchen status --full` response. Requires --full.
         #[arg(long, requires = "full", conflicts_with = "tickets")]
         since: Option<String>,
-        /// Only these tickets (comma-separated IDs) and their reports. The reply has no cursor.
+        /// Filter ticket and report history by ticket ID. Separate full or short IDs with commas. Requires --full.
         #[arg(long, requires = "full", value_delimiter = ',')]
         tickets: Option<Vec<String>>,
     },
@@ -448,7 +446,15 @@ fn run(cli: Cli) -> Result<()> {
     // queued ticket first.
     let mut response = match stopped {
         Some(_locks) => supervisor::close_stopped(&home)?,
-        None => platform::request(&home, &request)?,
+        // A supervisor from before the status filters refuses their op by name.
+        None => platform::request(&home, &request).map_err(|e| match request {
+            Request::StatusChanges { .. } if format!("{e:#}").contains(r#"op "status-changes""#) => {
+                anyhow::anyhow!(
+                    "This kitchen's supervisor does not support status filters. Run `kitchen status --full` without filters."
+                )
+            }
+            _ => e,
+        })?,
     };
     if matches!(request, Request::Hire { .. } | Request::Open { .. })
         && response["launch"].is_null()

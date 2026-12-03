@@ -1622,9 +1622,9 @@ fn status_since_refuses_a_cursor_this_supervisor_never_gave_out() {
     ];
     for error in errors {
         let error = format!("{:#}", error.unwrap_err());
-        assert!(error.starts_with("Refused: cursor"), "{error}");
+        assert!(error.starts_with("Invalid status cursor "), "{error}");
         assert!(
-            error.contains("kitchen --kitchen-id test status --full"),
+            error.ends_with(". Run `kitchen --kitchen-id test status --full` and pass the new cursor to `--since`."),
             "{error}"
         );
     }
@@ -1652,7 +1652,10 @@ fn status_tickets_lists_only_the_named_tickets_and_their_reports() {
     let v = tickets(&mut s, &["t1", "01234567"]).unwrap();
     assert_eq!(ids(&v, "tickets"), ["t1", "01234567"]);
     let error = format!("{:#}", tickets(&mut s, &["t1", "nope"]).unwrap_err());
-    assert_eq!(error, "unknown ticket nope");
+    assert_eq!(
+        error,
+        "No ticket with ID nope in this kitchen. Run `kitchen status --full` to find ticket IDs."
+    );
     // A shared short ID names no ticket; a full ID names its own.
     let mut twin = s.state.tickets[1].clone();
     twin.id = "0123456700000000".into();
