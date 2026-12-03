@@ -153,15 +153,24 @@ fn agent<'a>(s: &'a Value, name: &str) -> &'a Value {
 }
 
 #[test]
-fn metadata_and_filters_are_refused_by_an_older_supervisor_not_answered_with_a_full_status() {
-    // A supervisor that predates `--metadata` or the status filters doesn't know their op and
-    // refuses it, as `main`'s decode_request does, so the CLI fails rather than printing a full
-    // status.
-    for (op, args, says) in [
-        ("status-metadata", &["--metadata"][..], "UNSUPPORTED"),
+fn older_supervisor_refusals() {
+    // A supervisor that predates an op refuses it, as `main`'s decode_request does, so the CLI
+    // fails rather than printing something else: a full status for `--metadata`, and a message
+    // that the supervisor lacks schedules for `schedule` or filters for `status --since`.
+    for (args, op, stderr) in [
         (
+            &["status", "--metadata"][..],
+            "status-metadata",
+            "ERR_KITCHEN UNSUPPORTED: this kitchen doesn't know the request op \"status-metadata\".",
+        ),
+        (
+            &["schedule", "ls"][..],
+            "schedule-ls",
+            "ERR_KITCHEN UNSUPPORTED: This kitchen's supervisor does not support schedules. Restart the supervisor with a version that supports `kitchen schedule`.",
+        ),
+        (
+            &["status", "--full", "--since", "e.1"][..],
             "status-changes",
-            &["--full", "--since", "e.1"],
             "ERR_KITCHEN This kitchen's supervisor does not support status filters. Run `kitchen status --full` without filters.",
         ),
     ] {
@@ -180,24 +189,21 @@ fn metadata_and_filters_are_refused_by_an_older_supervisor_not_answered_with_a_f
             let (stream, _) = listener.accept().unwrap();
             let mut line = String::new();
             BufReader::new(&stream).read_line(&mut line).unwrap();
-            let error = format!("UNSUPPORTED: this kitchen doesn't know the request op \"{op}\".");
-            writeln!(&stream, "{}", json!({"version":2,"error":error})).unwrap();
+            let refused = json!({"version":2,"error":format!("UNSUPPORTED: this kitchen doesn't know the request op \"{op}\".")});
+            writeln!(&stream, "{refused}").unwrap();
             line
         });
         let out = k
             .command()
-            .args(["--kitchen", "legacy", "status"])
+            .args(["--kitchen", "legacy"])
             .args(args)
             .output()
             .unwrap();
         let asked: Value = serde_json::from_str(&old.join().unwrap()).unwrap();
         assert_eq!(asked["op"], op);
         assert!(!out.status.success());
-        let (stdout, stderr) = (
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr),
-        );
-        assert!(stdout.is_empty() && stderr.contains(says), "{stderr}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stderr).trim(), stderr);
     }
 }
 
@@ -222,6 +228,7 @@ fn status_since_and_tickets_narrow_a_full_status() {
     assert!(agent(&changed, "sous")["ready"] == true);
     let named = k.call(&["status", "--full", "--tickets", &id]);
     assert_eq!(named["tickets"][0]["id"], json!(id));
+    assert!(changed["schedules"].is_array() && named["schedules"].is_array());
     for args in [
         &["status", "--since", cursor][..],
         &["status", "--full", "--since", "stale.1"],
@@ -405,7 +412,8 @@ fn hook_ignores_state_from_a_newer_kitchen() {
         (3, true),
         (4, true),
         (5, true),
-        (6, false),
+        (6, true),
+        (7, false),
         (0, false),
     ] {
         let home = k.home.path().join(format!("kitchens/v{version}"));
@@ -889,7 +897,7 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     assert_eq!(k.call(&["status"])["version"], 5);
     let state_path = k.instance().join("state.json");
     let state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
-    assert_eq!(state["version"], 5);
+    assert_eq!(state["version"], 6);
     let send = |line: &str| {
         let mut stream =
             UnixStream::connect(runtime::socket_path(&k.instance(), "control.sock").unwrap())
@@ -971,13 +979,13 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     let saved = fs::read(&state_path).unwrap();
     close_keeping_record(&k);
     let mut state: Value = serde_json::from_slice(&saved).unwrap();
-    state["version"] = json!(6);
+    state["version"] = json!(7);
     fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let out = k.command().args(["open", "--detach"]).output().unwrap();
     assert!(!out.status.success());
     let log = fs::read_to_string(k.instance().join("supervisor.log")).unwrap();
     assert!(
-        log.contains("UNSUPPORTED: state file") && log.contains("uses kitchen format version 6"),
+        log.contains("UNSUPPORTED: state file") && log.contains("uses kitchen format version 7"),
         "{log}"
     );
 }
@@ -4642,7 +4650,7 @@ fn release_state_from_version_1_resumes_its_agents_as_auto() {
     }
     let saved: Value =
         serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved["version"], 5);
+    assert_eq!(saved["version"], 6);
 }
 
 fn wait_for_exit(pid: i64) {
@@ -4797,7 +4805,7 @@ fn release_state_from_version_2_resumes_its_agents() {
     }
     let saved: Value =
         serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved["version"], 5);
+    assert_eq!(saved["version"], 6);
 }
 
 #[test]
@@ -5557,4 +5565,68 @@ fn reports_reach_the_sous_in_the_layout_kitchen_view_reads() {
             && lines[lines.len() - 1].starts_with("Acknowledge with: kitchen reports --ack "),
         "{text}"
     );
+}
+
+#[test]
+fn schedule_commands_add_list_and_remove_through_the_cli() {
+    let k = Kitchen::new();
+    k.open();
+    let added = k.call(&[
+        "schedule",
+        "add",
+        "standup",
+        "--at",
+        "09:00",
+        "--days",
+        "mon-fri",
+        "--",
+        "Plan the day.",
+    ]);
+    assert_eq!(added["schedule"]["when"], "mon-fri at 09:00");
+    assert_eq!(added["schedule"]["to"], "sous");
+    k.call(&[
+        "schedule", "add", "sweep", "--every", "2h", "--to", "sous", "Sweep.",
+    ]);
+    let listed = k.call(&["schedule", "ls"]);
+    assert_eq!(k.call(&["schedule", "ls", "--json"]), listed);
+    let names: Vec<_> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].clone())
+        .collect();
+    assert_eq!(names, ["standup", "sweep"]);
+    assert_eq!(k.call(&["status"])["schedules"], listed);
+    for args in [
+        &["schedule", "add", "x", "--", "text"][..],
+        &[
+            "schedule", "add", "x", "--every", "1h", "--at", "09:00", "text",
+        ],
+        &[
+            "schedule", "add", "x", "--every", "1h", "--days", "mon", "text",
+        ],
+    ] {
+        let out = k.command().args(args).output().unwrap();
+        assert!(!out.status.success(), "{args:?}");
+    }
+    // Neither timing flag: the usage offers them as alternatives.
+    let out = k
+        .command()
+        .args(["schedule", "add", "x", "--", "text"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("<--every <EVERY>|--at <AT>>"), "{err}");
+    let out = k
+        .command()
+        .args([
+            "schedule", "add", "x", "--every", "1h", "--to", "nobody", "text",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("No agent named nobody in this kitchen.")
+    );
+    k.call(&["schedule", "rm", "standup"]);
+    assert_eq!(k.call(&["schedule", "ls"]).as_array().unwrap().len(), 1);
 }

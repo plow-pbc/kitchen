@@ -139,7 +139,7 @@ fn not_open(home: &Path) -> String {
     let saved = fs::read(home.join("state.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .and_then(|value| crate::protocol::read::<crate::state::State>(value, "state file").ok())
+        .and_then(|value| crate::protocol::read_state(value, "state file").ok())
         .is_some_and(|state| !state.agents.is_empty());
     let open = if saved { "open --resume" } else { "open" };
     match &crate::project::read(home) {

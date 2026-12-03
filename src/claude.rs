@@ -713,7 +713,7 @@ pub fn hook() -> Result<()> {
                 // records the event.
                 let Some(state) = serde_json::from_slice(&bytes)
                     .ok()
-                    .and_then(|state| crate::protocol::read(state, "state file").ok())
+                    .and_then(|state| crate::protocol::read_state(state, "state file").ok())
                 else {
                     return Ok(());
                 };
