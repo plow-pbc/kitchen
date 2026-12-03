@@ -10,3 +10,5 @@ targets = [
 ]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
+# kitchen itself, which is not published, is under LICENSE.
+private = { ignore = true }

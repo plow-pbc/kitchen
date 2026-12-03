@@ -42,4 +42,5 @@ jobs:
         with:
           tool: cargo-about@0.9.3
       - run: cargo about generate --locked --fail -o THIRD-PARTY-LICENSES.txt about.hbs
-      - run: grep -A3 ' used by:$' THIRD-PARTY-LICENSES.txt; wc -l THIRD-PARTY-LICENSES.txt
+      # Each license and the crates under it.
+      - run: grep -E '^(  [a-z]|.* used by:$)' THIRD-PARTY-LICENSES.txt; wc -l THIRD-PARTY-LICENSES.txt
