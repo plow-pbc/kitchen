@@ -480,11 +480,20 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
         }
         // Rex restarts this terminal with `kitchen open --resume`, given a trust rule for it.
         if let Some(token) = rex_token {
-            let kitchen = fs::canonicalize(env::current_exe()?)?
-                .to_string_lossy()
-                .into_owned();
-            let argv = [kitchen, "open".into(), "--resume".into()];
-            platform::report_resume(&token, &argv, &project::read(&home)?.cwd)?;
+            let report = || -> Result<()> {
+                let kitchen = fs::canonicalize(env::current_exe()?)?;
+                let argv = [
+                    kitchen.to_string_lossy().into_owned(),
+                    "open".into(),
+                    "--resume".into(),
+                ];
+                platform::report_resume(&token, &argv, &project::read(&home)?.cwd)
+            };
+            report().map_err(|e| {
+                anyhow::anyhow!(
+                    "The sous did not start because Kitchen could not save the resume command in Rex. Run `kitchen open --resume` from a terminal outside Rex. ({e:#})"
+                )
+            })?;
         }
         return platform::run_child(launch.command());
     }

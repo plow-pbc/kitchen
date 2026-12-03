@@ -56,7 +56,7 @@ pub fn report_resume(token: &str, argv: &[String], cwd: &Path) -> Result<()> {
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs();
     let report = resume_report(token, std::process::id(), time, argv, cwd);
-    tty.write_all(report.as_bytes()).context("reporting to Rex")
+    Ok(tty.write_all(report.as_bytes())?)
 }
 fn resume_report(token: &str, pid: u32, time: u64, argv: &[String], cwd: &Path) -> String {
     use sha2::{Digest, Sha256};

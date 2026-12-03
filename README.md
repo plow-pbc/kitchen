@@ -106,14 +106,15 @@ This replaces `kitchen` with the newest release and restarts running kitchens on
 
 ## Restarting with Rex
 
-In a [Rex](https://www.superlogical.com/rex/docs) terminal, `kitchen open` tells Rex to run `kitchen open --resume`
-there after Rex restarts, so the sous comes back with its conversation. Rex runs it only if your
-`~/.config/rex/init.lua` trusts it; name the `kitchen` binary by its absolute path:
+[Rex](https://www.superlogical.com/rex/docs) can resume a foreground sous in the same pane after a restart. Add this
+rule to `~/.config/rex/init.lua`. Replace the command path with the output of `realpath "$(command -v kitchen)"`, set
+`dir` to the project directory you trust, and run `rex config reload`. If you set `KITCHEN_HOME`, make sure restored
+panes use the same value.
 
 ```lua
 rex.set("resume.trust.kitchen", {
-  command = { "/Users/you/.local/bin/kitchen", "open", "--resume" },
-  dir = "/Users/you/code",
+  command = { "/absolute/path/to/kitchen", "open", "--resume" },
+  dir = "~/code",
 })
 ```
 
