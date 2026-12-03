@@ -238,7 +238,9 @@ fn plain_process_roundtrip_queue_replay_and_nested_hooks() {
         received.contains("From: sous\\nWrite the test result"),
         "{received}"
     );
-    let first = k.call(&["ticket", "worker", "sleep=0.6 first"])["ticket"]
+    // The worker stays busy on the first ticket for longer than the checks below take on a slow
+    // runner, so the second one is still queued when they look.
+    let first = k.call(&["ticket", "worker", "sleep=3 first"])["ticket"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -280,7 +282,7 @@ fn plain_process_roundtrip_queue_replay_and_nested_hooks() {
         (json!("sous"), json!("worker"), json!("queued"))
     );
     assert!(queued["first_seen"].as_u64().is_some());
-    assert!(!meta.to_string().contains("sleep=0.6"));
+    assert!(!meta.to_string().contains("sleep=3"));
     let worker = agent(&state, "worker");
     let exec = worker["execution"].as_str().unwrap();
     // A nested Claude inherits the launch marker, but its session is not this cook.
