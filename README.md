@@ -104,6 +104,19 @@ kitchen update
 This replaces `kitchen` with the newest release and restarts running kitchens on it. Your cooks keep running. A
 `kitchen` you built from source can't update itself; install a release instead.
 
+## Restarting with Rex
+
+In a [Rex](https://www.superlogical.com/rex/docs) terminal, `kitchen open` tells Rex to run `kitchen open --resume`
+there after Rex restarts, so the sous comes back with its conversation. Rex runs it only if your
+`~/.config/rex/init.lua` trusts it; name the `kitchen` binary by its absolute path:
+
+```lua
+rex.set("resume.trust.kitchen", {
+  command = { "/Users/you/.local/bin/kitchen", "open", "--resume" },
+  dir = "/Users/you/code",
+})
+```
+
 ## Where things live
 
 Kitchen keeps its state in `~/.kitchen`; set `KITCHEN_HOME` to use another folder. Each kitchen has **notes**, which

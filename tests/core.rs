@@ -49,7 +49,9 @@ impl Kitchen {
     }
     fn command_with(&self, program: &Path) -> Command {
         let mut c = Command::new(program);
+        // Run from a Rex terminal, kitchen open would report to it.
         c.env_remove("KITCHEN_INSTANCE")
+            .env_remove("OSC7577_TOKEN")
             .env("KITCHEN_RUNTIME_DIR", runtime::test_runtime())
             .env("KITCHEN_HOME", self.home.path())
             .env(
@@ -3995,6 +3997,55 @@ fn open_on_a_running_kitchen_attaches_to_the_sous_from_a_terminal() {
 }
 
 #[test]
+fn foreground_open_passes_signals_to_its_sous_and_ends_as_it_did() {
+    use std::os::unix::process::ExitStatusExt;
+    // The test agent exits 0 on SIGTERM and dies of SIGHUP.
+    for (signal, code, died_of) in [
+        (libc::SIGTERM, Some(0), None),
+        (libc::SIGHUP, None, Some(libc::SIGHUP)),
+    ] {
+        let k = Kitchen::new();
+        let mut open = k
+            .command()
+            .arg("open")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while !k.command().arg("status").output().unwrap().status.success() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(30));
+        }
+        let state = k.wait(|s| {
+            s["agents"].as_array().is_some_and(|agents| {
+                agents
+                    .iter()
+                    .any(|a| a["agent"]["name"] == "sous" && a["agent"]["ready"] == true)
+            })
+        });
+        let handle = &agent(&state, "sous")["handle"]["Terminal"]["pid"];
+        assert_eq!(
+            handle.as_u64(),
+            Some(open.id() as u64),
+            "the handle is kitchen open"
+        );
+        let children = Command::new("pgrep")
+            .args(["-P", &open.id().to_string(), "-f", "agent.py"])
+            .output()
+            .unwrap();
+        let sous: i32 = String::from_utf8_lossy(&children.stdout)
+            .trim()
+            .parse()
+            .unwrap();
+        unsafe { libc::kill(open.id() as i32, signal) };
+        let status = open.wait().unwrap();
+        assert_eq!((status.code(), status.signal()), (code, died_of));
+        assert_ne!(unsafe { libc::kill(sous, 0) }, 0, "its sous is gone");
+    }
+}
+
+#[test]
 fn open_points_to_the_terminal_already_running_the_sous() {
     let k = Kitchen::new();
     let mut foreground = k
@@ -4029,7 +4080,7 @@ fn open_points_to_the_terminal_already_running_the_sous() {
     let mut command = k.command();
     command.arg("open");
     let terminal = on_terminal(command);
-    foreground.kill().unwrap();
+    unsafe { libc::kill(foreground.id() as i32, libc::SIGTERM) };
     foreground.wait().unwrap();
     for out in [piped, terminal] {
         assert!(!out.status.success());
