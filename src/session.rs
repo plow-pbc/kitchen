@@ -302,7 +302,7 @@ pub enum Lifecycle<'a> {
         ticket: String,
         refused: Option<String>,
     },
-    /// A posted ticket was claimed but its turn was not seen to start within `UNCONFIRMED`.
+    /// A posted ticket's claim has had no outcome for `UNCONFIRMED`.
     Unconfirmed {
         ticket: String,
     },
