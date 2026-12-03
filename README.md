@@ -1,6 +1,6 @@
 # Kitchen
 
-Run a team of Claude Code, Codex, and Antigravity (Gemini) agents, led by a Claude Code session you talk to.
+Run a team of Claude Code, Codex, and Google Antigravity (`agy`) agents, led by a Claude Code session you talk to.
 
 The session you talk to is the **sous**. The sous hands **tickets** (tasks) to **cooks** (coding agents) and
 reads their **reports** when they finish.
@@ -16,7 +16,7 @@ The installer downloads the right build for your machine, checks its checksum, a
 [latest release](https://github.com/plow-pbc/kitchen/releases/latest).
 
 You need macOS or Linux, tmux, and Claude Code, installed and logged in. Codex is only needed for Codex cooks, and
-Google Antigravity (`agy`) is only needed for Gemini cooks.
+Google Antigravity (`agy`) is only needed for `agy` cooks.
 
 ## Quick start
 
@@ -61,9 +61,9 @@ You rarely need these. Each prints indented JSON (`--pretty` is still accepted a
 | `kitchen status` | Shows every cook, what it's doing and its unread reports. |
 | `kitchen hire eng` | Adds a cook named eng. `kitchen roles` lists the roles it can take. |
 | `kitchen hire reviewer --backend codex` | Adds a Codex cook. |
-| `kitchen hire gem --backend agy` | Adds a Google Antigravity (Gemini) cook. Needs `agy` installed and signed in; pass `--model` to pick from `agy models`. |
+| `kitchen hire gem --backend agy` | Adds an `agy` (Google Antigravity) cook. Needs `agy` installed and signed in; pass `--model` to pick from `agy models`. |
 | `kitchen ticket eng "Write hello.txt"` | Gives eng a task; it waits until eng is free. |
-| `kitchen schedule add standup --at 09:00 --days mon-fri -- "Summarize yesterday's merged PRs."` | Sends a ticket on a recurring timer (`--every` or `--at`). `ls`, `rm` and `resume` manage schedules. |
+| `kitchen schedule add standup --at 09:00 --days mon-fri "Summarize yesterday's merged PRs."` | Sends a ticket on a recurring timer (`--every` or `--at`). Tickets the sous by default; pass `--to NAME` for a cook. `ls`, `rm` and `resume` manage schedules. |
 | `kitchen reports` | Lists unread reports. `kitchen reports --ack ID` marks one read. |
 | `kitchen peek eng` | Shows a cook's screen without switching to it. |
 | `kitchen release eng` | Frees a cook that is paused, blocked or idle but still holding a ticket. |
@@ -126,8 +126,7 @@ cargo build
 just test
 ```
 
-The binary is `target/debug/kitchen`. `just test` (using [just](https://github.com/casey/just)) runs
-`cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test --all-features`;
+The binary is `target/debug/kitchen`. `just test` runs `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test --all-features` (run them directly without `just`).
 `cargo test --all-features -- --ignored` also runs the tests that need tmux.
 To open a kitchen on this checkout's build, run `bin/kitchen open` in a scratch folder; every agent in that kitchen uses the same build.
 CI runs the same checks as `just test` on Linux and macOS for every pull request.

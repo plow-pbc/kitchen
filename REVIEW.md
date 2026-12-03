@@ -61,9 +61,9 @@ speculative abstractions, error taxonomy, or flags beyond the stated scope.
 - **Per-agent config travels with the launch** (`--settings`, `--mcp-config`,
   a per-cook `CODEX_HOME`, per-cook rules). Kitchen never edits a user's global
   agent config (`~/.claude/settings.json` and the like).
-- **General-purpose agent harness, loosely coupled.** External tools and chat
-  systems connect through open standards (MCP configs, A2A, AI Catalog), never
-  product-specific room/account logic or private APIs inside kitchen.
+- **General-purpose agent harness.** Kitchen carries no product-specific chat,
+  room, or account logic; external tools integrate through MCP configs, the
+  CLI, or standard formats such as A2A and AI Catalog.
 - **Releases are signed** (minisign over `SHA256SUMS`) and served from
   `releases.plow.co`. An update never runs from a hook.
 
@@ -115,10 +115,9 @@ input sent to the wrong place can act on a person's machine.
 | Pinning implementation prose in tests: log strings, helper names, call order. | Assert what the sous or a person sees: a delivered ticket, a report, `status` output. |
 | — | An update path that runs an unsigned or unverified build. |
 
-**Voice:** the project is an early-stage open-source tool moving fast. A finding
-that says "add X" without naming what breaks today gets declined. Frame scope
-findings as questions and name the cost: "this adds a branch for a case
-nobody has hit; drop it?"
+**Voice:** a finding that says "add X" without naming what breaks today gets
+declined. Frame scope findings as questions and name the cost: "this adds a
+branch for a case nobody has hit; drop it?"
 
 **Update cadence:** edit this file when the operating point moves or a limit
 above is resolved. Product and design changes belong in the README.
