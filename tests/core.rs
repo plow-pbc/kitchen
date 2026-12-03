@@ -93,6 +93,28 @@ impl Kitchen {
             thread::sleep(Duration::from_millis(30));
         }
     }
+    /// Waits for a foreground kitchen open to create the kitchen and its sous to check in.
+    fn wait_for_sous(&self) -> Value {
+        let start = Instant::now();
+        while !self
+            .command()
+            .arg("status")
+            .output()
+            .unwrap()
+            .status
+            .success()
+        {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(30));
+        }
+        self.wait(|s| {
+            s["agents"].as_array().is_some_and(|agents| {
+                agents
+                    .iter()
+                    .any(|a| a["agent"]["name"] == "sous" && a["agent"]["ready"] == true)
+            })
+        })
+    }
     /// Leaves a prompt in the agent's mailbox, as its delivery mod would pick one up.
     fn send(&self, agent: &Value, text: &str) {
         let execution = agent["execution"].as_str().unwrap();
@@ -4012,18 +4034,7 @@ fn foreground_open_passes_signals_to_its_sous_and_ends_as_it_did() {
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        let start = Instant::now();
-        while !k.command().arg("status").output().unwrap().status.success() {
-            assert!(start.elapsed() < Duration::from_secs(10));
-            thread::sleep(Duration::from_millis(30));
-        }
-        let state = k.wait(|s| {
-            s["agents"].as_array().is_some_and(|agents| {
-                agents
-                    .iter()
-                    .any(|a| a["agent"]["name"] == "sous" && a["agent"]["ready"] == true)
-            })
-        });
+        let state = k.wait_for_sous();
         let handle = &agent(&state, "sous")["handle"]["Terminal"]["pid"];
         assert_eq!(
             handle.as_u64(),
@@ -4082,18 +4093,7 @@ fn one_ctrl_c_reaches_a_foreground_sous_once() {
         });
     }
     let mut open = command.spawn().unwrap();
-    let start = Instant::now();
-    while !k.command().arg("status").output().unwrap().status.success() {
-        assert!(start.elapsed() < Duration::from_secs(10));
-        thread::sleep(Duration::from_millis(30));
-    }
-    let state = k.wait(|s| {
-        s["agents"].as_array().is_some_and(|agents| {
-            agents
-                .iter()
-                .any(|a| a["agent"]["name"] == "sous" && a["agent"]["ready"] == true)
-        })
-    });
+    let state = k.wait_for_sous();
     let execution = agent(&state, "sous")["execution"]
         .as_str()
         .unwrap()
@@ -4125,19 +4125,7 @@ fn a_claude_nested_in_a_foreground_sous_cannot_take_over_its_session() {
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    let start = Instant::now();
-    while !k.command().arg("status").output().unwrap().status.success() {
-        assert!(start.elapsed() < Duration::from_secs(10));
-        thread::sleep(Duration::from_millis(30));
-    }
-    let ready = |s: &Value| {
-        s["agents"].as_array().is_some_and(|agents| {
-            agents
-                .iter()
-                .any(|a| a["agent"]["name"] == "sous" && a["agent"]["ready"] == true)
-        })
-    };
-    let state = k.wait(ready);
+    let state = k.wait_for_sous();
     let sous = agent(&state, "sous").clone();
     k.send(&sous, "NESTED_SESSION");
     let execution = sous["execution"].as_str().unwrap();

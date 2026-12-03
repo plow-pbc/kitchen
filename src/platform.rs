@@ -519,6 +519,16 @@ impl Drop for Endpoint {
 mod tests {
     use super::*;
     #[test]
+    fn a_kitchen_replaced_by_an_update_still_names_its_install_path() {
+        let path = |p: &str| PathBuf::from(p);
+        let replaced = installed_path(path("/home/u/.local/bin/kitchen (deleted)"));
+        assert_eq!(replaced, path("/home/u/.local/bin/kitchen"));
+        assert_eq!(
+            installed_path(path("/usr/bin/kitchen")),
+            path("/usr/bin/kitchen")
+        );
+    }
+    #[test]
     fn the_resume_report_is_signed_as_osc_7577_specifies() {
         let argv = ["/bin/kitchen", "open", "--resume"].map(String::from);
         let report = resume_report("tok", 42, 1700000000, &argv, Path::new("/w/proj"));
@@ -774,9 +784,20 @@ pub fn parent_pid() -> u32 {
 /// The process that owns a foreground sous's hooks. kitchen open runs the sous's Claude as its
 /// child, so for a terminal process running kitchen, that is its child above `parent`.
 pub fn sous_process(parent: u32, terminal: u32) -> Option<u32> {
-    match process_path(terminal).is_some_and(|p| Some(p) == process_path(std::process::id())) {
+    let running = |pid| process_path(pid).map(installed_path);
+    match running(terminal).is_some_and(|p| Some(p) == running(std::process::id())) {
         true => child_toward(parent, terminal),
         false => Some(terminal),
+    }
+}
+/// Where a running executable was installed. Once kitchen update renames a new build over it,
+/// Linux names the old one `PATH (deleted)`; macOS keeps naming it PATH.
+fn installed_path(path: PathBuf) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = path.as_os_str().as_bytes();
+    match bytes.strip_suffix(b" (deleted)") {
+        Some(installed) => PathBuf::from(std::ffi::OsStr::from_bytes(installed)),
+        None => path,
     }
 }
 // A nested agent shares the launch environment but is the closest matching executable.
