@@ -1,0 +1,7 @@
+kitchen
+Copyright 2026 The Plow Collective, Inc
+
+This product includes software developed at The Plow Collective, Inc (https://plow.co).
+
+Release binaries bundle third-party Rust crates under their own licenses.
+Their notices ship beside each release's binaries as THIRD-PARTY-LICENSES.txt.
