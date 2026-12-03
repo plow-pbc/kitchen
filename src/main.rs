@@ -8,6 +8,7 @@ mod platform;
 mod project;
 mod protocol;
 mod runtime;
+mod schedule;
 mod session;
 mod settings;
 mod state;
@@ -161,12 +162,48 @@ enum Action {
         #[arg(long)]
         expect: String,
     },
+    /// Send a ticket on a timer: add, list, remove or resume a schedule.
+    Schedule {
+        #[command(subcommand)]
+        action: ScheduleAction,
+    },
     /// Update kitchen to the newest release. Running kitchens restart on it and their agents keep running.
     Update,
     #[command(hide = true)]
     Hook,
     #[command(hide = true)]
     Supervisor,
+}
+#[derive(Subcommand)]
+enum ScheduleAction {
+    /// Ticket an agent every DURATION, or at a local time on some days.
+    Add {
+        name: String,
+        /// A fixed interval: a whole number of minutes, hours or days, such as 30m, 2h or 1d. At least 1m.
+        #[arg(long, required_unless_present = "at", conflicts_with = "at")]
+        every: Option<String>,
+        /// A 24-hour time HH:MM in this machine's time zone.
+        #[arg(long)]
+        at: Option<String>,
+        /// With --at: daily (the default), or days such as mon-fri or sat,sun.
+        #[arg(long, requires = "at")]
+        days: Option<String>,
+        /// The agent each run tickets.
+        #[arg(long, default_value = "sous")]
+        to: String,
+        /// The ticket text; each run's ticket starts with the line `Scheduled run: NAME`.
+        text: String,
+    },
+    /// List schedules with their next run, last ticket and any pause.
+    Ls {
+        /// Accepted for scripts that pass it: the list is always JSON.
+        #[arg(long = "json")]
+        _json: bool,
+    },
+    /// Remove a schedule.
+    Rm { name: String },
+    /// Clear a schedule's pause and failure count, and work out its next run from now.
+    Resume { name: String },
 }
 fn home() -> Result<PathBuf> {
     let p = env::var_os("KITCHEN_HOME")
@@ -410,6 +447,26 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Action::Reports { ack } => Request::Reports { ack },
+        Action::Schedule { action } => match action {
+            ScheduleAction::Add {
+                name,
+                every,
+                at,
+                days,
+                to,
+                text,
+            } => Request::ScheduleAdd {
+                name,
+                every,
+                at,
+                days,
+                to,
+                text,
+            },
+            ScheduleAction::Ls { .. } => Request::ScheduleLs,
+            ScheduleAction::Rm { name } => Request::ScheduleRm { name },
+            ScheduleAction::Resume { name } => Request::ScheduleResume { name },
+        },
         Action::Attach { name } => Request::Attach { name },
         Action::Status { metadata: true, .. } => Request::StatusMetadata,
         Action::Status { full, .. } => Request::Status { full },
@@ -433,6 +490,9 @@ fn run(cli: Cli) -> Result<()> {
         Some(_locks) => supervisor::close_stopped(&home)?,
         None => platform::request(&home, &request)?,
     };
+    if request == Request::ScheduleLs {
+        return output(&response["schedules"]);
+    }
     if matches!(request, Request::Hire { .. } | Request::Open { .. })
         && response["launch"].is_null()
         && response.get("attach").is_none()

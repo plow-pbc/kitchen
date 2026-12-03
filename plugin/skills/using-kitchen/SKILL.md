@@ -42,6 +42,14 @@ To tell another sous something that needs no reply, send a notice:
 `kitchen ticket sous --kitchen review --notice -- "Release 17 is out."`. It arrives with no reply line
 and asks not to be answered.
 
+A schedule tickets an agent on a timer:
+`kitchen schedule add standup --at 09:00 --days mon-fri --to eng -- "Summarize yesterday's merged PRs."`
+(or `--every 2h`; times are this machine's local time; `--to` defaults to the sous). Each run's
+ticket starts with `Scheduled run: NAME`. A run is skipped while the schedule's last ticket still
+waits. `kitchen schedule ls` lists schedules, `kitchen schedule rm NAME` removes one. A schedule
+whose target is gone, or whose cook runs fail three times in a row, pauses and sends the sous one
+notice; fix the cause, then `kitchen schedule resume NAME`.
+
 Direct messages from the head chef appear as untracked reports. `$KITCHEN_WIKI`
 persists; `$KITCHEN_NOTES` is cleared on close. Unknown context use stays unknown.
 

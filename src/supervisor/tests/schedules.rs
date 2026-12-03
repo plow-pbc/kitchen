@@ -1,0 +1,387 @@
+use super::*;
+
+const DUE: u64 = 1_800_000_000;
+const HOUR: u64 = 3600;
+
+fn add(s: &mut Supervisor, args: Value) -> Result<Value> {
+    let mut op = json!({"op":"schedule-add","name":"standup","to":"eng","text":"hello"});
+    op.as_object_mut()
+        .unwrap()
+        .extend(args.as_object().unwrap().clone());
+    s.command(&request(op))
+}
+/// An hourly schedule to `to`, due at `DUE`.
+fn hourly(s: &mut Supervisor, to: &str) {
+    s.state.schedules.push(Schedule {
+        name: "standup".into(),
+        when: schedule::When::Every(HOUR),
+        to: to.into(),
+        text: "hello".into(),
+        next_run: DUE,
+        last_ticket: None,
+        last_skip: None,
+        failures: 0,
+        counted: None,
+        paused: None,
+    });
+}
+fn reload(home: &TestHome) -> Supervisor {
+    let host = Box::new(crate::host::Multiplexer::new(home.path()).unwrap());
+    Supervisor::new(home.path().into(), host).unwrap()
+}
+fn scheduled(s: &Supervisor) -> Vec<&Ticket> {
+    let from = |t: &&Ticket| t.from.as_deref() == Some("schedule:standup");
+    s.state.tickets.iter().filter(from).collect()
+}
+fn notices(s: &Supervisor) -> Vec<&Ticket> {
+    scheduled(s).into_iter().filter(|t| t.notice).collect()
+}
+fn runs(s: &Supervisor) -> Vec<&Ticket> {
+    scheduled(s).into_iter().filter(|t| !t.notice).collect()
+}
+fn ls(s: &mut Supervisor) -> Value {
+    s.command(&request(json!({"op":"schedule-ls"}))).unwrap()["schedules"].clone()
+}
+/// Fires the schedule at its due time and ends the run's ticket with `outcome`.
+fn run_ending(s: &mut Supervisor, outcome: &str) {
+    let due = s.state.schedules[0].next_run;
+    s.fire_schedules(due).unwrap();
+    let id = s.state.schedules[0].last_ticket.clone().unwrap();
+    s.state.report(&id, format!("it {outcome}"), outcome);
+    s.fire_schedules(due + 1).unwrap();
+}
+
+#[test]
+fn add_ls_rm_and_resume_round_trip() {
+    let (home, mut s) = active();
+    let added = add(&mut s, json!({"every":"1h"})).unwrap()["schedule"].clone();
+    let listed = ls(&mut s);
+    assert_eq!(listed, json!([added]));
+    let keys: Vec<_> = added.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(
+        keys,
+        [
+            "failures",
+            "last_skip",
+            "last_ticket",
+            "name",
+            "next_run",
+            "paused",
+            "to",
+            "when"
+        ]
+    );
+    assert_eq!(
+        (
+            &added["name"],
+            &added["when"],
+            &added["to"],
+            &added["failures"]
+        ),
+        (
+            &json!("standup"),
+            &json!("every 1h"),
+            &json!("eng"),
+            &json!(0)
+        )
+    );
+    assert_eq!(
+        (&added["last_ticket"], &added["last_skip"], &added["paused"]),
+        (&Value::Null, &Value::Null, &Value::Null)
+    );
+    let next = s.state.schedules[0].next_run;
+    assert_eq!(added["next_run"], schedule::local(next));
+    assert!(next.abs_diff(crate::pause::now() + HOUR) <= 5, "{next}");
+    // status lists the same entries, brief and full.
+    for full in [false, true] {
+        let status = s
+            .command(&request(json!({"op":"status","full":full})))
+            .unwrap();
+        assert_eq!(status["schedules"], listed, "full={full}");
+    }
+    add(
+        &mut s,
+        json!({"name":"weekly","at":"09:30","days":"mon-fri","to":"eng"}),
+    )
+    .unwrap();
+    assert_eq!(ls(&mut s)[1]["when"], "mon-fri at 09:30");
+
+    // Schedules are saved with the kitchen and survive a supervisor restart.
+    let mut restarted = reload(&home);
+    assert_eq!(ls(&mut restarted), ls(&mut s));
+    let saved: Value =
+        serde_json::from_slice(&fs::read(home.path().join("state.json")).unwrap()).unwrap();
+    assert_eq!(saved["version"], json!(protocol::STATE_VERSION));
+
+    // A paused schedule resumes with no failures and a next run counted from now.
+    let paused = &mut restarted.state.schedules[0];
+    (paused.paused, paused.failures, paused.next_run) =
+        (Some("3 failed runs in a row".into()), 3, 5);
+    assert_eq!(ls(&mut restarted)[0]["next_run"], Value::Null);
+    let resumed = restarted
+        .command(&request(json!({"op":"schedule-resume","name":"standup"})))
+        .unwrap()["schedule"]
+        .clone();
+    assert_eq!(
+        (&resumed["paused"], &resumed["failures"]),
+        (&Value::Null, &json!(0))
+    );
+    assert!(restarted.state.schedules[0].next_run > crate::pause::now());
+
+    let removed = restarted
+        .command(&request(json!({"op":"schedule-rm","name":"standup"})))
+        .unwrap();
+    assert_eq!(removed, json!({"removed":"standup"}));
+    assert_eq!(ls(&mut restarted).as_array().unwrap().len(), 1);
+    assert_eq!(reload(&home).state.schedules.len(), 1);
+}
+
+#[test]
+fn add_rm_and_resume_refuse_what_they_cant_do() {
+    let (_home, mut s) = active();
+    let refused = |s: &mut Supervisor, args: Value| format!("{:#}", add(s, args).unwrap_err());
+    assert!(
+        refused(&mut s, json!({"every":"1h","to":"nobody"})).starts_with("unknown cook nobody")
+    );
+    assert_eq!(
+        refused(&mut s, json!({})),
+        "give exactly one of --every and --at"
+    );
+    assert_eq!(
+        refused(&mut s, json!({"every":"1h","at":"09:00"})),
+        "give exactly one of --every and --at"
+    );
+    assert_eq!(
+        refused(&mut s, json!({"every":"30s"})),
+        "--every takes a number and a unit m, h or d, such as 30m, 2h or 1d"
+    );
+    assert_eq!(
+        refused(&mut s, json!({"every":"0m"})),
+        "--every must be at least 1m"
+    );
+    assert!(refused(&mut s, json!({"at":"9am"})).starts_with("--at takes"));
+    assert!(refused(&mut s, json!({"at":"09:00","days":"weekdays"})).starts_with("--days takes"));
+    for name in ["", "two words", "a:b", "line\nbreak"] {
+        assert_eq!(
+            refused(&mut s, json!({"name":name,"every":"1h"})),
+            "a schedule name takes letters, digits, '.', '_' and '-'"
+        );
+    }
+    add(&mut s, json!({"every":"1h"})).unwrap();
+    assert_eq!(
+        refused(&mut s, json!({"every":"2h"})),
+        "schedule standup already exists; remove it with kitchen schedule rm standup first"
+    );
+    assert_eq!(s.state.schedules.len(), 1);
+    for op in ["schedule-rm", "schedule-resume"] {
+        let error = s
+            .command(&request(json!({"op":op,"name":"other"})))
+            .unwrap_err();
+        assert_eq!(
+            format!("{error:#}"),
+            "unknown schedule other; kitchen schedule ls lists them"
+        );
+    }
+    // Resume refuses a target that still doesn't exist, and leaves the pause.
+    s.state.schedules[0].to = "gone".into();
+    s.state.schedules[0].paused = Some("gone no longer exists".into());
+    let error = s
+        .command(&request(json!({"op":"schedule-resume","name":"standup"})))
+        .unwrap_err();
+    assert_eq!(
+        format!("{error:#}"),
+        "schedule standup still can't fire: gone doesn't exist; hire it, or remove the schedule"
+    );
+    assert!(s.state.schedules[0].paused.is_some());
+}
+
+#[test]
+fn a_due_schedule_queues_one_ticket_and_counts_from_its_due_time() {
+    let (home, mut s) = active();
+    hourly(&mut s, "eng");
+    s.fire_schedules(DUE - 1).unwrap();
+    assert!(scheduled(&s).is_empty());
+    s.fire_schedules(DUE + 2).unwrap();
+    let [t] = runs(&s)[..] else {
+        panic!("{:?}", s.state.tickets)
+    };
+    assert_eq!(
+        (t.cook.as_str(), t.text.as_str(), t.status.as_str()),
+        ("eng", "Scheduled run: standup\nhello", "queued")
+    );
+    assert_eq!(s.state.schedules[0].next_run, DUE + HOUR);
+    assert_eq!(
+        s.state.schedules[0].last_ticket.as_deref(),
+        Some(t.id.as_str())
+    );
+    s.fire_schedules(DUE + 3).unwrap();
+    assert_eq!(runs(&s).len(), 1);
+    // The ticket and the schedule's new state were saved in the same write: a supervisor that
+    // restarts right after the firing has both, and doesn't fire again.
+    let mut restarted = reload(&home);
+    assert_eq!(runs(&restarted).len(), 1);
+    assert_eq!(restarted.state.schedules[0].next_run, DUE + HOUR);
+    restarted.fire_schedules(DUE + 3).unwrap();
+    assert_eq!(runs(&restarted).len(), 1);
+}
+
+#[test]
+fn a_firing_is_skipped_while_the_last_run_waits() {
+    let (_home, mut s) = active();
+    hourly(&mut s, "eng");
+    s.fire_schedules(DUE).unwrap();
+    let first = runs(&s)[0].id.clone();
+    for (state, at) in [
+        ("queued", DUE + HOUR),
+        ("delivering", DUE + 2 * HOUR),
+        ("delivered", DUE + 3 * HOUR),
+    ] {
+        s.state
+            .tickets
+            .iter_mut()
+            .find(|t| t.id == first)
+            .unwrap()
+            .status = state.into();
+        s.fire_schedules(at).unwrap();
+        assert_eq!(runs(&s).len(), 1, "{state}");
+        let entry = &ls(&mut s)[0];
+        assert_eq!(
+            entry["last_skip"],
+            json!({"at": schedule::local(at), "reason": "previous run still waiting"})
+        );
+        assert_eq!(entry["last_ticket"], json!({"id": first, "state": state}));
+        assert_eq!(s.state.schedules[0].next_run, at + HOUR);
+    }
+    s.state.report(&first, "done".into(), "completed");
+    s.fire_schedules(DUE + 4 * HOUR).unwrap();
+    assert_eq!(runs(&s).len(), 2);
+}
+
+#[test]
+fn a_long_gap_fires_once_then_keeps_the_cadence_from_now() {
+    let (_home, mut s) = active();
+    hourly(&mut s, "eng");
+    let woke = DUE + 50 * HOUR + 17;
+    s.fire_schedules(woke).unwrap();
+    assert_eq!(runs(&s).len(), 1);
+    assert_eq!(s.state.schedules[0].next_run, woke + HOUR);
+    let id = runs(&s)[0].id.clone();
+    s.state.report(&id, "done".into(), "completed");
+    s.fire_schedules(woke + 1).unwrap();
+    assert_eq!(runs(&s).len(), 1);
+}
+
+#[test]
+fn nothing_fires_while_suspended_and_one_firing_follows_the_open() {
+    let (_home, mut s) = active();
+    hourly(&mut s, "eng");
+    s.state.suspended = true;
+    for hours in 0..5 {
+        s.fire_schedules(DUE + hours * HOUR).unwrap();
+    }
+    assert!(scheduled(&s).is_empty());
+    assert_eq!(s.state.schedules[0].next_run, DUE);
+    s.opened(json!({})).unwrap();
+    s.fire_schedules(DUE + 5 * HOUR).unwrap();
+    assert_eq!(runs(&s).len(), 1);
+}
+
+#[test]
+fn a_missing_target_pauses_with_one_notice_that_waits_for_a_stopped_sous() {
+    let (_home, mut s) = active();
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    s.host = Box::new(CountingHost(calls, false));
+    s.state.agents.insert("sous".into(), serde_json::from_value(json!({"name":"sous","role":"sous","cwd":"/w","execution":"sous-session","handle":{"Hosted":"gone"},"ready":false,"busy":false})).unwrap());
+    hourly(&mut s, "gone");
+    s.fire_schedules(DUE).unwrap();
+    s.fire_schedules(DUE + 2 * HOUR).unwrap();
+    let [notice] = notices(&s)[..] else {
+        panic!("{:?}", s.state.tickets)
+    };
+    assert_eq!(
+        (
+            notice.cook.as_str(),
+            notice.status.as_str(),
+            notice.text.as_str()
+        ),
+        (
+            "sous",
+            "queued",
+            "schedule standup can't fire: gone no longer exists; paused. Resume with kitchen schedule resume standup after fixing the target, or remove it."
+        )
+    );
+    assert!(runs(&s).is_empty());
+    assert_eq!(ls(&mut s)[0]["paused"], "gone no longer exists");
+}
+
+#[test]
+fn a_stopped_target_is_skipped_without_a_failure_or_notice() {
+    let (_home, mut s) = active();
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    s.host = Box::new(CountingHost(calls, false));
+    s.state.agents.get_mut("eng").unwrap().handle = Handle::Hosted("stopped".into());
+    hourly(&mut s, "eng");
+    s.fire_schedules(DUE).unwrap();
+    assert!(scheduled(&s).is_empty());
+    let entry = &ls(&mut s)[0];
+    assert_eq!(entry["last_skip"]["reason"], "target stopped");
+    assert_eq!(
+        (&entry["failures"], &entry["paused"]),
+        (&json!(0), &Value::Null)
+    );
+    assert_eq!(s.state.schedules[0].next_run, DUE + HOUR);
+}
+
+#[test]
+fn three_failed_cook_runs_in_a_row_pause_with_one_notice() {
+    let (home, mut s) = active();
+    hourly(&mut s, "eng");
+    run_ending(&mut s, "failed");
+    run_ending(&mut s, "interrupted");
+    run_ending(&mut s, "paused");
+    assert_eq!(s.state.schedules[0].failures, 2);
+    // A restart doesn't count the last run again.
+    let mut s = reload(&home);
+    s.fire_schedules(DUE + 2 * HOUR + 2).unwrap();
+    assert_eq!(s.state.schedules[0].failures, 2);
+    assert!(notices(&s).is_empty());
+    run_ending(&mut s, "failed");
+    let last = runs(&s).last().unwrap().id.clone();
+    let [notice] = notices(&s)[..] else {
+        panic!("{:?}", s.state.tickets)
+    };
+    let last = format!("ticket {last} ended failed");
+    assert_eq!(
+        notice.text,
+        format!(
+            "schedule standup paused after 3 failed runs in a row; the last {last}. Read its report, then resume with kitchen schedule resume standup, or remove it."
+        )
+    );
+    assert_eq!(
+        s.state.schedules[0].paused,
+        Some(format!("3 failed runs in a row; the last {last}"))
+    );
+    s.fire_schedules(DUE + 9 * HOUR).unwrap();
+    assert_eq!((runs(&s).len(), notices(&s).len()), (4, 1));
+}
+
+#[test]
+fn a_completed_run_resets_the_failure_streak_and_sous_runs_never_count() {
+    let (_home, mut s) = active();
+    hourly(&mut s, "eng");
+    run_ending(&mut s, "failed");
+    run_ending(&mut s, "failed");
+    run_ending(&mut s, "interrupted");
+    assert_eq!(s.state.schedules[0].failures, 2);
+    run_ending(&mut s, "completed");
+    assert_eq!(s.state.schedules[0].failures, 0);
+
+    let (_home, mut s) = active();
+    s.state.agents.insert("sous".into(), serde_json::from_value(json!({"name":"sous","role":"sous","cwd":"/w","execution":"sous-session","handle":{"Terminal":platform::Process::capture(std::process::id()).unwrap()},"ready":true,"busy":false})).unwrap());
+    hourly(&mut s, "sous");
+    for _ in 0..4 {
+        run_ending(&mut s, "failed");
+    }
+    assert_eq!((runs(&s).len(), s.state.schedules[0].failures), (4, 0));
+    assert!(notices(&s).is_empty());
+}

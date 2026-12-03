@@ -1,7 +1,7 @@
-//! The control-socket protocol between the CLI and the supervisor, and the version stamp it shares
-//! with the persisted `state.json`.
+//! The control-socket protocol between the CLI and the supervisor, and the version stamps of it and
+//! of the persisted `state.json`.
 //!
-//! Every socket line and the state file carry `version`. A line or file without one is version 0,
+//! Every socket line carries `version`, and the state file carries `version` from its own sequence. A line or file without one is version 0,
 //! the format written before the stamp existed, and reads exactly like the current version. Input
 //! from a newer version is refused rather than half-understood, because a field this build does not
 //! know may change what the request or state means. This module only encodes and decodes; it never
@@ -20,6 +20,10 @@ use std::path::PathBuf;
 /// binary would wait for a socket and never deliver.
 /// Version 5 adds a ticket's `notice`; a version 4 supervisor would deliver it with a reply line.
 pub const VERSION: u64 = 5;
+/// The state format this build writes and the newest it reads. It counts on from `VERSION` 5,
+/// which state shared until then, so a new field in state alone needs no new request format.
+/// Version 6 adds `schedules`; a version 5 binary would drop them on save.
+pub const STATE_VERSION: u64 = 6;
 /// One control-socket request. Variant and field names are the wire format; old clients send them
 /// without `version`, so fields they never sent need a default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -102,6 +106,24 @@ pub enum Request {
         text: String,
         expect: String,
     },
+    ScheduleAdd {
+        name: String,
+        #[serde(default)]
+        every: Option<String>,
+        #[serde(default)]
+        at: Option<String>,
+        #[serde(default)]
+        days: Option<String>,
+        to: String,
+        text: String,
+    },
+    ScheduleRm {
+        name: String,
+    },
+    ScheduleLs,
+    ScheduleResume {
+        name: String,
+    },
     /// An `op` this build does not know; `decode_request` refuses it, so the supervisor never sees it.
     #[serde(other)]
     Unknown,
@@ -122,14 +144,28 @@ pub fn stamp<T: Serialize>(body: &T) -> Result<Value> {
         body,
     })?)
 }
+/// Serializes kitchen state with the current state version stamp.
+pub fn stamp_state(state: &crate::state::State) -> Result<Value> {
+    Ok(serde_json::to_value(Versioned {
+        version: STATE_VERSION,
+        body: state,
+    })?)
+}
 
 /// Reads a stamped object as `T`, refusing a version newer than this build. `what` names the input
 /// in the error.
 pub fn read<T: DeserializeOwned>(value: Value, what: &str) -> Result<T> {
+    read_up_to(value, what, VERSION)
+}
+/// Reads saved kitchen state, refusing a state version newer than this build.
+pub fn read_state(value: Value, what: &str) -> Result<crate::state::State> {
+    read_up_to(value, what, STATE_VERSION)
+}
+fn read_up_to<T: DeserializeOwned>(value: Value, what: &str, newest: u64) -> Result<T> {
     let version = version_of(&value, what)?;
-    if version > VERSION {
+    if version > newest {
         bail!(
-            "UNSUPPORTED: {what} uses kitchen format version {version}, but this kitchen reads up to version {VERSION}; run kitchen update so every kitchen binary is current"
+            "UNSUPPORTED: {what} uses kitchen format version {version}, but this kitchen reads up to version {newest}; run kitchen update so every kitchen binary is current"
         );
     }
     serde_json::from_value(value).with_context(|| format!("invalid {what}"))
@@ -276,10 +312,11 @@ mod tests {
         assert!(format!("{error:#}").contains(&format!(
             "supervisor response uses kitchen format version {next}"
         )));
-        let error = read::<crate::state::State>(json!({"version":next}), "state file").unwrap_err();
+        let newer = STATE_VERSION + 1;
+        let error = read_state(json!({"version":newer}), "state file").unwrap_err();
         assert!(
             format!("{error:#}")
-                .contains(&format!("state file uses kitchen format version {next}"))
+                .contains(&format!("state file uses kitchen format version {newer}"))
         );
         assert!(decode_request(r#"{"version":"1","op":"wake"}"#, KITCHEN).is_err());
     }
@@ -296,8 +333,7 @@ mod tests {
                 let name = path.file_name().unwrap().to_str().unwrap();
                 match name {
                     "state.json" => {
-                        read::<crate::state::State>(serde_json::from_str(&text).unwrap(), name)
-                            .map(drop)
+                        read_state(serde_json::from_str(&text).unwrap(), name).map(drop)
                     }
                     "requests.jsonl" => text
                         .lines()
@@ -362,7 +398,7 @@ mod tests {
 
     #[test]
     fn unversioned_state_loads_and_round_trips_stamped() {
-        let state: crate::state::State = read(
+        let state = read_state(
             serde_json::from_str(&fixture("state.json")).unwrap(),
             "state file",
         )
@@ -370,10 +406,28 @@ mod tests {
         assert_eq!(state.agents["worker"].active.as_deref(), Some("7c8a599a"));
         assert_eq!(state.tickets.len(), 4);
         assert_eq!(state.reports.len(), 1);
-        let saved = stamp(&state).unwrap();
-        assert_eq!(saved["version"], json!(VERSION));
-        let reloaded: crate::state::State = read(saved.clone(), "state file").unwrap();
-        assert_eq!(stamp(&reloaded).unwrap(), saved);
+        let saved = stamp_state(&state).unwrap();
+        assert_eq!(saved["version"], json!(STATE_VERSION));
+        let reloaded = read_state(saved.clone(), "state file").unwrap();
+        assert_eq!(stamp_state(&reloaded).unwrap(), saved);
+    }
+
+    #[test]
+    fn state_from_before_schedules_loads_unchanged_and_saves_with_none() {
+        let mut state: Value = serde_json::from_str(&fixture("state.json")).unwrap();
+        state["version"] = json!(5);
+        let loaded = read_state(state, "state file").unwrap();
+        assert!(loaded.schedules.is_empty());
+        assert_eq!(loaded.agents["worker"].active.as_deref(), Some("7c8a599a"));
+        assert_eq!((loaded.tickets.len(), loaded.reports.len()), (4, 1));
+        // Saving adds only the new version and an empty list.
+        let mut saved = stamp_state(&loaded).unwrap();
+        let saved = saved.as_object_mut().unwrap();
+        assert_eq!(saved.remove("version"), Some(json!(6)));
+        assert_eq!(saved.remove("schedules"), Some(json!([])));
+        let mut plain = serde_json::to_value(&loaded).unwrap();
+        plain.as_object_mut().unwrap().remove("schedules");
+        assert_eq!(Value::Object(saved.clone()), plain);
     }
 
     #[test]
@@ -384,7 +438,7 @@ mod tests {
             if let Some(version) = version {
                 state["version"] = json!(version);
             }
-            let loaded: crate::state::State = read(state.clone(), "state file").unwrap();
+            let loaded = read_state(state.clone(), "state file").unwrap();
             for agent in loaded.agents.values() {
                 assert_eq!(agent.permissions, crate::settings::Permissions::Auto);
             }

@@ -1,6 +1,7 @@
 use crate::{
     agy, claude, codex, platform,
     protocol::{self, Request},
+    schedule::{self, Schedule},
     session::{Adapter, Backend, Handle, Host, Lifecycle},
     settings::{self, Permissions},
     state::{Agent, State, Ticket},
@@ -70,7 +71,7 @@ impl Supervisor {
         let path = home.join("state.json");
         let state = if path.exists() {
             let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-            protocol::read(
+            protocol::read_state(
                 serde_json::from_slice(&bytes)
                     .with_context(|| format!("parsing {}", path.display()))?,
                 &format!("state file {}", path.display()),
@@ -105,7 +106,7 @@ impl Supervisor {
     fn save(&self) -> Result<()> {
         platform::atomic(
             &self.home.join("state.json"),
-            &serde_json::to_vec_pretty(&protocol::stamp(&self.state)?)?,
+            &serde_json::to_vec_pretty(&protocol::stamp_state(&self.state)?)?,
         )
     }
     fn interrupt(&mut self, name: &str, reason: &str) {
@@ -816,12 +817,12 @@ impl Supervisor {
                         row
                     }).collect();
                     return Ok(
-                        json!({"kitchen":crate::project::read(&self.home)?,"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"agents":agents,"unread":self.state.reports.iter().filter(|r|!r.acknowledged).count()}),
+                        json!({"kitchen":crate::project::read(&self.home)?,"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"agents":agents,"unread":self.state.reports.iter().filter(|r|!r.acknowledged).count(),"schedules":self.schedules()}),
                     );
                 }
                 let agents:Vec<_>=self.state.agents.values().map(|a|json!({"agent":a,"alive":a.handle.alive(&mut *self.host),"view":a.handle.view(&*self.host)})).collect();
                 Ok(
-                    json!({"kitchen":crate::project::read(&self.home).ok(),"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"supervisor_pid":std::process::id(),"agents":agents,"tickets":self.state.tickets.iter().map(crate::state::Ticket::public).collect::<Vec<_>>(),"reports":self.state.reports.iter().map(|r|r.public(&self.state.reports)).collect::<Vec<_>>()}),
+                    json!({"kitchen":crate::project::read(&self.home).ok(),"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"supervisor_pid":std::process::id(),"agents":agents,"tickets":self.state.tickets.iter().map(crate::state::Ticket::public).collect::<Vec<_>>(),"reports":self.state.reports.iter().map(|r|r.public(&self.state.reports)).collect::<Vec<_>>(),"schedules":self.schedules()}),
                 )
             }
             Request::Attach { name: None } => Ok(json!({"attach":self.host.attach_kitchen()?})),
@@ -835,6 +836,71 @@ impl Supervisor {
                     bail!("UNSUPPORTED: agent already runs in a user terminal");
                 };
                 Ok(json!({"attach":self.host.attach(h)?}))
+            }
+            Request::ScheduleAdd {
+                name,
+                every,
+                at,
+                days,
+                to,
+                text,
+            } => {
+                let when = schedule::When::parse(every.as_deref(), at.as_deref(), days.as_deref())?;
+                if name.is_empty()
+                    || !name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+                {
+                    bail!("a schedule name takes letters, digits, '.', '_' and '-'");
+                }
+                if !self.state.agents.contains_key(to) {
+                    bail!("{}", self.unknown_agent(to));
+                }
+                if self.state.schedules.iter().any(|s| s.name == *name) {
+                    bail!(
+                        "schedule {name} already exists; remove it with kitchen schedule rm {name} first"
+                    );
+                }
+                let next_run = schedule::first_run(&when, crate::pause::now());
+                let (name, to, text) = (name.clone(), to.clone(), text.clone());
+                let (last_ticket, last_skip, failures, counted, paused) =
+                    (None, None, 0, None, None);
+                self.state.schedules.push(Schedule {
+                    name,
+                    when,
+                    to,
+                    text,
+                    next_run,
+                    last_ticket,
+                    last_skip,
+                    failures,
+                    counted,
+                    paused,
+                });
+                self.save()?;
+                Ok(json!({"schedule": self.schedules().pop()}))
+            }
+            Request::ScheduleRm { name } => {
+                let index = self.schedule(name)?;
+                self.state.schedules.remove(index);
+                self.save()?;
+                Ok(json!({"removed": name}))
+            }
+            Request::ScheduleLs => Ok(json!({"schedules": self.schedules()})),
+            Request::ScheduleResume { name } => {
+                let index = self.schedule(name)?;
+                let s = &mut self.state.schedules[index];
+                if !self.state.agents.contains_key(&s.to) {
+                    bail!(
+                        "schedule {name} still can't fire: {} doesn't exist; hire it, or remove the schedule",
+                        s.to
+                    );
+                }
+                (s.paused, s.failures) = (None, 0);
+                s.next_run = schedule::first_run(&s.when, crate::pause::now());
+                let resumed = s.public(&self.state.tickets);
+                self.save()?;
+                Ok(json!({"schedule": resumed}))
             }
             Request::Unknown => bail!("unknown request op"),
             Request::Peek { name, full } => {
@@ -1291,9 +1357,117 @@ impl Supervisor {
         }
         Ok(())
     }
+    fn schedules(&self) -> Vec<Value> {
+        self.state
+            .schedules
+            .iter()
+            .map(|s| s.public(&self.state.tickets))
+            .collect()
+    }
+    fn schedule(&self, name: &str) -> Result<usize> {
+        let found = self.state.schedules.iter().position(|s| s.name == name);
+        found.with_context(|| format!("unknown schedule {name}; kitchen schedule ls lists them"))
+    }
+    /// Takes in each schedule's last result, then fires each one due at `now`. A firing's ticket
+    /// and the schedule's new state are saved together, so a restart neither repeats nor loses it.
+    fn fire_schedules(&mut self, now: u64) -> Result<()> {
+        // Nothing fires while the kitchen is suspended; its first tick after opening fires once.
+        if self.state.suspended {
+            return Ok(());
+        }
+        for index in 0..self.state.schedules.len() {
+            let mut s = self.state.schedules[index].clone();
+            if s.paused.is_some() {
+                continue;
+            }
+            let counted = count(&mut s, &self.state.tickets);
+            let mut notice = None;
+            if let Some(ended) = counted
+                .as_ref()
+                .filter(|_| s.failures >= schedule::FAILURES)
+            {
+                let last = s
+                    .counted
+                    .as_deref()
+                    .map(crate::state::short)
+                    .unwrap_or_default();
+                let last = format!("ticket {last} ended {ended}");
+                s.paused = Some(format!(
+                    "{} failed runs in a row; the last {last}",
+                    s.failures
+                ));
+                notice = Some(format!(
+                    "schedule {} paused after {} failed runs in a row; the last {last}. Read its report, then resume with kitchen schedule resume {}, or remove it.",
+                    s.name, s.failures, s.name
+                ));
+            } else if now >= s.next_run {
+                s.next_run = schedule::next_run(&s.when, s.next_run, now);
+                let waiting = |id: &String| {
+                    let t = self.state.tickets.iter().find(|t| t.id == *id);
+                    t.is_some_and(|t| {
+                        ["queued", "delivering", "delivered"].contains(&t.status.as_str())
+                    })
+                };
+                let skip = |reason: &str| {
+                    Some(schedule::Skip {
+                        at: now,
+                        reason: reason.into(),
+                    })
+                };
+                match self.state.agents.get(&s.to) {
+                    None => {
+                        s.paused = Some(format!("{} no longer exists", s.to));
+                        notice = Some(format!(
+                            "schedule {0} can't fire: {1} no longer exists; paused. Resume with kitchen schedule resume {0} after fixing the target, or remove it.",
+                            s.name, s.to
+                        ));
+                    }
+                    Some(a)
+                        if !matches!(a.handle, Handle::Starting)
+                            && !a.handle.alive(&mut *self.host) =>
+                    {
+                        s.last_skip = skip("target stopped");
+                    }
+                    Some(_) if s.last_ticket.as_ref().is_some_and(waiting) => {
+                        s.last_skip = skip("previous run still waiting");
+                    }
+                    Some(_) => {
+                        let text = format!("Scheduled run: {}\n{}", s.name, s.text);
+                        s.last_ticket = Some(self.queue(&s.to, &s.name, text, false, now));
+                    }
+                }
+            } else if counted.is_none() {
+                continue;
+            }
+            if let Some(text) = notice {
+                self.queue("sous", &s.name, text, true, now);
+            }
+            self.state.schedules[index] = s;
+            self.save()?;
+        }
+        Ok(())
+    }
+    /// Queues a schedule's ticket without the admission check, so a notice waits for a sous
+    /// that is down.
+    fn queue(&mut self, to: &str, schedule: &str, text: String, notice: bool, now: u64) -> String {
+        let id = crate::state::short_id();
+        self.state.tickets.push(Ticket {
+            id: id.clone(),
+            cook: to.into(),
+            text,
+            status: "queued".into(),
+            origin: None,
+            reply_to: None,
+            from: Some(format!("schedule:{schedule}")),
+            notice,
+            queued_at: Some(now),
+        });
+        id
+    }
     fn tick(&mut self) -> Result<()> {
         self.drain_events()?;
         self.relaunch_without_mod()?;
+        self.fire_schedules(crate::pause::now())?;
         let now = crate::pause::now();
         let overdue: Vec<_> = self
             .state
@@ -1586,6 +1760,24 @@ impl Supervisor {
         }
         Ok(())
     }
+}
+/// Takes in the result of a schedule's last cook ticket once it has one, and returns it.
+/// Completed resets the failure streak; interrupted (suspend, close, clock-out, release, update)
+/// leaves it; any other outcome adds to it. A sous's tickets complete on delivery and don't count.
+fn count(s: &mut Schedule, tickets: &[Ticket]) -> Option<String> {
+    let id = s
+        .last_ticket
+        .as_ref()
+        .filter(|id| s.to != "sous" && s.counted.as_ref() != Some(id))?;
+    let t = tickets.iter().find(|t| t.id == *id)?;
+    match t.status.as_str() {
+        "queued" | "delivering" | "delivered" => return None,
+        "completed" => s.failures = 0,
+        "interrupted" => {}
+        _ => s.failures += 1,
+    }
+    s.counted = Some(id.clone());
+    Some(t.status.clone())
 }
 /// The backend and its options for a new agent.
 struct Profile {

@@ -124,6 +124,8 @@ pub struct State {
     pub agents: BTreeMap<String, Agent>,
     pub tickets: Vec<Ticket>,
     pub reports: Vec<Report>,
+    #[serde(default)]
+    pub schedules: Vec<crate::schedule::Schedule>,
 }
 impl State {
     pub fn check_in(&mut self, name: &str) {

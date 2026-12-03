@@ -366,7 +366,8 @@ fn hook_ignores_state_from_a_newer_kitchen() {
         (3, true),
         (4, true),
         (5, true),
-        (6, false),
+        (6, true),
+        (7, false),
         (0, false),
     ] {
         let home = k.home.path().join(format!("kitchens/v{version}"));
@@ -854,7 +855,7 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     assert_eq!(k.call(&["status"])["version"], 5);
     let state_path = k.instance().join("state.json");
     let state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
-    assert_eq!(state["version"], 5);
+    assert_eq!(state["version"], 6);
     let send = |line: &str| {
         let mut stream =
             UnixStream::connect(runtime::socket_path(&k.instance(), "control.sock").unwrap())
@@ -936,13 +937,13 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     let saved = fs::read(&state_path).unwrap();
     close_keeping_record(&k);
     let mut state: Value = serde_json::from_slice(&saved).unwrap();
-    state["version"] = json!(6);
+    state["version"] = json!(7);
     fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let out = k.command().args(["open", "--detach"]).output().unwrap();
     assert!(!out.status.success());
     let log = fs::read_to_string(k.instance().join("supervisor.log")).unwrap();
     assert!(
-        log.contains("UNSUPPORTED: state file") && log.contains("uses kitchen format version 6"),
+        log.contains("UNSUPPORTED: state file") && log.contains("uses kitchen format version 7"),
         "{log}"
     );
 }
@@ -4597,7 +4598,7 @@ fn release_state_from_version_1_resumes_its_agents_as_auto() {
     }
     let saved: Value =
         serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved["version"], 5);
+    assert_eq!(saved["version"], 6);
 }
 
 fn wait_for_exit(pid: i64) {
@@ -4752,7 +4753,7 @@ fn release_state_from_version_2_resumes_its_agents() {
     }
     let saved: Value =
         serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved["version"], 5);
+    assert_eq!(saved["version"], 6);
 }
 
 #[test]
@@ -5512,4 +5513,58 @@ fn reports_reach_the_sous_in_the_layout_kitchen_view_reads() {
             && lines[lines.len() - 1].starts_with("Acknowledge with: kitchen reports --ack "),
         "{text}"
     );
+}
+
+#[test]
+fn schedule_commands_add_list_and_remove_through_the_cli() {
+    let k = Kitchen::new();
+    k.open();
+    let added = k.call(&[
+        "schedule",
+        "add",
+        "standup",
+        "--at",
+        "09:00",
+        "--days",
+        "mon-fri",
+        "--",
+        "Plan the day.",
+    ]);
+    assert_eq!(added["schedule"]["when"], "mon-fri at 09:00");
+    assert_eq!(added["schedule"]["to"], "sous");
+    k.call(&[
+        "schedule", "add", "sweep", "--every", "2h", "--to", "sous", "Sweep.",
+    ]);
+    let listed = k.call(&["schedule", "ls"]);
+    assert_eq!(k.call(&["schedule", "ls", "--json"]), listed);
+    let names: Vec<_> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].clone())
+        .collect();
+    assert_eq!(names, ["standup", "sweep"]);
+    assert_eq!(k.call(&["status"])["schedules"], listed);
+    for args in [
+        &["schedule", "add", "x", "--", "text"][..],
+        &[
+            "schedule", "add", "x", "--every", "1h", "--at", "09:00", "text",
+        ],
+        &[
+            "schedule", "add", "x", "--every", "1h", "--days", "mon", "text",
+        ],
+    ] {
+        let out = k.command().args(args).output().unwrap();
+        assert!(!out.status.success(), "{args:?}");
+    }
+    let out = k
+        .command()
+        .args([
+            "schedule", "add", "x", "--every", "1h", "--to", "nobody", "text",
+        ])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown cook nobody"));
+    k.call(&["schedule", "rm", "standup"]);
+    assert_eq!(k.call(&["schedule", "ls"]).as_array().unwrap().len(), 1);
 }
