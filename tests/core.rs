@@ -4046,6 +4046,76 @@ fn foreground_open_passes_signals_to_its_sous_and_ends_as_it_did() {
 }
 
 #[test]
+fn one_ctrl_c_reaches_a_foreground_sous_once() {
+    use std::os::{fd::FromRawFd, unix::process::CommandExt};
+    let k = Kitchen::new();
+    let (mut controller, mut terminal) = (0, 0);
+    let opened = unsafe {
+        libc::openpty(
+            &mut controller,
+            &mut terminal,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(opened, 0);
+    let mut controller = unsafe { fs::File::from_raw_fd(controller) };
+    let terminal = unsafe { fs::File::from_raw_fd(terminal) };
+    // A terminal nobody reads holds up the exit of a program that wrote to it.
+    let mut screen = controller.try_clone().unwrap();
+    thread::spawn(move || std::io::copy(&mut screen, &mut std::io::sink()));
+    let mut command = k.command();
+    command
+        .arg("open")
+        .stdin(terminal.try_clone().unwrap())
+        .stdout(terminal.try_clone().unwrap())
+        .stderr(terminal);
+    // As in a shell: its own session, with the terminal as its controlling terminal and its
+    // process group in the foreground.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut open = command.spawn().unwrap();
+    let start = Instant::now();
+    while !k.command().arg("status").output().unwrap().status.success() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(30));
+    }
+    let state = k.wait(|s| {
+        s["agents"].as_array().is_some_and(|agents| {
+            agents
+                .iter()
+                .any(|a| a["agent"]["name"] == "sous" && a["agent"]["ready"] == true)
+        })
+    });
+    let execution = agent(&state, "sous")["execution"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let interrupts = k
+        .instance()
+        .join("agents")
+        .join(execution)
+        .join("interrupts");
+    controller.write_all(b"\x03").unwrap();
+    let start = Instant::now();
+    while !interrupts.exists() && start.elapsed() < Duration::from_secs(5) {
+        thread::sleep(Duration::from_millis(30));
+    }
+    thread::sleep(Duration::from_millis(500));
+    let count = fs::read_to_string(&interrupts).unwrap_or_default().len();
+    unsafe { libc::kill(open.id() as i32, libc::SIGTERM) };
+    open.wait().unwrap();
+    assert_eq!(count, 1, "SIGINTs the sous got for one Ctrl-C");
+}
+
+#[test]
 fn a_claude_nested_in_a_foreground_sous_cannot_take_over_its_session() {
     let k = Kitchen::new();
     let mut open = k

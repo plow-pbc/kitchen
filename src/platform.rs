@@ -96,17 +96,12 @@ extern "C" fn queue_signal(signal: libc::c_int) {
     };
 }
 /// Runs `command` as a child on this terminal and ends this process the way the child ended.
-/// The child shares this process group, so the terminal's own signals reach it directly; one
-/// sent to this process alone, such as the supervisor's SIGTERM, is passed on. When the child
-/// stops, as on Ctrl-Z, this process stops too, so the shell sees the job stop and fg resumes it.
+/// The child shares this process group, so the terminal's own signals (Ctrl-C, Ctrl-\, resizes)
+/// reach it directly and this process only outlives them; TERM and HUP sent to this process
+/// alone, such as the supervisor's stop, are passed on. When the child stops, as on Ctrl-Z, this
+/// process stops too, so the shell sees the job stop and fg resumes it.
 pub fn run_child(mut command: Command) -> Result<()> {
-    const FORWARDED: [libc::c_int; 5] = [
-        libc::SIGTERM,
-        libc::SIGHUP,
-        libc::SIGINT,
-        libc::SIGQUIT,
-        libc::SIGWINCH,
-    ];
+    const FORWARDED: [libc::c_int; 2] = [libc::SIGTERM, libc::SIGHUP];
     let mut pipe = [0; 2];
     // SAFETY: pipe writes two descriptors into `pipe`; fcntl only changes their flags.
     unsafe {
@@ -121,7 +116,10 @@ pub fn run_child(mut command: Command) -> Result<()> {
     SIGNALS.store(pipe[1], std::sync::atomic::Ordering::Relaxed);
     // Handlers go in before the child exists, so no signal or exit is missed; exec resets them
     // to the default in the child.
-    for signal in FORWARDED.into_iter().chain([libc::SIGCHLD]) {
+    for signal in FORWARDED
+        .into_iter()
+        .chain([libc::SIGINT, libc::SIGQUIT, libc::SIGCHLD])
+    {
         // SAFETY: the handler only writes to the pipe; sa_mask and sa_flags stay zero.
         unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();

@@ -47,6 +47,11 @@ def stop(*_):
         (root / 'exited').touch()
     sys.exit(0)
 signal.signal(signal.SIGTERM, stop)
+def interrupted(*_):
+    # Claude takes Ctrl-C as input; a test counts how many reach it.
+    with (root / 'interrupts').open('a') as f:
+        f.write('.')
+signal.signal(signal.SIGINT, interrupted)
 mailbox = root / 'mailbox'
 binary = str(home / 'bin/kitchen')
 
