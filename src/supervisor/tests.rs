@@ -1551,3 +1551,70 @@ fn close_waits_for_a_claude_the_relaunch_stopped_even_after_a_restart() {
     );
     platform::kill(pid);
 }
+/// The shape a lost outcome leaves, as seen on a sous stuck for a day: `<id>.json` and the
+/// `<id>.claimed` folder with no `.accepted` or `.refused`, while its mod kept delivering reports.
+#[test]
+fn a_claimed_ticket_whose_outcome_was_lost_frees_the_sous_and_blocks_a_cook() {
+    for name in ["sous", "eng"] {
+        let (_home, mut s) = active();
+        let mut mailbox = idle_with_queued_ticket(&mut s);
+        if name == "sous" {
+            let mut sous = s.state.agents.remove("eng").unwrap();
+            (sous.name, sous.execution) = ("sous".into(), "sous-session".into());
+            s.state.agents.insert("sous".into(), sous);
+            s.state.tickets[0].cook = "sous".into();
+            mailbox = s.home.join("agents/sous-session/mailbox");
+        }
+        let mut next = s.state.tickets[0].clone();
+        next.id = "t2".into();
+        s.state.tickets.push(next);
+        s.tick().unwrap();
+        fs::create_dir(mailbox.join("t1.claimed")).unwrap();
+        // A fresh claim is the mod's to settle.
+        s.tick().unwrap();
+        assert_eq!(s.state.tickets[0].status, "delivering");
+        assert!(s.state.reports.is_empty());
+        let posted = fs::File::options()
+            .write(true)
+            .open(mailbox.join("t1.json"))
+            .unwrap();
+        posted
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(180))
+            .unwrap();
+        let status = s.command(&request(json!({"op":"status"}))).unwrap();
+        let row = &status["agents"].as_array().unwrap()[0];
+        assert!(row["delivering_seconds"].as_u64().unwrap() >= 180, "{row}");
+        s.tick().unwrap();
+        s.tick().unwrap();
+        let a = &s.state.agents[name];
+        if name == "sous" {
+            assert_eq!(s.state.tickets[0].status, "interrupted");
+            assert!(s.state.reports[0].text.ends_with("it may have run"));
+            assert_eq!(a.active.as_deref(), Some("t2"));
+            assert!(mailbox.join("t2.json").exists());
+        } else {
+            assert_eq!(s.state.tickets[0].status, "delivering");
+            assert_eq!(a.blocked.as_ref().unwrap().id, "t1");
+            assert!(s.state.reports[0].text.contains("kitchen release eng"));
+            assert!(!mailbox.join("t2.json").exists());
+        }
+        assert_eq!(s.state.reports.len(), 1);
+    }
+}
+#[test]
+fn a_reply_reaches_the_socket_in_one_write() {
+    struct Writes(Vec<Vec<u8>>);
+    impl Write for Writes {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.push(buf.to_vec());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let response = json!({"reports":[{"id":"t1","text":"done","tags":["a","b"]},{"id":"t2"}]});
+    let mut writes = Writes(Vec::new());
+    reply(&mut writes, &response).unwrap();
+    assert_eq!(writes.0, [format!("{response}\n").into_bytes()]);
+}

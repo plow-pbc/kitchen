@@ -4,6 +4,10 @@ import type { Register } from 'claude-code'
 // <key>.json. The mod claims one by creating the folder <key>.claimed, which only one caller
 // can do, so a reload, restart or overlapping timer never submits it twice. Once the submit
 // settles it writes <key>.accepted (the prompt's turn has started) or <key>.refused (why not).
+// The mailbox waits SUBMIT_TIMEOUT_MS for a submit, then moves on while that submit goes on and
+// records its own outcome when it settles.
+const SUBMIT_TIMEOUT_MS = 60_000
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const result = await next(e)
@@ -13,6 +17,27 @@ export const register: Register = on => {
     const box = `${home}/agents/${execution}/mailbox`
     const { version } = await $.session.version()
     await $.fs.write(`${box}/ready`, version)
+    const deliver = async (key: string, name: string) => {
+      let outcome = 'accepted'
+      let detail = ''
+      try {
+        const delivery = JSON.parse(await $.fs.read(`${box}/${name}`))
+        if (delivery.execution !== execution) {
+          ;[outcome, detail] = ['refused', 'the delivery names another session']
+        } else {
+          const submitted = await $.prompt.submit({ text: delivery.text, asUser: true })
+          if ('drop' in submitted) [outcome, detail] = ['refused', `a prompt hook dropped it: ${submitted.drop}`]
+        }
+      } catch (error) {
+        ;[outcome, detail] = ['refused', String(error)]
+      }
+      // The supervisor settles a claim left without an outcome, so a failed write is shown here.
+      try {
+        await $.fs.write(`${box}/${key}.${outcome}`, detail)
+      } catch (error) {
+        $.ui.toast(`kitchen could not record delivery ${key}: ${String(error)}`)
+      }
+    }
     let running = false
     $.clock.every(1000, async () => {
       if (running) return
@@ -24,20 +49,7 @@ export const register: Register = on => {
           if (!name.endsWith('.json') || names.has(`${key}.claimed`)) continue
           const claim = await $.process.run(['/bin/mkdir', `${box}/${key}.claimed`])
           if (claim.exitCode !== 0) continue
-          let outcome = 'accepted'
-          let detail = ''
-          try {
-            const delivery = JSON.parse(await $.fs.read(`${box}/${name}`))
-            if (delivery.execution !== execution) {
-              ;[outcome, detail] = ['refused', 'the delivery names another session']
-            } else {
-              const submitted = await $.prompt.submit({ text: delivery.text, asUser: true })
-              if ('drop' in submitted) [outcome, detail] = ['refused', `a prompt hook dropped it: ${submitted.drop}`]
-            }
-          } catch (error) {
-            ;[outcome, detail] = ['refused', String(error)]
-          }
-          await $.fs.write(`${box}/${key}.${outcome}`, detail)
+          await Promise.race([deliver(key, name), $.clock.sleep(SUBMIT_TIMEOUT_MS)])
         }
       } finally {
         running = false

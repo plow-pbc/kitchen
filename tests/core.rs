@@ -623,7 +623,7 @@ fn one_home_hosts_two_project_folders() {
 }
 
 #[test]
-fn a_supervisor_crash_mid_delivery_resends_only_an_unclaimed_ticket() {
+fn a_supervisor_crash_mid_delivery_never_resends_a_ticket() {
     for claimed in [false, true] {
         let k = Kitchen::new();
         k.open();
@@ -649,6 +649,7 @@ fn a_supervisor_crash_mid_delivery_resends_only_an_unclaimed_ticket() {
         state["agents"]["worker"]["active"] = json!("uncertain");
         state["agents"]["worker"]["busy"] = json!(true);
         fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+        // Nothing posted: a build from before the mailbox sent it, or this one died before posting.
         // A claim left without its delivery: settling withdrew it, then the supervisor died.
         if claimed {
             fs::create_dir(mailbox.join("uncertain.claimed")).unwrap();
@@ -659,19 +660,9 @@ fn a_supervisor_crash_mid_delivery_resends_only_an_unclaimed_ticket() {
         let report = &state["reports"][0];
         let received = fs::read_to_string(mailbox.parent().unwrap().join("received.jsonl"))
             .unwrap_or_default();
-        if claimed {
-            assert_eq!(report["outcome"], "interrupted");
-            assert!(
-                report["text"]
-                    .as_str()
-                    .unwrap()
-                    .contains("may not have run")
-            );
-            assert!(!received.contains("must not resend"), "{received}");
-        } else {
-            assert_eq!(report["outcome"], "completed");
-            assert_eq!(received.matches("must not resend").count(), 1, "{received}");
-        }
+        assert_eq!(report["outcome"], "interrupted");
+        assert!(report["text"].as_str().unwrap().contains("not resent"));
+        assert!(!received.contains("must not resend"), "{received}");
     }
 }
 
