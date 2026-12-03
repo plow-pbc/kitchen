@@ -43,9 +43,9 @@ function report(text: string): string | undefined {
   return row(cook, lines.slice(3, last))
 }
 
-// A sender is an agent (`outside` included) or `<kitchen>/<agent>`; a kitchen is named after its
-// folder (src/project.rs), so it may hold spaces anywhere but no `/`.
-const SENDER = /^From: ((?:[^/]+\/)?[A-Za-z0-9_-]+)$/
+// A sender is an agent (`outside` included), `<kitchen>/<agent>`, or `schedule:<name>`; a kitchen
+// is named after its folder (src/project.rs), so it may hold spaces anywhere but no `/`.
+const SENDER = /^From: ((?:[^/]+\/)?[A-Za-z0-9_-]+|schedule:[A-Za-z0-9._-]+)$/
 // The answer names the peer's ticket as its sous typed it; platform::quote wraps the kitchen id.
 const ANSWER = /^Answer to your ticket .+\. This is not a new work ticket; do not answer it\.$/
 const REPLY = /^Reply when ready: kitchen ticket sous --kitchen-id '(?:[^']|'\\'')*' --reply-to (\S+) "your answer"$/
@@ -55,9 +55,11 @@ const NOTICE = 'Notice: information only. This is not a new work ticket; do not 
 // A ticket as kitchen delivers it (Claude::deliver in src/claude.rs):
 //   Kitchen ticket <id>        (eight hex digits, src/state.rs short_id)
 //   From: <sender>
-//   [a route line, only to a sous: NOTICE for a notice from a peer kitchen's sous or outside;
-//    otherwise from a peer kitchen's sous, ANSWER when the ticket answers one, else REPLY naming
-//    this ticket's own id]
+//   [a route line, only to a sous: NOTICE for a notice from a peer kitchen's sous, outside or a
+//    schedule; otherwise from a peer kitchen's sous, ANSWER when the ticket answers one, else
+//    REPLY naming this ticket's own id]
+//   [from a schedule that isn't sending a notice, `Scheduled run: <name>` (Supervisor::fire_schedules
+//    in src/supervisor.rs), to any agent; the row already names the schedule]
 //   <the ticket's text>
 // A cook's ticket has no route line, so a body from a sous that starts with exactly ANSWER, or
 // one from a sous or outside that starts with exactly NOTICE, reads as one; nothing in the text
@@ -69,10 +71,12 @@ function ticket(text: string): string | undefined {
   if (!id || !sender || lines.length < 3) return undefined
   const route = lines[2]!
   const peer = sender === 'sous' || sender.endsWith('/sous')
+  const schedule = /^schedule:(.+)$/.exec(sender)?.[1]
   // Kitchen ends a route line with a newline even before an empty text, so a last line is body.
   const routed =
     lines.length > 3 &&
-    (((peer || sender === 'outside') && route === NOTICE) ||
+    (((peer || sender === 'outside' || schedule) && route === NOTICE) ||
+      (schedule !== undefined && route === `Scheduled run: ${schedule}`) ||
       (peer && (ANSWER.test(route) || REPLY.exec(route)?.[1] === id)))
   return row(sender, lines.slice(routed ? 3 : 2))
 }

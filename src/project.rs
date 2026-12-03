@@ -669,14 +669,11 @@ pub fn forget(home: &Path) -> Result<usize> {
         }
     }
     let unread = match fs::read(home.join("state.json")) {
-        Ok(bytes) => crate::protocol::read::<crate::state::State>(
-            serde_json::from_slice(&bytes)?,
-            "state file",
-        )?
-        .reports
-        .iter()
-        .filter(|r| !r.acknowledged)
-        .count(),
+        Ok(bytes) => crate::protocol::read_state(serde_json::from_slice(&bytes)?, "state file")?
+            .reports
+            .iter()
+            .filter(|r| !r.acknowledged)
+            .count(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
         Err(error) => return Err(error.into()),
     };

@@ -8,6 +8,7 @@ mod platform;
 mod project;
 mod protocol;
 mod runtime;
+mod schedule;
 mod session;
 mod settings;
 mod state;
@@ -165,12 +166,32 @@ enum Action {
         #[arg(long)]
         expect: String,
     },
+    /// Send a ticket on a timer: add, list, remove or resume a schedule.
+    Schedule {
+        #[command(subcommand)]
+        action: ScheduleAction,
+    },
     /// Update kitchen to the newest release. Running kitchens restart on it and their agents keep running.
     Update,
     #[command(hide = true)]
     Hook,
     #[command(hide = true)]
     Supervisor,
+}
+#[derive(Subcommand)]
+enum ScheduleAction {
+    /// Ticket an agent every DURATION, or at a local time on some days.
+    Add(protocol::ScheduleAdd),
+    /// List schedules with their next run, last ticket and any pause.
+    Ls {
+        /// Accepted for scripts that pass it: the list is always JSON.
+        #[arg(long = "json")]
+        _json: bool,
+    },
+    /// Remove a schedule.
+    Rm { name: String },
+    /// Clear a schedule's pause and failure count, and work out its next run from now.
+    Resume { name: String },
 }
 fn home() -> Result<PathBuf> {
     let p = env::var_os("KITCHEN_HOME")
@@ -411,6 +432,12 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Action::Reports { ack } => Request::Reports { ack },
+        Action::Schedule { action } => match action {
+            ScheduleAction::Add(add) => Request::ScheduleAdd(add),
+            ScheduleAction::Ls { .. } => Request::ScheduleLs,
+            ScheduleAction::Rm { name } => Request::ScheduleRm { name },
+            ScheduleAction::Resume { name } => Request::ScheduleResume { name },
+        },
         Action::Attach { name } => Request::Attach { name },
         Action::Status { metadata: true, .. } => Request::StatusMetadata,
         Action::Status { full, .. } => Request::Status { full },
@@ -430,10 +457,26 @@ fn run(cli: Cli) -> Result<()> {
     // A stopped kitchen still has saved agents, and possibly leftover agent processes or a Codex
     // thread. Close stops and retires them here as its supervisor would, without delivering a
     // queued ticket first.
+    let schedules = matches!(
+        request,
+        Request::ScheduleAdd(_)
+            | Request::ScheduleRm { .. }
+            | Request::ScheduleLs
+            | Request::ScheduleResume { .. }
+    );
     let mut response = match stopped {
         Some(_locks) => supervisor::close_stopped(&home)?,
-        None => platform::request(&home, &request)?,
+        None => platform::request(&home, &request).map_err(|e| {
+            if schedules && format!("{e:#}").contains("doesn't know the request op") {
+                anyhow::anyhow!("UNSUPPORTED: This kitchen's supervisor does not support schedules. Restart the supervisor with a version that supports `kitchen schedule`.")
+            } else {
+                e
+            }
+        })?,
     };
+    if request == Request::ScheduleLs {
+        return output(&response["schedules"]);
+    }
     if matches!(request, Request::Hire { .. } | Request::Open { .. })
         && response["launch"].is_null()
         && response.get("attach").is_none()

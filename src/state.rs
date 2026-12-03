@@ -124,8 +124,22 @@ pub struct State {
     pub agents: BTreeMap<String, Agent>,
     pub tickets: Vec<Ticket>,
     pub reports: Vec<Report>,
+    #[serde(default)]
+    pub schedules: Vec<crate::schedule::Schedule>,
 }
 impl State {
+    /// A new ticket's id, unlike any ticket's before it: lookups by id take the first match.
+    pub fn ticket_id(&self) -> String {
+        self.unused_id(short_id)
+    }
+    fn unused_id(&self, mut draw: impl FnMut() -> String) -> String {
+        loop {
+            let id = draw();
+            if !self.tickets.iter().any(|t| t.id == id) {
+                return id;
+            }
+        }
+    }
     pub fn check_in(&mut self, name: &str) {
         let a = self.agents.get_mut(name).unwrap();
         a.ready = true;
@@ -289,9 +303,33 @@ impl Report {
     }
 }
 impl Ticket {
+    /// Not finished yet: waiting in the queue, being delivered, or with its agent.
+    pub fn is_pending(&self) -> bool {
+        matches!(self.status.as_str(), "queued" | "delivering" | "delivered")
+    }
     pub fn public(&self) -> serde_json::Value {
         let mut value = serde_json::to_value(self).unwrap();
         value["id"] = serde_json::json!(short(&self.id));
         value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_ticket_id_skips_one_already_taken() {
+        let mut state = State::default();
+        let old: Ticket = serde_json::from_value(serde_json::json!({
+            "id": "0badc0de", "cook": "eng", "text": "old run", "status": "completed"
+        }))
+        .unwrap();
+        state.tickets.push(old);
+        let mut draws = ["0badc0de", "0badc0de", "1234abcd"]
+            .into_iter()
+            .map(String::from);
+        assert_eq!(state.unused_id(|| draws.next().unwrap()), "1234abcd");
+        assert_ne!(state.ticket_id(), "0badc0de");
     }
 }
