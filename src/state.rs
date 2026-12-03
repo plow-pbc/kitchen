@@ -136,6 +136,11 @@ impl State {
     }
     /// Blocks an agent and reports it. The sous is blocked only at startup, and only in status.
     pub fn block(&mut self, name: &str, id: String, reason: String) {
+        let text = format!("{reason}\nLook at its screen with kitchen peek {name}.");
+        self.block_with(name, id, reason, text);
+    }
+    /// Blocks an agent for `reason`, reporting `text`.
+    pub fn block_with(&mut self, name: &str, id: String, reason: String, text: String) {
         if name == "sous" && id != "startup" {
             return;
         }
@@ -145,14 +150,13 @@ impl State {
         }
         a.blocked = Some(Blocked {
             id,
-            reason: reason.clone(),
+            reason,
             since: crate::pause::now(),
             reported: true,
         });
         if name == "sous" {
             return;
         }
-        let text = format!("{reason}\nLook at its screen with kitchen peek {name}.");
         self.untracked(
             name,
             format!("attention:{}", uuid::Uuid::new_v4()),
