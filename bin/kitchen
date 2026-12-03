@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs kitchen built from this checkout, for testing a local build; see local-builds.md in the kitchen wiki.
+# Runs kitchen built from this checkout, for testing a local build.
 # Each build is kept under .builds/ by commit and checksum, so a kitchen started on
 # it keeps its binary through later rebuilds and cargo clean.
 set -eu

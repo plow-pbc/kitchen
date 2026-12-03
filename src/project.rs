@@ -204,7 +204,7 @@ fn add(home: &Path, cwd: PathBuf, source: PathBuf, created_worktree: bool) -> Re
         Ok(name(&folder.to_string_lossy(), prefix))
     };
     // Below a checkout's top folder, the kitchen is named after the top folder's kitchen and the
-    // path inside it, so cos/eng in kitchen-agents is kitchen-agents-cos-eng. A saved top-folder
+    // path inside it, so web/admin in myapp is myapp-web-admin. A saved top-folder
     // kitchen supplies that name and its wiki, so a renamed origin or a legacy wiki id still
     // lines up; only without one are they worked out here.
     let top = git(&cwd, &["rev-parse", "--show-toplevel"]).map(PathBuf::from);
@@ -857,30 +857,30 @@ mod tests {
     fn subfolder_kitchens_are_named_by_their_path() {
         let root = scratch();
         let r = root.path();
-        let agents = r.join("kitchen-agents");
-        fs::create_dir_all(agents.join("cos/eng")).unwrap();
-        plain_repo(&agents, Some("git@github.com:team/kitchen-agents.git"));
-        assert_eq!(opened(r, &agents.join("cos")).name, "kitchen-agents-cos");
+        let monorepo = r.join("monorepo");
+        fs::create_dir_all(monorepo.join("web/admin")).unwrap();
+        plain_repo(&monorepo, Some("git@github.com:team/monorepo.git"));
+        assert_eq!(opened(r, &monorepo.join("web")).name, "monorepo-web");
         assert_eq!(
-            opened(r, &agents.join("cos/eng")).name,
-            "kitchen-agents-cos-eng"
+            opened(r, &monorepo.join("web/admin")).name,
+            "monorepo-web-admin"
         );
-        assert_eq!(opened(r, &agents).name, "kitchen-agents");
+        assert_eq!(opened(r, &monorepo).name, "monorepo");
         bare(
-            &r.join("latch-cli"),
-            Some("git@github.com:plow-pbc/latch-cli.git"),
+            &r.join("tool-cli"),
+            Some("git@github.com:example/tool-cli.git"),
             &["gui"],
         );
         // A clone in a folder named differently from its origin.
-        let clone = r.join("agents-clone");
-        fs::create_dir_all(clone.join("cos")).unwrap();
-        plain_repo(&clone, Some("git@github.com:team/kitchen-agents.git"));
+        let clone = r.join("mono-clone");
+        fs::create_dir_all(clone.join("web")).unwrap();
+        plain_repo(&clone, Some("git@github.com:team/monorepo.git"));
         let top = opened(r, &clone).name;
-        assert_eq!(top, "kitchen-agents-agents-clone");
-        assert_eq!(opened(r, &clone.join("cos")).name, format!("{top}-cos"));
-        let web = r.join("latch-cli/gui/web");
+        assert_eq!(top, "monorepo-mono-clone");
+        assert_eq!(opened(r, &clone.join("web")).name, format!("{top}-web"));
+        let web = r.join("tool-cli/gui/web");
         fs::create_dir(&web).unwrap();
-        assert_eq!(opened(r, &web).name, "latch-cli-gui-web");
+        assert_eq!(opened(r, &web).name, "tool-cli-gui-web");
     }
 
     #[test]
@@ -888,30 +888,27 @@ mod tests {
         let root = scratch();
         let r = root.path();
         bare(
-            &r.join("latch-cli"),
-            Some("git@github.com:plow-pbc/latch-cli.git"),
+            &r.join("tool-cli"),
+            Some("git@github.com:example/tool-cli.git"),
             &["main", "gui"],
         );
         bare(
-            &r.join("swarm"),
-            Some("https://github.com/plow-pbc/swarm.git"),
-            &["main", "swarm-imessage"],
+            &r.join("chat"),
+            Some("https://github.com/example/chat.git"),
+            &["main", "chat-sms"],
         );
         bare(
             &r.join("kitchen"),
             Some("git@github.com:plow-pbc/kitchen.git"),
             &["main"],
         );
-        plain_repo(
-            &r.join("frontdesk"),
-            Some("git@github.com:plow-pbc/frontdesk.git"),
-        );
+        plain_repo(&r.join("desk"), Some("git@github.com:example/desk.git"));
         fs::create_dir(r.join("notes")).unwrap();
         for (folder, name, wiki) in [
-            ("latch-cli/main", "latch-cli-main", "latch-cli"),
-            ("latch-cli/gui", "latch-cli-gui", "latch-cli"),
-            ("swarm/swarm-imessage", "swarm-imessage", "swarm"),
-            ("frontdesk", "frontdesk", "frontdesk"),
+            ("tool-cli/main", "tool-cli-main", "tool-cli"),
+            ("tool-cli/gui", "tool-cli-gui", "tool-cli"),
+            ("chat/chat-sms", "chat-sms", "chat"),
+            ("desk", "desk", "desk"),
             ("kitchen/main", "kitchen-main", "kitchen"),
             ("kitchen", "kitchen", "kitchen"),
         ] {
@@ -971,20 +968,20 @@ mod tests {
         let root = scratch();
         let r = root.path();
         bare(
-            &r.join("latch-cli"),
-            Some("git@github.com:plow-pbc/latch-cli.git"),
+            &r.join("tool-cli"),
+            Some("git@github.com:example/tool-cli.git"),
             &["main", "gui"],
         );
         let home = r.join("home");
-        let (gui, _) = resolve(&home, None, &r.join("latch-cli/gui"), Lookup::Open).unwrap();
-        resolve(&home, None, &r.join("latch-cli/main"), Lookup::Open).unwrap();
+        let (gui, _) = resolve(&home, None, &r.join("tool-cli/gui"), Lookup::Open).unwrap();
+        resolve(&home, None, &r.join("tool-cli/main"), Lookup::Open).unwrap();
         for name in [
             "gui",
-            "latch-cli-gui",
+            "tool-cli-gui",
             gui.file_name().unwrap().to_str().unwrap(),
         ] {
             assert_eq!(
-                resolve(&home, Some(name), &r.join("latch-cli/main"), Lookup::Find)
+                resolve(&home, Some(name), &r.join("tool-cli/main"), Lookup::Find)
                     .unwrap()
                     .0,
                 gui
@@ -1044,13 +1041,13 @@ mod tests {
         let r = root.path();
         let home = r.join("home");
         // The origin is renamed after the top kitchen was saved.
-        let agents = r.join("agents");
-        fs::create_dir_all(agents.join("cos")).unwrap();
-        plain_repo(&agents, Some("git@github.com:team/kitchen-agents.git"));
-        let top = opened(r, &agents);
-        assert_eq!(top.name, "kitchen-agents-agents");
+        let repo = r.join("app");
+        fs::create_dir_all(repo.join("web")).unwrap();
+        plain_repo(&repo, Some("git@github.com:team/monorepo.git"));
+        let top = opened(r, &repo);
+        assert_eq!(top.name, "monorepo-app");
         sh(
-            &agents,
+            &repo,
             &[
                 "git",
                 "remote",
@@ -1059,12 +1056,12 @@ mod tests {
                 "git@github.com:team/renamed.git",
             ],
         );
-        let cos = opened(r, &agents.join("cos"));
-        assert_eq!(cos.name, "kitchen-agents-agents-cos");
-        assert_eq!(cos.wiki, top.wiki);
+        let web = opened(r, &repo.join("web"));
+        assert_eq!(web.name, "monorepo-app-web");
+        assert_eq!(web.wiki, top.wiki);
         // A legacy top kitchen without an origin or a saved wiki name keeps its path-based wiki.
         let legacy = r.join("legacy");
-        fs::create_dir_all(legacy.join("cos")).unwrap();
+        fs::create_dir_all(legacy.join("web")).unwrap();
         plain_repo(&legacy, None);
         let legacy = fs::canonicalize(legacy).unwrap();
         let old = home.join("kitchens/old");
@@ -1074,13 +1071,13 @@ mod tests {
             serde_json::to_vec(&serde_json::json!({"name":"legacy","cwd":legacy})).unwrap(),
         )
         .unwrap();
-        let child = opened(r, &legacy.join("cos"));
-        assert_eq!(child.name, "legacy-cos");
+        let child = opened(r, &legacy.join("web"));
+        assert_eq!(child.name, "legacy-web");
         assert_eq!(child.wiki, Some(key(&legacy)));
         assert_eq!(
             wiki(&old).unwrap().0,
             wiki(
-                &resolve(&home, None, &legacy.join("cos"), Lookup::Find)
+                &resolve(&home, None, &legacy.join("web"), Lookup::Find)
                     .unwrap()
                     .0
             )

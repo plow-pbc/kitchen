@@ -2,6 +2,8 @@
 name = "kitchen"
 version = "0.1.0"
 edition = "2024"
+description = "Run a team of Claude Code, Codex, and Antigravity agents in tmux, led by a Claude Code session you talk to."
+repository = "https://github.com/plow-pbc/kitchen"
 
 [features]
 test-host = []

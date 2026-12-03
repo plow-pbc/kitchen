@@ -28,7 +28,7 @@ const TICKETS = [
     'kitchen · outside · [A12] About Q24: change it on preview?',
   ],
   [
-    `Kitchen ticket c6f69faa\nFrom: outside\nShip it?\nReply with: kboard reply 12 "your answer"`,
+    `Kitchen ticket c6f69faa\nFrom: outside\nShip it?\nReply with: reply-tool 12 "your answer"`,
     'kitchen · outside · Ship it?',
   ],
   // To a sous from a peer kitchen's sous, whose folder names may hold spaces and quotes.
