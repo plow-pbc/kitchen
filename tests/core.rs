@@ -153,77 +153,53 @@ fn agent<'a>(s: &'a Value, name: &str) -> &'a Value {
 }
 
 #[test]
-fn metadata_is_refused_by_an_older_supervisor_not_answered_with_a_full_status() {
-    // A supervisor that predates `--metadata` doesn't know its op and refuses it, as `main`'s
-    // decode_request does, so the CLI fails rather than printing a full status.
-    let k = Kitchen::new();
-    let home = k.home.path().join("kitchens/legacy");
-    fs::create_dir_all(&home).unwrap();
-    fs::write(
-        home.join("project.json"),
-        json!({"name":"legacy","cwd":k.cwd}).to_string(),
-    )
-    .unwrap();
-    let socket = runtime::socket_path(&home, "control.sock").unwrap();
-    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    let old = thread::spawn(move || {
-        use std::io::{BufRead, BufReader};
-        let (stream, _) = listener.accept().unwrap();
-        let mut line = String::new();
-        BufReader::new(&stream).read_line(&mut line).unwrap();
-        let refused = json!({"version":2,"error":"UNSUPPORTED: this kitchen doesn't know the request op \"status-metadata\"."});
-        writeln!(&stream, "{refused}").unwrap();
-        line
-    });
-    let out = k
-        .command()
-        .args(["--kitchen", "legacy", "status", "--metadata"])
-        .output()
+fn older_supervisor_refusals() {
+    // A supervisor that predates an op refuses it, as `main`'s decode_request does, so the CLI
+    // fails rather than printing something else: a full status for `--metadata`, and a message
+    // that the supervisor lacks schedules for `schedule`.
+    for (args, op, stderr) in [
+        (
+            &["status", "--metadata"][..],
+            "status-metadata",
+            "ERR_KITCHEN UNSUPPORTED: this kitchen doesn't know the request op \"status-metadata\".",
+        ),
+        (
+            &["schedule", "ls"][..],
+            "schedule-ls",
+            "ERR_KITCHEN UNSUPPORTED: This kitchen's supervisor does not support schedules. Restart the supervisor with a version that supports `kitchen schedule`.",
+        ),
+    ] {
+        let k = Kitchen::new();
+        let home = k.home.path().join("kitchens/legacy");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(
+            home.join("project.json"),
+            json!({"name":"legacy","cwd":k.cwd}).to_string(),
+        )
         .unwrap();
-    let asked: Value = serde_json::from_str(&old.join().unwrap()).unwrap();
-    assert_eq!(asked["op"], "status-metadata");
-    assert!(!out.status.success());
-    let (stdout, stderr) = (
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-    assert!(
-        stdout.is_empty() && stderr.contains("UNSUPPORTED"),
-        "{stderr}"
-    );
-}
-
-#[test]
-fn schedule_commands_name_an_older_supervisor_that_lacks_them() {
-    let k = Kitchen::new();
-    let home = k.home.path().join("kitchens/legacy");
-    fs::create_dir_all(&home).unwrap();
-    fs::write(
-        home.join("project.json"),
-        json!({"name":"legacy","cwd":k.cwd}).to_string(),
-    )
-    .unwrap();
-    let socket = runtime::socket_path(&home, "control.sock").unwrap();
-    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    let old = thread::spawn(move || {
-        use std::io::{BufRead, BufReader};
-        let (stream, _) = listener.accept().unwrap();
-        let mut line = String::new();
-        BufReader::new(&stream).read_line(&mut line).unwrap();
-        let refused = json!({"version":5,"error":"UNSUPPORTED: this kitchen doesn't know the request op \"schedule-ls\"."});
-        writeln!(&stream, "{refused}").unwrap();
-    });
-    let out = k
-        .command()
-        .args(["--kitchen", "legacy", "schedule", "ls"])
-        .output()
-        .unwrap();
-    old.join().unwrap();
-    assert!(!out.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&out.stderr).trim(),
-        "ERR_KITCHEN UNSUPPORTED: This kitchen's supervisor does not support schedules. Restart the supervisor with a version that supports `kitchen schedule`."
-    );
+        let socket = runtime::socket_path(&home, "control.sock").unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let old = thread::spawn(move || {
+            use std::io::{BufRead, BufReader};
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let refused = json!({"version":2,"error":format!("UNSUPPORTED: this kitchen doesn't know the request op \"{op}\".")});
+            writeln!(&stream, "{refused}").unwrap();
+            line
+        });
+        let out = k
+            .command()
+            .args(["--kitchen", "legacy"])
+            .args(args)
+            .output()
+            .unwrap();
+        let asked: Value = serde_json::from_str(&old.join().unwrap()).unwrap();
+        assert_eq!(asked["op"], op);
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stderr).trim(), stderr);
+    }
 }
 
 #[test]

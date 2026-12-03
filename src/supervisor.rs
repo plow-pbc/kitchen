@@ -1365,10 +1365,7 @@ impl Supervisor {
                 let notice = format!(
                     "Schedule {0} paused after three unsuccessful cook runs without a completed run between them. Check ticket {1}. After fixing the cause, run `kitchen schedule resume -- {0}`.",
                     s.name,
-                    s.counted
-                        .as_deref()
-                        .map(crate::state::short)
-                        .unwrap_or_default()
+                    crate::state::short(s.counted.as_deref().expect("count sets counted"))
                 );
                 pause = Some((reason, notice));
             } else if now >= s.next_run {
