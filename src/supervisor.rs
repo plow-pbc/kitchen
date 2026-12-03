@@ -48,9 +48,14 @@ struct Relaunch {
 #[derive(Default)]
 struct Changes {
     epoch: String,
+    /// The last read; every read from 1 up to it has given out its cursor or could have.
     seq: u64,
     tickets: Vec<(u64, Ticket)>,
     reports: Vec<(u64, crate::state::Report)>,
+    /// Each report ID with one more than the longest prefix it shares with another; a report
+    /// shows that many characters of its ID, at least 8. A report's ID never changes, so only the
+    /// IDs next to a new one in sorted order can grow, and a read looks up each ID once.
+    ids: std::collections::BTreeMap<String, usize>,
     /// Each report's shown ID length, which grows when a later report shares its prefix.
     shown: Vec<usize>,
 }
@@ -70,13 +75,16 @@ impl Changes {
             changed
         }
         let next = self.seq + 1;
+        for r in &state.reports {
+            self.add_id(&r.id);
+        }
         let mut changed = diff(&mut self.tickets, &state.tickets, next);
         changed |= diff(&mut self.reports, &state.reports, next);
-        let shown: Vec<_> = state
+        let shown = state
             .reports
             .iter()
-            .map(|r| r.prefix(&state.reports).len())
-            .collect();
+            .map(|r| self.ids[&r.id].max(8).min(r.id.len()));
+        let shown: Vec<_> = shown.collect();
         for (i, len) in shown.iter().enumerate() {
             if self.shown.get(i).is_some_and(|old| old != len) {
                 self.reports[i].0 = next;
@@ -84,18 +92,47 @@ impl Changes {
             }
         }
         self.shown = shown;
-        if changed {
+        // The first read counts even with nothing to see, so no cursor names the time before it.
+        if changed || self.seq == 0 {
             self.seq = next;
         }
     }
+    fn add_id(&mut self, id: &str) {
+        use std::ops::Bound::{Excluded, Unbounded};
+        if self.ids.contains_key(id) {
+            return;
+        }
+        let before = self
+            .ids
+            .range::<str, _>((Unbounded, Excluded(id)))
+            .next_back();
+        let after = self.ids.range::<str, _>((Excluded(id), Unbounded)).next();
+        let neighbours: Vec<_> = [before, after]
+            .into_iter()
+            .flatten()
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut longest = 0;
+        for other in neighbours {
+            let shared = 1 + id
+                .bytes()
+                .zip(other.bytes())
+                .take_while(|(a, b)| a == b)
+                .count();
+            longest = longest.max(shared);
+            let theirs = self.ids.get_mut(&other).unwrap();
+            *theirs = (*theirs).max(shared);
+        }
+        self.ids.insert(id.to_owned(), longest);
+    }
     /// The read a cursor names, refused unless this run gave it out.
-    fn after(&self, cursor: &str) -> Result<u64> {
+    fn after(&self, cursor: &str, kitchen: &str) -> Result<u64> {
         cursor
             .split_once('.')
             .filter(|(epoch, _)| *epoch == self.epoch)
             .and_then(|(_, seq)| seq.parse().ok())
-            .filter(|seq| *seq <= self.seq)
-            .with_context(|| format!("Refused: cursor {cursor:?} isn't from this supervisor (it may have restarted since); read kitchen status --full again and continue from its cursor"))
+            .filter(|seq| (1..=self.seq).contains(seq))
+            .with_context(|| format!("Refused: cursor {cursor:?} isn't from this supervisor (it may have restarted since); read kitchen --kitchen-id {kitchen} status --full again and continue from its cursor"))
     }
 }
 fn cant_restart(name: &str, e: &anyhow::Error) -> String {
@@ -179,15 +216,15 @@ impl Supervisor {
                 .join(" ")
         })
     }
-    /// The full status, with only the tickets and reports whose index the filters keep, and the
-    /// cursor for a later `status --since`.
+    /// The full status, with only the tickets and reports whose index the filters keep, and with
+    /// `cursor` the cursor for a later `status --since`.
     fn full(
         &mut self,
+        cursor: bool,
         ticket: impl Fn(usize) -> bool,
         report: impl Fn(usize) -> bool,
     ) -> Result<Value> {
         let attach = self.attach_command();
-        let cursor = format!("{}.{}", self.changes.epoch, self.changes.seq);
         let (all, reports) = (&self.state.tickets, &self.state.reports);
         let tickets: Vec<_> = (0..all.len())
             .filter(|i| ticket(*i))
@@ -195,12 +232,18 @@ impl Supervisor {
             .collect();
         let reports: Vec<_> = (0..reports.len())
             .filter(|i| report(*i))
-            .map(|i| reports[i].public(reports))
+            .map(|i| {
+                let mut report = reports[i].public(reports);
+                report["full_id"] = json!(reports[i].id);
+                report
+            })
             .collect();
         let agents:Vec<_>=self.state.agents.values().map(|a|json!({"agent":a,"alive":a.handle.alive(&mut *self.host),"view":a.handle.view(&*self.host)})).collect();
-        Ok(
-            json!({"kitchen":crate::project::read(&self.home).ok(),"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"supervisor_pid":std::process::id(),"agents":agents,"tickets":tickets,"reports":reports,"cursor":cursor}),
-        )
+        let mut status = json!({"kitchen":crate::project::read(&self.home).ok(),"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"supervisor_pid":std::process::id(),"agents":agents,"tickets":tickets,"reports":reports});
+        if cursor {
+            status["cursor"] = json!(format!("{}.{}", self.changes.epoch, self.changes.seq));
+        }
+        Ok(status)
     }
     fn interrupt(&mut self, name: &str, reason: &str) {
         let ids: Vec<_> = self
@@ -915,33 +958,40 @@ impl Supervisor {
                     );
                 }
                 self.changes.observe(&self.state);
-                self.full(|_| true, |_| true)
+                self.full(true, |_| true, |_| true)
             }
             Request::StatusChanges { since, tickets } => {
-                self.changes.observe(&self.state);
-                let (t, r): (Vec<_>, Vec<_>) = if let Some(since) = since {
-                    let after = self.changes.after(since)?;
-                    let t = self.changes.tickets.iter().map(|x| x.0 > after);
-                    (
-                        t.collect(),
-                        self.changes.reports.iter().map(|x| x.0 > after).collect(),
-                    )
-                } else {
-                    let is = |id: &str, t: &Ticket| t.id == id || short(&t.id) == id;
-                    let all = &self.state.tickets;
-                    if let Some(id) = tickets.iter().find(|id| !all.iter().any(|t| is(id, t))) {
-                        bail!("unknown ticket {id}");
+                if let Some(since) = since {
+                    let kitchen = self.home.file_name().unwrap_or_default().to_string_lossy();
+                    let after = self.changes.after(since, &kitchen)?;
+                    self.changes.observe(&self.state);
+                    let (t, r) = (&self.changes.tickets, &self.changes.reports);
+                    let t: Vec<_> = t.iter().map(|x| x.0 > after).collect();
+                    let r: Vec<_> = r.iter().map(|x| x.0 > after).collect();
+                    return self.full(true, |i| t[i], |i| r[i]);
+                }
+                let all = &self.state.tickets;
+                let mut ids = Vec::new();
+                for id in tickets {
+                    let mut named: Vec<_> = all.iter().filter(|t| t.id == *id).collect();
+                    if named.is_empty() {
+                        named = all.iter().filter(|t| short(&t.id) == id).collect();
                     }
-                    let named = |t: &&Ticket| tickets.iter().any(|id| is(id, t));
-                    let ids: Vec<_> = all.iter().filter(named).map(|t| &t.id).collect();
-                    let r = self.state.reports.iter();
-                    let r = r.map(|r| r.ticket.as_ref().is_some_and(|id| ids.contains(&id)));
-                    (
-                        all.iter().map(|t| ids.contains(&&t.id)).collect(),
-                        r.collect(),
-                    )
-                };
-                self.full(|i| t[i], |i| r[i])
+                    match named.as_slice() {
+                        [] => bail!("unknown ticket {id}"),
+                        [t] => ids.push(&t.id),
+                        _ => bail!(
+                            "ambiguous ticket {id}: {} tickets have that ID; name one by its full ID",
+                            named.len()
+                        ),
+                    }
+                }
+                let r = self.state.reports.iter();
+                let r: Vec<_> = r
+                    .map(|r| r.ticket.as_ref().is_some_and(|id| ids.contains(&id)))
+                    .collect();
+                let t: Vec<_> = all.iter().map(|t| ids.contains(&&t.id)).collect();
+                self.full(false, |i| t[i], |i| r[i])
             }
             Request::Attach { name: None } => Ok(json!({"attach":self.host.attach_kitchen()?})),
             Request::Attach { name: Some(name) } => {

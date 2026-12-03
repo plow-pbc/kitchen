@@ -1607,8 +1607,15 @@ fn status_since_refuses_a_cursor_this_supervisor_never_gave_out() {
         Box::new(crate::host::Multiplexer::new(home.path()).unwrap()),
     )
     .unwrap();
+    // The next read's cursor is refused even once a change would make the read that issues it.
+    let (_, seq) = cursor.split_once('.').unwrap();
+    let next = format!("{epoch}.{}", seq.parse::<u64>().unwrap() + 1);
+    s.state.reports.clear();
+    s.state.report("t1", "done".into(), "completed");
     let errors = [
         since(&mut s, "garbage"),
+        since(&mut s, &format!("{epoch}.0")),
+        since(&mut s, &next),
         since(&mut s, &format!("{epoch}.99")),
         since(&mut s, &format!("{epoch}.x")),
         since(&mut restarted, &cursor),
@@ -1616,8 +1623,13 @@ fn status_since_refuses_a_cursor_this_supervisor_never_gave_out() {
     for error in errors {
         let error = format!("{:#}", error.unwrap_err());
         assert!(error.starts_with("Refused: cursor"), "{error}");
-        assert!(error.contains("kitchen status --full"), "{error}");
+        assert!(
+            error.contains("kitchen --kitchen-id test status --full"),
+            "{error}"
+        );
     }
+    // The change is still there for the cursor that was given out.
+    assert_eq!(ids(&since(&mut s, &cursor).unwrap(), "tickets"), ["t1"]);
 }
 #[test]
 fn status_tickets_lists_only_the_named_tickets_and_their_reports() {
@@ -1635,11 +1647,21 @@ fn status_tickets_lists_only_the_named_tickets_and_their_reports() {
     assert_eq!(ids(&v, "tickets"), ["01234567"]);
     assert_eq!(v["reports"].as_array().unwrap().len(), 1);
     assert_eq!(v["reports"][0]["text"], "other");
-    assert!(v["cursor"].is_string());
+    // A filtered reply gives no cursor: polling from it would skip what the filter left out.
+    assert!(v.get("cursor").is_none(), "{v}");
     let v = tickets(&mut s, &["t1", "01234567"]).unwrap();
     assert_eq!(ids(&v, "tickets"), ["t1", "01234567"]);
     let error = format!("{:#}", tickets(&mut s, &["t1", "nope"]).unwrap_err());
     assert_eq!(error, "unknown ticket nope");
+    // A shared short ID names no ticket; a full ID names its own.
+    let mut twin = s.state.tickets[1].clone();
+    twin.id = "0123456700000000".into();
+    s.state.tickets.push(twin);
+    let error = format!("{:#}", tickets(&mut s, &["01234567"]).unwrap_err());
+    assert!(error.starts_with("ambiguous ticket 01234567"), "{error}");
+    let v = tickets(&mut s, &["0123456789abcdef"]).unwrap();
+    assert_eq!(v["tickets"].as_array().unwrap().len(), 1);
+    assert_eq!(v["reports"][0]["text"], "other");
 }
 #[test]
 fn status_since_returns_a_report_whose_shown_id_grew() {
@@ -1655,6 +1677,36 @@ fn status_since_returns_a_report_whose_shown_id_grew() {
     s.state.reports.push(second);
     let v = since(&mut s, full["cursor"].as_str().unwrap()).unwrap();
     assert_eq!(ids(&v, "reports"), ["12345678a", "12345678b"]);
+    // The full ID stays the same while the shown one grows.
+    assert_eq!(full["reports"][0]["full_id"], s.state.reports[0].id);
+    assert_eq!(v["reports"][0]["full_id"], s.state.reports[0].id);
+}
+#[test]
+fn status_reads_track_shown_report_ids_as_reports_arrive() {
+    let (_home, mut s) = active();
+    let template = {
+        s.state.report("t1", "first".into(), "completed");
+        s.state.reports.pop().unwrap()
+    };
+    let batches: [&[&str]; 4] = [
+        &["aaaaaaaa1", "bbbbbbbbbbbb"],
+        &["aaaaaaaa2", "aaaaaaaa1"],
+        &["bbbbbbbbbbbbc", "abc", "aaaaaaaa1x", "bbbbbbbb"],
+        &["bbbbbbbbbbbbcd", "zzzz"],
+    ];
+    for batch in batches {
+        for id in batch {
+            let mut r = template.clone();
+            r.id = (*id).into();
+            s.state.reports.push(r);
+        }
+        s.command(&request(json!({"op":"status","full":true})))
+            .unwrap();
+        let expected: Vec<_> = (s.state.reports.iter())
+            .map(|r| r.prefix(&s.state.reports).len())
+            .collect();
+        assert_eq!(s.changes.shown, expected, "after {batch:?}");
+    }
 }
 /// The shape a lost outcome leaves, as seen on a sous stuck for a day: `<id>.json` and the
 /// `<id>.claimed` folder with no `.accepted` or `.refused`, while its mod kept delivering reports.

@@ -120,11 +120,12 @@ enum Action {
         /// Only names, states and ids: who is busy, and who ticketed or reported to whom and when. No text.
         #[arg(long, conflicts_with = "full")]
         metadata: bool,
-        /// Only tickets and reports added or changed since this cursor, from an earlier --full
-        /// reply's `cursor`. A cursor from before the supervisor restarted is refused.
+        /// Only tickets and reports added or changed since this cursor. Polling starts from the
+        /// `cursor` of a plain --full reply and continues from each reply's own. A cursor this
+        /// supervisor never gave out, or one from before it restarted, is refused.
         #[arg(long, requires = "full", conflicts_with = "tickets")]
         since: Option<String>,
-        /// Only these tickets (comma-separated IDs) and their reports.
+        /// Only these tickets (comma-separated IDs) and their reports. The reply has no cursor.
         #[arg(long, requires = "full", value_delimiter = ',')]
         tickets: Option<Vec<String>>,
     },
