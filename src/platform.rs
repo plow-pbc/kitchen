@@ -699,43 +699,6 @@ impl Process {
             stop(self.pid);
         }
     }
-    /// Kills the process and the children in its process group first, since they would outlive
-    /// it: kitchen open runs Claude so. A detached child, like a supervisor, has its own group.
-    pub fn kill(&self) {
-        if !self.alive() {
-            return;
-        }
-        // SAFETY: getpgid takes a plain integer and touches no memory.
-        let group = |pid: u32| unsafe { libc::getpgid(pid as libc::pid_t) };
-        for child in children(self.pid) {
-            if group(child) == group(self.pid) {
-                kill(child);
-            }
-        }
-        kill(self.pid);
-    }
-}
-#[cfg(target_os = "macos")]
-fn children(pid: u32) -> Vec<u32> {
-    let mut pids = vec![0 as libc::pid_t; 4096];
-    let size = (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
-    // SAFETY: the pointer and size describe `pids`, which the kernel fills with at most `size` bytes.
-    let n = unsafe { libc::proc_listchildpids(pid as libc::pid_t, pids.as_mut_ptr().cast(), size) };
-    pids.truncate(n.clamp(0, pids.len() as libc::c_int) as usize);
-    pids.into_iter()
-        .filter(|p| *p > 0)
-        .map(|p| p as u32)
-        .collect()
-}
-#[cfg(target_os = "linux")]
-fn children(pid: u32) -> Vec<u32> {
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return Vec::new();
-    };
-    (entries.flatten())
-        .filter_map(|e| e.file_name().to_str()?.parse().ok())
-        .filter(|child| process_parent(*child) == Some(pid))
-        .collect()
 }
 #[cfg(target_os = "macos")]
 fn process_info(pid: u32) -> Option<libc::proc_bsdinfo> {
@@ -810,6 +773,14 @@ pub fn parent_pid() -> u32 {
     unsafe { libc::getppid() as u32 }
 }
 
+/// The process that owns a foreground sous's hooks. kitchen open runs the sous's Claude as its
+/// child, so for a terminal process running kitchen, that is its child above `parent`.
+pub fn sous_process(parent: u32, terminal: u32) -> Option<u32> {
+    match process_path(terminal).is_some_and(|p| Some(p) == process_path(std::process::id())) {
+        true => child_toward(parent, terminal),
+        false => Some(terminal),
+    }
+}
 // A nested agent shares the launch environment but is the closest matching executable.
 pub fn owned_hook(mut parent: u32, owner: u32) -> bool {
     let Some(executable) = process_path(owner) else {
@@ -828,6 +799,20 @@ pub fn owned_hook(mut parent: u32, owner: u32) -> bool {
         parent = next;
     }
     false
+}
+/// The ancestor of `pid`, or `pid` itself, whose parent is `ancestor`.
+fn child_toward(mut pid: u32, ancestor: u32) -> Option<u32> {
+    while pid > 1 {
+        let next = process_parent(pid)?;
+        if next == ancestor {
+            return Some(pid);
+        }
+        if next == pid {
+            return None;
+        }
+        pid = next;
+    }
+    None
 }
 #[cfg(target_os = "macos")]
 fn process_path(pid: u32) -> Option<PathBuf> {

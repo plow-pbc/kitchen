@@ -1465,38 +1465,6 @@ fn a_relaunch_keeps_answering_through_a_slow_login_check_and_exit() {
     platform::kill(pid);
 }
 #[test]
-fn a_forced_relaunch_kill_also_ends_the_claude_a_foreground_open_runs() {
-    let (home, mut s, perl) = slow_relaunch(|| Ok(()));
-    platform::kill(perl);
-    // A kitchen open that ignores the stop, and the Claude it runs in its own process group.
-    let pid_file = home.path().join("claude.pid");
-    let open = r#"$SIG{TERM} = "IGNORE"; my $c = fork(); if (!$c) { sleep 30; exit }
-        open(my $f, ">", "$ARGV[0].tmp"); print $f $c; close $f; rename "$ARGV[0].tmp", $ARGV[0]; sleep 30"#;
-    let open = std::process::Command::new("perl")
-        .args(["-e", open])
-        .arg(&pid_file)
-        .spawn()
-        .unwrap();
-    while !pid_file.exists() {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let claude: u32 = fs::read_to_string(&pid_file).unwrap().parse().unwrap();
-    let claude = platform::Process::capture(claude).unwrap();
-    s.host = Box::new(SlowExit(open, false));
-    relaunch(&mut s);
-    let r = s
-        .relaunch
-        .as_mut()
-        .expect("stopped and waiting for its exit");
-    r.since -= Duration::from_secs(10);
-    s.relaunch_without_mod().unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
-    while claude.alive() && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(!claude.alive(), "the forced kill left its Claude running");
-}
-#[test]
 fn a_folder_deleted_during_the_login_check_stops_nothing() {
     let (home, mut s, pid) = slow_relaunch(|| {
         std::thread::sleep(Duration::from_millis(300));

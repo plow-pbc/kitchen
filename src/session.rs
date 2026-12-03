@@ -96,7 +96,11 @@ impl Handle {
         match self {
             Self::Starting => false,
             Self::Hosted(h) => host.owns_hook(h, parent),
-            Self::Terminal(p) => p.alive() && crate::platform::owned_hook(parent, p.pid),
+            Self::Terminal(p) => {
+                p.alive()
+                    && crate::platform::sous_process(parent, p.pid)
+                        .is_some_and(|owner| crate::platform::owned_hook(parent, owner))
+            }
         }
     }
     pub fn alive(&self, host: &mut dyn Host) -> bool {

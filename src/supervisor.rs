@@ -225,7 +225,7 @@ impl Supervisor {
             let (process, waited) = (r.process.as_ref().unwrap(), r.since.elapsed());
             if process.alive() && waited < Duration::from_secs(12) {
                 if waited >= Duration::from_secs(10) {
-                    process.kill();
+                    platform::kill(process.pid);
                 }
                 self.relaunch = Some(r);
                 return Ok(());

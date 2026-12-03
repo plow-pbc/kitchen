@@ -4046,6 +4046,57 @@ fn foreground_open_passes_signals_to_its_sous_and_ends_as_it_did() {
 }
 
 #[test]
+fn a_claude_nested_in_a_foreground_sous_cannot_take_over_its_session() {
+    let k = Kitchen::new();
+    let mut open = k
+        .command()
+        .arg("open")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !k.command().arg("status").output().unwrap().status.success() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(30));
+    }
+    let ready = |s: &Value| {
+        s["agents"].as_array().is_some_and(|agents| {
+            agents
+                .iter()
+                .any(|a| a["agent"]["name"] == "sous" && a["agent"]["ready"] == true)
+        })
+    };
+    let state = k.wait(ready);
+    let sous = agent(&state, "sous").clone();
+    k.send(&sous, "NESTED_SESSION");
+    let execution = sous["execution"].as_str().unwrap();
+    let ran = k
+        .instance()
+        .join("agents")
+        .join(execution)
+        .join("nested-ran");
+    let start = Instant::now();
+    while !ran.exists() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(30));
+    }
+    // Give the supervisor time to take in the nested SessionStart, if it was let through.
+    let start = Instant::now();
+    let mut state = k.call(&["status", "--full"]);
+    while agent(&state, "sous")["session"] == sous["session"]
+        && start.elapsed() < Duration::from_secs(2)
+    {
+        thread::sleep(Duration::from_millis(50));
+        state = k.call(&["status", "--full"]);
+    }
+    unsafe { libc::kill(open.id() as i32, libc::SIGTERM) };
+    open.wait().unwrap();
+    assert_eq!(agent(&state, "sous")["session"], sous["session"]);
+    assert_eq!(agent(&state, "sous")["transcript"], sous["transcript"]);
+}
+
+#[test]
 fn open_points_to_the_terminal_already_running_the_sous() {
     let k = Kitchen::new();
     let mut foreground = k
