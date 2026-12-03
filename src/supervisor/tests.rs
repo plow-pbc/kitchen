@@ -1641,3 +1641,18 @@ fn status_tickets_lists_only_the_named_tickets_and_their_reports() {
     let error = format!("{:#}", tickets(&mut s, &["t1", "nope"]).unwrap_err());
     assert_eq!(error, "unknown ticket nope");
 }
+#[test]
+fn status_since_returns_a_report_whose_shown_id_grew() {
+    let (_home, mut s) = active();
+    s.state.report("t1", "first".into(), "completed");
+    s.state.reports[0].id = "12345678a00000000000000000000000".into();
+    let full = s
+        .command(&request(json!({"op":"status","full":true})))
+        .unwrap();
+    assert_eq!(ids(&full, "reports"), ["12345678"]);
+    let mut second = s.state.reports[0].clone();
+    second.id = "12345678b00000000000000000000000".into();
+    s.state.reports.push(second);
+    let v = since(&mut s, full["cursor"].as_str().unwrap()).unwrap();
+    assert_eq!(ids(&v, "reports"), ["12345678a", "12345678b"]);
+}

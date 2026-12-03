@@ -51,6 +51,8 @@ struct Changes {
     seq: u64,
     tickets: Vec<(u64, Ticket)>,
     reports: Vec<(u64, crate::state::Report)>,
+    /// Each report's shown ID length, which grows when a later report shares its prefix.
+    shown: Vec<usize>,
 }
 impl Changes {
     fn observe(&mut self, state: &State) {
@@ -68,8 +70,21 @@ impl Changes {
             changed
         }
         let next = self.seq + 1;
-        let tickets = diff(&mut self.tickets, &state.tickets, next);
-        if diff(&mut self.reports, &state.reports, next) || tickets {
+        let mut changed = diff(&mut self.tickets, &state.tickets, next);
+        changed |= diff(&mut self.reports, &state.reports, next);
+        let shown: Vec<_> = state
+            .reports
+            .iter()
+            .map(|r| r.prefix(&state.reports).len())
+            .collect();
+        for (i, len) in shown.iter().enumerate() {
+            if self.shown.get(i).is_some_and(|old| old != len) {
+                self.reports[i].0 = next;
+                changed = true;
+            }
+        }
+        self.shown = shown;
+        if changed {
             self.seq = next;
         }
     }
