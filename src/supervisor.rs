@@ -14,6 +14,20 @@ use std::{
     time::Duration,
 };
 
+/// Seconds since kitchen posted the agent's Claude ticket, once it has gone unconfirmed past
+/// `claude::UNCONFIRMED`: the ticket is stuck in delivery.
+fn delivering_seconds(home: &Path, state: &State, a: &Agent) -> Option<u64> {
+    let t = state
+        .tickets
+        .iter()
+        .find(|t| a.active.as_ref() == Some(&t.id))?;
+    if t.status != "delivering" || a.backend != Backend::Claude {
+        return None;
+    }
+    let age = claude::posted_for(home, a, &t.id)?;
+    (age > claude::UNCONFIRMED).then_some(age.as_secs())
+}
+
 pub struct Supervisor {
     pub home: PathBuf,
     pub state: State,
@@ -810,11 +824,8 @@ impl Supervisor {
                         if let Some(at) = active.and_then(|t| t.queued_at) {
                             row["active_seconds"] = json!(crate::pause::now().saturating_sub(at));
                         }
-                        // A Claude ticket its mod has left unconfirmed this long is stuck in delivery.
-                        if let Some(t) = active.filter(|t| t.status == "delivering" && a.backend == Backend::Claude)
-                            && let Some(age) = claude::posted_for(&self.home, a, &t.id).filter(|age| *age > claude::UNCONFIRMED)
-                        {
-                            row["delivering_seconds"] = json!(age.as_secs());
+                        if let Some(seconds) = delivering_seconds(&self.home, &self.state, a) {
+                            row["delivering_seconds"] = json!(seconds);
                         }
                         if a.permissions != Permissions::Auto {
                             row["permissions"] = json!(a.permissions);
@@ -825,7 +836,7 @@ impl Supervisor {
                         json!({"kitchen":crate::project::read(&self.home)?,"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"agents":agents,"unread":self.state.reports.iter().filter(|r|!r.acknowledged).count()}),
                     );
                 }
-                let agents:Vec<_>=self.state.agents.values().map(|a|json!({"agent":a,"alive":a.handle.alive(&mut *self.host),"view":a.handle.view(&*self.host)})).collect();
+                let agents:Vec<_>=self.state.agents.values().map(|a|json!({"agent":a,"alive":a.handle.alive(&mut *self.host),"view":a.handle.view(&*self.host),"delivering_seconds":delivering_seconds(&self.home, &self.state, a)})).collect();
                 Ok(
                     json!({"kitchen":crate::project::read(&self.home).ok(),"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"supervisor_pid":std::process::id(),"agents":agents,"tickets":self.state.tickets.iter().map(crate::state::Ticket::public).collect::<Vec<_>>(),"reports":self.state.reports.iter().map(|r|r.public(&self.state.reports)).collect::<Vec<_>>()}),
                 )
@@ -1159,6 +1170,10 @@ impl Supervisor {
                 let Some(t) = self.state.tickets.iter_mut().find(|t| t.id == ticket) else {
                     return;
                 };
+                // An outcome after the timeout settles what the timeout left blocked.
+                if a.blocked.as_ref().is_some_and(|b| b.id == ticket) {
+                    a.blocked = None;
+                }
                 match refused {
                     None if name == "sous" => (t.status, a.active) = ("completed".into(), None),
                     None => t.status = "delivered".into(),
@@ -1169,20 +1184,28 @@ impl Supervisor {
                     }
                 }
             }
-            // The sous's turn, if it ran, needs nothing more, so its queue moves on. A cook's
-            // reply would end its ticket, so a cook with no ticket turn waits for the operator.
+            // The sous's turn, if it ran, needs nothing more, so its queue moves on; a turn of
+            // its own that is running stays tracked. A cook's reply would end its ticket, so a
+            // cook waits for the operator.
             Lifecycle::Unconfirmed { ticket } => {
                 let short = crate::state::short(&ticket);
                 let lost = format!(
-                    "Claude took ticket {short} but its turn was not seen to start within 2 minutes"
+                    "Kitchen could not confirm delivery of ticket {short} after two minutes."
                 );
                 if name == "sous" {
-                    self.free(name, &format!("{lost}; it may have run"));
-                } else if a.ticket_prompt.is_none() {
+                    a.active = None;
+                    if a.prompt.is_none() {
+                        a.busy = false;
+                    }
                     let text = format!(
-                        "{lost}. If it did not run, free the cook with kitchen release {name}."
+                        "Kitchen stopped waiting for confirmation of ticket {short} after two minutes. The ticket may already have run or may still start. Check the sous's conversation before sending it again."
                     );
-                    self.state.block(name, ticket, text);
+                    self.state.report(&ticket, text, "interrupted");
+                } else {
+                    let text = format!(
+                        "{lost}\nCheck the cook's screen with `kitchen peek {name}`. To let its queue continue, run `kitchen release {name}`. The original ticket may still start after release."
+                    );
+                    self.state.block_with(name, ticket, lost, text);
                 }
             }
             Lifecycle::Notice { key, text, outcome } => {
@@ -1562,11 +1585,11 @@ impl Supervisor {
             if claude.is_some_and(|a| claude::posted(&self.home, a, &id)) {
                 continue;
             }
-            self.state.report(
-                &id,
-                "supervisor restarted during delivery; ticket was not resent".into(),
-                "interrupted",
+            let text = format!(
+                "After restarting, Kitchen could not confirm delivery of ticket {}. Kitchen did not resend it. Check the agent's conversation before sending it again.",
+                crate::state::short(&id)
             );
+            self.state.report(&id, text, "interrupted");
             for a in self.state.agents.values_mut() {
                 if a.active.as_deref() == Some(&id) {
                     a.active = None;

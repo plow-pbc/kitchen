@@ -35,7 +35,7 @@ export const register: Register = on => {
       try {
         await $.fs.write(`${box}/${key}.${outcome}`, detail)
       } catch (error) {
-        $.ui.toast(`kitchen could not record delivery ${key}: ${String(error)}`)
+        $.ui.toast(`Kitchen could not record the delivery result (${key}: ${String(error)})`)
       }
     }
     let running = false

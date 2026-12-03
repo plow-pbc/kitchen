@@ -651,7 +651,12 @@ fn a_supervisor_crash_mid_delivery_never_resends_a_ticket() {
         let received = fs::read_to_string(mailbox.parent().unwrap().join("received.jsonl"))
             .unwrap_or_default();
         assert_eq!(report["outcome"], "interrupted");
-        assert!(report["text"].as_str().unwrap().contains("not resent"));
+        assert!(
+            report["text"]
+                .as_str()
+                .unwrap()
+                .contains("Kitchen did not resend it")
+        );
         assert!(!received.contains("must not resend"), "{received}");
     }
 }
@@ -1405,9 +1410,19 @@ fn notices_from_a_peer_agent_and_from_outside_ask_for_no_reply() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+    // Refused as usage before any kitchen is looked up, so also where there is none.
+    let unselected = k
+        .command()
+        .current_dir(&elsewhere)
+        .args(["ticket", "eng", "--notice", "TO_A_COOK"])
+        .output()
+        .unwrap();
+    assert_eq!(unselected.status.code(), Some(2));
     let refused = notice(None, "eng", &[], "TO_A_COOK");
+    assert_eq!(refused.status.code(), Some(2));
     assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("--notice is for tickets to a sous only")
+        String::from_utf8_lossy(&refused.stderr)
+            .starts_with("ERR_USAGE Use `--notice` with `kitchen ticket sous`.")
     );
     let both = notice(Some(&peer), "sous", &["--reply-to", "abc"], "BOTH");
     assert!(!both.status.success());
@@ -1441,7 +1456,7 @@ fn notices_from_a_peer_agent_and_from_outside_ask_for_no_reply() {
         assert_eq!(
             content,
             format!(
-                "Kitchen ticket {short}\nFrom: {from}\nNotice: information only. This is not a new work ticket; do not answer it.\n{text}"
+                "Kitchen ticket {short}\nFrom: {from}\nNotice. Read this update without replying.\n{text}"
             )
         );
     }

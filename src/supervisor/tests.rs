@@ -1550,53 +1550,99 @@ fn close_waits_for_a_claude_the_relaunch_stopped_even_after_a_restart() {
     );
     platform::kill(pid);
 }
+/// Agent `name` with ticket t1 posted and claimed, and t2 queued behind it; returns its mailbox.
+fn claimed_ticket(name: &str) -> (TestHome, Supervisor, PathBuf) {
+    let (home, mut s) = active();
+    let mut mailbox = idle_with_queued_ticket(&mut s);
+    if name == "sous" {
+        let mut sous = s.state.agents.remove("eng").unwrap();
+        (sous.name, sous.execution) = ("sous".into(), "sous-session".into());
+        s.state.agents.insert("sous".into(), sous);
+        s.state.tickets[0].cook = "sous".into();
+        mailbox = s.home.join("agents/sous-session/mailbox");
+    }
+    let mut next = s.state.tickets[0].clone();
+    next.id = "t2".into();
+    s.state.tickets.push(next);
+    s.tick().unwrap();
+    fs::create_dir(mailbox.join("t1.claimed")).unwrap();
+    (home, s, mailbox)
+}
+fn backdate(path: &Path, seconds: u64) {
+    let file = fs::File::open(path).unwrap();
+    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(seconds))
+        .unwrap();
+}
+
 /// The shape a lost outcome leaves, as seen on a sous stuck for a day: `<id>.json` and the
 /// `<id>.claimed` folder with no `.accepted` or `.refused`, while its mod kept delivering reports.
 #[test]
 fn a_claimed_ticket_whose_outcome_was_lost_frees_the_sous_and_blocks_a_cook() {
     for name in ["sous", "eng"] {
-        let (_home, mut s) = active();
-        let mut mailbox = idle_with_queued_ticket(&mut s);
-        if name == "sous" {
-            let mut sous = s.state.agents.remove("eng").unwrap();
-            (sous.name, sous.execution) = ("sous".into(), "sous-session".into());
-            s.state.agents.insert("sous".into(), sous);
-            s.state.tickets[0].cook = "sous".into();
-            mailbox = s.home.join("agents/sous-session/mailbox");
-        }
-        let mut next = s.state.tickets[0].clone();
-        next.id = "t2".into();
-        s.state.tickets.push(next);
-        s.tick().unwrap();
-        fs::create_dir(mailbox.join("t1.claimed")).unwrap();
-        // A fresh claim is the mod's to settle.
+        let (_home, mut s, mailbox) = claimed_ticket(name);
+        // A post that waited, then was claimed just now, has its full two minutes.
+        backdate(&mailbox.join("t1.json"), 180);
         s.tick().unwrap();
         assert_eq!(s.state.tickets[0].status, "delivering");
         assert!(s.state.reports.is_empty());
-        let posted = fs::File::options()
-            .write(true)
-            .open(mailbox.join("t1.json"))
-            .unwrap();
-        posted
-            .set_modified(std::time::SystemTime::now() - Duration::from_secs(180))
-            .unwrap();
         let status = s.command(&request(json!({"op":"status"}))).unwrap();
         let row = &status["agents"].as_array().unwrap()[0];
         assert!(row["delivering_seconds"].as_u64().unwrap() >= 180, "{row}");
+        let full = s
+            .command(&request(json!({"op":"status","full":true})))
+            .unwrap();
+        assert!(full["agents"][0]["delivering_seconds"].as_u64().unwrap() >= 180);
+        backdate(&mailbox.join("t1.claimed"), 121);
         s.tick().unwrap();
         s.tick().unwrap();
         let a = &s.state.agents[name];
+        let text = &s.state.reports[0].text;
         if name == "sous" {
             assert_eq!(s.state.tickets[0].status, "interrupted");
-            assert!(s.state.reports[0].text.ends_with("it may have run"));
+            assert!(
+                text.contains("may already have run or may still start"),
+                "{text}"
+            );
             assert_eq!(a.active.as_deref(), Some("t2"));
             assert!(mailbox.join("t2.json").exists());
         } else {
             assert_eq!(s.state.tickets[0].status, "delivering");
             assert_eq!(a.blocked.as_ref().unwrap().id, "t1");
-            assert!(s.state.reports[0].text.contains("kitchen release eng"));
+            let peek = text.find("kitchen peek eng").unwrap();
+            assert!(peek < text.find("kitchen release eng").unwrap(), "{text}");
             assert!(!mailbox.join("t2.json").exists());
+            // Blocked, the claim has nothing more to change, so polling raises no event to save.
+            assert!(s.claude.poll(&s.home, &s.state).unwrap().is_empty());
         }
         assert_eq!(s.state.reports.len(), 1);
     }
+}
+
+#[test]
+fn an_outcome_after_the_timeout_clears_the_block_it_caused() {
+    let (_home, mut s, mailbox) = claimed_ticket("eng");
+    backdate(&mailbox.join("t1.claimed"), 121);
+    s.tick().unwrap();
+    assert!(s.state.agents["eng"].blocked.is_some());
+    fs::write(mailbox.join("t1.refused"), "a prompt hook dropped it").unwrap();
+    s.tick().unwrap();
+    s.tick().unwrap();
+    assert_eq!(s.state.tickets[0].status, "failed");
+    assert!(s.state.agents["eng"].blocked.is_none());
+    assert!(mailbox.join("t2.json").exists());
+}
+
+#[test]
+fn a_sous_ticket_timing_out_leaves_the_sous_turn_that_is_running() {
+    let (_home, mut s, mailbox) = claimed_ticket("sous");
+    let a = s.state.agents.get_mut("sous").unwrap();
+    (a.busy, a.prompt) = (true, Some("typed".into()));
+    backdate(&mailbox.join("t1.claimed"), 121);
+    s.tick().unwrap();
+    s.tick().unwrap();
+    let a = &s.state.agents["sous"];
+    assert_eq!(s.state.tickets[0].status, "interrupted");
+    assert_eq!((a.busy, a.prompt.as_deref()), (true, Some("typed")));
+    assert!(a.released.is_none());
+    assert!(!mailbox.join("t2.json").exists());
 }
