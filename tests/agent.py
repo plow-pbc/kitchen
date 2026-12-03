@@ -61,7 +61,11 @@ hook('SessionStart', transcript_path=str(transcript))
 (mailbox / 'ready').write_text('test')
 def deliveries():
     while True:
-        names = {p.name for p in mailbox.iterdir()} if mailbox.is_dir() else set()
+        # A test can delete the mailbox at any moment, to stand for a session from before the mod.
+        try:
+            names = {p.name for p in mailbox.iterdir()}
+        except FileNotFoundError:
+            names = set()
         for name in sorted(names):
             if name.endswith('.json') and name[:-5] + '.claimed' not in names:
                 try:
