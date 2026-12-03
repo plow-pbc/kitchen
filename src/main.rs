@@ -177,23 +177,7 @@ enum Action {
 #[derive(Subcommand)]
 enum ScheduleAction {
     /// Ticket an agent every DURATION, or at a local time on some days.
-    Add {
-        name: String,
-        /// A fixed interval: a whole number of minutes, hours or days, such as 30m, 2h or 1d. At least 1m.
-        #[arg(long, required_unless_present = "at", conflicts_with = "at")]
-        every: Option<String>,
-        /// A 24-hour time HH:MM in this machine's time zone.
-        #[arg(long)]
-        at: Option<String>,
-        /// With --at: daily (the default), or days such as mon-fri or sat,sun.
-        #[arg(long, requires = "at")]
-        days: Option<String>,
-        /// The agent each run tickets.
-        #[arg(long, default_value = "sous")]
-        to: String,
-        /// The ticket text; each run's ticket starts with the line `Scheduled run: NAME`.
-        text: String,
-    },
+    Add(protocol::ScheduleAdd),
     /// List schedules with their next run, last ticket and any pause.
     Ls {
         /// Accepted for scripts that pass it: the list is always JSON.
@@ -448,21 +432,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Action::Reports { ack } => Request::Reports { ack },
         Action::Schedule { action } => match action {
-            ScheduleAction::Add {
-                name,
-                every,
-                at,
-                days,
-                to,
-                text,
-            } => Request::ScheduleAdd {
-                name,
-                every,
-                at,
-                days,
-                to,
-                text,
-            },
+            ScheduleAction::Add(add) => Request::ScheduleAdd(add),
             ScheduleAction::Ls { .. } => Request::ScheduleLs,
             ScheduleAction::Rm { name } => Request::ScheduleRm { name },
             ScheduleAction::Resume { name } => Request::ScheduleResume { name },

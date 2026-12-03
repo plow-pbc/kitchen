@@ -123,15 +123,8 @@ fn days_in(part: &str) -> Result<u8> {
         .fold(0, |set, d| set | 1 << d))
 }
 
-/// The first run after `now` for a new or resumed schedule.
-pub fn first_run(when: &When, now: u64) -> u64 {
-    match when {
-        When::Every(interval) => now + interval,
-        When::At { .. } => next_at(&chrono::Local, when, now),
-    }
-}
-/// The run after one due at `due` and fired at `now`. A late `--every` run counts its interval
-/// from now, so a long gap fires once rather than catching up.
+/// The run after one due at `due` and fired at `now`; a new or resumed schedule is due now. A
+/// late `--every` run counts its interval from now, so a long gap fires once rather than catching up.
 pub fn next_run(when: &When, due: u64, now: u64) -> u64 {
     match when {
         When::Every(interval) if due + interval > now => due + interval,
@@ -174,6 +167,30 @@ pub fn local(at: u64) -> String {
     at.to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
 }
 impl Schedule {
+    /// A schedule from `kitchen schedule add`, first due one run after `now`.
+    pub fn new(add: &crate::protocol::ScheduleAdd, now: u64) -> Result<Self> {
+        let when = When::parse(add.every.as_deref(), add.at.as_deref(), add.days.as_deref())?;
+        let name = &add.name;
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        {
+            bail!("a schedule name takes letters, digits, '.', '_' and '-'");
+        }
+        Ok(Schedule {
+            name: name.clone(),
+            next_run: next_run(&when, now, now),
+            when,
+            to: add.to.clone(),
+            text: add.text.clone(),
+            last_ticket: None,
+            last_skip: None,
+            failures: 0,
+            counted: None,
+            paused: None,
+        })
+    }
     pub fn public(&self, tickets: &[crate::state::Ticket]) -> Value {
         let last = self.last_ticket.as_ref().map(|id| {
             let state = tickets

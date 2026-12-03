@@ -106,17 +106,7 @@ pub enum Request {
         text: String,
         expect: String,
     },
-    ScheduleAdd {
-        name: String,
-        #[serde(default)]
-        every: Option<String>,
-        #[serde(default)]
-        at: Option<String>,
-        #[serde(default)]
-        days: Option<String>,
-        to: String,
-        text: String,
-    },
+    ScheduleAdd(ScheduleAdd),
     ScheduleRm {
         name: String,
     },
@@ -127,6 +117,26 @@ pub enum Request {
     /// An `op` this build does not know; `decode_request` refuses it, so the supervisor never sees it.
     #[serde(other)]
     Unknown,
+}
+
+/// `kitchen schedule add`'s arguments, which the supervisor checks: the CLI sends them as given.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, clap::Args)]
+pub struct ScheduleAdd {
+    pub name: String,
+    /// A fixed interval: a whole number of minutes, hours or days, such as 30m, 2h or 1d. At least 1m.
+    #[arg(long, required_unless_present = "at", conflicts_with = "at")]
+    pub every: Option<String>,
+    /// A 24-hour time HH:MM in this machine's time zone.
+    #[arg(long)]
+    pub at: Option<String>,
+    /// With --at: daily (the default), or days such as mon-fri or sat,sun.
+    #[arg(long, requires = "at")]
+    pub days: Option<String>,
+    /// The agent each run tickets.
+    #[arg(long, default_value = "sous")]
+    pub to: String,
+    /// The ticket text; each run's ticket starts with the line `Scheduled run: NAME`.
+    pub text: String,
 }
 
 /// Puts `version` first, ahead of the body's own fields.

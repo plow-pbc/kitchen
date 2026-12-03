@@ -42,6 +42,13 @@ const TICKETS = [
   // A cook gets no notices, so the line is its body.
   [`Kitchen ticket 2b3c4d5e\nFrom: web/eng\n${INFO}\nRelease 17 is out.`, `kitchen · web/eng · ${INFO}`],
   [`Kitchen ticket 2b3c4d5e\nFrom: web/sous\nAnswer to your ticket the one from noon. ${ANSWER}\nOk.`, 'kitchen · web/sous · Ok.'],
+  // A schedule's run, to a sous or a cook: its first line names the schedule the row shows.
+  ['Kitchen ticket 3c4d5e6f\nFrom: schedule:stand-up.2\nScheduled run: stand-up.2\nPlan the day.\nMore.', 'kitchen · schedule:stand-up.2 · Plan the day.'],
+  // A run line naming another schedule, or a run whose text is that line alone, is the body.
+  ['Kitchen ticket 3c4d5e6f\nFrom: schedule:a\nScheduled run: b\nPlan.', 'kitchen · schedule:a · Scheduled run: b'],
+  ['Kitchen ticket 3c4d5e6f\nFrom: schedule:a\nScheduled run: a', 'kitchen · schedule:a · Scheduled run: a'],
+  // A schedule's pause notice to the sous.
+  [`Kitchen ticket 4d5e6f7a\nFrom: schedule:a\n${INFO}\nschedule a can't fire: eng no longer exists; paused.`, "kitchen · schedule:a · schedule a can't fire: eng no longer exists; paused."],
 ] as const
 const row = (text: string, isExpanded = false, name = 'kitchen') => ({
   plugin: 'kitchen-view',

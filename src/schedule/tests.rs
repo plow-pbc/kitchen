@@ -130,7 +130,7 @@ fn exactly_one_of_every_and_at() {
 #[test]
 fn every_counts_from_the_due_time_unless_that_is_already_past() {
     let hour = When::Every(3600);
-    assert_eq!(first_run(&hour, 1000), 4600);
+    assert_eq!(next_run(&hour, 1000, 1000), 4600);
     // On time, and a few seconds late: the cadence holds.
     assert_eq!(next_run(&hour, 4600, 4600), 8200);
     assert_eq!(next_run(&hour, 4600, 4605), 8200);

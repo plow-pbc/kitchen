@@ -837,46 +837,18 @@ impl Supervisor {
                 };
                 Ok(json!({"attach":self.host.attach(h)?}))
             }
-            Request::ScheduleAdd {
-                name,
-                every,
-                at,
-                days,
-                to,
-                text,
-            } => {
-                let when = schedule::When::parse(every.as_deref(), at.as_deref(), days.as_deref())?;
-                if name.is_empty()
-                    || !name
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
-                {
-                    bail!("a schedule name takes letters, digits, '.', '_' and '-'");
+            Request::ScheduleAdd(add) => {
+                let schedule = Schedule::new(add, crate::pause::now())?;
+                if !self.state.agents.contains_key(&add.to) {
+                    bail!("{}", self.unknown_agent(&add.to));
                 }
-                if !self.state.agents.contains_key(to) {
-                    bail!("{}", self.unknown_agent(to));
-                }
-                if self.state.schedules.iter().any(|s| s.name == *name) {
+                if self.state.schedules.iter().any(|s| s.name == add.name) {
+                    let name = &add.name;
                     bail!(
                         "schedule {name} already exists; remove it with kitchen schedule rm {name} first"
                     );
                 }
-                let next_run = schedule::first_run(&when, crate::pause::now());
-                let (name, to, text) = (name.clone(), to.clone(), text.clone());
-                let (last_ticket, last_skip, failures, counted, paused) =
-                    (None, None, 0, None, None);
-                self.state.schedules.push(Schedule {
-                    name,
-                    when,
-                    to,
-                    text,
-                    next_run,
-                    last_ticket,
-                    last_skip,
-                    failures,
-                    counted,
-                    paused,
-                });
+                self.state.schedules.push(schedule);
                 self.save()?;
                 Ok(json!({"schedule": self.schedules().pop()}))
             }
@@ -897,7 +869,8 @@ impl Supervisor {
                     );
                 }
                 (s.paused, s.failures) = (None, 0);
-                s.next_run = schedule::first_run(&s.when, crate::pause::now());
+                let now = crate::pause::now();
+                s.next_run = schedule::next_run(&s.when, now, now);
                 let resumed = s.public(&self.state.tickets);
                 self.save()?;
                 Ok(json!({"schedule": resumed}))
@@ -1381,25 +1354,18 @@ impl Supervisor {
                 continue;
             }
             let counted = count(&mut s, &self.state.tickets);
-            let mut notice = None;
-            if let Some(ended) = counted
+            // Why it pauses, and the notice that tells the sous.
+            let mut pause = None;
+            if let Some(last) = counted
                 .as_ref()
                 .filter(|_| s.failures >= schedule::FAILURES)
             {
-                let last = s
-                    .counted
-                    .as_deref()
-                    .map(crate::state::short)
-                    .unwrap_or_default();
-                let last = format!("ticket {last} ended {ended}");
-                s.paused = Some(format!(
-                    "{} failed runs in a row; the last {last}",
-                    s.failures
-                ));
-                notice = Some(format!(
-                    "schedule {} paused after {} failed runs in a row; the last {last}. Read its report, then resume with kitchen schedule resume {}, or remove it.",
-                    s.name, s.failures, s.name
-                ));
+                let reason = format!("{} failed runs in a row; the last {last}", s.failures);
+                let notice = format!(
+                    "schedule {} paused after {reason}. Read its report, then resume with kitchen schedule resume {}, or remove it.",
+                    s.name, s.name
+                );
+                pause = Some((reason, notice));
             } else if now >= s.next_run {
                 s.next_run = schedule::next_run(&s.when, s.next_run, now);
                 let waiting = |id: &String| {
@@ -1408,39 +1374,42 @@ impl Supervisor {
                         ["queued", "delivering", "delivered"].contains(&t.status.as_str())
                     })
                 };
-                let skip = |reason: &str| {
-                    Some(schedule::Skip {
-                        at: now,
-                        reason: reason.into(),
-                    })
-                };
-                match self.state.agents.get(&s.to) {
+                let skip = match self.state.agents.get(&s.to) {
                     None => {
-                        s.paused = Some(format!("{} no longer exists", s.to));
-                        notice = Some(format!(
+                        let notice = format!(
                             "schedule {0} can't fire: {1} no longer exists; paused. Resume with kitchen schedule resume {0} after fixing the target, or remove it.",
                             s.name, s.to
-                        ));
+                        );
+                        pause = Some((format!("{} no longer exists", s.to), notice));
+                        None
                     }
                     Some(a)
                         if !matches!(a.handle, Handle::Starting)
                             && !a.handle.alive(&mut *self.host) =>
                     {
-                        s.last_skip = skip("target stopped");
+                        Some("target stopped")
                     }
                     Some(_) if s.last_ticket.as_ref().is_some_and(waiting) => {
-                        s.last_skip = skip("previous run still waiting");
+                        Some("previous run still waiting")
                     }
                     Some(_) => {
                         let text = format!("Scheduled run: {}\n{}", s.name, s.text);
                         s.last_ticket = Some(self.queue(&s.to, &s.name, text, false, now));
+                        None
                     }
+                };
+                if let Some(reason) = skip {
+                    s.last_skip = Some(schedule::Skip {
+                        at: now,
+                        reason: reason.into(),
+                    });
                 }
             } else if counted.is_none() {
                 continue;
             }
-            if let Some(text) = notice {
-                self.queue("sous", &s.name, text, true, now);
+            if let Some((reason, notice)) = pause {
+                s.paused = Some(reason);
+                self.queue("sous", &s.name, notice, true, now);
             }
             self.state.schedules[index] = s;
             self.save()?;
@@ -1761,7 +1730,7 @@ impl Supervisor {
         Ok(())
     }
 }
-/// Takes in the result of a schedule's last cook ticket once it has one, and returns it.
+/// Takes in the result of a schedule's last cook ticket once it has one, and describes it.
 /// Completed resets the failure streak; interrupted (suspend, close, clock-out, release, update)
 /// leaves it; any other outcome adds to it. A sous's tickets complete on delivery and don't count.
 fn count(s: &mut Schedule, tickets: &[Ticket]) -> Option<String> {
@@ -1777,7 +1746,11 @@ fn count(s: &mut Schedule, tickets: &[Ticket]) -> Option<String> {
         _ => s.failures += 1,
     }
     s.counted = Some(id.clone());
-    Some(t.status.clone())
+    Some(format!(
+        "ticket {} ended {}",
+        crate::state::short(id),
+        t.status
+    ))
 }
 /// The backend and its options for a new agent.
 struct Profile {
