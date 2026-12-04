@@ -28,7 +28,7 @@ jobs:
             echo 'Release dispatch is restricted to main.' >&2
             exit 1
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: mint
         run: |
           public_key=$(sed -n 's/^const RELEASE_KEY: &str = "\([A-Za-z0-9+/=][A-Za-z0-9+/=]*\)";$/\1/p' src/update.rs)
@@ -85,13 +85,13 @@ jobs:
       TARGET: ${{ matrix.target }}
       ASSET: ${{ matrix.asset }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: package-${{ matrix.target }}
       - if: runner.os == 'Linux'
@@ -104,7 +104,7 @@ jobs:
           version=$("./$ASSET" --version)
           echo "$version"
           [[ "$version" == "kitchen $PACKAGE_VERSION ($KITCHEN_BUILD_NUMBER)" ]]
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.asset }}
           path: ${{ matrix.asset }}
@@ -113,7 +113,7 @@ jobs:
   notices:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
@@ -121,7 +121,7 @@ jobs:
           tool: cargo-about@0.9.3
       # The license text of every crate the binaries link, per about.toml.
       - run: cargo about generate --locked --fail -o THIRD-PARTY-LICENSES.txt about.hbs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: third-party-licenses
           path: THIRD-PARTY-LICENSES.txt
@@ -138,20 +138,20 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ needs.version.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: kitchen-*
           path: dist
           merge-multiple: true
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: third-party-licenses
           path: notices
       - name: Load the release key
-        uses: 1password/load-secrets-action@v2
+        uses: 1password/load-secrets-action@581a835fb51b8e7ec56b71cf2ffddd7e68bb25e0 # v2.0.0
         with:
           export-env: true
         env:
@@ -173,7 +173,7 @@ jobs:
             kitchen-linux-x86_64 kitchen-linux-aarch64 install.sh \
             LICENSE NOTICE THIRD-PARTY-LICENSES.txt > SHA256SUMS
           minisign -S -s "$key" -m SHA256SUMS -t "kitchen $TAG"
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           role-to-assume: ${{ vars.AWS_KITCHEN_RELEASE_ROLE_ARN }}
           aws-region: us-west-2
