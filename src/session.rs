@@ -174,11 +174,17 @@ pub enum Backend {
     Agy,
 }
 
+/// Codex model shorthands. Each names a tier, and Codex resolves it at hire to the newest model of
+/// that tier it lists.
+pub const CODEX_TIERS: &[&str] = &["sol", "luna", "astra"];
+
 impl Backend {
     pub fn model(self, model: Option<&str>) -> Result<Option<String>> {
         match (self, model) {
-            (Self::Codex, Some("astra")) => Ok(Some("gpt-6-astra".into())),
-            (Self::Claude, Some("astra")) | (Self::Codex, Some("fable" | "sonnet" | "opus")) => {
+            (Self::Claude, Some(tier)) if CODEX_TIERS.contains(&tier) => {
+                bail!("model shorthand belongs to the other backend; select the matching backend")
+            }
+            (Self::Codex, Some("fable" | "sonnet" | "opus")) => {
                 bail!("model shorthand belongs to the other backend; select the matching backend")
             }
             (_, model) => Ok(model.map(String::from)),

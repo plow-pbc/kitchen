@@ -150,6 +150,39 @@ impl Client {
             .context("Codex returned no thread id")?
             .into())
     }
+    /// The listed model with the highest version in `tier`: gpt-6.2-sol over gpt-6.1-sol and
+    /// gpt-6-sol, whatever order Codex lists them in.
+    pub fn newest_model(&mut self, tier: &str) -> Result<String> {
+        let mut ids = Vec::new();
+        let mut cursor = Value::Null;
+        loop {
+            let page = self.request(
+                "model/list",
+                json!({"cursor": cursor, "includeHidden": false}),
+            )?;
+            let listed = page["data"].as_array().into_iter().flatten();
+            ids.extend(listed.filter_map(|m| m["id"].as_str().map(String::from)));
+            cursor = page["nextCursor"].clone();
+            if cursor.is_null() {
+                break;
+            }
+        }
+        let suffix = format!("-{tier}");
+        ids.into_iter()
+            .filter_map(|id| {
+                let version = id.strip_prefix("gpt-")?.strip_suffix(&suffix)?;
+                let version: Vec<u64> = version
+                    .split('.')
+                    .map(|n| n.parse().ok())
+                    .collect::<Option<_>>()?;
+                Some((version, id))
+            })
+            .max()
+            .map(|(_, id)| id)
+            .with_context(|| {
+                format!("Codex lists no {tier} model; pass a full model ID with --model")
+            })
+    }
     /// `writable` adds folders outside the agent's cwd that the sandbox lets it write.
     pub fn start_turn(
         &mut self,
@@ -657,6 +690,13 @@ impl Adapter for Runtime {
         }
         check_login()?;
         self.connect(home, state)?;
+        if let Some(tier) = agent
+            .model
+            .as_deref()
+            .filter(|m| session::CODEX_TIERS.contains(m))
+        {
+            agent.model = Some(self.client()?.newest_model(tier)?);
+        }
         let environment = environment(home, agent)?;
         agent.session = Some(self.client()?.start_thread(agent, environment)?);
         Ok(None)

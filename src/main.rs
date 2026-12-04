@@ -86,7 +86,7 @@ enum Action {
         /// Working folder; defaults to the selected project.
         #[arg(long)]
         cwd: Option<PathBuf>,
-        /// Model ID or shorthand: astra for Codex; fable, sonnet, or opus for Claude Code.
+        /// Model ID or shorthand: sol, luna, or astra for Codex, each the newest Codex lists in that tier; fable, sonnet, or opus for Claude Code.
         #[arg(long)]
         model: Option<String>,
         /// Reasoning effort; Claude Code maps ultra to max.

@@ -1995,8 +1995,51 @@ fn codex_names_and_archives_threads_and_expands_model_shorthand() {
     assert!(
         requests
             .iter()
-            .any(|r| r["method"] == "turn/start" && r["params"]["model"] == "gpt-6-astra")
+            .any(|r| r["method"] == "turn/start" && r["params"]["model"] == "gpt-6.2-astra")
     );
+    drop(k);
+}
+
+#[test]
+fn codex_model_tiers_resolve_to_the_newest_listed_version() {
+    let k = Kitchen::new();
+    let _mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    k.open();
+    k.call(&["hire", "worker", "--backend", "codex", "--model", "sol"]);
+    let s = k.wait(|s| agent(s, "worker")["ready"] == true);
+    assert_eq!(agent(&s, "worker")["model"], "gpt-6.2-sol");
+
+    let out = k
+        .command()
+        .args(["hire", "moon", "--backend", "codex", "--model", "luna"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("Codex lists no luna model; pass a full model ID with --model"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        k.call(&["status", "--full"])["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["agent"]["name"] != "moon")
+    );
+
+    let out = k
+        .command()
+        .args(["hire", "claude-sol", "--model", "sol"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("model shorthand belongs to the other backend")
+    );
+    k.call(&["close"]);
     drop(k);
 }
 
