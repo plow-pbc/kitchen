@@ -110,8 +110,25 @@ jobs:
           path: ${{ matrix.asset }}
           if-no-files-found: error
 
+  notices:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-about@0.9.3
+      # The license text of every crate the binaries link, per about.toml.
+      - run: cargo about generate --locked --fail -o THIRD-PARTY-LICENSES.txt about.hbs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: third-party-licenses
+          path: THIRD-PARTY-LICENSES.txt
+          if-no-files-found: error
+
   stage:
-    needs: [version, build]
+    needs: [version, build, notices]
     runs-on: ubuntu-24.04
     environment: release
     permissions:
@@ -129,6 +146,10 @@ jobs:
           pattern: kitchen-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: third-party-licenses
+          path: notices
       - name: Load the release key
         uses: 1password/load-secrets-action@v2
         with:
@@ -146,10 +167,11 @@ jobs:
           public_key=${EXPECTED_PUBLIC_KEY:?}
           # shellcheck source=scripts/release-key.sh
           source scripts/release-key.sh
-          cp web/install.sh dist/
+          cp web/install.sh LICENSE NOTICE notices/THIRD-PARTY-LICENSES.txt dist/
           cd dist
           sha256sum kitchen-darwin-arm64 kitchen-darwin-x86_64 \
-            kitchen-linux-x86_64 kitchen-linux-aarch64 install.sh > SHA256SUMS
+            kitchen-linux-x86_64 kitchen-linux-aarch64 install.sh \
+            LICENSE NOTICE THIRD-PARTY-LICENSES.txt > SHA256SUMS
           minisign -S -s "$key" -m SHA256SUMS -t "kitchen $TAG"
       - uses: aws-actions/configure-aws-credentials@v4
         with:

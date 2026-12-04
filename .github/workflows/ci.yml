@@ -28,3 +28,19 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets --all-features -- -D warnings
       - run: cargo test --all-features
+
+  # A dependency under a license about.toml doesn't accept fails here, not
+  # at release.
+  notices:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-about@0.9.3
+      - run: cargo about generate --locked --fail -o THIRD-PARTY-LICENSES.txt about.hbs
+      # Each license and the crates under it.
+      - run: grep -E '^(  [a-z]|.* used by:$)' THIRD-PARTY-LICENSES.txt; wc -l THIRD-PARTY-LICENSES.txt

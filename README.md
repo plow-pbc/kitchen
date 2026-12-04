@@ -134,3 +134,7 @@ CI runs the same checks as `just test` on Linux and macOS for every pull request
 ## Security
 
 See [SECURITY.md](SECURITY.md) for Kitchen's trust boundary and how to report vulnerabilities.
+
+## License
+
+Apache-2.0: see [LICENSE](LICENSE) and [NOTICE](NOTICE). Copyright 2026 The Plow Collective, Inc.
