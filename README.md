@@ -1,6 +1,6 @@
 # Kitchen
 
-Run a team of Claude Code and Codex agents, led by a Claude Code session you talk to.
+Run a team of Claude Code, Codex, and Google Antigravity (`agy`) agents, led by a Claude Code session you talk to.
 
 The session you talk to is the **sous**. The sous hands **tickets** (tasks) to **cooks** (coding agents) and
 reads their **reports** when they finish.
@@ -13,9 +13,10 @@ curl -fsSL https://releases.plow.co/kitchen/install.sh | sh
 
 The installer downloads the right build for your machine, checks its checksum, and puts `kitchen` in
 `~/.local/bin`. It tells you if that folder isn't on your PATH. Or download the binary for your platform from the
-latest release.
+[latest release](https://github.com/plow-pbc/kitchen/releases/latest).
 
-You need macOS or Linux, tmux, and Claude Code, installed and logged in. Codex is only needed for Codex cooks.
+You need macOS or Linux, tmux, and Claude Code, installed and logged in. Codex is only needed for Codex cooks, and
+Google Antigravity (`agy`) is only needed for `agy` cooks.
 
 ## Quick start
 
@@ -40,7 +41,7 @@ cook, sends the ticket and reads the report.
 
 `kitchen open` uses exactly the folder you run it in, so each subfolder of a repository can have its own kitchen,
 even inside another kitchen's folder. A subfolder's kitchen is named after the checkout's kitchen and its path
-inside it, so `cos/` in `kitchen-agents` is `kitchen-agents-cos`, and `cos/eng` is `kitchen-agents-cos-eng`.
+inside it, so `web/` in `myapp` is `myapp-web`, and `web/admin` is `myapp-web-admin`.
 Kitchens in one repository share its wiki and keep their own notes. To get back to a kitchen, run `kitchen open`
 in the folder it was opened in; in a subfolder it opens that subfolder's own kitchen.
 
@@ -60,8 +61,9 @@ You rarely need these. Each prints indented JSON (`--pretty` is still accepted a
 | `kitchen status` | Shows every cook, what it's doing and its unread reports. |
 | `kitchen hire eng` | Adds a cook named eng. `kitchen roles` lists the roles it can take. |
 | `kitchen hire reviewer --backend codex` | Adds a Codex cook. |
-| `kitchen hire gem --backend agy --model gemini-3.8-flash-low` | Adds a Google Antigravity (Gemini) cook. Needs `agy` installed and signed in; `agy models` lists the models. |
+| `kitchen hire gem --backend agy` | Adds an `agy` (Google Antigravity) cook. Needs `agy` installed and signed in; pass `--model` to pick from `agy models`. |
 | `kitchen ticket eng "Write hello.txt"` | Gives eng a task; it waits until eng is free. |
+| `kitchen schedule add standup --at 09:00 --days mon-fri "Summarize yesterday's merged PRs."` | Sends a ticket on a recurring timer (`--every` or `--at`). Tickets the sous by default; pass `--to NAME` for a cook. `ls`, `rm` and `resume` manage schedules. |
 | `kitchen reports` | Lists unread reports. `kitchen reports --ack ID` marks one read. |
 | `kitchen peek eng` | Shows a cook's screen without switching to it. |
 | `kitchen release eng` | Frees a cook that is paused, blocked or idle but still holding a ticket. |
@@ -124,9 +126,14 @@ cargo build
 just test
 ```
 
-The binary is `target/debug/kitchen`. `cargo test --all-features -- --ignored` also runs the tests that need tmux.
+The binary is `target/debug/kitchen`. `just test` runs `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test --all-features` (run them directly without `just`).
+`cargo test --all-features -- --ignored` also runs the tests that need tmux.
 To open a kitchen on this checkout's build, run `bin/kitchen open` in a scratch folder; every agent in that kitchen uses the same build.
 CI runs the same checks as `just test` on Linux and macOS for every pull request.
+
+## Security
+
+See [SECURITY.md](SECURITY.md) for Kitchen's trust boundary and how to report vulnerabilities.
 
 ## License
 

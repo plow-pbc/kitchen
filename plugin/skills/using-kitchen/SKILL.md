@@ -56,7 +56,7 @@ persists; `$KITCHEN_NOTES` is cleared on close. Unknown context use stays unknow
 Use `kitchen hire reviewer --backend codex --role reviewer` for a Codex cook.
 Tickets can queue while its role is bootstrapping.
 
-Use `kitchen hire gem --backend agy --model gemini-3.8-flash-low` for a Google
+Use `kitchen hire gem --backend agy` for a Google
 Antigravity (Gemini) cook. It needs `agy` installed and signed in; `agy models`
 lists the models `--model` takes.
 

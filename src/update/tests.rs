@@ -318,10 +318,10 @@ fn an_update_names_a_kitchen_whose_status_stays_unavailable() {
         .prefix("no-status-")
         .tempdir_in("/tmp")
         .unwrap();
-    let warnings = check_ins(home.path(), "swarm", Duration::ZERO);
+    let warnings = check_ins(home.path(), "demo", Duration::ZERO);
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(
-        warnings[0].starts_with("swarm: its supervisor gave no status, so kitchen couldn't check that its agents can take tickets: "),
+        warnings[0].starts_with("demo: its supervisor gave no status, so kitchen couldn't check that its agents can take tickets: "),
         "{warnings:?}"
     );
 }
