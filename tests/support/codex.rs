@@ -1,4 +1,5 @@
 use serde_json::{Value, json};
+use std::io::Write;
 use std::{
     collections::HashMap,
     fs,
@@ -12,7 +13,13 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tungstenite::{Message, WebSocket};
+use tungstenite::{
+    Message, WebSocket,
+    protocol::frame::{
+        Frame,
+        coding::{Data, OpCode},
+    },
+};
 #[derive(Default)]
 struct State {
     requests: Vec<Value>,
@@ -22,7 +29,7 @@ struct State {
     archived: Vec<String>,
     archived_error: Option<Value>,
     threads: HashMap<String, Vec<Value>>,
-    model_list_delay: Duration,
+    slow: HashMap<String, Duration>,
 }
 pub struct Server {
     state: Arc<Mutex<State>>,
@@ -63,9 +70,11 @@ impl Server {
     pub fn empty_completion_items(&self) {
         self.state.lock().unwrap().empty_completion_items = true;
     }
-    /// Answers each model/list page after `delay`.
-    pub fn model_list_delay(&self, delay: Duration) {
-        self.state.lock().unwrap().model_list_delay = delay;
+    /// Takes `delay` to answer `method`: a notification halfway, then the reply in two chunks
+    /// with the rest of the delay between them.
+    pub fn slow(&self, method: &str, delay: Duration) {
+        let mut state = self.state.lock().unwrap();
+        state.slow.insert(method.into(), delay);
     }
     pub fn complete_on_interrupt(&self) {
         self.state.lock().unwrap().complete_on_interrupt = true;
@@ -239,7 +248,6 @@ fn serve(stream: UnixStream, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>, di
             }
             // Two pages, not newest first, with no luna model, a lookalike and a hidden newer sol.
             "model/list" => {
-                thread::sleep(state.model_list_delay);
                 let page = |ids: &[&str]| {
                     ids.iter()
                         .map(|id| json!({"id":id,"hidden":false}))
@@ -300,7 +308,21 @@ fn serve(stream: UnixStream, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>, di
             "thread/name/set" | "thread/archive" => json!({}),
             _ => panic!("unexpected method: {method}"),
         };
-        send(&mut ws, json!({"id":request["id"],"result":result}));
+        let reply = json!({"id":request["id"],"result":result});
+        let Some(&delay) = state.slow.get(method) else {
+            send(&mut ws, reply);
+            continue;
+        };
+        thread::sleep(delay / 2);
+        send(&mut ws, json!({"method":"account/updated","params":{}}));
+        let mut frame = Vec::new();
+        Frame::message(reply.to_string(), OpCode::Data(Data::Text), true)
+            .format(&mut frame)
+            .unwrap();
+        let (head, tail) = frame.split_at(frame.len() / 2);
+        ws.get_mut().write_all(head).unwrap();
+        thread::sleep(delay / 2);
+        ws.get_mut().write_all(tail).unwrap();
     }
 }
 

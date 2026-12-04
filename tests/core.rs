@@ -2080,10 +2080,10 @@ fn a_refused_codex_model_leaves_the_old_cooks_tickets_queued() {
 }
 
 #[test]
-fn a_slow_codex_model_list_fails_the_hire_within_the_request_budget() {
+fn a_codex_model_list_that_ends_late_creates_no_cook() {
     let k = Kitchen::new();
     let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
-    mock.model_list_delay(Duration::from_secs(3));
+    mock.slow("model/list", Duration::from_secs(6));
     k.open();
     let out = k
         .command()
@@ -2104,6 +2104,25 @@ fn a_slow_codex_model_list_fails_the_hire_within_the_request_budget() {
             .iter()
             .all(|a| a["agent"]["name"] != "worker")
     );
+    k.call(&["close"]);
+}
+
+#[test]
+fn a_codex_thread_start_slower_than_its_request_deadline_still_hires() {
+    let k = Kitchen::new();
+    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    mock.slow("thread/start", Duration::from_millis(11_500));
+    k.open();
+    k.call(&[
+        "hire",
+        "worker",
+        "--backend",
+        "codex",
+        "--model",
+        "gpt-6.2-sol",
+    ]);
+    let s = k.wait(|s| agent(s, "worker")["ready"] == true);
+    assert_eq!(agent(&s, "worker")["model"], "gpt-6.2-sol");
     k.call(&["close"]);
 }
 

@@ -89,9 +89,6 @@ impl Client {
         Ok(client)
     }
     pub fn request(&mut self, method: &str, params: Value) -> Result<Value> {
-        self.request_until(method, params, Instant::now() + Duration::from_secs(10))
-    }
-    fn request_until(&mut self, method: &str, params: Value, deadline: Instant) -> Result<Value> {
         self.socket.get_mut().set_nonblocking(false)?;
         let result = (|| {
             self.sequence += 1;
@@ -101,12 +98,11 @@ impl Client {
                     .to_string()
                     .into(),
             ))?;
+            let deadline = Instant::now() + Duration::from_secs(10);
             loop {
-                let left = deadline.saturating_duration_since(Instant::now());
-                if left.is_zero() {
+                if Instant::now() >= deadline {
                     bail!("Codex {method} timed out; outcome is unknown");
                 }
-                self.socket.get_mut().set_read_timeout(Some(left))?;
                 let Some(value) = self.receive()? else {
                     continue;
                 };
@@ -157,17 +153,19 @@ impl Client {
     /// The listed model with the highest version in `tier`: gpt-6.2-sol over gpt-6.1-sol and
     /// gpt-6-sol, whatever order Codex lists them in.
     pub fn newest_model(&mut self, tier: &str) -> Result<String> {
-        // All pages share one deadline, leaving most of the CLI's 20-second hire request for
-        // starting the thread.
+        // A lookup that ends after this may have outlived the CLI's hire request, which then
+        // reported failure, so it must not go on to create the cook.
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut ids = Vec::new();
         let mut cursor = Value::Null;
         loop {
-            let page = self.request_until(
+            let page = self.request(
                 "model/list",
                 json!({"cursor": cursor, "includeHidden": false}),
-                deadline,
             )?;
+            if Instant::now() > deadline {
+                bail!("Codex model/list timed out; pass a full model ID with --model");
+            }
             let listed = page["data"].as_array().into_iter().flatten();
             ids.extend(listed.filter_map(|m| m["id"].as_str().map(String::from)));
             cursor = page["nextCursor"].clone();
