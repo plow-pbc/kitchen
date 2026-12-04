@@ -4,7 +4,7 @@ use crate::{
     schedule::{self, Schedule},
     session::{Adapter, Backend, Handle, Host, Lifecycle},
     settings::{self, Permissions},
-    state::{Agent, State, Ticket},
+    state::{Agent, State, Ticket, short},
 };
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -42,6 +42,7 @@ pub struct Supervisor {
     claude: claude::Claude,
     codex: codex::Runtime,
     agy: agy::Agy,
+    changes: Changes,
 }
 /// A relaunch on the delivery mod in progress. Its slow steps are polled from tick to tick, so the
 /// supervisor keeps answering requests meanwhile.
@@ -54,6 +55,63 @@ struct Relaunch {
     /// When the old session was stopped; it is resumed once its process has exited, which is
     /// forced after 10 seconds.
     since: std::time::Instant,
+}
+/// What `status --since` counts as changed: each ticket and report as the last status read saw it,
+/// with the read that first saw it that way. Tickets and reports are only ever appended, so an
+/// index names the same one between reads. Kept in memory only: each supervisor run has its own
+/// epoch, so a cursor from an earlier run is refused rather than trusted against a state it
+/// never saw.
+#[derive(Default)]
+struct Changes {
+    epoch: String,
+    /// The last read; every read from 1 up to it has given out its cursor or could have.
+    seq: u64,
+    tickets: Vec<(u64, Ticket)>,
+    reports: Vec<(u64, crate::state::Report)>,
+    /// Each report's shown ID length, which grows when a later report shares its prefix.
+    shown: Vec<usize>,
+}
+impl Changes {
+    fn observe(&mut self, state: &State) {
+        fn diff<T: Clone + PartialEq>(seen: &mut Vec<(u64, T)>, now: &[T], seq: u64) -> bool {
+            seen.truncate(now.len());
+            let mut changed = false;
+            for (i, item) in now.iter().enumerate() {
+                match seen.get_mut(i) {
+                    Some((_, old)) if old == item => continue,
+                    Some(slot) => *slot = (seq, item.clone()),
+                    None => seen.push((seq, item.clone())),
+                }
+                changed = true;
+            }
+            changed
+        }
+        let next = self.seq + 1;
+        let mut changed = diff(&mut self.tickets, &state.tickets, next);
+        changed |= diff(&mut self.reports, &state.reports, next);
+        let shown = crate::state::shown_ids(&state.reports);
+        let shown: Vec<_> = shown.iter().map(|id| id.len()).collect();
+        for (i, len) in shown.iter().enumerate() {
+            if self.shown.get(i).is_some_and(|old| old != len) {
+                self.reports[i].0 = next;
+                changed = true;
+            }
+        }
+        self.shown = shown;
+        // The first read counts even with nothing to see, so no cursor names the time before it.
+        if changed || self.seq == 0 {
+            self.seq = next;
+        }
+    }
+    /// The read a cursor names, refused unless this run gave it out.
+    fn after(&self, cursor: &str, kitchen: &str) -> Result<u64> {
+        cursor
+            .split_once('.')
+            .filter(|(epoch, _)| *epoch == self.epoch)
+            .and_then(|(_, seq)| seq.parse().ok())
+            .filter(|seq| (1..=self.seq).contains(seq))
+            .with_context(|| format!("Invalid status cursor {cursor}. Run `kitchen --kitchen-id {kitchen} status --full` and pass the new cursor to `--since`."))
+    }
 }
 fn cant_restart(name: &str, e: &anyhow::Error) -> String {
     format!(
@@ -105,6 +163,10 @@ impl Supervisor {
             claude: claude::Claude::default(),
             codex: codex::Runtime::default(),
             agy: agy::Agy::default(),
+            changes: Changes {
+                epoch: crate::state::short_id(),
+                ..Changes::default()
+            },
         })
     }
     fn unknown_agent(&self, name: &str) -> String {
@@ -123,6 +185,44 @@ impl Supervisor {
             &self.home.join("state.json"),
             &serde_json::to_vec_pretty(&protocol::stamp_state(&self.state)?)?,
         )
+    }
+    fn attach_command(&mut self) -> Option<String> {
+        self.host.attach_kitchen().ok().map(|args| {
+            args.iter()
+                .map(|a| crate::platform::quote(a))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+    }
+    /// The full status, with only the tickets and reports whose index the filters keep, and with
+    /// `cursor` the cursor for a later `status --since`.
+    fn full(
+        &mut self,
+        cursor: bool,
+        ticket: impl Fn(usize) -> bool,
+        report: impl Fn(usize) -> bool,
+    ) -> Result<Value> {
+        let attach = self.attach_command();
+        let (all, reports) = (&self.state.tickets, &self.state.reports);
+        let shown = crate::state::shown_ids(reports);
+        let tickets: Vec<_> = (0..all.len())
+            .filter(|i| ticket(*i))
+            .map(|i| all[i].public())
+            .collect();
+        let reports: Vec<_> = (0..reports.len())
+            .filter(|i| report(*i))
+            .map(|i| {
+                let mut report = reports[i].public(shown[i]);
+                report["full_id"] = json!(reports[i].id);
+                report
+            })
+            .collect();
+        let agents:Vec<_>=self.state.agents.values().map(|a|json!({"agent":a,"alive":a.handle.alive(&mut *self.host),"view":a.handle.view(&*self.host),"delivering_seconds":delivering_seconds(&self.home, &self.state, a)})).collect();
+        let mut status = json!({"kitchen":crate::project::read(&self.home).ok(),"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"supervisor_pid":std::process::id(),"agents":agents,"tickets":tickets,"reports":reports,"schedules":self.schedules()});
+        if cursor {
+            status["cursor"] = json!(format!("{}.{}", self.changes.epoch, self.changes.seq));
+        }
+        Ok(status)
     }
     fn interrupt(&mut self, name: &str, reason: &str) {
         let ids: Vec<_> = self
@@ -578,11 +678,12 @@ impl Supervisor {
             .state
             .reports
             .iter()
-            .map(|r| {
+            .zip(crate::state::shown_ids(&self.state.reports))
+            .map(|(r, shown)| {
                 // To whoever sent its ticket: another kitchen, or the sous.
                 let origin = r.ticket.as_ref().and_then(|id| self.state.tickets.iter().find(|t| &t.id == id)).and_then(|t| other(&t.origin));
                 let to = origin.or_else(|| sous.clone().filter(|s| *s != r.cook));
-                json!({"id": r.prefix(&self.state.reports), "from": r.cook, "to": to, "ticket": r.ticket.as_deref().map(crate::state::short), "outcome": r.outcome, "first_seen": r.received_at})
+                json!({"id": shown, "from": r.cook, "to": to, "ticket": r.ticket.as_deref().map(crate::state::short), "outcome": r.outcome, "first_seen": r.received_at})
             })
             .collect();
         json!({"kitchen_id": kitchen, "sous": sous, "agents": agents, "tickets": tickets, "reports": reports})
@@ -772,7 +873,7 @@ impl Supervisor {
                     return Ok(json!({"acknowledged":id}));
                 }
                 Ok(
-                    json!({"reports":self.state.reports.iter().filter(|x|!x.acknowledged).map(|r|r.public(&self.state.reports)).collect::<Vec<_>>()}),
+                    json!({"reports":self.state.reports.iter().zip(crate::state::shown_ids(&self.state.reports)).filter(|(x, _)|!x.acknowledged).map(|(r, shown)|r.public(shown)).collect::<Vec<_>>()}),
                 )
             }
             Request::Statusline => {
@@ -810,13 +911,8 @@ impl Supervisor {
             }
             Request::StatusMetadata => Ok(self.metadata()),
             Request::Status { full, .. } => {
-                let attach = self.host.attach_kitchen().ok().map(|args| {
-                    args.iter()
-                        .map(|a| crate::platform::quote(a))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                });
                 if !*full {
+                    let attach = self.attach_command();
                     let agents:Vec<_>=self.state.agents.values().map(|a| {
                         let alive=a.handle.alive(&mut *self.host);
                         let mut row = json!({"name":a.name,"role":a.role,"backend":a.backend,"model":a.model,"effort":a.effort,"state":a.state(alive),"active":a.active.as_deref().map(crate::state::short),"queued":self.state.tickets.iter().filter(|t|t.cook==a.name && t.status=="queued").count(),"unread":self.state.reports.iter().filter(|r|r.cook==a.name && !r.acknowledged).count(),"ctx_percent":a.context.as_ref().and_then(|c|c.percent),"blocked":a.blocked,"ready":a.ready});
@@ -836,10 +932,43 @@ impl Supervisor {
                         json!({"kitchen":crate::project::read(&self.home)?,"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"agents":agents,"unread":self.state.reports.iter().filter(|r|!r.acknowledged).count(),"schedules":self.schedules()}),
                     );
                 }
-                let agents:Vec<_>=self.state.agents.values().map(|a|json!({"agent":a,"alive":a.handle.alive(&mut *self.host),"view":a.handle.view(&*self.host),"delivering_seconds":delivering_seconds(&self.home, &self.state, a)})).collect();
-                Ok(
-                    json!({"kitchen":crate::project::read(&self.home).ok(),"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"supervisor_pid":std::process::id(),"agents":agents,"tickets":self.state.tickets.iter().map(crate::state::Ticket::public).collect::<Vec<_>>(),"reports":self.state.reports.iter().map(|r|r.public(&self.state.reports)).collect::<Vec<_>>(),"schedules":self.schedules()}),
-                )
+                self.changes.observe(&self.state);
+                self.full(true, |_| true, |_| true)
+            }
+            Request::StatusChanges { since, tickets } => {
+                if let Some(since) = since {
+                    let kitchen = self.home.file_name().unwrap_or_default().to_string_lossy();
+                    let after = self.changes.after(since, &kitchen)?;
+                    self.changes.observe(&self.state);
+                    let (t, r) = (&self.changes.tickets, &self.changes.reports);
+                    let t: Vec<_> = t.iter().map(|x| x.0 > after).collect();
+                    let r: Vec<_> = r.iter().map(|x| x.0 > after).collect();
+                    return self.full(true, |i| t[i], |i| r[i]);
+                }
+                let all = &self.state.tickets;
+                let mut ids = Vec::new();
+                for id in tickets {
+                    let mut named: Vec<_> = all.iter().filter(|t| t.id == *id).collect();
+                    if named.is_empty() {
+                        named = all.iter().filter(|t| short(&t.id) == id).collect();
+                    }
+                    match named.as_slice() {
+                        [] => bail!(
+                            "No ticket with ID {id} in this kitchen. Run `kitchen status --full` to find ticket IDs."
+                        ),
+                        [t] => ids.push(&t.id),
+                        _ => bail!(
+                            "ambiguous ticket {id}: {} tickets have that ID; name one by its full ID",
+                            named.len()
+                        ),
+                    }
+                }
+                let r = self.state.reports.iter();
+                let r: Vec<_> = r
+                    .map(|r| r.ticket.as_ref().is_some_and(|id| ids.contains(&id)))
+                    .collect();
+                let t: Vec<_> = all.iter().map(|t| ids.contains(&&t.id)).collect();
+                self.full(false, |i| t[i], |i| r[i])
             }
             Request::Attach { name: None } => Ok(json!({"attach":self.host.attach_kitchen()?})),
             Request::Attach { name: Some(name) } => {
@@ -1674,6 +1803,7 @@ impl Supervisor {
                 .or_else(|| r.context.as_ref().and_then(|c| c.percent))
                 .map(|n| format!("{n}%"))
                 .unwrap_or("unknown".into());
+            let shown = crate::state::shown_ids(&self.state.reports)[index];
             let text = format!(
                 "From: kitchen-supervisor\nCook {} · ticket {} · ctx={}\nReport {} ({})\n{}\nAcknowledge with: kitchen reports --ack {}",
                 r.cook,
@@ -1682,10 +1812,10 @@ impl Supervisor {
                     .map(crate::state::short)
                     .unwrap_or("untracked"),
                 ctx,
-                r.prefix(&self.state.reports),
+                shown,
                 r.outcome,
                 r.text,
-                r.prefix(&self.state.reports)
+                shown
             );
             // kitchen-view (plugin-view/hooks/view.tsx) draws the row from this text's layout.
             let _ = claude::post(&self.home, &sous, &key, &text);

@@ -156,7 +156,7 @@ fn agent<'a>(s: &'a Value, name: &str) -> &'a Value {
 fn older_supervisor_refusals() {
     // A supervisor that predates an op refuses it, as `main`'s decode_request does, so the CLI
     // fails rather than printing something else: a full status for `--metadata`, and a message
-    // that the supervisor lacks schedules for `schedule`.
+    // that the supervisor lacks schedules for `schedule` or filters for `status --since`.
     for (args, op, stderr) in [
         (
             &["status", "--metadata"][..],
@@ -167,6 +167,11 @@ fn older_supervisor_refusals() {
             &["schedule", "ls"][..],
             "schedule-ls",
             "ERR_KITCHEN UNSUPPORTED: This kitchen's supervisor does not support schedules. Restart the supervisor with a version that supports `kitchen schedule`.",
+        ),
+        (
+            &["status", "--full", "--since", "e.1"][..],
+            "status-changes",
+            "ERR_KITCHEN This kitchen's supervisor does not support status filters. Run `kitchen status --full` without filters.",
         ),
     ] {
         let k = Kitchen::new();
@@ -199,6 +204,38 @@ fn older_supervisor_refusals() {
         assert!(!out.status.success());
         assert!(out.stdout.is_empty(), "{args:?}");
         assert_eq!(String::from_utf8_lossy(&out.stderr).trim(), stderr);
+    }
+}
+
+#[test]
+fn status_since_and_tickets_narrow_a_full_status() {
+    let k = Kitchen::new();
+    k.open();
+    let full = k.call(&["status", "--full"]);
+    let cursor = full["cursor"].as_str().unwrap();
+    let id = k.call(&["ticket", "sous", "since the cursor"])["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let changed = k.call(&["status", "--full", "--since", cursor]);
+    let ids: Vec<_> = changed["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| &t["id"])
+        .collect();
+    assert_eq!(ids, [&json!(id)]);
+    assert!(agent(&changed, "sous")["ready"] == true);
+    let named = k.call(&["status", "--full", "--tickets", &id]);
+    assert_eq!(named["tickets"][0]["id"], json!(id));
+    assert!(changed["schedules"].is_array() && named["schedules"].is_array());
+    for args in [
+        &["status", "--since", cursor][..],
+        &["status", "--full", "--since", "stale.1"],
+        &["status", "--full", "--tickets", "nope"],
+    ] {
+        let out = k.command().args(args).output().unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty(), "{args:?}");
     }
 }
 

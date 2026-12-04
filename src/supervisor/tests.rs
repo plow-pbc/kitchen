@@ -435,10 +435,7 @@ fn report_prefixes_are_unambiguous_and_ids_remain_full() {
     let mut second = s.state.reports[0].clone();
     second.id = "12345678b00000000000000000000000".into();
     s.state.reports.push(second);
-    assert_eq!(
-        s.state.reports[0].public(&s.state.reports)["id"],
-        "12345678a"
-    );
+    assert_eq!(crate::state::shown_ids(&s.state.reports)[0], "12345678a");
     assert!(
         s.command(&request(json!({"op":"reports","ack":"12345678"})))
             .is_err()
@@ -1496,7 +1493,7 @@ fn a_report_reaches_the_sous_in_the_layout_kitchen_view_reads() {
         .untracked("eng", "k".into(), reason.into(), "blocked");
     s.tick().unwrap();
     let id = &s.state.reports[0].id;
-    let prefix = s.state.reports[0].prefix(&s.state.reports);
+    let prefix = crate::state::shown_ids(&s.state.reports)[0];
     let session = s.state.agents["sous"].execution.clone();
     let path = home.path().join(format!(
         "agents/sous-session/mailbox/report-{id}-{session}.json"
@@ -1550,6 +1547,140 @@ fn close_waits_for_a_claude_the_relaunch_stopped_even_after_a_restart() {
         "its record is kept for a later close"
     );
     platform::kill(pid);
+}
+fn ids(v: &Value, key: &str) -> Vec<String> {
+    let items = v[key].as_array().unwrap().iter();
+    items
+        .map(|x| x["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+fn since(s: &mut Supervisor, cursor: &str) -> Result<Value> {
+    s.command(&request(json!({"op":"status-changes","since":cursor})))
+}
+#[test]
+fn status_since_lists_only_tickets_and_reports_changed_after_the_cursor() {
+    let (_home, mut s) = active();
+    let full = s
+        .command(&request(json!({"op":"status","full":true})))
+        .unwrap();
+    assert_eq!(ids(&full, "tickets"), ["t1"]);
+    let c0 = full["cursor"].as_str().unwrap().to_owned();
+    let v = since(&mut s, &c0).unwrap();
+    assert_eq!((ids(&v, "tickets"), ids(&v, "reports")), (vec![], vec![]));
+    assert_eq!(v["cursor"], c0.as_str());
+    assert_eq!(v["agents"][0]["agent"]["name"], "eng");
+
+    let mut queued = s.state.tickets[0].clone();
+    (queued.id, queued.status) = ("t2".into(), "queued".into());
+    s.state.tickets.push(queued);
+    let v = since(&mut s, &c0).unwrap();
+    assert_eq!(ids(&v, "tickets"), ["t2"]);
+    let c1 = v["cursor"].as_str().unwrap().to_owned();
+    assert_ne!(c1, c0);
+
+    s.state.report("t1", "done".into(), "completed");
+    let v = since(&mut s, &c1).unwrap();
+    assert_eq!(ids(&v, "tickets"), ["t1"]);
+    assert_eq!(v["tickets"][0]["status"], "completed");
+    assert_eq!(v["reports"][0]["ticket"], "t1");
+    let c2 = v["cursor"].as_str().unwrap().to_owned();
+    // An older cursor still gets everything changed after it.
+    assert_eq!(ids(&since(&mut s, &c0).unwrap(), "tickets"), ["t1", "t2"]);
+
+    s.state.reports[0].acknowledged = true;
+    let v = since(&mut s, &c2).unwrap();
+    assert_eq!(ids(&v, "tickets"), Vec::<String>::new());
+    assert_eq!(v["reports"][0]["acknowledged"], true);
+}
+#[test]
+fn status_since_refuses_a_cursor_this_supervisor_never_gave_out() {
+    let (home, mut s) = active();
+    let full = s
+        .command(&request(json!({"op":"status","full":true})))
+        .unwrap();
+    let cursor = full["cursor"].as_str().unwrap().to_owned();
+    let (epoch, _) = cursor.split_once('.').unwrap();
+    let mut restarted = Supervisor::new(
+        home.path().into(),
+        Box::new(crate::host::Multiplexer::new(home.path()).unwrap()),
+    )
+    .unwrap();
+    // The next read's cursor is refused even once a change would make the read that issues it.
+    let (_, seq) = cursor.split_once('.').unwrap();
+    let next = format!("{epoch}.{}", seq.parse::<u64>().unwrap() + 1);
+    s.state.reports.clear();
+    s.state.report("t1", "done".into(), "completed");
+    let errors = [
+        since(&mut s, "garbage"),
+        since(&mut s, &format!("{epoch}.0")),
+        since(&mut s, &next),
+        since(&mut s, &format!("{epoch}.99")),
+        since(&mut s, &format!("{epoch}.x")),
+        since(&mut restarted, &cursor),
+    ];
+    for error in errors {
+        let error = format!("{:#}", error.unwrap_err());
+        assert!(error.starts_with("Invalid status cursor "), "{error}");
+        assert!(
+            error.ends_with(". Run `kitchen --kitchen-id test status --full` and pass the new cursor to `--since`."),
+            "{error}"
+        );
+    }
+    // The change is still there for the cursor that was given out.
+    assert_eq!(ids(&since(&mut s, &cursor).unwrap(), "tickets"), ["t1"]);
+}
+#[test]
+fn status_tickets_lists_only_the_named_tickets_and_their_reports() {
+    let (_home, mut s) = active();
+    let mut other = s.state.tickets[0].clone();
+    other.id = "0123456789abcdef".into();
+    s.state.tickets.push(other);
+    s.state.report("t1", "done".into(), "completed");
+    s.state
+        .report("0123456789abcdef", "other".into(), "completed");
+    let tickets = |s: &mut Supervisor, ids: &[&str]| {
+        s.command(&request(json!({"op":"status-changes","tickets":ids})))
+    };
+    let v = tickets(&mut s, &["01234567"]).unwrap();
+    assert_eq!(ids(&v, "tickets"), ["01234567"]);
+    assert_eq!(v["reports"].as_array().unwrap().len(), 1);
+    assert_eq!(v["reports"][0]["text"], "other");
+    // A filtered reply gives no cursor: polling from it would skip what the filter left out.
+    assert!(v.get("cursor").is_none(), "{v}");
+    let v = tickets(&mut s, &["t1", "01234567"]).unwrap();
+    assert_eq!(ids(&v, "tickets"), ["t1", "01234567"]);
+    let error = format!("{:#}", tickets(&mut s, &["t1", "nope"]).unwrap_err());
+    assert_eq!(
+        error,
+        "No ticket with ID nope in this kitchen. Run `kitchen status --full` to find ticket IDs."
+    );
+    // A shared short ID names no ticket; a full ID names its own.
+    let mut twin = s.state.tickets[1].clone();
+    twin.id = "0123456700000000".into();
+    s.state.tickets.push(twin);
+    let error = format!("{:#}", tickets(&mut s, &["01234567"]).unwrap_err());
+    assert!(error.starts_with("ambiguous ticket 01234567"), "{error}");
+    let v = tickets(&mut s, &["0123456789abcdef"]).unwrap();
+    assert_eq!(v["tickets"].as_array().unwrap().len(), 1);
+    assert_eq!(v["reports"][0]["text"], "other");
+}
+#[test]
+fn status_since_returns_a_report_whose_shown_id_grew() {
+    let (_home, mut s) = active();
+    s.state.report("t1", "first".into(), "completed");
+    s.state.reports[0].id = "12345678a00000000000000000000000".into();
+    let full = s
+        .command(&request(json!({"op":"status","full":true})))
+        .unwrap();
+    assert_eq!(ids(&full, "reports"), ["12345678"]);
+    let mut second = s.state.reports[0].clone();
+    second.id = "12345678b00000000000000000000000".into();
+    s.state.reports.push(second);
+    let v = since(&mut s, full["cursor"].as_str().unwrap()).unwrap();
+    assert_eq!(ids(&v, "reports"), ["12345678a", "12345678b"]);
+    // The full ID stays the same while the shown one grows.
+    assert_eq!(full["reports"][0]["full_id"], s.state.reports[0].id);
+    assert_eq!(v["reports"][0]["full_id"], s.state.reports[0].id);
 }
 /// Agent `name` with ticket t1 posted and claimed, and t2 queued behind it; returns its mailbox.
 fn claimed_ticket(name: &str) -> (TestHome, Supervisor, PathBuf) {

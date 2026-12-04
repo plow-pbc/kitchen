@@ -87,6 +87,15 @@ pub enum Request {
     /// Names, states, ids and times only (`status --metadata`). A supervisor that predates it
     /// refuses it as an unknown op, so the CLI never gets a full status in its place.
     StatusMetadata,
+    /// A full status whose tickets and reports are only those changed after the cursor `since`,
+    /// or only the `tickets` named and their reports. A supervisor that predates it refuses the
+    /// op, so the CLI never gets a full status in its place.
+    StatusChanges {
+        #[serde(default)]
+        since: Option<String>,
+        #[serde(default)]
+        tickets: Vec<String>,
+    },
     Attach {
         #[serde(default)]
         name: Option<String>,
@@ -295,6 +304,10 @@ mod tests {
             },
             Request::Status { full: true },
             Request::StatusMetadata,
+            Request::StatusChanges {
+                since: Some("e.1".into()),
+                tickets: vec!["t1".into()],
+            },
             Request::Attach { name: None },
             Request::Press {
                 name: "eng".into(),

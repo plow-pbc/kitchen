@@ -125,6 +125,12 @@ enum Action {
         /// Only names, states and ids: who is busy, and who ticketed or reported to whom and when. No text.
         #[arg(long, conflicts_with = "full")]
         metadata: bool,
+        /// Filter ticket and report history to changes since the cursor from an earlier `kitchen status --full` response. Requires --full.
+        #[arg(long, requires = "full", conflicts_with = "tickets")]
+        since: Option<String>,
+        /// Filter ticket and report history by ticket ID. Separate full or short IDs with commas. Requires --full.
+        #[arg(long, requires = "full", value_delimiter = ',')]
+        tickets: Option<Vec<String>>,
     },
     /// List cook roles.
     Roles {
@@ -440,7 +446,16 @@ fn run(cli: Cli) -> Result<()> {
         },
         Action::Attach { name } => Request::Attach { name },
         Action::Status { metadata: true, .. } => Request::StatusMetadata,
-        Action::Status { full, .. } => Request::Status { full },
+        Action::Status {
+            since: None,
+            tickets: None,
+            full,
+            ..
+        } => Request::Status { full },
+        Action::Status { since, tickets, .. } => Request::StatusChanges {
+            since,
+            tickets: tickets.unwrap_or_default(),
+        },
         Action::Release { name } => Request::Release { name },
         Action::Peek { name, full } => Request::Peek { name, full },
         Action::Press { name, key, expect } => Request::Press { name, key, expect },
@@ -466,11 +481,17 @@ fn run(cli: Cli) -> Result<()> {
     );
     let mut response = match stopped {
         Some(_locks) => supervisor::close_stopped(&home)?,
+        // A supervisor from before the status filters or schedules refuses their op by name.
         None => platform::request(&home, &request).map_err(|e| {
-            if schedules && format!("{e:#}").contains("doesn't know the request op") {
-                anyhow::anyhow!("UNSUPPORTED: This kitchen's supervisor does not support schedules. Restart the supervisor with a version that supports `kitchen schedule`.")
-            } else {
-                e
+            let unknown = format!("{e:#}").contains("doesn't know the request op");
+            match request {
+                Request::StatusChanges { .. } if unknown => anyhow::anyhow!(
+                    "This kitchen's supervisor does not support status filters. Run `kitchen status --full` without filters."
+                ),
+                _ if schedules && unknown => anyhow::anyhow!(
+                    "UNSUPPORTED: This kitchen's supervisor does not support schedules. Restart the supervisor with a version that supports `kitchen schedule`."
+                ),
+                _ => e,
             }
         })?,
     };
