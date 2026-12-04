@@ -32,18 +32,18 @@ jobs:
             exit 1
           fi
           echo "build=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: refs/tags/${{ github.event.release.tag_name }}
           persist-credentials: false
       - name: Load the release key
-        uses: 1password/load-secrets-action@v2
+        uses: 1password/load-secrets-action@581a835fb51b8e7ec56b71cf2ffddd7e68bb25e0 # v2.0.0
         with:
           export-env: true
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           KITCHEN_MINISIGN_SECRET_KEY: op://terraform/kitchen release signing key/secret_key
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           role-to-assume: ${{ vars.AWS_KITCHEN_RELEASE_ROLE_ARN }}
           aws-region: us-west-2
