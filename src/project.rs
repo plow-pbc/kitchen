@@ -899,7 +899,7 @@ mod tests {
         );
         bare(
             &r.join("kitchen"),
-            Some("git@github.com:plow-pbc/kitchen.git"),
+            Some("git@github.com:example/kitchen.git"),
             &["main"],
         );
         plain_repo(&r.join("desk"), Some("git@github.com:example/desk.git"));
