@@ -448,6 +448,13 @@ impl Supervisor {
             bail!("invalid agent name; use letters, digits, underscore or hyphen");
         }
         self.drain_events()?;
+        let backend = profile.backend;
+        let model = backend.model(profile.model.as_deref())?;
+        let model = adapter(&mut self.claude, &mut self.codex, &mut self.agy, backend).model(
+            &self.home,
+            &self.state,
+            model,
+        )?;
         if let Some(a) = self.state.agents.get(name) {
             let outlives = adapter(&mut self.claude, &mut self.codex, &mut self.agy, a.backend)
                 .turns_outlive_ui();
@@ -464,10 +471,9 @@ impl Supervisor {
             bail!("working directory is not a folder; choose a directory with --cwd");
         }
         let Profile {
-            backend,
-            model,
             effort,
             permissions,
+            ..
         } = profile;
         if role != "sous" && !claude::has_role(role)? {
             bail!("unknown role: {role}; choose eng, reviewer, qa or _default (kitchen roles)");
@@ -479,7 +485,7 @@ impl Supervisor {
             cwd: cwd.clone(),
             execution: execution.clone(),
             backend,
-            model: backend.model(model.as_deref())?,
+            model,
             effort: backend.effort(effort.as_deref()),
             permissions,
             handle: Handle::Starting,

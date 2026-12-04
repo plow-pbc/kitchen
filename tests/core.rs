@@ -2044,6 +2044,70 @@ fn codex_model_tiers_resolve_to_the_newest_listed_version() {
 }
 
 #[test]
+fn a_refused_codex_model_leaves_the_old_cooks_tickets_queued() {
+    let k = Kitchen::new();
+    let _mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    k.open();
+    k.call(&["hire", "worker"]);
+    k.wait(|s| agent(s, "worker")["ready"] == true);
+    k.call(&["ticket", "worker", "LONG sleep=5"]);
+    let queued = k.call(&["ticket", "worker", "still wanted"])["ticket"].clone();
+    let s = k.wait(|s| agent(s, "worker")["busy"] == true);
+    let pid: i32 = agent(&s, "worker")["handle"]["Hosted"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    unsafe {
+        libc::kill(pid, libc::SIGKILL);
+    }
+    k.wait(|s| agent(s, "worker")["ready"] == false);
+    let out = k
+        .command()
+        .args(["hire", "worker", "--backend", "codex", "--model", "luna"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let s = k.call(&["status", "--full"]);
+    assert_eq!(agent(&s, "worker")["backend"], "claude");
+    let ticket = s["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == queued);
+    assert_eq!(ticket.unwrap()["status"], "queued", "{s}");
+    k.call(&["close"]);
+}
+
+#[test]
+fn a_slow_codex_model_list_fails_the_hire_within_the_request_budget() {
+    let k = Kitchen::new();
+    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    mock.model_list_delay(Duration::from_secs(3));
+    k.open();
+    let out = k
+        .command()
+        .args(["hire", "worker", "--backend", "codex", "--model", "sol"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("Codex model/list timed out"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let s = k.call(&["status", "--full"]);
+    assert!(
+        s["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["agent"]["name"] != "worker")
+    );
+    k.call(&["close"]);
+}
+
+#[test]
 fn codex_reports_manual_turns_completed_entirely_while_supervisor_was_down() {
     let k = Kitchen::new();
     let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
