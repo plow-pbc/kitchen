@@ -1682,6 +1682,41 @@ fn status_since_returns_a_report_whose_shown_id_grew() {
     assert_eq!(full["reports"][0]["full_id"], s.state.reports[0].id);
     assert_eq!(v["reports"][0]["full_id"], s.state.reports[0].id);
 }
+#[test]
+fn tickets_that_share_a_shown_id_differ_by_full_id_in_every_status_reply() {
+    let (_home, mut s) = active();
+    let full = s
+        .command(&request(json!({"op":"status","full":true})))
+        .unwrap();
+    for id in ["0123456700000000", "0123456711111111"] {
+        let mut ticket = s.state.tickets[0].clone();
+        ticket.id = id.into();
+        s.state.tickets.push(ticket);
+    }
+    let replies = [
+        s.command(&request(json!({"op":"status","full":true})))
+            .unwrap(),
+        since(&mut s, full["cursor"].as_str().unwrap()).unwrap(),
+        s.command(&request(
+            json!({"op":"status-changes","tickets":["0123456700000000","0123456711111111"]}),
+        ))
+        .unwrap(),
+    ];
+    for v in replies {
+        let twins: Vec<_> = v["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["id"] == "01234567")
+            .map(|t| t["full_id"].clone())
+            .collect();
+        assert_eq!(
+            twins,
+            [json!("0123456700000000"), json!("0123456711111111")],
+            "{v}"
+        );
+    }
+}
 /// Agent `name` with ticket t1 posted and claimed, and t2 queued behind it; returns its mailbox.
 fn claimed_ticket(name: &str) -> (TestHome, Supervisor, PathBuf) {
     let (home, mut s) = active();

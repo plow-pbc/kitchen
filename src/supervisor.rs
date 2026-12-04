@@ -207,7 +207,11 @@ impl Supervisor {
         let shown = crate::state::shown_ids(reports);
         let tickets: Vec<_> = (0..all.len())
             .filter(|i| ticket(*i))
-            .map(|i| all[i].public())
+            .map(|i| {
+                let mut ticket = all[i].public();
+                ticket["full_id"] = json!(all[i].id);
+                ticket
+            })
             .collect();
         let reports: Vec<_> = (0..reports.len())
             .filter(|i| report(*i))
