@@ -47,6 +47,11 @@ def stop(*_):
         (root / 'exited').touch()
     sys.exit(0)
 signal.signal(signal.SIGTERM, stop)
+def interrupted(*_):
+    # Claude takes Ctrl-C as input; a test counts how many reach it.
+    with (root / 'interrupts').open('a') as f:
+        f.write('.')
+signal.signal(signal.SIGINT, interrupted)
 mailbox = root / 'mailbox'
 binary = str(home / 'bin/kitchen')
 
@@ -99,6 +104,13 @@ for key, delivery in deliveries():
             cwd.mkdir(exist_ok=True)
             subprocess.run([binary, 'status'], cwd=cwd, check=True, stdout=subprocess.DEVNULL)
         (root / 'routing-ok').touch()
+    if 'NESTED_SESSION' in text:
+        # A Claude started inside this one shares its launch environment, not its session.
+        nested = ("import json, os, subprocess, sys; subprocess.run([sys.argv[1], 'hook', '--marker'], check=True, text=True, "
+                  "env=dict(os.environ, CLAUDE_CODE_CHILD_SESSION='1'), input=json.dumps(dict(session_id='nested-session', "
+                  "hook_event_name='SessionStart', transcript_path=sys.argv[2])))")
+        subprocess.run([sys.executable, '-c', nested, binary, str(root / 'nested.jsonl')], check=True)
+        (root / 'nested-ran').touch()
     delay = re.search(r'sleep=([\d.]+)', text)
     if delay:
         time.sleep(float(delay.group(1)))

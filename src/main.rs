@@ -242,7 +242,7 @@ fn ensure_supervisor(home: &std::path::Path, exe: &std::path::Path) -> Result<()
         home.display()
     )
 }
-fn run(cli: Cli) -> Result<()> {
+fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
     // Global flags can sit on either side of the subcommand, where clap doesn't check conflicts.
     if cli.kitchen.is_some() && cli.kitchen_id.is_some() {
         bail!("Refused: pass --kitchen NAME or --kitchen-id ID, not both.");
@@ -543,7 +543,24 @@ fn run(cli: Cli) -> Result<()> {
         if !extra.is_empty() {
             output(&Value::Object(extra))?;
         }
-        return platform::exec(launch.command());
+        // Rex restarts this terminal with `kitchen open --resume`, given a trust rule for it.
+        if let Some(token) = rex_token {
+            let report = || -> Result<()> {
+                let kitchen = fs::canonicalize(env::current_exe()?)?;
+                let argv = [
+                    kitchen.to_string_lossy().into_owned(),
+                    "open".into(),
+                    "--resume".into(),
+                ];
+                platform::report_resume(&token, &argv, &project::read(&home)?.cwd)
+            };
+            report().map_err(|e| {
+                anyhow::anyhow!(
+                    "The sous did not start because Kitchen could not save the resume command in Rex. Run `kitchen open --resume` from a terminal outside Rex. ({e:#})"
+                )
+            })?;
+        }
+        return platform::run_child(launch.command());
     }
     // Launch configuration is internal; return only the command result.
     if let Value::Object(ref mut obj) = response {
@@ -583,6 +600,11 @@ fn output(value: &Value) -> Result<()> {
 }
 
 fn main() {
+    // Only kitchen open reports to Rex. Claude's own hook, a cook, or anything else kitchen starts
+    // must not report a resume command for the terminal in its place.
+    let rex_token = env::var("OSC7577_TOKEN").ok().filter(|t| !t.is_empty());
+    // SAFETY: no other thread exists yet to read the environment concurrently.
+    unsafe { env::remove_var("OSC7577_TOKEN") };
     let mut args = env::args().skip(1);
     let command = loop {
         match args.next() {
@@ -637,7 +659,7 @@ fn main() {
         );
         std::process::exit(2);
     }
-    if let Err(e) = run(cli) {
+    if let Err(e) = run(cli, rex_token) {
         eprintln!("ERR_KITCHEN {}", format!("{e:#}").replace('\n', " "));
         std::process::exit(1);
     }

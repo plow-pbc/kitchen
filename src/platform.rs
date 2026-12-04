@@ -45,6 +45,130 @@ pub fn kill(pid: u32) {
 pub fn exec(mut command: Command) -> Result<()> {
     Err(command.exec().into())
 }
+/// Tells the terminal, by OSC 7577 Program Resume, that restarting it means running `argv` in
+/// `cwd`. The report names this process, so it must stay the parent of the program it starts.
+/// Without a controlling terminal there is nothing to tell.
+pub fn report_resume(token: &str, argv: &[String], cwd: &Path) -> Result<()> {
+    let Ok(mut tty) = OpenOptions::new().write(true).open("/dev/tty") else {
+        return Ok(());
+    };
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    let report = resume_report(token, std::process::id(), time, argv, cwd);
+    Ok(tty.write_all(report.as_bytes())?)
+}
+fn resume_report(token: &str, pid: u32, time: u64, argv: &[String], cwd: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let argv: Vec<String> = argv.iter().map(|a| base64(a.as_bytes())).collect();
+    let cwd = base64(cwd.as_os_str().as_encoded_bytes());
+    let body = format!("pid={pid}:time={time}:argv={}:cwd={cwd}", argv.join(","));
+    let mac = Sha256::digest(format!("{body}:{token}"));
+    let mac: String = mac.iter().map(|b| format!("{b:02x}")).collect();
+    format!("\x1b]7577;{body}:mac={mac}\x1b\\")
+}
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = (chunk.iter().enumerate()).fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
+        for i in 0..4 {
+            out.push(match i <= chunk.len() {
+                true => ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char,
+                false => '=',
+            });
+        }
+    }
+    out
+}
+
+static SIGNALS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+extern "C" fn queue_signal(signal: libc::c_int) {
+    let byte = signal as u8;
+    // SAFETY: write is async-signal-safe and reads one byte of the handler's own stack. A full
+    // pipe drops the byte, but then a wakeup is already queued.
+    unsafe {
+        libc::write(
+            SIGNALS.load(std::sync::atomic::Ordering::Relaxed),
+            (&raw const byte).cast(),
+            1,
+        )
+    };
+}
+/// Runs `command` as a child on this terminal and ends this process the way the child ended.
+/// The child shares this process group, so the terminal's own signals (Ctrl-C, Ctrl-\, resizes)
+/// reach it directly and this process only outlives them; TERM and HUP sent to this process
+/// alone, such as the supervisor's stop, are passed on. When the child stops, as on Ctrl-Z, this
+/// process stops too, so the shell sees the job stop and fg resumes it.
+pub fn run_child(mut command: Command) -> Result<()> {
+    const FORWARDED: [libc::c_int; 2] = [libc::SIGTERM, libc::SIGHUP];
+    let mut pipe = [0; 2];
+    // SAFETY: pipe writes two descriptors into `pipe`; fcntl only changes their flags.
+    unsafe {
+        if libc::pipe(pipe.as_mut_ptr()) != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        for fd in pipe {
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        libc::fcntl(pipe[1], libc::F_SETFL, libc::O_NONBLOCK);
+    }
+    SIGNALS.store(pipe[1], std::sync::atomic::Ordering::Relaxed);
+    // Handlers go in before the child exists, so no signal or exit is missed; exec resets them
+    // to the default in the child.
+    for signal in FORWARDED
+        .into_iter()
+        .chain([libc::SIGINT, libc::SIGQUIT, libc::SIGCHLD])
+    {
+        // SAFETY: the handler only writes to the pipe; sa_mask and sa_flags stay zero.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = queue_signal as *const () as libc::sighandler_t;
+            if libc::sigaction(signal, &action, std::ptr::null_mut()) != 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+        }
+    }
+    let pid = command.spawn()?.id() as libc::pid_t;
+    let status = loop {
+        let mut status = 0;
+        // SAFETY: waitpid writes only to `status`.
+        match unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG | libc::WUNTRACED) } {
+            0 => {}
+            -1 => return Err(std::io::Error::last_os_error().into()),
+            _ if libc::WIFSTOPPED(status) => {
+                // SAFETY: kill takes plain integers; the child is unreaped, so its pid is ours.
+                unsafe {
+                    libc::kill(std::process::id() as libc::pid_t, libc::SIGSTOP);
+                    libc::kill(pid, libc::SIGCONT);
+                }
+                continue;
+            }
+            _ => break status,
+        }
+        let mut byte = 0u8;
+        // SAFETY: read writes at most one byte into `byte`.
+        let read = unsafe { libc::read(pipe[0], (&raw mut byte).cast(), 1) };
+        if read == 1 && FORWARDED.contains(&(byte as libc::c_int)) {
+            // SAFETY: as above.
+            unsafe { libc::kill(pid, byte as libc::c_int) };
+        } else if read < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::Interrupted {
+                return Err(error.into());
+            }
+        }
+    };
+    if libc::WIFSIGNALED(status) {
+        // SAFETY: restoring the default action and raising the signal touch no memory of ours.
+        unsafe {
+            libc::signal(libc::WTERMSIG(status), libc::SIG_DFL);
+            libc::raise(libc::WTERMSIG(status));
+        }
+        std::process::exit(128 + libc::WTERMSIG(status));
+    }
+    std::process::exit(libc::WEXITSTATUS(status));
+}
 pub fn detach(command: &mut Command) {
     // The supervisor must outlive the shell that opened the kitchen.
     // SAFETY: the hook runs in the forked child before exec, so it may only make
@@ -395,6 +519,26 @@ impl Drop for Endpoint {
 mod tests {
     use super::*;
     #[test]
+    fn a_kitchen_replaced_by_an_update_still_names_its_install_path() {
+        let path = |p: &str| PathBuf::from(p);
+        let replaced = installed_path(path("/home/u/.local/bin/kitchen (deleted)"));
+        assert_eq!(replaced, path("/home/u/.local/bin/kitchen"));
+        assert_eq!(
+            installed_path(path("/usr/bin/kitchen")),
+            path("/usr/bin/kitchen")
+        );
+    }
+    #[test]
+    fn the_resume_report_is_signed_as_osc_7577_specifies() {
+        let argv = ["/bin/kitchen", "open", "--resume"].map(String::from);
+        let report = resume_report("tok", 42, 1700000000, &argv, Path::new("/w/proj"));
+        let body =
+            "pid=42:time=1700000000:argv=L2Jpbi9raXRjaGVu,b3Blbg==,LS1yZXN1bWU=:cwd=L3cvcHJvag==";
+        let mac = "91070c3c0915109a55bb150353fa6e886c07490f2825ed1c7834c61a2be7a1c6";
+        assert_eq!(report, format!("\x1b]7577;{body}:mac={mac}\x1b\\"));
+        assert_eq!(base64(b"f"), "Zg==");
+    }
+    #[test]
     fn instance_values_are_whole_canonical_folders() {
         let root = tempfile::tempdir().unwrap();
         let short = root.path().join("foo");
@@ -637,6 +781,25 @@ pub fn parent_pid() -> u32 {
     unsafe { libc::getppid() as u32 }
 }
 
+/// The process that owns a foreground sous's hooks. kitchen open runs the sous's Claude as its
+/// child, so for a terminal process running kitchen, that is its child above `parent`.
+pub fn sous_process(parent: u32, terminal: u32) -> Option<u32> {
+    let running = |pid| process_path(pid).map(installed_path);
+    match running(terminal).is_some_and(|p| Some(p) == running(std::process::id())) {
+        true => child_toward(parent, terminal),
+        false => Some(terminal),
+    }
+}
+/// Where a running executable was installed. Once kitchen update renames a new build over it,
+/// Linux names the old one `PATH (deleted)`; macOS keeps naming it PATH.
+fn installed_path(path: PathBuf) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = path.as_os_str().as_bytes();
+    match bytes.strip_suffix(b" (deleted)") {
+        Some(installed) => PathBuf::from(std::ffi::OsStr::from_bytes(installed)),
+        None => path,
+    }
+}
 // A nested agent shares the launch environment but is the closest matching executable.
 pub fn owned_hook(mut parent: u32, owner: u32) -> bool {
     let Some(executable) = process_path(owner) else {
@@ -655,6 +818,20 @@ pub fn owned_hook(mut parent: u32, owner: u32) -> bool {
         parent = next;
     }
     false
+}
+/// The ancestor of `pid`, or `pid` itself, whose parent is `ancestor`.
+fn child_toward(mut pid: u32, ancestor: u32) -> Option<u32> {
+    while pid > 1 {
+        let next = process_parent(pid)?;
+        if next == ancestor {
+            return Some(pid);
+        }
+        if next == pid {
+            return None;
+        }
+        pid = next;
+    }
+    None
 }
 #[cfg(target_os = "macos")]
 fn process_path(pid: u32) -> Option<PathBuf> {

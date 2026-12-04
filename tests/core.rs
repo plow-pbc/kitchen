@@ -49,7 +49,9 @@ impl Kitchen {
     }
     fn command_with(&self, program: &Path) -> Command {
         let mut c = Command::new(program);
+        // Run from a Rex terminal, kitchen open would report to it.
         c.env_remove("KITCHEN_INSTANCE")
+            .env_remove("OSC7577_TOKEN")
             .env("KITCHEN_RUNTIME_DIR", runtime::test_runtime())
             .env("KITCHEN_HOME", self.home.path())
             .env(
@@ -90,6 +92,28 @@ impl Kitchen {
             assert!(start.elapsed() < Duration::from_secs(10), "timed out: {v}");
             thread::sleep(Duration::from_millis(30));
         }
+    }
+    /// Waits for a foreground kitchen open to create the kitchen and its sous to check in.
+    fn wait_for_sous(&self) -> Value {
+        let start = Instant::now();
+        while !self
+            .command()
+            .arg("status")
+            .output()
+            .unwrap()
+            .status
+            .success()
+        {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(30));
+        }
+        self.wait(|s| {
+            s["agents"].as_array().is_some_and(|agents| {
+                agents
+                    .iter()
+                    .any(|a| a["agent"]["name"] == "sous" && a["agent"]["ready"] == true)
+            })
+        })
     }
     /// Leaves a prompt in the agent's mailbox, as its delivery mod would pick one up.
     fn send(&self, agent: &Value, text: &str) {
@@ -260,7 +284,9 @@ fn plain_process_roundtrip_queue_replay_and_nested_hooks() {
         received.contains("From: sous\\nWrite the test result"),
         "{received}"
     );
-    let first = k.call(&["ticket", "worker", "sleep=0.6 first"])["ticket"]
+    // The worker stays busy on the first ticket for longer than the checks below take on a slow
+    // runner, so the second one is still queued when they look.
+    let first = k.call(&["ticket", "worker", "sleep=3 first"])["ticket"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -302,7 +328,7 @@ fn plain_process_roundtrip_queue_replay_and_nested_hooks() {
         (json!("sous"), json!("worker"), json!("queued"))
     );
     assert!(queued["first_seen"].as_u64().is_some());
-    assert!(!meta.to_string().contains("sleep=0.6"));
+    assert!(!meta.to_string().contains("sleep=3"));
     let worker = agent(&state, "worker");
     let exec = worker["execution"].as_str().unwrap();
     // A nested Claude inherits the launch marker, but its session is not this cook.
@@ -4048,6 +4074,142 @@ fn open_on_a_running_kitchen_attaches_to_the_sous_from_a_terminal() {
 }
 
 #[test]
+fn foreground_open_passes_signals_to_its_sous_and_ends_as_it_did() {
+    use std::os::unix::process::ExitStatusExt;
+    // The test agent exits 0 on SIGTERM and dies of SIGHUP.
+    for (signal, code, died_of) in [
+        (libc::SIGTERM, Some(0), None),
+        (libc::SIGHUP, None, Some(libc::SIGHUP)),
+    ] {
+        let k = Kitchen::new();
+        let mut open = k
+            .command()
+            .arg("open")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let state = k.wait_for_sous();
+        let handle = &agent(&state, "sous")["handle"]["Terminal"]["pid"];
+        assert_eq!(
+            handle.as_u64(),
+            Some(open.id() as u64),
+            "the handle is kitchen open"
+        );
+        let children = Command::new("pgrep")
+            .args(["-P", &open.id().to_string(), "-f", "agent.py"])
+            .output()
+            .unwrap();
+        let sous: i32 = String::from_utf8_lossy(&children.stdout)
+            .trim()
+            .parse()
+            .unwrap();
+        unsafe { libc::kill(open.id() as i32, signal) };
+        let status = open.wait().unwrap();
+        assert_eq!((status.code(), status.signal()), (code, died_of));
+        assert_ne!(unsafe { libc::kill(sous, 0) }, 0, "its sous is gone");
+    }
+}
+
+#[test]
+fn one_ctrl_c_reaches_a_foreground_sous_once() {
+    use std::os::{fd::FromRawFd, unix::process::CommandExt};
+    let k = Kitchen::new();
+    let (mut controller, mut terminal) = (0, 0);
+    let opened = unsafe {
+        libc::openpty(
+            &mut controller,
+            &mut terminal,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(opened, 0);
+    let mut controller = unsafe { fs::File::from_raw_fd(controller) };
+    let terminal = unsafe { fs::File::from_raw_fd(terminal) };
+    // A terminal nobody reads holds up the exit of a program that wrote to it.
+    let mut screen = controller.try_clone().unwrap();
+    thread::spawn(move || std::io::copy(&mut screen, &mut std::io::sink()));
+    let mut command = k.command();
+    command
+        .arg("open")
+        .stdin(terminal.try_clone().unwrap())
+        .stdout(terminal.try_clone().unwrap())
+        .stderr(terminal);
+    // As in a shell: its own session, with the terminal as its controlling terminal and its
+    // process group in the foreground.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut open = command.spawn().unwrap();
+    let state = k.wait_for_sous();
+    let execution = agent(&state, "sous")["execution"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let interrupts = k
+        .instance()
+        .join("agents")
+        .join(execution)
+        .join("interrupts");
+    controller.write_all(b"\x03").unwrap();
+    let start = Instant::now();
+    while !interrupts.exists() && start.elapsed() < Duration::from_secs(5) {
+        thread::sleep(Duration::from_millis(30));
+    }
+    thread::sleep(Duration::from_millis(500));
+    let count = fs::read_to_string(&interrupts).unwrap_or_default().len();
+    unsafe { libc::kill(open.id() as i32, libc::SIGTERM) };
+    open.wait().unwrap();
+    assert_eq!(count, 1, "SIGINTs the sous got for one Ctrl-C");
+}
+
+#[test]
+fn a_claude_nested_in_a_foreground_sous_cannot_take_over_its_session() {
+    let k = Kitchen::new();
+    let mut open = k
+        .command()
+        .arg("open")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let state = k.wait_for_sous();
+    let sous = agent(&state, "sous").clone();
+    k.send(&sous, "NESTED_SESSION");
+    let execution = sous["execution"].as_str().unwrap();
+    let ran = k
+        .instance()
+        .join("agents")
+        .join(execution)
+        .join("nested-ran");
+    let start = Instant::now();
+    while !ran.exists() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(30));
+    }
+    // Give the supervisor time to take in the nested SessionStart, if it was let through.
+    let start = Instant::now();
+    let mut state = k.call(&["status", "--full"]);
+    while agent(&state, "sous")["session"] == sous["session"]
+        && start.elapsed() < Duration::from_secs(2)
+    {
+        thread::sleep(Duration::from_millis(50));
+        state = k.call(&["status", "--full"]);
+    }
+    unsafe { libc::kill(open.id() as i32, libc::SIGTERM) };
+    open.wait().unwrap();
+    assert_eq!(agent(&state, "sous")["session"], sous["session"]);
+    assert_eq!(agent(&state, "sous")["transcript"], sous["transcript"]);
+}
+
+#[test]
 fn open_points_to_the_terminal_already_running_the_sous() {
     let k = Kitchen::new();
     let mut foreground = k
@@ -4082,7 +4244,7 @@ fn open_points_to_the_terminal_already_running_the_sous() {
     let mut command = k.command();
     command.arg("open");
     let terminal = on_terminal(command);
-    foreground.kill().unwrap();
+    unsafe { libc::kill(foreground.id() as i32, libc::SIGTERM) };
     foreground.wait().unwrap();
     for out in [piped, terminal] {
         assert!(!out.status.success());
