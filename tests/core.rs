@@ -3695,7 +3695,9 @@ fn update_restarts_every_kitchen_from_the_new_binary_before_checking_any() {
         .unwrap();
 
     // The release logs how it is run, then runs this build.
-    let real = k.home.path().join("bin/real-kitchen");
+    // Named kitchen, so its supervisors are found as kitchen's.
+    let real = k.home.path().join("real/kitchen");
+    fs::create_dir(real.parent().unwrap()).unwrap();
     fs::copy(&exe, &real).unwrap();
     fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
     let log = k.home.path().join("release.log");
@@ -3743,10 +3745,11 @@ fn update_restarts_every_kitchen_from_the_new_binary_before_checking_any() {
     }
 }
 
-/// When the installed release can't restart the kitchens, the update fails, keeps the release,
-/// and names each kitchen left on the old supervisor with the command that restarts it.
+/// When the installed release can't restart the kitchens, the update fails and keeps the
+/// release; the command it suggests then restarts them.
 #[test]
 fn update_fails_loudly_when_the_new_binary_cannot_restart_the_kitchens() {
+    use std::os::unix::fs::PermissionsExt;
     let (k, exe) = installed_kitchen(Kitchen::new());
     let out = k
         .command_with(&exe)
@@ -3755,27 +3758,31 @@ fn update_fails_loudly_when_the_new_binary_cannot_restart_the_kitchens() {
         .unwrap();
     assert!(out.status.success());
     let before = k.wait(|s| agent(s, "sous")["ready"] == true);
-    let script = "#!/bin/sh\necho \"cannot start\" >&2\nexit 3\n";
+    // The release fails its first run, then runs this build.
+    // Named kitchen, so its supervisors are found as kitchen's.
+    let real = k.home.path().join("real/kitchen");
+    fs::create_dir(real.parent().unwrap()).unwrap();
+    fs::copy(&exe, &real).unwrap();
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
+    let failed = k.home.path().join("failed-once");
+    let script = format!(
+        "#!/bin/sh\nif [ ! -e '{0}' ]; then touch '{0}'; echo 'cannot start' >&2; exit 3; fi\nexec '{1}' \"$@\"\n",
+        failed.display(),
+        real.display()
+    );
     let releases = release::Releases::new();
     releases.release(42, script.as_bytes());
     let out = update(&k, &exe, &releases, Some(41));
     assert_eq!(out.status.code(), Some(1));
     let error = String::from_utf8_lossy(&out.stderr);
-    let id = k
-        .instance()
-        .file_name()
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
     let cargo = env!("CARGO_PKG_VERSION");
     for part in [
-        format!("ERR_KITCHEN kitchen updated from v{cargo}-41 to v{cargo}-42: "),
-        "exit status: 3: cannot start".into(),
+        format!("ERR_KITCHEN kitchen updated from v{cargo}-41 to v{cargo}-42, "),
+        "run kitchen update --restart-supervisors to restart every running kitchen: ".into(),
         format!(
-            "Not restarted: {}: ",
-            before["kitchen"]["name"].as_str().unwrap()
+            "{} update --restart-supervisors failed: exit status: 3: cannot start",
+            exe.display()
         ),
-        format!("then run kitchen --kitchen-id {id} open --resume"),
     ] {
         assert!(error.contains(&part), "{part:?} not in {error}");
     }
@@ -3786,9 +3793,31 @@ fn update_fails_loudly_when_the_new_binary_cannot_restart_the_kitchens() {
     );
     assert_eq!(
         k.call(&["status", "--full"])["supervisor_pid"],
-        before["supervisor_pid"],
-        "the old supervisor still runs"
+        before["supervisor_pid"]
     );
+
+    // Run twice: a second run, like one after a partial restart, restarts the new supervisor.
+    let mut last = before["supervisor_pid"].clone();
+    for _ in 0..2 {
+        let out = k
+            .command_with(&exe)
+            .args(["update", "--restart-supervisors"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            answer,
+            json!({"restarted": [before["kitchen"]["name"]], "warnings": []})
+        );
+        let pid = k.call(&["status", "--full"])["supervisor_pid"].clone();
+        assert_ne!(pid, last);
+        last = pid;
+    }
 }
 
 #[test]
