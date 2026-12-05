@@ -388,15 +388,30 @@ pub struct Runtime {
     /// Facts found while reconnecting, held until the next poll hands them to the supervisor,
     /// each with the execution it was found for.
     pending: Vec<(String, (String, Lifecycle<'static>))>,
+    /// The model each cook hired with a tier shorthand runs on, by cook name. It is looked up
+    /// again whenever the cook starts or resumes, so the cook follows the newest model.
+    models: std::collections::HashMap<String, String>,
 }
 impl Runtime {
     #[cfg(test)]
     pub fn for_test(path: &Path) -> Self {
         Self {
             client: Some(Client::connect_at(path).unwrap()),
-            last_connect: None,
-            pending: Vec::new(),
+            ..Self::default()
         }
+    }
+    /// `agent` with the model its turns run on: a tier shorthand becomes the newest model of
+    /// that tier, and any other model ID stays as it is.
+    fn with_model(&mut self, agent: &Agent) -> Result<Agent> {
+        let mut agent = agent.clone();
+        if let Some(tier) = agent.model.as_deref().filter(|m| TIERS.contains(m)) {
+            if !self.models.contains_key(&agent.name) {
+                let id = self.client()?.newest_model(tier)?;
+                self.models.insert(agent.name.clone(), id);
+            }
+            agent.model = self.models.get(&agent.name).cloned();
+        }
+        Ok(agent)
     }
 
     pub fn client(&mut self) -> Result<&mut Client> {
@@ -690,26 +705,24 @@ impl Adapter for Runtime {
         }
         check_login()?;
         self.connect(home, state)?;
+        self.models.remove(&agent.name);
         let environment = environment(home, agent)?;
         agent.session = Some(self.client()?.start_thread(agent, environment)?);
         Ok(None)
     }
-    /// Resolves a tier shorthand to the newest model Codex lists in that tier.
+    /// Refuses a tier shorthand Codex lists no model for. The shorthand itself is kept.
     fn model(
         &mut self,
         home: &Path,
         state: &State,
         model: Option<String>,
     ) -> Result<Option<String>> {
-        let Some(tier) = model
-            .as_deref()
-            .filter(|m| ["sol", "luna", "astra"].contains(m))
-        else {
-            return Ok(model);
-        };
-        check_login()?;
-        self.connect(home, state)?;
-        self.client()?.newest_model(tier).map(Some)
+        if let Some(tier) = model.as_deref().filter(|m| TIERS.contains(m)) {
+            check_login()?;
+            self.connect(home, state)?;
+            self.client()?.newest_model(tier)?;
+        }
+        Ok(model)
     }
     fn bootstrap(&mut self, home: &Path, agent: &Agent) -> Result<String> {
         let name = format!("[{}/{}]", crate::project::read(home)?.name, agent.name);
@@ -719,10 +732,14 @@ impl Adapter for Runtime {
         )?;
         let role = role(home, &agent.role)?;
         let dirs = session::shared_dirs(home)?;
-        self.client()?.start_turn(agent, &role, &dirs)
+        let agent = self.with_model(agent)?;
+        self.client()?.start_turn(&agent, &role, &dirs)
     }
     fn reopen(&mut self, home: &Path, state: &State, agent: &Agent) -> Result<()> {
         self.connect(home, state)?;
+        // Looked up again at the next turn. A failed lookup then refuses that ticket, keeping
+        // the conversation, which a failed reopen would replace.
+        self.models.remove(&agent.name);
         self.client()?.resume(agent, home)
     }
     fn launch(&mut self, home: &Path, agent: &Agent, resume: bool) -> Result<Launch> {
@@ -740,12 +757,16 @@ impl Adapter for Runtime {
     fn deliver(&mut self, home: &Path, agent: &Agent, t: &Ticket) -> Result<Option<String>> {
         let dirs = session::shared_dirs(home)?;
         let text = format!("Kitchen ticket {}\n{}", t.id, t.text);
-        self.client()?.start_turn(agent, &text, &dirs).map(Some)
+        let agent = self.with_model(agent)?;
+        self.client()?.start_turn(&agent, &text, &dirs).map(Some)
     }
     fn poll(&mut self, home: &Path, state: &State) -> Result<Events<'static>> {
         self.tick(home, state)
     }
 }
+
+/// Codex model shorthands, each naming a tier whose newest listed model a cook runs on.
+const TIERS: [&str; 3] = ["sol", "luna", "astra"];
 
 fn role(home: &Path, role: &str) -> Result<String> {
     let role = std::fs::read_to_string(home.join(format!("plugin/roles/{role}.md")))?;

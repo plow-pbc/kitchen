@@ -2001,13 +2001,69 @@ fn codex_names_and_archives_threads_and_expands_model_shorthand() {
 }
 
 #[test]
-fn codex_model_tiers_resolve_to_the_newest_listed_version() {
+fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     let k = Kitchen::new();
-    let _mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
     k.open();
     k.call(&["hire", "worker", "--backend", "codex", "--model", "sol"]);
     let s = k.wait(|s| agent(s, "worker")["ready"] == true);
-    assert_eq!(agent(&s, "worker")["model"], "gpt-6.2-sol");
+    assert_eq!(agent(&s, "worker")["model"], "sol");
+    let turn_models = || {
+        let requests = mock.requests();
+        let turns = requests.iter().filter(|r| r["method"] == "turn/start");
+        turns
+            .map(|r| r["params"]["model"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(turn_models(), ["gpt-6.2-sol"]);
+
+    mock.release("gpt-6.10-sol");
+    k.call(&["suspend"]);
+    k.wait_for_supervisor_exit();
+    k.call(&["open", "--resume", "--detach"]);
+    k.wait(|s| agent(s, "worker")["ready"] == true);
+    let ticket = k.call(&["ticket", "worker", "after the release"])["ticket"].clone();
+    k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == ticket)
+    });
+    assert_eq!(turn_models(), ["gpt-6.2-sol", "gpt-6.10-sol"]);
+
+    // A lookup that fails after a resume refuses the ticket and keeps the conversation.
+    mock.reject(&["model/list"]);
+    k.call(&["suspend"]);
+    k.wait_for_supervisor_exit();
+    k.call(&["open", "--resume", "--detach"]);
+    k.wait(|s| agent(s, "worker")["ready"] == true);
+    let ticket = k.call(&["ticket", "worker", "no catalog"])["ticket"].clone();
+    let s = k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == ticket)
+    });
+    let report = s["reports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["ticket"] == ticket);
+    assert_eq!(report.unwrap()["outcome"], "interrupted", "{s}");
+    assert!(
+        report.unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .contains("rejected model/list")
+    );
+    assert_eq!(turn_models().len(), 2);
+    assert!(
+        mock.requests()
+            .iter()
+            .all(|r| r["method"] != "thread/archive")
+    );
 
     let out = k
         .command()

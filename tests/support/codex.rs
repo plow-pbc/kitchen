@@ -22,6 +22,7 @@ struct State {
     archived: Vec<String>,
     archived_error: Option<Value>,
     threads: HashMap<String, Vec<Value>>,
+    released: Vec<String>,
 }
 pub struct Server {
     state: Arc<Mutex<State>>,
@@ -61,6 +62,10 @@ impl Server {
     }
     pub fn empty_completion_items(&self) {
         self.state.lock().unwrap().empty_completion_items = true;
+    }
+    /// Lists `model` from now on, as Codex does once a new model ships.
+    pub fn release(&self, model: &str) {
+        self.state.lock().unwrap().released.push(model.into());
     }
     pub fn complete_on_interrupt(&self) {
         self.state.lock().unwrap().complete_on_interrupt = true;
@@ -244,6 +249,12 @@ fn serve(stream: UnixStream, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>, di
                 } else {
                     page(&["gpt-6.2-sol", "gpt-6-sol", "gpt-6-astra"])
                 };
+                data.extend(
+                    state
+                        .released
+                        .iter()
+                        .map(|id| json!({"id":id,"hidden":false})),
+                );
                 if p["includeHidden"] == true {
                     data.push(json!({"id":"gpt-6.9-sol","hidden":true}));
                 }
