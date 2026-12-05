@@ -7,6 +7,7 @@ mod pause;
 mod platform;
 mod project;
 mod protocol;
+mod rex_host;
 mod runtime;
 mod schedule;
 mod session;

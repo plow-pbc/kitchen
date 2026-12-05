@@ -1946,7 +1946,11 @@ struct Profile {
     permissions: Permissions,
 }
 pub fn host(home: &Path) -> Result<Box<dyn Host>> {
-    let host: Box<dyn Host> = Box::new(crate::host::Multiplexer::new(home)?);
+    let host: Box<dyn Host> = if crate::rex_host::chosen(home) {
+        Box::new(crate::rex_host::RexHost::new(home)?)
+    } else {
+        Box::new(crate::host::Multiplexer::new(home)?)
+    };
     #[cfg(feature = "test-host")]
     let host: Box<dyn Host> = if std::env::var_os("KITCHEN_TEST_AGENT").is_some() {
         Box::new(crate::test_host::ProcessHost::default())

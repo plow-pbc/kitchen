@@ -4344,7 +4344,7 @@ fn auto_is_the_default_and_hidden_from_status() {
     k.open();
     assert_eq!(
         k.call(&["config"]),
-        json!({"permissions":"auto","source":"default"})
+        json!({"permissions":"auto","source":"default","host":"tmux","host_source":"default"})
     );
     k.call(&["hire", "claude"]);
     let state = k.wait(|s| agent(s, "claude")["ready"] == true);
@@ -4355,6 +4355,24 @@ fn auto_is_the_default_and_hidden_from_status() {
     for row in compact["agents"].as_array().unwrap() {
         assert!(row.get("permissions").is_none(), "{row}");
     }
+}
+
+#[test]
+fn config_shows_the_host_and_the_file_that_chose_it() {
+    let k = Kitchen::new();
+    fs::create_dir(k.cwd.join(".kitchen")).unwrap();
+    let project = k.cwd.join(".kitchen/config.toml");
+    fs::write(&project, "host = \"rex\"\n").unwrap();
+    k.open();
+    let config = k.call(&["config"]);
+    assert_eq!(
+        (&config["host"], &config["source"]),
+        (&json!("rex"), &json!("default"))
+    );
+    assert_eq!(
+        fs::canonicalize(config["host_source"].as_str().unwrap()).unwrap(),
+        fs::canonicalize(&project).unwrap()
+    );
 }
 
 #[test]
