@@ -304,7 +304,11 @@ fn close_waits_after_host_pane_disappears() {
     );
     assert!(home.root.path().join("finished").exists());
     assert!(!process.alive());
-    assert_eq!(response["warnings"], json!([]));
+    // Close interrupts the cook's ticket, and its report goes with the deleted kitchen.
+    assert_eq!(
+        response["warnings"],
+        json!(["1 unread report was deleted with the kitchen"])
+    );
 }
 #[test]
 fn close_waits_for_agent_exit_and_reports_survivors() {
