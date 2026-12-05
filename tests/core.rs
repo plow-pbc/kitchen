@@ -1041,6 +1041,28 @@ fn child_session_markers_do_not_reach_launched_agents() {
 }
 
 #[test]
+fn agents_do_not_inherit_the_opening_terminals_rex_variables() {
+    let k = Kitchen::new();
+    let mut open = k.command();
+    for var in ["REX_SERVER", "REX_BLOCK", "REX_BIN_DIR", "OSC7577_TOKEN"] {
+        open.env(var, "from-the-opening-pane");
+    }
+    let opened = open.args(["open", "--detach"]).output().unwrap();
+    assert!(opened.status.success());
+    k.wait(|s| agent(s, "sous")["ready"] == true);
+    k.call(&["hire", "eng"]);
+    let state = k.wait(|s| agent(s, "eng")["ready"] == true);
+    for name in ["sous", "eng"] {
+        let execution = agent(&state, name)["execution"].as_str().unwrap();
+        let path = k
+            .instance()
+            .join(format!("agents/{execution}/launch-env.json"));
+        let vars: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(vars["rex"], json!([]), "{name}");
+    }
+}
+
+#[test]
 fn clear_manual_reports_compact_status_and_project_memory() {
     let k = Kitchen::new();
     k.open();

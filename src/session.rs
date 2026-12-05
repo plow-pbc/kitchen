@@ -211,6 +211,8 @@ impl Backend {
     }
 }
 
+/// Prefixes of the variables Rex gives a terminal of its own.
+pub const REX_VARS: &[&str] = &["REX_", "OSC7577_"];
 pub const SESSION_VARS: &[&str] = &[
     "CLAUDECODE",
     "CLAUDE_CODE_CHILD_SESSION",
