@@ -702,30 +702,40 @@ pub fn forget(home: &Path) -> Result<usize> {
     Ok(unread)
 }
 
-pub fn list(root: &Path) -> Result<serde_json::Value> {
-    let mut kitchens = Vec::new();
-    if root.join("kitchens").exists() {
-        for entry in fs::read_dir(root.join("kitchens"))? {
-            let home = entry?.path();
-            if !home.join("project.json").exists() {
-                continue;
-            }
-            let project = read(&home)?;
-            // A supervisor holds its lock for as long as it runs, even while too busy to answer.
-            let running = crate::platform::supervisor_running(&home);
-            let id = home.file_name().map(|id| id.to_string_lossy().into_owned());
-            // Only where the host has a session to show, as status says: a sous opened in the
-            // foreground with no cook hired has none.
-            let attachable = running
-                && crate::supervisor::host(&home).is_ok_and(|host| host.attach_kitchen().is_ok());
-            let attach = id
-                .as_ref()
-                .filter(|_| attachable)
-                .map(|id| format!("kitchen attach --kitchen-id={}", crate::platform::quote(id)));
-            kitchens.push(serde_json::json!({"id":id,"name":project.name,"cwd":project.cwd,"running":running,"attach_command":attach}));
+/// The homes of the kitchens under `root`, sorted; none if it has no kitchens folder.
+pub fn homes(root: &Path) -> Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(root.join("kitchens")) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut homes = Vec::new();
+    for entry in entries {
+        let home = entry?.path();
+        if home.join("project.json").exists() {
+            homes.push(home);
         }
     }
-    kitchens.sort_by_key(|k| k["id"].as_str().unwrap_or("").to_owned());
+    homes.sort();
+    Ok(homes)
+}
+
+pub fn list(root: &Path) -> Result<serde_json::Value> {
+    let mut kitchens = Vec::new();
+    for home in homes(root)? {
+        let project = read(&home)?;
+        // A supervisor holds its lock for as long as it runs, even while too busy to answer.
+        let running = crate::platform::supervisor_running(&home);
+        let id = home.file_name().map(|id| id.to_string_lossy().into_owned());
+        // Only where the host has a session to show, as status says: a sous opened in the
+        // foreground with no cook hired has none.
+        let attachable = running
+            && crate::supervisor::host(&home).is_ok_and(|host| host.attach_kitchen().is_ok());
+        let attach = id
+            .as_ref()
+            .filter(|_| attachable)
+            .map(|id| format!("kitchen attach --kitchen-id={}", crate::platform::quote(id)));
+        kitchens.push(serde_json::json!({"id":id,"name":project.name,"cwd":project.cwd,"running":running,"attach_command":attach}));
+    }
     Ok(serde_json::json!({"kitchens":kitchens}))
 }
 

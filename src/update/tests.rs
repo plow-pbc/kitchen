@@ -308,7 +308,8 @@ fn an_unresponsive_supervisor_is_reported_not_skipped() {
     let lock = fs::File::create(home.join("supervisor.lock")).unwrap();
     use std::os::unix::io::AsRawFd;
     assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
-    let (restarted, warnings) = restart_supervisors(root.path(), Path::new("/nonexistent"));
+    let (restarted, warnings) =
+        restart_supervisors(root.path(), Path::new("/nonexistent")).unwrap();
     assert_eq!(restarted, Vec::<String>::new());
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].starts_with("stuck: "), "{warnings:?}");
@@ -351,4 +352,16 @@ fn the_installer_installs_the_latest_release() {
         format!(r#"{{"installed":true,"tag":"{tag}"}}"#)
     );
     assert_eq!(fs::read(dest.join("kitchen")).unwrap(), NEW);
+}
+
+/// A kitchens folder that can't be read is an error, not a root with no kitchens to restart.
+#[test]
+fn an_unreadable_kitchens_folder_fails_the_restart() {
+    let root = tempfile::tempdir().unwrap();
+    assert_eq!(
+        restart_supervisors(root.path(), Path::new("/nonexistent")).unwrap(),
+        (vec![], vec![])
+    );
+    fs::write(root.path().join("kitchens"), "").unwrap();
+    assert!(restart_supervisors(root.path(), Path::new("/nonexistent")).is_err());
 }
