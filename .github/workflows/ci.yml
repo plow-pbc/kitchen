@@ -29,6 +29,22 @@ jobs:
       - run: cargo clippy --all-targets --all-features -- -D warnings
       - run: cargo test --all-features
 
+  # The Claude Code mods' own tests, run by a pinned Claude Code. They need no
+  # account or network beyond the install.
+  plugin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      DISABLE_AUTOUPDATER: "1"
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.337
+      - run: claude plugin test plugin
+      - run: claude plugin test plugin-view
+
   # A dependency under a license about.toml doesn't accept fails here, not
   # at release.
   notices:
