@@ -2828,10 +2828,7 @@ fn fixture_cleanup_stops_agents_when_supervisor_is_unavailable() {
 
 #[test]
 fn deep_kitchen_home_can_open_and_report() {
-    let root = std::env::var_os("KITCHEN_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    let parent = tempfile::tempdir_in(root).unwrap();
+    let parent = tempfile::tempdir().unwrap();
     let deep = parent.path().join("nested-kitchen-home-".repeat(8));
     fs::create_dir_all(&deep).unwrap();
     let home = tempfile::tempdir_in(deep).unwrap();
