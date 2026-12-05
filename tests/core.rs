@@ -1995,9 +1995,144 @@ fn codex_names_and_archives_threads_and_expands_model_shorthand() {
     assert!(
         requests
             .iter()
-            .any(|r| r["method"] == "turn/start" && r["params"]["model"] == "gpt-6-astra")
+            .any(|r| r["method"] == "turn/start" && r["params"]["model"] == "gpt-6.2-astra")
     );
     drop(k);
+}
+
+#[test]
+fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
+    let k = Kitchen::new();
+    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    k.open();
+    k.call(&["hire", "worker", "--backend", "codex", "--model", "sol"]);
+    let s = k.wait(|s| agent(s, "worker")["ready"] == true);
+    assert_eq!(agent(&s, "worker")["model"], "sol");
+    let models = |method: &str| {
+        let requests = mock.requests();
+        let sent = requests.iter().filter(|r| r["method"] == method);
+        sent.map(|r| r["params"]["model"].clone())
+            .collect::<Vec<_>>()
+    };
+    let turn_models = || models("turn/start");
+    // One lookup, two pages, serves the whole hire.
+    assert_eq!(models("model/list").len(), 2);
+    assert_eq!(models("thread/start"), ["gpt-6.2-sol"]);
+    assert_eq!(turn_models(), ["gpt-6.2-sol"]);
+
+    mock.release("gpt-6.10-sol");
+    k.call(&["suspend"]);
+    k.wait_for_supervisor_exit();
+    k.call(&["open", "--resume", "--detach"]);
+    k.wait(|s| agent(s, "worker")["ready"] == true);
+    let ticket = k.call(&["ticket", "worker", "after the release"])["ticket"].clone();
+    k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == ticket)
+    });
+    assert_eq!(turn_models(), ["gpt-6.2-sol", "gpt-6.10-sol"]);
+    // The thread's settings move to it, so turns typed in its window use it too.
+    assert_eq!(
+        models("thread/settings/update").last().unwrap(),
+        "gpt-6.10-sol"
+    );
+
+    // A lookup that fails after a resume refuses the ticket and keeps the conversation.
+    mock.reject(&["model/list"]);
+    k.call(&["suspend"]);
+    k.wait_for_supervisor_exit();
+    k.call(&["open", "--resume", "--detach"]);
+    k.wait(|s| agent(s, "worker")["ready"] == true);
+    let ticket = k.call(&["ticket", "worker", "no catalog"])["ticket"].clone();
+    let s = k.wait(|s| {
+        s["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ticket"] == ticket)
+    });
+    let report = s["reports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["ticket"] == ticket);
+    assert_eq!(report.unwrap()["outcome"], "interrupted", "{s}");
+    assert!(
+        report.unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .contains("rejected model/list")
+    );
+    assert_eq!(turn_models().len(), 2);
+    assert!(
+        mock.requests()
+            .iter()
+            .all(|r| r["method"] != "thread/archive")
+    );
+    // Once the catalog recovers, the next ticket looks the model up again and runs.
+    mock.reject(&[]);
+    let ticket = k.call(&["ticket", "worker", "catalog back"])["ticket"].clone();
+    k.wait(|s| {
+        let reports = s["reports"].as_array().unwrap();
+        reports
+            .iter()
+            .any(|r| r["ticket"] == ticket && r["outcome"] == "completed")
+    });
+    assert_eq!(turn_models().last().unwrap(), "gpt-6.10-sol");
+
+    let out = k
+        .command()
+        .args(["hire", "claude-sol", "--model", "sol"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("model shorthand belongs to the other backend")
+    );
+    k.call(&["close"]);
+}
+
+#[test]
+fn a_codex_tier_with_no_listed_model_refuses_the_rehire_and_keeps_the_old_cooks_tickets() {
+    let k = Kitchen::new();
+    let _mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    k.open();
+    k.call(&["hire", "worker"]);
+    k.wait(|s| agent(s, "worker")["ready"] == true);
+    k.call(&["ticket", "worker", "LONG sleep=5"]);
+    let queued = k.call(&["ticket", "worker", "still wanted"])["ticket"].clone();
+    let s = k.wait(|s| agent(s, "worker")["busy"] == true);
+    let pid: i32 = agent(&s, "worker")["handle"]["Hosted"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    unsafe {
+        libc::kill(pid, libc::SIGKILL);
+    }
+    k.wait(|s| agent(s, "worker")["ready"] == false);
+    let out = k
+        .command()
+        .args(["hire", "worker", "--backend", "codex", "--model", "luna"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("Codex lists no luna model; pass a full model ID with --model")
+    );
+    let s = k.call(&["status", "--full"]);
+    assert_eq!(agent(&s, "worker")["backend"], "claude");
+    let ticket = s["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == queued);
+    assert_eq!(ticket.unwrap()["status"], "queued", "{s}");
+    k.call(&["close"]);
 }
 
 #[test]

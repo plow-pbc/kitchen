@@ -1085,6 +1085,35 @@ fn reconnect_facts_never_reach_a_replacement_cook() {
     );
 }
 #[test]
+fn a_codex_reconnect_looks_up_a_tier_cooks_model_again() {
+    let (home, mut s) = active();
+    let path = home.path().join("codex.sock");
+    let mock = codex_mock::Server::start(&path);
+    s.codex = codex::Runtime::for_test(&path);
+    let mut a = s.state.agents["eng"].clone();
+    (a.backend, a.prompt, a.active) = (Backend::Codex, None, None);
+    a.session = Some(
+        s.codex
+            .client()
+            .unwrap()
+            .start_thread(&a, json!({}))
+            .unwrap(),
+    );
+    a.model = Some("sol".into());
+    s.state.agents.insert("eng".into(), a.clone());
+    for release in ["gpt-6.2-sol", "gpt-6.10-sol"] {
+        mock.release(release);
+        s.codex
+            .reconnect_for_test(&path, home.path(), &s.state)
+            .unwrap();
+        s.codex.client().unwrap().start_turn(&a, "go", &[]).unwrap();
+    }
+    let requests = mock.requests();
+    let turns = requests.iter().filter(|r| r["method"] == "turn/start");
+    let models: Vec<_> = turns.map(|r| r["params"]["model"].clone()).collect();
+    assert_eq!(models, ["gpt-6.2-sol", "gpt-6.10-sol"]);
+}
+#[test]
 fn codex_resume_sends_the_saved_permissions() {
     let (home, mut s) = active();
     let path = home.path().join("codex.sock");
@@ -1097,6 +1126,7 @@ fn codex_resume_sends_the_saved_permissions() {
     s.codex = codex::Runtime::for_test(&path);
     let mut eng = s.state.agents["eng"].clone();
     eng.permissions = Permissions::Yolo;
+    eng.model = Some("gpt-6.2-sol".into());
     let client = s.codex.client().unwrap();
     eng.session = Some(client.start_thread(&eng, json!({})).unwrap());
     client.resume(&eng, &s.home).unwrap();
@@ -1107,6 +1137,15 @@ fn codex_resume_sends_the_saved_permissions() {
         .unwrap();
     assert_eq!(resume["params"]["approvalPolicy"], "never");
     assert_eq!(resume["params"]["sandbox"], "danger-full-access");
+    // A cook hired with a full model ID leaves the thread's model to Codex and the user.
+    let start = requests.iter().find(|r| r["method"] == "thread/start");
+    assert!(start.unwrap()["params"]["model"].is_null());
+    assert!(resume["params"]["model"].is_null());
+    assert!(
+        requests
+            .iter()
+            .all(|r| r["method"] != "thread/settings/update")
+    );
 }
 #[test]
 fn status_shows_how_long_the_active_ticket_has_been_open() {

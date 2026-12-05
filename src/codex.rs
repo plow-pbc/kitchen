@@ -7,7 +7,7 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     env,
     io::ErrorKind,
     path::Path,
@@ -30,6 +30,11 @@ pub struct Client {
     socket: platform::CodexSocket,
     sequence: u64,
     events: VecDeque<Value>,
+    /// The model of each cook hired with a tier shorthand, by name: the tier's newest, looked up
+    /// when the cook's thread starts or resumes.
+    models: HashMap<String, String>,
+    /// The model the hire check just looked up, for the thread that hire starts.
+    hired: Option<String>,
 }
 impl Client {
     pub fn connect() -> Result<Self> {
@@ -79,6 +84,8 @@ impl Client {
             socket: platform::codex_socket(path)?,
             sequence: 0,
             events: VecDeque::new(),
+            models: HashMap::new(),
+            hired: None,
         };
         client.request("initialize", json!({"clientInfo":{"name":"kitchen","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))?;
         client.socket.send(Message::Text(
@@ -140,7 +147,13 @@ impl Client {
         self.receive()
     }
     pub fn start_thread(&mut self, agent: &Agent, environment: Value) -> Result<String> {
+        if let (Some(_), Some(id)) = (tier(agent), self.hired.take()) {
+            self.models.insert(agent.name.clone(), id);
+        }
         let mut params = json!({"cwd":agent.cwd,"ephemeral":false,"config":environment});
+        if tier(agent).is_some() {
+            params["model"] = json!(self.model(agent)?);
+        }
         for (key, value) in thread_access(agent.permissions) {
             params[key] = value;
         }
@@ -149,6 +162,53 @@ impl Client {
             .as_str()
             .context("Codex returned no thread id")?
             .into())
+    }
+    /// The model a cook's turns run on: its tier's looked-up model, or the model ID it was hired
+    /// with. A cook whose last lookup failed is looked up again here, so a catalog that recovers
+    /// serves it.
+    fn model(&mut self, agent: &Agent) -> Result<Option<String>> {
+        let Some(tier) = tier(agent) else {
+            return Ok(agent.model.clone());
+        };
+        if let Some(id) = self.models.get(&agent.name) {
+            return Ok(Some(id.clone()));
+        }
+        let id = self.newest_model(tier)?;
+        self.models.insert(agent.name.clone(), id.clone());
+        Ok(Some(id))
+    }
+    /// The listed model with the highest version in `tier`: gpt-6.2-sol over gpt-6.1-sol and
+    /// gpt-6-sol, whatever order Codex lists them in.
+    pub fn newest_model(&mut self, tier: &str) -> Result<String> {
+        let mut ids = Vec::new();
+        let mut cursor = Value::Null;
+        loop {
+            let page = self.request(
+                "model/list",
+                json!({"cursor": cursor, "includeHidden": false}),
+            )?;
+            let listed = page["data"].as_array().into_iter().flatten();
+            ids.extend(listed.filter_map(|m| m["id"].as_str().map(String::from)));
+            cursor = page["nextCursor"].clone();
+            if cursor.is_null() {
+                break;
+            }
+        }
+        let suffix = format!("-{tier}");
+        ids.into_iter()
+            .filter_map(|id| {
+                let version = id.strip_prefix("gpt-")?.strip_suffix(&suffix)?;
+                let version: Vec<u64> = version
+                    .split('.')
+                    .map(|n| n.parse().ok())
+                    .collect::<Option<_>>()?;
+                Some((version, id))
+            })
+            .max()
+            .map(|(_, id)| id)
+            .with_context(|| {
+                format!("Codex lists no {tier} model; pass a full model ID with --model")
+            })
     }
     /// `writable` adds folders outside the agent's cwd that the sandbox lets it write.
     pub fn start_turn(
@@ -160,7 +220,7 @@ impl Client {
         let mut params = json!({
             "threadId": agent.session,
             "input": [{"type": "text", "text": text}],
-            "model": agent.model,
+            "model": self.model(agent)?,
             "effort": agent.effort,
         });
         for (key, value) in turn_access(agent.permissions, writable) {
@@ -172,6 +232,8 @@ impl Client {
             .context("Codex returned no turn id")?
             .into())
     }
+    /// Resumes a thread and moves a tier cook to its tier's newest model. A failed lookup keeps
+    /// the conversation; the cook's next ticket looks it up again.
     pub fn resume(&mut self, agent: &Agent, home: &Path) -> Result<()> {
         let mut params = json!({
             "threadId": agent.session,
@@ -184,6 +246,17 @@ impl Client {
             params[key] = value;
         }
         self.request("thread/resume", params)?;
+        if let Some(tier) = tier(agent) {
+            // Settings, unlike thread/resume, reach a window that already has the thread open.
+            let id = self.newest_model(tier).and_then(|id| {
+                let params = json!({"threadId": agent.session, "model": id});
+                self.request("thread/settings/update", params).map(|_| id)
+            });
+            match id {
+                Ok(id) => self.models.insert(agent.name.clone(), id),
+                Err(_) => self.models.remove(&agent.name),
+            };
+        }
         Ok(())
     }
     pub fn prepare_ui_resume(&mut self, agent: &Agent) -> Result<()> {
@@ -661,6 +734,21 @@ impl Adapter for Runtime {
         agent.session = Some(self.client()?.start_thread(agent, environment)?);
         Ok(None)
     }
+    /// Refuses a tier shorthand Codex lists no model for. The cook keeps the shorthand.
+    fn model(
+        &mut self,
+        home: &Path,
+        state: &State,
+        model: Option<String>,
+    ) -> Result<Option<String>> {
+        if let Some(tier) = model.as_deref().filter(|m| TIERS.contains(m)) {
+            check_login()?;
+            self.connect(home, state)?;
+            let client = self.client()?;
+            client.hired = Some(client.newest_model(tier)?);
+        }
+        Ok(model)
+    }
     fn bootstrap(&mut self, home: &Path, agent: &Agent) -> Result<String> {
         let name = format!("[{}/{}]", crate::project::read(home)?.name, agent.name);
         self.client()?.request(
@@ -695,6 +783,12 @@ impl Adapter for Runtime {
     fn poll(&mut self, home: &Path, state: &State) -> Result<Events<'static>> {
         self.tick(home, state)
     }
+}
+
+/// Codex model shorthands, each naming a tier whose newest listed model a cook runs on.
+const TIERS: [&str; 3] = ["sol", "luna", "astra"];
+fn tier(agent: &Agent) -> Option<&str> {
+    agent.model.as_deref().filter(|m| TIERS.contains(m))
 }
 
 fn role(home: &Path, role: &str) -> Result<String> {
