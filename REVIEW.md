@@ -39,8 +39,9 @@ speculative abstractions, error taxonomy, or flags beyond the stated scope.
   the process gets exactly the env it is given; `alive`, `kill`, `capture`,
   `press(key)` (one named key, logged), `view`, and an optional `paste(text)`.
   A host declares its optional capabilities, and an unsupported call returns
-  an explicit "unsupported", never a silent no-op. Kitchen has two hosts: tmux
-  and a test-only child-process host.
+  an explicit "unsupported", never a silent no-op. Kitchen has three hosts: tmux,
+  Rex (opt-in with `host = "rex"`; only its module talks to Rex), and a test-only
+  child-process host.
 - **Tickets go through each agent's own message interface**, not typed
   keystrokes: for Claude, a mailbox file kitchen's delivery mod submits as a
   prompt; for Codex, the app-server's `turn/start`; for Antigravity (`agy`),

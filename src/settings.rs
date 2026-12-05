@@ -21,10 +21,20 @@ pub enum Permissions {
     Yolo,
 }
 
+/// Where agents run: tmux panes, or tabs of a Rex session of the kitchen's own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Host {
+    #[default]
+    Tmux,
+    Rex,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
     permissions: Option<Permissions>,
+    host: Option<Host>,
 }
 
 /// The settings in effect for one kitchen, with the file each value came from.
@@ -33,6 +43,9 @@ pub struct Effective {
     pub permissions: Permissions,
     /// The settings file that set `permissions`, or `default`.
     pub source: String,
+    pub host: Host,
+    /// The settings file that set `host`, or `default`.
+    pub host_source: String,
 }
 
 /// Settings for the project folder `project` under the kitchen root `root`.
@@ -40,6 +53,8 @@ pub fn resolve(root: &Path, project: &Path) -> Result<Effective> {
     let mut effective = Effective {
         permissions: Permissions::default(),
         source: "default".into(),
+        host: Host::default(),
+        host_source: "default".into(),
     };
     for path in [
         root.join("config.toml"),
@@ -49,10 +64,12 @@ pub fn resolve(root: &Path, project: &Path) -> Result<Effective> {
             continue;
         };
         if let Some(permissions) = file.permissions {
-            effective = Effective {
-                permissions,
-                source: path.display().to_string(),
-            };
+            effective.permissions = permissions;
+            effective.source = path.display().to_string();
+        }
+        if let Some(host) = file.host {
+            effective.host = host;
+            effective.host_source = path.display().to_string();
         }
     }
     Ok(effective)
@@ -121,6 +138,21 @@ mod tests {
         let e = resolve(&root, &project).unwrap();
         assert_eq!(e.permissions, Permissions::Yolo);
         assert_eq!(e.source, global.display().to_string());
+    }
+
+    #[test]
+    fn host_defaults_to_tmux_and_a_project_can_choose_rex() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, project) = (dir.path().join("root"), dir.path().join("project"));
+        write(&root.join("config.toml"), "permissions = \"yolo\"\n");
+        let e = resolve(&root, &project).unwrap();
+        assert_eq!((e.host, e.host_source.as_str()), (Host::Tmux, "default"));
+        let local = project.join(".kitchen/config.toml");
+        write(&local, "host = \"rex\"\n");
+        let e = resolve(&root, &project).unwrap();
+        assert_eq!(e.host, Host::Rex);
+        assert_eq!(e.host_source, local.display().to_string());
+        assert_eq!(e.permissions, Permissions::Yolo);
     }
 
     #[test]

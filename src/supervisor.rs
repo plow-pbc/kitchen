@@ -136,22 +136,24 @@ fn adapter<'a>(
         Backend::Agy => agy,
     }
 }
+/// Kitchen `home`'s saved state, or a new kitchen's empty one.
+pub fn load(home: &Path) -> Result<State> {
+    let path = home.join("state.json");
+    if !path.exists() {
+        return Ok(State::default());
+    }
+    let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+    protocol::read_state(
+        serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))?,
+        &format!("state file {}", path.display()),
+    )
+}
 impl Supervisor {
     pub fn new(home: PathBuf, host: Box<dyn Host>) -> Result<Self> {
         fs::create_dir_all(home.join("events"))?;
 
         fs::create_dir_all(home.join("notes"))?;
-        let path = home.join("state.json");
-        let state = if path.exists() {
-            let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-            protocol::read_state(
-                serde_json::from_slice(&bytes)
-                    .with_context(|| format!("parsing {}", path.display()))?,
-                &format!("state file {}", path.display()),
-            )?
-        } else {
-            State::default()
-        };
+        let state = load(&home)?;
         Ok(Self {
             home,
             state,
@@ -716,7 +718,14 @@ impl Supervisor {
                 terminal_pid,
             } => {
                 // A broken settings file refuses the open, even when every agent resumes.
-                let permissions = settings::for_kitchen(&self.home)?.permissions;
+                let settings = settings::for_kitchen(&self.home)?;
+                let permissions = settings.permissions;
+                // A new kitchen takes this open's host and saves it with its first agent, so an
+                // open that fails before launching leaves the next one free to choose again.
+                if self.state.agents.is_empty() {
+                    self.state.host = Some(settings.host);
+                    self.host = host_for(&self.home, &self.state)?;
+                }
                 let mut warnings = Vec::new();
                 if *resume {
                     self.apply_permissions_to_stopped(permissions);
@@ -1071,6 +1080,13 @@ impl Supervisor {
                     .agents
                     .get(name)
                     .with_context(|| self.unknown_agent(name))?;
+                // A line break would submit before the separate Enter in agents that don't take
+                // pastes.
+                if matches!(request, Request::Type { .. }) && input.contains(['\n', '\r']) {
+                    bail!(
+                        "type takes one line of text; send Enter with kitchen press NAME Enter --expect TEXT"
+                    );
+                }
                 let screen = a.handle.screen(&*self.host, false)?;
                 if expect.is_empty() || !screen.contains(expect) {
                     bail!(
@@ -1957,8 +1973,24 @@ struct Profile {
     effort: Option<String>,
     permissions: Permissions,
 }
-pub fn host(home: &Path) -> Result<Box<dyn Host>> {
-    let host: Box<dyn Host> = Box::new(crate::host::Multiplexer::new(home)?);
+/// The host `state` keeps its agents in: the one its first agent was saved with, tmux for a
+/// kitchen saved before that was kept, else the settings' choice.
+pub fn host_kind(home: &Path, state: &State) -> Result<crate::settings::Host> {
+    if let Some(host) = state.host {
+        return Ok(host);
+    }
+    if !state.agents.is_empty() {
+        return Ok(crate::settings::Host::Tmux);
+    }
+    Ok(settings::for_kitchen(home)?.host)
+}
+/// The host for kitchen `home` as `state` keeps it. Broken settings give tmux until an open,
+/// which refuses them, chooses.
+pub fn host_for(home: &Path, state: &State) -> Result<Box<dyn Host>> {
+    let host: Box<dyn Host> = match host_kind(home, state).unwrap_or_default() {
+        crate::settings::Host::Rex => Box::new(crate::rex_host::RexHost::new(home)?),
+        crate::settings::Host::Tmux => Box::new(crate::host::Multiplexer::new(home)?),
+    };
     #[cfg(feature = "test-host")]
     let host: Box<dyn Host> = if std::env::var_os("KITCHEN_TEST_AGENT").is_some() {
         Box::new(crate::test_host::ProcessHost::default())
@@ -1966,6 +1998,9 @@ pub fn host(home: &Path) -> Result<Box<dyn Host>> {
         host
     };
     Ok(host)
+}
+pub fn host(home: &Path) -> Result<Box<dyn Host>> {
+    host_for(home, &load(home)?)
 }
 pub fn run(home: &Path) -> Result<()> {
     #[cfg(feature = "test-host")]

@@ -848,7 +848,7 @@ fn process_path(pid: u32) -> Option<PathBuf> {
     Some(std::ffi::OsString::from_vec(bytes).into())
 }
 #[cfg(target_os = "macos")]
-fn process_parent(pid: u32) -> Option<u32> {
+pub fn process_parent(pid: u32) -> Option<u32> {
     Some(process_info(pid)?.pbi_ppid)
 }
 #[cfg(target_os = "linux")]
@@ -856,7 +856,7 @@ fn process_path(pid: u32) -> Option<PathBuf> {
     fs::read_link(format!("/proc/{pid}/exe")).ok()
 }
 #[cfg(target_os = "linux")]
-fn process_parent(pid: u32) -> Option<u32> {
+pub fn process_parent(pid: u32) -> Option<u32> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     stat.rsplit_once(')')?
         .1

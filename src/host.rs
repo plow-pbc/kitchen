@@ -240,23 +240,11 @@ impl Host for Multiplexer {
         ])
     }
     fn press(&self, h: &str, key: &str) -> Result<()> {
-        if !["Enter", "Escape", "Up", "Down", "Left", "Right", "Tab"].contains(&key)
-            && !(key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric())
-        {
-            bail!(
-                "unsupported key; choose a single letter/digit, Enter, Escape, Up, Down, Left, Right or Tab"
-            );
-        }
+        crate::session::named_key(key)?;
         self.run(&["send-keys", "-t", &self.target(h)?, key])?;
         Ok(())
     }
     fn type_text(&self, h: &str, text: &str) -> Result<()> {
-        // A line break would submit before the separate Enter in agents that don't take pastes.
-        if text.contains(['\n', '\r']) {
-            bail!(
-                "type takes one line of text; send Enter with kitchen press NAME Enter --expect TEXT"
-            );
-        }
         let target = self.target(h)?;
         // On stdin, so the text never shows in a process list.
         let mut load = Command::new("tmux")
@@ -447,18 +435,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn typed_text_must_be_one_line() {
-        let home = disposable_home("type-line-test-");
-        let host = Multiplexer::new(home.path()).unwrap();
-        for text in ["code\n", "a\rb"] {
-            let error = host.type_text("%1:@1", text).unwrap_err().to_string();
-            assert!(
-                error.contains("one line") && error.contains("press"),
-                "{error}"
-            );
-        }
-    }
     #[test]
     #[ignore = "live host check: requires tmux"]
     fn typed_text_waits_for_enter() {

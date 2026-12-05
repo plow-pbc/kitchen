@@ -49,6 +49,19 @@ impl Launch {
     }
 }
 
+/// Whether `key`, one `kitchen press` accepts, is a named key rather than a letter or digit.
+pub fn named_key(key: &str) -> Result<bool> {
+    if ["Enter", "Escape", "Up", "Down", "Left", "Right", "Tab"].contains(&key) {
+        Ok(true)
+    } else if key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric() {
+        Ok(false)
+    } else {
+        bail!(
+            "unsupported key; choose a single letter/digit, Enter, Escape, Up, Down, Left, Right or Tab"
+        )
+    }
+}
+
 pub trait Host {
     fn process(&self, _handle: &str) -> Option<crate::platform::Process> {
         None

@@ -121,6 +121,9 @@ pub struct Report {
 pub struct State {
     #[serde(default)]
     pub suspended: bool,
+    /// Where the kitchen runs its agents, saved by its first open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<crate::settings::Host>,
     pub agents: BTreeMap<String, Agent>,
     pub tickets: Vec<Ticket>,
     pub reports: Vec<Report>,

@@ -721,14 +721,11 @@ pub fn hook() -> Result<()> {
             }
             Err(_) => None,
         };
-        if let Some(agent) = state
-            .as_ref()
-            .and_then(|s| s.agents.values().find(|a| a.execution == execution))
+        if let Some(state) = &state
+            && let Some(agent) = state.agents.values().find(|a| a.execution == execution)
         {
-            if !agent
-                .handle
-                .owns_hook(&*crate::supervisor::host(&home)?, platform::parent_pid())
-            {
+            let host = crate::supervisor::host_for(&home, state)?;
+            if !agent.handle.owns_hook(&*host, platform::parent_pid()) {
                 return Ok(());
             }
             break;
