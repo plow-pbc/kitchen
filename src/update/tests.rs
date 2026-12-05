@@ -294,10 +294,7 @@ fn an_installed_kitchen_that_cannot_report_its_build_is_not_replaced() {
 /// old binary, so the update must say so rather than skip it.
 #[test]
 fn an_unresponsive_supervisor_is_reported_not_skipped() {
-    let root = tempfile::tempdir_in(
-        std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| std::env::temp_dir().into()),
-    )
-    .unwrap();
+    let root = tempfile::tempdir().unwrap();
     let home = root.path().join("kitchens/stuck");
     fs::create_dir_all(&home).unwrap();
     fs::write(

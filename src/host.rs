@@ -400,13 +400,9 @@ mod tests {
     #[test]
     #[ignore = "live screen regression: uses a disposable host"]
     fn current_screen_excludes_old_popup_scrollback() {
-        let root = PathBuf::from(
-            std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| std::env::temp_dir().into()),
-        );
-        fs::create_dir_all(&root).unwrap();
         let home = tempfile::Builder::new()
             .prefix("screen-test-")
-            .tempdir_in(root)
+            .tempdir()
             .unwrap();
         fs::create_dir_all(home.path().join("agents/test")).unwrap();
         let launch=Launch{program:"/bin/sh".into(),args:vec!["-c".into(),"echo OLD_POPUP; read answer; i=0; while [ $i -lt 60 ]; do echo cleared-$i; i=$((i+1)); done; read answer".into()],env:BTreeMap::from([("KITCHEN_EXECUTION".into(),"test".into())]),cwd:home.path().into()};

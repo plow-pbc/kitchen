@@ -755,10 +755,7 @@ mod tests {
 
     #[test]
     fn saved_directory_is_reused_when_its_id_differs() {
-        let root = tempfile::tempdir_in(
-            std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| std::env::temp_dir().into()),
-        )
-        .unwrap();
+        let root = tempfile::tempdir().unwrap();
         let cwd = root.path().join("project");
         fs::create_dir(&cwd).unwrap();
         let saved = root.path().join("kitchens/legacy-id");
@@ -789,6 +786,8 @@ mod tests {
 
     fn sh(dir: &Path, args: &[&str]) {
         let out = Command::new(args[0])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .args(&args[1..])
             .current_dir(dir)
             .output()
@@ -856,10 +855,7 @@ mod tests {
     }
 
     fn scratch() -> tempfile::TempDir {
-        tempfile::tempdir_in(
-            std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| std::env::temp_dir().into()),
-        )
-        .unwrap()
+        tempfile::tempdir().unwrap()
     }
 
     fn opened(root: &Path, cwd: &Path) -> Project {
