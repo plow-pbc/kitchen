@@ -33,8 +33,6 @@ pub struct Client {
     /// The model of each cook hired with a tier shorthand, by name: the tier's newest, looked up
     /// when the cook's thread starts or resumes.
     models: HashMap<String, String>,
-    /// The model the hire check just looked up, for the thread that hire starts.
-    hired: Option<String>,
 }
 impl Client {
     pub fn connect() -> Result<Self> {
@@ -85,7 +83,6 @@ impl Client {
             sequence: 0,
             events: VecDeque::new(),
             models: HashMap::new(),
-            hired: None,
         };
         client.request("initialize", json!({"clientInfo":{"name":"kitchen","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))?;
         client.socket.send(Message::Text(
@@ -147,25 +144,26 @@ impl Client {
         self.receive()
     }
     pub fn start_thread(&mut self, agent: &Agent, environment: Value) -> Result<String> {
-        if let (Some(_), Some(id)) = (tier(agent), self.hired.take()) {
-            self.models.insert(agent.name.clone(), id);
-        }
+        let model = tier(agent).map(|t| self.newest_model(t)).transpose()?;
         let mut params = json!({"cwd":agent.cwd,"ephemeral":false,"config":environment});
-        if tier(agent).is_some() {
-            params["model"] = json!(self.model(agent)?);
+        if let Some(id) = &model {
+            params["model"] = json!(id);
         }
         for (key, value) in thread_access(agent.permissions) {
             params[key] = value;
         }
         let response = self.request("thread/start", params)?;
-        Ok(response["thread"]["id"]
+        let thread = response["thread"]["id"]
             .as_str()
-            .context("Codex returned no thread id")?
-            .into())
+            .context("Codex returned no thread id")?;
+        if let Some(id) = model {
+            self.models.insert(agent.name.clone(), id);
+        }
+        Ok(thread.into())
     }
     /// The model a cook's turns run on: its tier's looked-up model, or the model ID it was hired
-    /// with. A cook whose last lookup failed is looked up again here, so a catalog that recovers
-    /// serves it.
+    /// with. A cook with no model on record, such as one whose last lookup failed, is looked up
+    /// again here and its thread moved to the result, so a catalog that recovers serves it.
     fn model(&mut self, agent: &Agent) -> Result<Option<String>> {
         let Some(tier) = tier(agent) else {
             return Ok(agent.model.clone());
@@ -174,6 +172,9 @@ impl Client {
             return Ok(Some(id.clone()));
         }
         let id = self.newest_model(tier)?;
+        // Settings, unlike thread/resume, reach a window that already has the thread open.
+        let params = json!({"threadId": agent.session, "model": id});
+        self.request("thread/settings/update", params)?;
         self.models.insert(agent.name.clone(), id.clone());
         Ok(Some(id))
     }
@@ -207,7 +208,7 @@ impl Client {
             .max()
             .map(|(_, id)| id)
             .with_context(|| {
-                format!("Codex lists no {tier} model; pass a full model ID with --model")
+                format!("Codex lists no {tier} model. To choose a model explicitly, pass its ID to kitchen hire --model.")
             })
     }
     /// `writable` adds folders outside the agent's cwd that the sandbox lets it write.
@@ -232,8 +233,8 @@ impl Client {
             .context("Codex returned no turn id")?
             .into())
     }
-    /// Resumes a thread and moves a tier cook to its tier's newest model. A failed lookup keeps
-    /// the conversation; the cook's next ticket looks it up again.
+    /// Resumes a thread and moves a tier cook to its tier's newest model. A failed lookup or
+    /// settings update keeps the conversation; the cook's next ticket tries both again.
     pub fn resume(&mut self, agent: &Agent, home: &Path) -> Result<()> {
         let mut params = json!({
             "threadId": agent.session,
@@ -246,17 +247,8 @@ impl Client {
             params[key] = value;
         }
         self.request("thread/resume", params)?;
-        if let Some(tier) = tier(agent) {
-            // Settings, unlike thread/resume, reach a window that already has the thread open.
-            let id = self.newest_model(tier).and_then(|id| {
-                let params = json!({"threadId": agent.session, "model": id});
-                self.request("thread/settings/update", params).map(|_| id)
-            });
-            match id {
-                Ok(id) => self.models.insert(agent.name.clone(), id),
-                Err(_) => self.models.remove(&agent.name),
-            };
-        }
+        self.models.remove(&agent.name);
+        let _ = self.model(agent);
         Ok(())
     }
     pub fn prepare_ui_resume(&mut self, agent: &Agent) -> Result<()> {
@@ -734,21 +726,6 @@ impl Adapter for Runtime {
         agent.session = Some(self.client()?.start_thread(agent, environment)?);
         Ok(None)
     }
-    /// Refuses a tier shorthand Codex lists no model for. The cook keeps the shorthand.
-    fn model(
-        &mut self,
-        home: &Path,
-        state: &State,
-        model: Option<String>,
-    ) -> Result<Option<String>> {
-        if let Some(tier) = model.as_deref().filter(|m| TIERS.contains(m)) {
-            check_login()?;
-            self.connect(home, state)?;
-            let client = self.client()?;
-            client.hired = Some(client.newest_model(tier)?);
-        }
-        Ok(model)
-    }
     fn bootstrap(&mut self, home: &Path, agent: &Agent) -> Result<String> {
         let name = format!("[{}/{}]", crate::project::read(home)?.name, agent.name);
         self.client()?.request(
@@ -786,7 +763,7 @@ impl Adapter for Runtime {
 }
 
 /// Codex model shorthands, each naming a tier whose newest listed model a cook runs on.
-const TIERS: [&str; 3] = ["sol", "luna", "astra"];
+pub const TIERS: [&str; 3] = ["sol", "luna", "astra"];
 fn tier(agent: &Agent) -> Option<&str> {
     agent.model.as_deref().filter(|m| TIERS.contains(m))
 }
