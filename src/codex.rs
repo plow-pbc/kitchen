@@ -48,7 +48,11 @@ impl Client {
             .map(std::path::PathBuf::from)
             .unwrap_or(path);
         if !path.exists() {
-            let output = Command::new("codex")
+            let mut start = Command::new("codex");
+            for name in session::rex_vars() {
+                start.env_remove(name);
+            }
+            let output = start
                 .args(["app-server", "daemon", "start"])
                 .output()
                 .context("Codex is not installed; install it and sign in first")?;
@@ -365,7 +369,12 @@ pub fn environment(home: &Path, agent: &Agent) -> Result<Value> {
             String::from_utf8(path.stdout)?
         ),
     );
-    Ok(json!({"shell_environment_policy.set":vars}))
+    // Commands take the shared daemon's environment, which may be that of the terminal that
+    // started it.
+    Ok(json!({
+        "shell_environment_policy.set": vars,
+        "shell_environment_policy.exclude": ["REX_*", "OSC7577_*", "TERM_PROGRAM*"],
+    }))
 }
 fn launch(home: &Path, agent: &Agent) -> Result<Launch> {
     std::fs::create_dir_all(home.join("agents").join(&agent.execution))?;

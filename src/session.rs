@@ -213,9 +213,12 @@ impl Backend {
 
 /// The variables Rex gave the terminal this process started in, which name that terminal.
 pub fn rex_vars() -> Vec<std::ffi::OsString> {
+    let in_rex = env::var_os("TERM_PROGRAM").is_some_and(|p| p == "rex");
     let rex = |name: &std::ffi::OsStr| {
         let name = name.to_string_lossy();
-        name.starts_with("REX_") || name.starts_with("OSC7577_")
+        name.starts_with("REX_")
+            || name.starts_with("OSC7577_")
+            || (in_rex && name.starts_with("TERM_PROGRAM"))
     };
     env::vars_os()
         .map(|(name, _)| name)

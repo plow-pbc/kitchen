@@ -33,7 +33,7 @@ if sys.argv[1:2] == ['resume']:
     time.sleep(0.3)
 (root / 'launch-args.json').write_text(json.dumps(sys.argv[1:]))
 launch_env = {k:os.environ.get(k) for k in ['CLAUDE_CODE_CHILD_SESSION','CLAUDE_CODE_PARENT_SESSION_ID','CLAUDE_CODE_MAX_OUTPUT_TOKENS','PROFILE_SENTINEL']}
-launch_env['rex'] = sorted(k for k in os.environ if k.startswith(('REX_', 'OSC7577_')))
+launch_env['rex'] = sorted(k for k in os.environ if k.startswith(('REX_', 'OSC7577_', 'TERM_PROGRAM')))
 (root / 'launch-env.json').write_text(json.dumps(launch_env))
 if sys.argv[1:2] == ['resume']:
     # Opening the thread is what makes the mock app server report the UI's check-in.

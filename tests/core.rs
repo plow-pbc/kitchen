@@ -1038,6 +1038,9 @@ fn agents_do_not_inherit_the_opening_terminals_rex_variables() {
         for var in ["REX_SERVER", "REX_BLOCK", "REX_BIN_DIR", "OSC7577_TOKEN"] {
             command.env(var, "from-the-opening-pane");
         }
+        command
+            .env("TERM_PROGRAM", "rex")
+            .env("TERM_PROGRAM_VERSION", "1.0.1");
     };
     let inherited = |state: &Value, name: &str| {
         let execution = agent(state, name)["execution"].as_str().unwrap();
@@ -2073,11 +2076,24 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     // One lookup, two pages, serves the whole hire.
     assert_eq!(models("model/list").len(), 2);
     assert_eq!(models("thread/start"), ["gpt-6.2-sol"]);
+    // Commands run with the shared daemon's environment, minus any Rex terminal's.
+    let exclude = |method: &str| {
+        let requests = mock.requests();
+        let sent = requests.iter().filter(|r| r["method"] == method);
+        sent.map(|r| r["params"]["config"]["shell_environment_policy.exclude"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        exclude("thread/start"),
+        [json!(["REX_*", "OSC7577_*", "TERM_PROGRAM*"])]
+    );
     // Turns run on the thread's model, so they name none.
     assert_eq!(models("turn/start"), [Value::Null]);
 
     mock.release("gpt-6.10-sol");
     resume();
+    let resumed = exclude("thread/resume");
+    assert!(!resumed.is_empty() && resumed.iter().all(|e| *e == exclude("thread/start")[0]));
     report("after the release");
     assert_eq!(models("turn/start").len(), 2);
     // The thread's settings move to it, so turns typed in its window use it too.
