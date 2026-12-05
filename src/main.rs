@@ -178,7 +178,11 @@ enum Action {
         action: ScheduleAction,
     },
     /// Update kitchen to the newest release. Running kitchens restart on it and their agents keep running.
-    Update,
+    Update {
+        /// Only restart the running supervisors on this binary; update runs it after installing.
+        #[arg(long, hide = true)]
+        restart_supervisors: bool,
+    },
     #[command(hide = true)]
     Hook,
     #[command(hide = true)]
@@ -259,8 +263,11 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
     if matches!(cli.command, Action::Ls) {
         return output(&project::list(&root)?);
     }
-    if matches!(cli.command, Action::Update) {
-        return output(&update::run(&root)?);
+    if let Action::Update {
+        restart_supervisors,
+    } = cli.command
+    {
+        return output(&update::run(&root, restart_supervisors)?);
     }
     if matches!(cli.command, Action::Supervisor) {
         return supervisor::run(&PathBuf::from(env::var("KITCHEN_INSTANCE")?));
@@ -464,7 +471,7 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
         | Action::Supervisor
         | Action::Roles { .. }
         | Action::Ls
-        | Action::Update
+        | Action::Update { .. }
         | Action::Config => {
             unreachable!()
         }

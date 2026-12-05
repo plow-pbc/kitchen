@@ -3612,6 +3612,137 @@ fn update_lists_a_paused_claude_that_never_checked_in() {
     );
 }
 
+/// The installed release, not the binary that downloaded it, restarts the kitchens, and it
+/// restarts every one before checking any: a slow check must not hold the next kitchen on the
+/// old build.
+#[test]
+fn update_restarts_every_kitchen_from_the_new_binary_before_checking_any() {
+    use std::os::unix::fs::PermissionsExt;
+    let (k, exe) = installed_kitchen(Kitchen::new());
+    let other = k.home.path().join("other folder");
+    fs::create_dir(&other).unwrap();
+    let run = |cwd: &Path, args: &[&str]| -> Value {
+        let out = k
+            .command_with(&exe)
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
+    };
+    for cwd in [&k.cwd, &other] {
+        run(cwd, &["open", "--detach"]);
+    }
+    let mut homes: Vec<PathBuf> = fs::read_dir(k.home.path().join("kitchens"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    homes.sort();
+    // The kitchen restarted first gets a check that lasts until its worker's startup deadline.
+    let slow = &homes[0];
+    let first = run(&k.cwd, &["status"])["kitchen_id"].clone();
+    let cwd = if slow.ends_with(first.as_str().unwrap()) {
+        &k.cwd
+    } else {
+        &other
+    };
+    let cwd = cwd.as_path();
+    let status = || run(cwd, &["status", "--full"]);
+    run(cwd, &["hire", "worker"]);
+    let start = Instant::now();
+    let mailbox = |state: &Value| {
+        let execution = agent(state, "worker")["execution"]
+            .as_str()
+            .unwrap_or_default();
+        slow.join("agents").join(execution).join("mailbox/ready")
+    };
+    let state = loop {
+        let state = status();
+        if agent(&state, "worker")["ready"] == true && mailbox(&state).exists() {
+            break state;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "{state}");
+        thread::sleep(Duration::from_millis(30));
+    };
+    let pid = state["supervisor_pid"].as_i64().unwrap();
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    wait_for_exit(pid);
+    fs::remove_file(mailbox(&state)).unwrap();
+    let path = slow.join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let due = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 8;
+    let worker = &mut saved["agents"]["worker"];
+    (
+        worker["paused"],
+        worker["ready"],
+        worker["startup_deadline"],
+    ) = (json!("rate limited"), json!(false), json!(due));
+    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    // The sous is still running, so open only starts the supervisor.
+    k.command_with(&exe)
+        .args(["open", "--detach"])
+        .current_dir(cwd)
+        .output()
+        .unwrap();
+
+    // The release logs how it is run, then runs this build.
+    let real = k.home.path().join("bin/real-kitchen");
+    fs::copy(&exe, &real).unwrap();
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
+    let log = k.home.path().join("release.log");
+    let script = format!(
+        "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+        log.display(),
+        real.display()
+    );
+    let releases = release::Releases::new();
+    releases.release(42, script.as_bytes());
+    let out = update(&k, &exe, &releases, Some(41));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["restarted"].as_array().unwrap().len(), 2, "{answer}");
+    let warnings = answer["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{answer}");
+    assert!(
+        warnings[0]
+            .as_str()
+            .unwrap()
+            .contains("worker can't take tickets"),
+        "{answer}"
+    );
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        "update --restart-supervisors\n"
+    );
+    // Both supervisors started before the slow check began its wait, not one after it ended.
+    for cwd in [&k.cwd, &other] {
+        let pid = run(cwd, &["status", "--full"])["supervisor_pid"].to_string();
+        let ps = Command::new("ps")
+            .args(["-o", "etime=", "-p", &pid])
+            .output()
+            .unwrap();
+        let etime = String::from_utf8_lossy(&ps.stdout);
+        let seconds = etime
+            .trim()
+            .split(':')
+            .fold(0, |total, part| total * 60 + part.parse::<u64>().unwrap());
+        assert!(seconds >= 4, "{} started {seconds}s ago", cwd.display());
+    }
+}
+
 #[test]
 fn a_cook_whose_folder_is_gone_keeps_running_until_it_is_back() {
     let k = Kitchen::new();
