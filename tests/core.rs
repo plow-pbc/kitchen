@@ -3885,7 +3885,7 @@ fn update_refuses_a_local_build_before_downloading() {
     assert!(
         stderr
             .trim_end()
-            .ends_with("with curl -fsSL https://releases.plow.co/kitchen/install.sh | sh"),
+            .ends_with("with curl -fsSL https://github.com/plow-pbc/kitchen/releases/latest/download/install.sh | sh"),
         "{stderr}"
     );
     assert_eq!(*releases.requests.lock().unwrap(), 0);
