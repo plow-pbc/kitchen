@@ -2008,13 +2008,16 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     k.call(&["hire", "worker", "--backend", "codex", "--model", "sol"]);
     let s = k.wait(|s| agent(s, "worker")["ready"] == true);
     assert_eq!(agent(&s, "worker")["model"], "sol");
-    let turn_models = || {
+    let models = |method: &str| {
         let requests = mock.requests();
-        let turns = requests.iter().filter(|r| r["method"] == "turn/start");
-        turns
-            .map(|r| r["params"]["model"].clone())
+        let sent = requests.iter().filter(|r| r["method"] == method);
+        sent.map(|r| r["params"]["model"].clone())
             .collect::<Vec<_>>()
     };
+    let turn_models = || models("turn/start");
+    // One lookup, two pages, serves the whole hire.
+    assert_eq!(models("model/list").len(), 2);
+    assert_eq!(models("thread/start"), ["gpt-6.2-sol"]);
     assert_eq!(turn_models(), ["gpt-6.2-sol"]);
 
     mock.release("gpt-6.10-sol");
@@ -2031,6 +2034,8 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
             .any(|r| r["ticket"] == ticket)
     });
     assert_eq!(turn_models(), ["gpt-6.2-sol", "gpt-6.10-sol"]);
+    // The thread resumes on it, so turns typed in its window use it too.
+    assert_eq!(models("thread/resume").last().unwrap(), "gpt-6.10-sol");
 
     // A lookup that fails after a resume refuses the ticket and keeps the conversation.
     mock.reject(&["model/list"]);

@@ -7,7 +7,7 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     env,
     io::ErrorKind,
     path::Path,
@@ -30,6 +30,11 @@ pub struct Client {
     socket: platform::CodexSocket,
     sequence: u64,
     events: VecDeque<Value>,
+    /// The model of each cook hired with a tier shorthand, by name: the tier's newest, looked up
+    /// when the cook's thread starts or resumes, or why that lookup failed.
+    models: HashMap<String, Result<String, String>>,
+    /// The model the hire check just looked up, for the thread that hire starts.
+    hired: Option<String>,
 }
 impl Client {
     pub fn connect() -> Result<Self> {
@@ -79,6 +84,8 @@ impl Client {
             socket: platform::codex_socket(path)?,
             sequence: 0,
             events: VecDeque::new(),
+            models: HashMap::new(),
+            hired: None,
         };
         client.request("initialize", json!({"clientInfo":{"name":"kitchen","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))?;
         client.socket.send(Message::Text(
@@ -140,7 +147,12 @@ impl Client {
         self.receive()
     }
     pub fn start_thread(&mut self, agent: &Agent, environment: Value) -> Result<String> {
-        let mut params = json!({"cwd":agent.cwd,"ephemeral":false,"config":environment});
+        if let (Some(_), Some(id)) = (tier(agent), self.hired.take()) {
+            self.models.insert(agent.name.clone(), Ok(id));
+        }
+        let model = self.model(agent).ok();
+        let mut params =
+            json!({"cwd":agent.cwd,"ephemeral":false,"config":environment,"model":model});
         for (key, value) in thread_access(agent.permissions) {
             params[key] = value;
         }
@@ -149,6 +161,17 @@ impl Client {
             .as_str()
             .context("Codex returned no thread id")?
             .into())
+    }
+    /// The model a cook's turns run on: its tier's resolved model, or the model ID it was hired with.
+    fn model(&self, agent: &Agent) -> Result<Option<String>> {
+        if tier(agent).is_none() {
+            return Ok(agent.model.clone());
+        }
+        match self.models.get(&agent.name) {
+            Some(Ok(id)) => Ok(Some(id.clone())),
+            Some(Err(error)) => bail!("{error}"),
+            None => bail!("invariant: {} has no model looked up", agent.name),
+        }
     }
     /// The listed model with the highest version in `tier`: gpt-6.2-sol over gpt-6.1-sol and
     /// gpt-6-sol, whatever order Codex lists them in.
@@ -193,7 +216,7 @@ impl Client {
         let mut params = json!({
             "threadId": agent.session,
             "input": [{"type": "text", "text": text}],
-            "model": agent.model,
+            "model": self.model(agent)?,
             "effort": agent.effort,
         });
         for (key, value) in turn_access(agent.permissions, writable) {
@@ -205,11 +228,18 @@ impl Client {
             .context("Codex returned no turn id")?
             .into())
     }
+    /// Resumes a thread on the newest model of its cook's tier, so turns typed in its window use it
+    /// too. A failed lookup keeps the conversation and refuses the cook's tickets instead.
     pub fn resume(&mut self, agent: &Agent, home: &Path) -> Result<()> {
+        if let Some(tier) = tier(agent) {
+            let id = self.newest_model(tier).map_err(|e| format!("{e:#}"));
+            self.models.insert(agent.name.clone(), id);
+        }
         let mut params = json!({
             "threadId": agent.session,
             "excludeTurns": true,
             "config": environment(home, agent)?,
+            "model": self.model(agent).ok(),
         });
         // A thread the server reloads would otherwise take the user's defaults for turns typed
         // in its window.
@@ -388,30 +418,15 @@ pub struct Runtime {
     /// Facts found while reconnecting, held until the next poll hands them to the supervisor,
     /// each with the execution it was found for.
     pending: Vec<(String, (String, Lifecycle<'static>))>,
-    /// The model each cook hired with a tier shorthand runs on, by cook name. It is looked up
-    /// again whenever the cook starts or resumes, so the cook follows the newest model.
-    models: std::collections::HashMap<String, String>,
 }
 impl Runtime {
     #[cfg(test)]
     pub fn for_test(path: &Path) -> Self {
         Self {
             client: Some(Client::connect_at(path).unwrap()),
-            ..Self::default()
+            last_connect: None,
+            pending: Vec::new(),
         }
-    }
-    /// `agent` with the model its turns run on: a tier shorthand becomes the newest model of
-    /// that tier, and any other model ID stays as it is.
-    fn with_model(&mut self, agent: &Agent) -> Result<Agent> {
-        let mut agent = agent.clone();
-        if let Some(tier) = agent.model.as_deref().filter(|m| TIERS.contains(m)) {
-            if !self.models.contains_key(&agent.name) {
-                let id = self.client()?.newest_model(tier)?;
-                self.models.insert(agent.name.clone(), id);
-            }
-            agent.model = self.models.get(&agent.name).cloned();
-        }
-        Ok(agent)
     }
 
     pub fn client(&mut self) -> Result<&mut Client> {
@@ -705,12 +720,11 @@ impl Adapter for Runtime {
         }
         check_login()?;
         self.connect(home, state)?;
-        self.models.remove(&agent.name);
         let environment = environment(home, agent)?;
         agent.session = Some(self.client()?.start_thread(agent, environment)?);
         Ok(None)
     }
-    /// Refuses a tier shorthand Codex lists no model for. The shorthand itself is kept.
+    /// Refuses a tier shorthand Codex lists no model for. The cook keeps the shorthand.
     fn model(
         &mut self,
         home: &Path,
@@ -720,7 +734,8 @@ impl Adapter for Runtime {
         if let Some(tier) = model.as_deref().filter(|m| TIERS.contains(m)) {
             check_login()?;
             self.connect(home, state)?;
-            self.client()?.newest_model(tier)?;
+            let client = self.client()?;
+            client.hired = Some(client.newest_model(tier)?);
         }
         Ok(model)
     }
@@ -732,14 +747,10 @@ impl Adapter for Runtime {
         )?;
         let role = role(home, &agent.role)?;
         let dirs = session::shared_dirs(home)?;
-        let agent = self.with_model(agent)?;
-        self.client()?.start_turn(&agent, &role, &dirs)
+        self.client()?.start_turn(agent, &role, &dirs)
     }
     fn reopen(&mut self, home: &Path, state: &State, agent: &Agent) -> Result<()> {
         self.connect(home, state)?;
-        // Looked up again at the next turn. A failed lookup then refuses that ticket, keeping
-        // the conversation, which a failed reopen would replace.
-        self.models.remove(&agent.name);
         self.client()?.resume(agent, home)
     }
     fn launch(&mut self, home: &Path, agent: &Agent, resume: bool) -> Result<Launch> {
@@ -757,8 +768,7 @@ impl Adapter for Runtime {
     fn deliver(&mut self, home: &Path, agent: &Agent, t: &Ticket) -> Result<Option<String>> {
         let dirs = session::shared_dirs(home)?;
         let text = format!("Kitchen ticket {}\n{}", t.id, t.text);
-        let agent = self.with_model(agent)?;
-        self.client()?.start_turn(&agent, &text, &dirs).map(Some)
+        self.client()?.start_turn(agent, &text, &dirs).map(Some)
     }
     fn poll(&mut self, home: &Path, state: &State) -> Result<Events<'static>> {
         self.tick(home, state)
@@ -767,6 +777,9 @@ impl Adapter for Runtime {
 
 /// Codex model shorthands, each naming a tier whose newest listed model a cook runs on.
 const TIERS: [&str; 3] = ["sol", "luna", "astra"];
+fn tier(agent: &Agent) -> Option<&str> {
+    agent.model.as_deref().filter(|m| TIERS.contains(m))
+}
 
 fn role(home: &Path, role: &str) -> Result<String> {
     let role = std::fs::read_to_string(home.join(format!("plugin/roles/{role}.md")))?;
