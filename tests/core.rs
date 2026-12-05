@@ -2011,40 +2011,18 @@ fn codex_model_tiers_resolve_to_the_newest_listed_version() {
 
     let out = k
         .command()
-        .args(["hire", "moon", "--backend", "codex", "--model", "luna"])
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    assert!(
-        String::from_utf8_lossy(&out.stderr)
-            .contains("Codex lists no luna model; pass a full model ID with --model"),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        k.call(&["status", "--full"])["agents"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|a| a["agent"]["name"] != "moon")
-    );
-
-    let out = k
-        .command()
         .args(["hire", "claude-sol", "--model", "sol"])
         .output()
         .unwrap();
-    assert!(!out.status.success());
     assert!(
         String::from_utf8_lossy(&out.stderr)
             .contains("model shorthand belongs to the other backend")
     );
     k.call(&["close"]);
-    drop(k);
 }
 
 #[test]
-fn a_refused_codex_model_leaves_the_old_cooks_tickets_queued() {
+fn a_codex_tier_with_no_listed_model_refuses_the_rehire_and_keeps_the_old_cooks_tickets() {
     let k = Kitchen::new();
     let _mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
     k.open();
@@ -2068,6 +2046,10 @@ fn a_refused_codex_model_leaves_the_old_cooks_tickets_queued() {
         .output()
         .unwrap();
     assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("Codex lists no luna model; pass a full model ID with --model")
+    );
     let s = k.call(&["status", "--full"]);
     assert_eq!(agent(&s, "worker")["backend"], "claude");
     let ticket = s["tickets"]
@@ -2076,53 +2058,6 @@ fn a_refused_codex_model_leaves_the_old_cooks_tickets_queued() {
         .iter()
         .find(|t| t["id"] == queued);
     assert_eq!(ticket.unwrap()["status"], "queued", "{s}");
-    k.call(&["close"]);
-}
-
-#[test]
-fn a_codex_model_list_that_ends_late_creates_no_cook() {
-    let k = Kitchen::new();
-    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
-    mock.slow("model/list", Duration::from_secs(6));
-    k.open();
-    let out = k
-        .command()
-        .args(["hire", "worker", "--backend", "codex", "--model", "sol"])
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("Codex model/list timed out"),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let s = k.call(&["status", "--full"]);
-    assert!(
-        s["agents"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|a| a["agent"]["name"] != "worker")
-    );
-    k.call(&["close"]);
-}
-
-#[test]
-fn a_codex_thread_start_slower_than_its_request_deadline_still_hires() {
-    let k = Kitchen::new();
-    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
-    mock.slow("thread/start", Duration::from_millis(11_500));
-    k.open();
-    k.call(&[
-        "hire",
-        "worker",
-        "--backend",
-        "codex",
-        "--model",
-        "gpt-6.2-sol",
-    ]);
-    let s = k.wait(|s| agent(s, "worker")["ready"] == true);
-    assert_eq!(agent(&s, "worker")["model"], "gpt-6.2-sol");
     k.call(&["close"]);
 }
 

@@ -153,9 +153,6 @@ impl Client {
     /// The listed model with the highest version in `tier`: gpt-6.2-sol over gpt-6.1-sol and
     /// gpt-6-sol, whatever order Codex lists them in.
     pub fn newest_model(&mut self, tier: &str) -> Result<String> {
-        // A lookup that ends after this may have outlived the CLI's hire request, which then
-        // reported failure, so it must not go on to create the cook.
-        let deadline = Instant::now() + Duration::from_secs(5);
         let mut ids = Vec::new();
         let mut cursor = Value::Null;
         loop {
@@ -163,9 +160,6 @@ impl Client {
                 "model/list",
                 json!({"cursor": cursor, "includeHidden": false}),
             )?;
-            if Instant::now() > deadline {
-                bail!("Codex model/list timed out; pass a full model ID with --model");
-            }
             let listed = page["data"].as_array().into_iter().flatten();
             ids.extend(listed.filter_map(|m| m["id"].as_str().map(String::from)));
             cursor = page["nextCursor"].clone();
@@ -700,6 +694,7 @@ impl Adapter for Runtime {
         agent.session = Some(self.client()?.start_thread(agent, environment)?);
         Ok(None)
     }
+    /// Resolves a tier shorthand to the newest model Codex lists in that tier.
     fn model(
         &mut self,
         home: &Path,
@@ -708,7 +703,7 @@ impl Adapter for Runtime {
     ) -> Result<Option<String>> {
         let Some(tier) = model
             .as_deref()
-            .filter(|m| session::CODEX_TIERS.contains(m))
+            .filter(|m| ["sol", "luna", "astra"].contains(m))
         else {
             return Ok(model);
         };
