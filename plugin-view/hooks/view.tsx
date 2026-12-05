@@ -36,7 +36,9 @@ function report(text: string): string | undefined {
     !cook ||
     !id ||
     last < 3 ||
-    lines[last] !== `Acknowledge with: kitchen reports --ack ${id}`
+    lines[last] !== `Acknowledge with: kitchen reports --ack ${id}` &&
+    // Claude Code cuts a long prompt waiting behind a running turn and ends it with this marker.
+    lines[last] !== '[truncated for display]'
   ) {
     return undefined
   }
