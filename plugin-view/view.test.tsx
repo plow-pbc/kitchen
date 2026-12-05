@@ -8,6 +8,9 @@ const NOTICE =
 const REPORT =
   'From: kitchen-supervisor\nCook eng-2 · ticket 1a2b3c4d · ctx=3%\nReport 7c6d (completed)\n' +
   '  Done: parser fixed.  \nSecond line.\nAcknowledge with: kitchen reports --ack 7c6d'
+// How Claude Code draws a long prompt while it waits behind a running turn: cut short, then a marker.
+const CUT = '\n[truncated for display]'
+const TRUNCATED = REPORT.slice(0, REPORT.indexOf('\nSecond line.')) + CUT
 // Tickets as src/claude.rs delivers them, each with the row it draws.
 const ANSWER = 'This is not a new work ticket; do not answer it.'
 const INFO = 'Notice: information only. This is not a new work ticket; do not answer it.'
@@ -72,6 +75,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     for (const [text, line] of [
       [NOTICE, 'kitchen · eng · No startup check-in within 30 seconds.'],
       [REPORT, 'kitchen · eng-2 · Done: parser fixed.'],
+      [TRUNCATED, 'kitchen · eng-2 · Done: parser fixed.'],
     ]) {
       const shown = await $.ui.mount({ ...row(text), surface })
       expect(await shown.find({ type: 'Text' })).toEqual(expect.objectContaining({ text: line }))
@@ -100,6 +104,8 @@ for (const surface of ['terminal', 'desktop'] as const) {
       ].map(text => row(text)),
       row(REPORT.replace('From: kitchen-supervisor', 'From: sous')),
       row(REPORT.slice(0, REPORT.lastIndexOf('\nAcknowledge'))),
+      row(TRUNCATED.replace('From: kitchen-supervisor', 'From: sous')),
+      row(`Plain text${CUT}`),
       // A kitchen row whose envelope is malformed anywhere stays in full, so the fault shows.
       ...[
         ['--ack 7c6d', '--ack '],
