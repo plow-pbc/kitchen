@@ -146,7 +146,7 @@ enum Action {
     /// Free a cook that is idle on screen but still holds a ticket, is paused or is blocked:
     /// its open ticket is reported interrupted and its queue moves on.
     Release { name: String },
-    /// Watch an agent, or every agent when no name is given. Press Ctrl-b, then d, to leave.
+    /// Watch an agent, or every agent when no name is given. In tmux, press Ctrl-b, then d, to leave.
     Attach { name: Option<String> },
     /// Show agent state and screen lines as JSON.
     Peek {

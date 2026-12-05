@@ -1,8 +1,9 @@
 //! A session host that runs agents in Rex terminals instead of tmux panes, through the `rex` CLI.
 //!
 //! Each kitchen gets one Rex session of its own; each agent is one tab in it. A handle is
-//! `SESSION|BLOCK|PID`, where PID is the agent's own process: Rex starts a terminal's program
-//! under `/usr/bin/login`, so the block's reported process is login and the agent is its child.
+//! `SESSION|BLOCK|PID|STARTED`, the agent's own process and its start time: Rex starts a
+//! terminal's program under `/usr/bin/login`, so the block's reported process is login and the
+//! agent is its child.
 use crate::session::{Host, Launch};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -28,18 +29,28 @@ pub struct RexHost {
 struct Target<'a> {
     session: &'a str,
     block: &'a str,
-    pid: u32,
+    agent: crate::platform::Process,
 }
 fn parse(handle: &str) -> Result<Target<'_>> {
-    let mut parts = handle.split('|');
-    match (parts.next(), parts.next(), parts.next(), parts.next()) {
-        (Some(session), Some(block), Some(pid), None) => Ok(Target {
-            session,
-            block,
+    let parts: Vec<_> = handle.split('|').collect();
+    let [session, block, pid, started] = parts[..] else {
+        bail!("not a Rex handle: {handle}");
+    };
+    Ok(Target {
+        session,
+        block,
+        agent: crate::platform::Process {
             pid: pid.parse().context("bad pid in Rex handle")?,
-        }),
-        _ => bail!("not a Rex handle: {handle}"),
-    }
+            started: started.parse().context("bad start time in Rex handle")?,
+        },
+    })
+}
+
+/// Whether a failed call means Rex has no such session or block, rather than that it couldn't
+/// be asked.
+fn missing(error: &anyhow::Error) -> bool {
+    let error = error.to_string();
+    error.contains("code=not_found") || error.contains("code=session_not_found")
 }
 
 /// The rex CLI: `rex` on PATH, else the one inside the Rex app.
@@ -53,12 +64,22 @@ fn program() -> std::ffi::OsString {
     }
 }
 
-/// Whether kitchen `home` runs its agents in Rex: its settings say `host = "rex"`, or it has a
-/// Rex session already, which it keeps until it closes whatever the setting says now. Broken
-/// settings choose tmux here; open and hire report them.
+/// Whether kitchen `home` runs its agents in Rex. A kitchen keeps the host its saved agents run
+/// in until it closes, whatever the setting says now; one with none yet follows its Rex session,
+/// then `host = "rex"`. Broken settings choose tmux here; open and hire report them.
 pub fn chosen(home: &Path) -> bool {
-    crate::settings::for_kitchen(home).is_ok_and(|s| s.host == crate::settings::Host::Rex)
-        || fs::read_to_string(home.join(RECORD)).is_ok_and(|id| !id.trim().is_empty())
+    let state: Option<Value> = fs::read(home.join("state.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let hosted = state.as_ref().and_then(|state| {
+        let agents = state["agents"].as_object()?;
+        agents.values().find_map(|a| a["handle"]["Hosted"].as_str())
+    });
+    if let Some(handle) = hosted {
+        return parse(handle).is_ok();
+    }
+    fs::read_to_string(home.join(RECORD)).is_ok_and(|id| !id.trim().is_empty())
+        || crate::settings::for_kitchen(home).is_ok_and(|s| s.host == crate::settings::Host::Rex)
 }
 
 const RECORD: &str = "rex-host";
@@ -147,9 +168,9 @@ impl RexHost {
             .filter(|c| c["principal"]["transport"] == "unix")
             .copied()
             .collect();
-        let app = match (&apps[..], &local[..]) {
-            ([only], _) | (_, [only]) => only["client_id"].as_str().context("client id")?,
-            ([], _) => bail!("no Rex app is connected to show the kitchen in"),
+        let app = match &local[..] {
+            [only] => only["client_id"].as_str().context("client id")?,
+            [] => bail!("no Rex app is open on this Mac to show the kitchen in"),
             _ => bail!("several Rex apps are open on this Mac; kitchen can't tell which to use"),
         };
         let mut argv: Vec<String> = [self.program.to_string_lossy().as_ref(), "--autostart=false"]
@@ -167,9 +188,27 @@ impl RexHost {
         let id = fs::read_to_string(&self.record).ok()?.trim().to_owned();
         (!id.is_empty()).then_some(id)
     }
-    fn session_alive(&self, id: &str) -> bool {
-        self.api("session.view", &json!({ "session_id": id }))
-            .is_ok()
+    /// Whether Rex still has session `id`; an error when Rex can't be asked.
+    fn session_exists(&self, id: &str) -> Result<bool> {
+        match self.api("session.view", &json!({ "session_id": id })) {
+            Ok(_) => Ok(true),
+            Err(e) if missing(&e) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+    /// `handle`'s target, once its tab still runs the agent it started: the same process, still
+    /// the child of the tab's program. Rex can restore a closed tab as a plain shell.
+    fn current<'h>(&self, handle: &'h str) -> Result<Target<'h>> {
+        let t = parse(handle)?;
+        let process = self.block(t.block, "process", json!({}))?;
+        let login = process["child"]["pid"].as_u64();
+        if !t.agent.alive()
+            || !process["last_exit"].is_null()
+            || login != crate::platform::process_parent(t.agent.pid).map(u64::from)
+        {
+            bail!("stale session handle: the agent no longer runs in its Rex tab");
+        }
+        Ok(t)
     }
     /// The agent's process: the child of the `login` that Rex runs the terminal's program under.
     fn agent_pid(&self, block: &str) -> Result<u32> {
@@ -202,7 +241,7 @@ impl RexHost {
 impl Host for RexHost {
     fn process(&self, handle: &str) -> Option<crate::platform::Process> {
         let t = parse(handle).ok()?;
-        crate::platform::Process::capture(t.pid).ok()
+        t.agent.alive().then_some(t.agent)
     }
     fn start(&mut self, launch: &Launch) -> Result<String> {
         let name = launch
@@ -227,7 +266,11 @@ impl Host for RexHost {
             },
         });
         let window = json!({"window_label": name, "layout": {"block": block}});
-        let (session, block) = match self.session().filter(|s| self.session_alive(s)) {
+        let existing = match self.session() {
+            Some(session) if self.session_exists(&session)? => Some(session),
+            _ => None,
+        };
+        let (session, block) = match existing {
             Some(session) => {
                 let made = self.api(
                     "session.new_window",
@@ -258,8 +301,11 @@ impl Host for RexHost {
                 (session, block)
             }
         };
-        match self.agent_pid(&block) {
-            Ok(pid) => Ok(format!("{session}|{block}|{pid}")),
+        let agent = self
+            .agent_pid(&block)
+            .and_then(crate::platform::Process::capture);
+        match agent {
+            Ok(agent) => Ok(format!("{session}|{block}|{}|{}", agent.pid, agent.started)),
             Err(e) => {
                 let _ = self.api(
                     "block.close",
@@ -271,13 +317,15 @@ impl Host for RexHost {
     }
     fn alive(&mut self, handle: &str) -> bool {
         let Ok(t) = parse(handle) else { return false };
-        crate::platform::alive(t.pid)
-            && self
-                .block(t.block, "process", json!({}))
-                .is_ok_and(|p| p["last_exit"].is_null())
+        // Only a definite answer from Rex counts against a running agent: a failed call doesn't.
+        t.agent.alive()
+            && match self.block(t.block, "process", json!({})) {
+                Ok(process) => process["last_exit"].is_null(),
+                Err(e) => !missing(&e),
+            }
     }
     fn owns_hook(&self, handle: &str, parent: u32) -> bool {
-        parse(handle).is_ok_and(|t| crate::platform::owned_hook(parent, t.pid))
+        parse(handle).is_ok_and(|t| crate::platform::owned_hook(parent, t.agent.pid))
     }
     fn stop(&mut self, handle: &str) -> Result<()> {
         let t = parse(handle)?;
@@ -286,7 +334,7 @@ impl Host for RexHost {
             &json!({"session_id": t.session, "block_id": t.block}),
         );
         if let Err(e) = closed
-            && !e.to_string().contains("not_found")
+            && !missing(&e)
         {
             return Err(e);
         }
@@ -314,9 +362,12 @@ impl Host for RexHost {
         self.select(t.session, Some(window))
     }
     fn attach_kitchen(&self) -> Result<Vec<String>> {
-        let Some(session) = self.session().filter(|s| self.session_alive(s)) else {
+        let Some(session) = self.session() else {
             bail!("no agent in this kitchen is running in Rex yet");
         };
+        if !self.session_exists(&session)? {
+            bail!("this kitchen's Rex session is gone");
+        }
         self.select(&session, None)
     }
     fn screen(&self, handle: &str, full: bool) -> Result<String> {
@@ -335,25 +386,22 @@ impl Host for RexHost {
         Ok(lines[lines.len().saturating_sub(rows)..].join("\n"))
     }
     fn press(&self, handle: &str, key: &str) -> Result<()> {
-        let t = parse(handle)?;
-        let named = match key {
-            "Enter" => "enter",
-            "Escape" => "escape",
-            "Up" => "up",
-            "Down" => "down",
-            "Left" => "left",
-            "Right" => "right",
-            "Tab" => "tab",
-            k if k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric() => {
-                // send-key reads letters case-insensitively, so exact text goes through send.
-                self.rex(&["send", "-b", t.block, k], None)?;
-                return Ok(());
-            }
+        let (command, key) = match key {
+            "Enter" => ("send-key", "enter"),
+            "Escape" => ("send-key", "escape"),
+            "Up" => ("send-key", "up"),
+            "Down" => ("send-key", "down"),
+            "Left" => ("send-key", "left"),
+            "Right" => ("send-key", "right"),
+            "Tab" => ("send-key", "tab"),
+            // send-key reads letters case-insensitively, so exact text goes through send.
+            k if k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric() => ("send", k),
             _ => bail!(
                 "unsupported key; choose a single letter/digit, Enter, Escape, Up, Down, Left, Right or Tab"
             ),
         };
-        self.rex(&["send-key", "-b", t.block, named], None)?;
+        let t = self.current(handle)?;
+        self.rex(&[command, "-b", t.block, key], None)?;
         Ok(())
     }
     fn type_text(&self, handle: &str, text: &str) -> Result<()> {
@@ -362,7 +410,7 @@ impl Host for RexHost {
                 "type takes one line of text; send Enter with kitchen press NAME Enter --expect TEXT"
             );
         }
-        let t = parse(handle)?;
+        let t = self.current(handle)?;
         // A paste event, which Rex brackets when the program asks for bracketed paste.
         self.api(
             "block.event",
@@ -373,7 +421,7 @@ impl Host for RexHost {
     }
     fn close(&mut self) -> Result<()> {
         if let Some(session) = self.session()
-            && self.session_alive(&session)
+            && self.session_exists(&session)?
         {
             self.api("session.destroy", &json!({ "session_id": session }))?;
         }
@@ -388,20 +436,30 @@ mod tests {
     use std::{collections::BTreeMap, os::unix::fs::PermissionsExt};
 
     /// A stand-in `rex` that logs each call's arguments, saves each API call's input under the
-    /// method's name, and answers like a Rex server with one session, `session:s`.
+    /// method's name, and answers like a Rex server with one session, `session:s`. Files beside
+    /// it change its answers: `down` fails every call as an unreachable server would,
+    /// `destroyed` makes the session missing, `exited` reports the tab's program exited, and
+    /// `remote-only` leaves only an app on another Mac connected.
     const FAKE: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 printf '%s\n' "$*" >> "$dir/calls"
+if [ -e "$dir/down" ]; then echo 'Error: dial unix server.sock: connection refused' >&2; exit 1; fi
 [ "$5" = - ] && cat > "$dir/in-$4"
 case "$2 $3 $4 $5" in
 "api call session.create -") echo '{"session_id":"session:s","initial_windows":[{"window_id":"window:a","block_ids":["block:a"]}]}' ;;
 "api call session.new_window -") echo '{"window_id":"window:b","block_ids":["block:b"]}' ;;
-"api call session.view -") [ -e "$dir/destroyed" ] && exit 1
+"api call session.view -")
+  if [ -e "$dir/destroyed" ]; then echo 'Error: session session:s not found (status=404 code=session_not_found)' >&2; exit 1; fi
   echo '{"windows":[{"window_id":"window:a","layout":{"block":{"block_id":"block:a"}}},{"window_id":"window:b","layout":{"block":{"block_id":"block:b"}}}]}' ;;
 "api call session.destroy -") touch "$dir/destroyed"; echo '{}' ;;
-"api call client.list -") echo '{"clients":[{"client_id":"client:cli"},{"client_id":"client:far","info":{"kind":"app"},"principal":{"transport":"tailscale"}},{"client_id":"client:here","info":{"kind":"app"},"principal":{"transport":"unix"}}]}' ;;
+"api call client.list -")
+  far='{"client_id":"client:far","info":{"kind":"app"},"principal":{"transport":"tailscale"}}'
+  here='{"client_id":"client:here","info":{"kind":"app"},"principal":{"transport":"unix"}}'
+  if [ -e "$dir/remote-only" ]; then here='{"client_id":"client:cli"}'; fi
+  echo "{\"clients\":[{\"client_id\":\"client:cli\"},$far,$here]}" ;;
 "block call -b block:"*) case "$6" in
-  process) echo "{\"last_exit\":null,\"child\":{\"pid\":$(cat "$dir/login")}}" ;;
+  process) exit=null; [ -e "$dir/exited" ] && exit='{"code":0}'
+    echo "{\"last_exit\":$exit,\"child\":{\"pid\":$(cat "$dir/login")}}" ;;
   format) printf '{"content":"old\\nline 1\\nline 2\\n"}\n' ;;
   size) echo '{"rows":2}' ;;
   esac ;;
@@ -437,6 +495,14 @@ esac
             serde_json::from_slice(&fs::read(self.dir.path().join(format!("in-{method}"))).unwrap())
                 .unwrap()
         }
+        fn set(&self, flag: &str, on: bool) {
+            let path = self.dir.path().join(flag);
+            if on {
+                fs::write(path, "").unwrap();
+            } else {
+                let _ = fs::remove_file(path);
+            }
+        }
         fn launch(&self, name: &str) -> Launch {
             Launch {
                 program: "claude".into(),
@@ -444,6 +510,14 @@ esac
                 env: BTreeMap::from([("KITCHEN_AGENT".into(), name.into())]),
                 cwd: self.dir.path().into(),
             }
+        }
+        /// The agent's pid: the stand-in login's child.
+        fn agent(&self) -> u32 {
+            let out = Command::new("pgrep")
+                .args(["-P", &self.login.id().to_string()])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
         }
     }
     impl Drop for Fake {
@@ -460,13 +534,10 @@ esac
         let create = fake.input("session.create");
         let cook = fake.host.start(&fake.launch("cook")).unwrap();
         let window = fake.input("session.new_window");
-        let agent = Command::new("pgrep")
-            .args(["-P", &fake.login.id().to_string()])
-            .output()
-            .unwrap();
-        let agent = String::from_utf8_lossy(&agent.stdout).trim().to_owned();
-        assert_eq!(first, format!("session:s|block:a|{agent}"));
-        assert_eq!(cook, format!("session:s|block:b|{agent}"));
+        let agent = crate::platform::Process::capture(fake.agent()).unwrap();
+        let id = format!("{}|{}", agent.pid, agent.started);
+        assert_eq!(first, format!("session:s|block:a|{id}"));
+        assert_eq!(cook, format!("session:s|block:b|{id}"));
         assert_eq!(create["initial_windows"][0]["window_label"], "sous");
         let block = &create["initial_windows"][0]["layout"]["block"];
         assert_eq!(block["options"]["shell"], "none");
@@ -480,13 +551,13 @@ esac
             (json!("session:s"), json!(false))
         );
         assert_eq!(window["window_label"], "cook");
-        assert!(
-            chosen(fake.dir.path()),
-            "a kitchen with a Rex session stays on Rex"
-        );
         assert!(fake.host.alive(&cook));
         assert!(fake.host.process(&cook).is_some());
-        assert!(!fake.host.alive("session:s|block:b|not-a-pid"));
+        let restarted = format!("session:s|block:b|{}|{}", agent.pid, agent.started + 1);
+        assert!(
+            !fake.host.alive(&restarted),
+            "a reused pid is another process"
+        );
         assert!(
             fake.calls()
                 .iter()
@@ -496,33 +567,99 @@ esac
 
     #[test]
     fn keys_text_and_screens_reach_the_agents_tab() {
-        let fake = Fake::new();
-        let h = "session:s|block:b|1";
-        fake.host.press(h, "Enter").unwrap();
-        fake.host.press(h, "G").unwrap();
-        assert!(fake.host.press(h, "F1").is_err());
-        fake.host.type_text(h, "a secret").unwrap();
-        assert!(fake.host.type_text(h, "two\nlines").is_err());
+        let mut fake = Fake::new();
+        let h = fake.host.start(&fake.launch("cook")).unwrap();
+        fake.host.press(&h, "Enter").unwrap();
+        fake.host.press(&h, "G").unwrap();
+        assert!(fake.host.press(&h, "F1").is_err());
+        fake.host.type_text(&h, "a secret").unwrap();
+        assert!(fake.host.type_text(&h, "two\nlines").is_err());
         let calls = fake.calls();
-        assert!(calls.contains(&"--autostart=false send-key -b block:b enter".into()));
-        assert!(calls.contains(&"--autostart=false send -b block:b G".into()));
+        assert!(calls.contains(&"--autostart=false send-key -b block:a enter".into()));
+        assert!(calls.contains(&"--autostart=false send -b block:a G".into()));
         assert!(!calls.iter().any(|c| c.contains("secret")), "{calls:?}");
         assert_eq!(
             fake.input("block.event"),
-            json!({"session_id":"session:s","block_id":"block:b",
+            json!({"session_id":"session:s","block_id":"block:a",
                    "event":{"type":"paste","payload":{"text":"a secret"}}})
         );
-        assert_eq!(fake.host.screen(h, true).unwrap(), "old\nline 1\nline 2");
-        assert_eq!(fake.host.screen(h, false).unwrap(), "line 1\nline 2");
+        assert_eq!(fake.host.screen(&h, true).unwrap(), "old\nline 1\nline 2");
+        assert_eq!(fake.host.screen(&h, false).unwrap(), "line 1\nline 2");
+    }
+
+    #[test]
+    fn no_input_reaches_a_tab_that_no_longer_runs_the_agent() {
+        let mut fake = Fake::new();
+        let h = fake.host.start(&fake.launch("cook")).unwrap();
+        // Rex restored the tab with a new program: the tab's process is no longer the agent's parent.
+        fs::write(
+            fake.dir.path().join("login"),
+            std::process::id().to_string(),
+        )
+        .unwrap();
+        let before = fake.calls().len();
+        assert!(fake.host.press(&h, "Enter").is_err());
+        assert!(fake.host.type_text(&h, "text").is_err());
+        fs::write(fake.dir.path().join("login"), fake.login.id().to_string()).unwrap();
+        fake.set("exited", true);
+        assert!(fake.host.press(&h, "Enter").is_err());
+        let sent = fake.calls()[before..]
+            .iter()
+            .filter(|c| !c.contains(" process "))
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(sent, Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_unreachable_rex_does_not_end_a_running_agent() {
+        let mut fake = Fake::new();
+        let h = fake.host.start(&fake.launch("cook")).unwrap();
+        fake.set("down", true);
+        assert!(fake.host.alive(&h), "a failed probe isn't an exit");
+        fake.set("down", false);
+        fake.set("exited", true);
+        assert!(!fake.host.alive(&h), "Rex says the tab's program exited");
+        fake.set("exited", false);
+        fake.set("destroyed", true);
+        fake.set("down", true);
+        let agent = fake.agent().to_string();
+        Command::new("kill").arg(&agent).status().unwrap();
+        let _ = fake.login.wait();
+        assert!(!fake.host.alive(&h), "the agent's process is gone");
+    }
+
+    #[test]
+    fn an_unreachable_rex_keeps_the_kitchens_session() {
+        let mut fake = Fake::new();
+        fake.host.start(&fake.launch("sous")).unwrap();
+        fake.set("down", true);
+        assert!(fake.host.start(&fake.launch("cook")).is_err());
+        assert!(fake.host.close().is_err());
+        assert!(fake.host.attach_kitchen().is_err());
+        fake.set("down", false);
+        assert_eq!(
+            fs::read_to_string(fake.dir.path().join(RECORD)).unwrap(),
+            "session:s"
+        );
+        let creates = fake
+            .calls()
+            .iter()
+            .filter(|c| c.contains("session.create"))
+            .count();
+        assert_eq!(creates, 1);
+        fake.host.close().unwrap();
+        assert_eq!(
+            fake.input("session.destroy"),
+            json!({"session_id":"session:s"})
+        );
     }
 
     #[test]
     fn attach_shows_the_agents_tab_in_this_macs_app() {
         let mut fake = Fake::new();
-        let cook = {
-            fake.host.start(&fake.launch("sous")).unwrap();
-            fake.host.start(&fake.launch("cook")).unwrap()
-        };
+        fake.host.start(&fake.launch("sous")).unwrap();
+        let cook = fake.host.start(&fake.launch("cook")).unwrap();
         let rex = fake.dir.path().join("rex").display().to_string();
         let show = |window: &[&str]| {
             [
@@ -544,6 +681,9 @@ esac
             show(&["window_id=window:b"])
         );
         assert_eq!(fake.host.attach_kitchen().unwrap(), show(&[]));
+        fake.set("remote-only", true);
+        let error = fake.host.attach(&cook).unwrap_err().to_string();
+        assert!(error.contains("no Rex app is open on this Mac"), "{error}");
     }
 
     #[test]
@@ -565,7 +705,7 @@ esac
     }
 
     #[test]
-    fn the_host_setting_chooses_rex() {
+    fn a_kitchen_keeps_the_host_its_agents_run_in() {
         let root = tempfile::tempdir().unwrap();
         let (home, project) = (root.path().join("kitchens/k"), root.path().join("project"));
         fs::create_dir_all(&home).unwrap();
@@ -591,6 +731,19 @@ esac
             assert_eq!(chosen(&home), rex, "{global:?} {local:?}");
         }
         fs::write(home.join(RECORD), "session:s").unwrap();
-        assert!(chosen(&home), "a live Rex session outlasts the setting");
+        assert!(chosen(&home), "a Rex session outlasts the setting");
+        let state = |handle: &str| {
+            let agent = json!({"handle": {"Hosted": handle}});
+            let state =
+                json!({"version": 1, "agents": {"sous": {"handle": "Starting"}, "cook": agent}});
+            fs::write(home.join("state.json"), state.to_string()).unwrap();
+        };
+        // A tmux kitchen that is told to use Rex while its agents run keeps tmux, and its hooks.
+        fs::write(&config, "host = \"rex\"").unwrap();
+        state("%3:4242");
+        assert!(!chosen(&home));
+        fs::write(&config, "host = \"tmux\"").unwrap();
+        state("session:s|block:a|4242|7");
+        assert!(chosen(&home));
     }
 }
