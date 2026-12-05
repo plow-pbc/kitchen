@@ -93,7 +93,11 @@ impl Host for Multiplexer {
         crate::platform::Process::capture(handle.split_once(':')?.1.parse().ok()?).ok()
     }
     fn start(&mut self, launch: &Launch) -> Result<String> {
-        let script = format!("unset TMUX TMUX_PANE; {}", launch.shell());
+        // A tmux server started by an older kitchen may still carry the Rex terminal's variables.
+        let script = format!(
+            "unset TMUX TMUX_PANE; for v in $(compgen -e); do case $v in REX_*|OSC7577_*) unset \"$v\";; esac; done; {}",
+            launch.shell()
+        );
         let command = format!("exec bash -lc {}", quote(&script));
         let cwd = launch.cwd.to_string_lossy();
         let name = launch

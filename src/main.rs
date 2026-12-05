@@ -221,6 +221,16 @@ fn ensure_supervisor(home: &std::path::Path, exe: &std::path::Path) -> Result<()
         .append(true)
         .open(home.join("supervisor.log"))?;
     let mut command = Command::new(exe);
+    // Rex's variables name the terminal that opened the kitchen, which the supervisor and the
+    // agents it starts don't run in. The Rex host gives each of its tabs their own.
+    for (name, _) in env::vars_os() {
+        if session::REX_VARS
+            .iter()
+            .any(|p| name.to_string_lossy().starts_with(p))
+        {
+            command.env_remove(name);
+        }
+    }
     command
         .arg("supervisor")
         .env("KITCHEN_INSTANCE", home)
