@@ -4362,8 +4362,22 @@ fn config_shows_the_host_and_the_file_that_chose_it() {
     let k = Kitchen::new();
     fs::create_dir(k.cwd.join(".kitchen")).unwrap();
     let project = k.cwd.join(".kitchen/config.toml");
+    fs::write(&project, "host = \"bogus\"\n").unwrap();
+    let out = k.command().args(["open", "--detach"]).output().unwrap();
+    assert!(!out.status.success());
     fs::write(&project, "host = \"rex\"\n").unwrap();
     k.open();
+    let saved = || {
+        let state: Value =
+            serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
+        state["host"].clone()
+    };
+    assert_eq!(saved(), "rex", "the first open keeps the corrected setting");
+    fs::write(&project, "host = \"tmux\"\n").unwrap();
+    assert_eq!(k.call(&["config"])["host"], "tmux");
+    k.call(&["hire", "claude"]);
+    assert_eq!(saved(), "rex", "an open kitchen keeps its host");
+    fs::write(&project, "host = \"rex\"\n").unwrap();
     let config = k.call(&["config"]);
     assert_eq!(
         (&config["host"], &config["source"]),

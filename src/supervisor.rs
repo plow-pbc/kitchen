@@ -34,6 +34,8 @@ pub struct Supervisor {
     pub home: PathBuf,
     pub state: State,
     host: Box<dyn Host>,
+    /// The host `host` is, as the kitchen's state chose it when this supervisor started.
+    host_kind: crate::settings::Host,
     closing: bool,
     last_liveness: Option<std::time::Instant>,
     /// Whether Claude is installed and signed in, so a relaunch can start; tests replace it.
@@ -136,23 +138,26 @@ fn adapter<'a>(
         Backend::Agy => agy,
     }
 }
+/// Kitchen `home`'s saved state, or a new kitchen's empty one.
+pub fn load(home: &Path) -> Result<State> {
+    let path = home.join("state.json");
+    if !path.exists() {
+        return Ok(State::default());
+    }
+    let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+    protocol::read_state(
+        serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))?,
+        &format!("state file {}", path.display()),
+    )
+}
 impl Supervisor {
     pub fn new(home: PathBuf, host: Box<dyn Host>) -> Result<Self> {
         fs::create_dir_all(home.join("events"))?;
 
         fs::create_dir_all(home.join("notes"))?;
-        let path = home.join("state.json");
-        let state = if path.exists() {
-            let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-            protocol::read_state(
-                serde_json::from_slice(&bytes)
-                    .with_context(|| format!("parsing {}", path.display()))?,
-                &format!("state file {}", path.display()),
-            )?
-        } else {
-            State::default()
-        };
+        let state = load(&home)?;
         Ok(Self {
+            host_kind: host_kind(&home, &state).unwrap_or_default(),
             home,
             state,
             host,
@@ -705,6 +710,16 @@ impl Supervisor {
             } => {
                 // A broken settings file refuses the open, even when every agent resumes.
                 let permissions = settings::for_kitchen(&self.home)?.permissions;
+                // The first open keeps the host; this supervisor may have started on settings
+                // that were broken then.
+                if self.state.host.is_none() {
+                    let host = host_kind(&self.home, &self.state)?;
+                    if host != self.host_kind {
+                        self.host = host_for(&self.home, &self.state)?;
+                        self.host_kind = host;
+                    }
+                    self.state.host = Some(host);
+                }
                 let mut warnings = Vec::new();
                 if *resume {
                     self.apply_permissions_to_stopped(permissions);
@@ -1952,43 +1967,23 @@ struct Profile {
     effort: Option<String>,
     permissions: Permissions,
 }
-/// The host kitchen `home` runs its agents in. The first call saves it with the kitchen, and
-/// hooks and restarts read that from then on, so a changed setting applies to kitchens opened
-/// after it. A kitchen saved before the choice was kept takes the host its saved agents run in.
-pub fn host_choice(home: &Path) -> Result<crate::settings::Host> {
-    use crate::settings::Host;
-    let path = home.join("host");
-    if let Ok(saved) = fs::read_to_string(&path) {
-        return Ok(if saved.trim() == "rex" {
-            Host::Rex
-        } else {
-            Host::Tmux
-        });
+/// The host `state` keeps its agents in: the one its first open saved, tmux for a kitchen saved
+/// before that was kept, else the settings' choice.
+pub fn host_kind(home: &Path, state: &State) -> Result<crate::settings::Host> {
+    if let Some(host) = state.host {
+        return Ok(host);
     }
-    let state: Option<Value> = fs::read(home.join("state.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-    let saved = state.as_ref().and_then(|state| {
-        let agents = state["agents"].as_object()?;
-        agents.values().find_map(|a| a["handle"]["Hosted"].as_str())
-    });
-    let host = match saved {
-        Some(handle) if crate::rex_host::is_handle(handle) => Host::Rex,
-        Some(_) => Host::Tmux,
-        // Open and hire report broken settings; the choice waits until they can be read.
-        None => match crate::settings::for_kitchen(home) {
-            Ok(settings) => settings.host,
-            Err(_) => return Ok(Host::Tmux),
-        },
-    };
-    platform::atomic(&path, if host == Host::Rex { b"rex" } else { b"tmux" })?;
-    Ok(host)
+    if (state.agents.values()).any(|a| matches!(a.handle, Handle::Hosted(_))) {
+        return Ok(crate::settings::Host::Tmux);
+    }
+    Ok(settings::for_kitchen(home)?.host)
 }
-pub fn host(home: &Path) -> Result<Box<dyn Host>> {
-    let host: Box<dyn Host> = if host_choice(home)? == crate::settings::Host::Rex {
-        Box::new(crate::rex_host::RexHost::new(home)?)
-    } else {
-        Box::new(crate::host::Multiplexer::new(home)?)
+/// The host for kitchen `home` as `state` keeps it. Broken settings give tmux until an open,
+/// which refuses them, saves a choice.
+pub fn host_for(home: &Path, state: &State) -> Result<Box<dyn Host>> {
+    let host: Box<dyn Host> = match host_kind(home, state).unwrap_or_default() {
+        crate::settings::Host::Rex => Box::new(crate::rex_host::RexHost::new(home)?),
+        crate::settings::Host::Tmux => Box::new(crate::host::Multiplexer::new(home)?),
     };
     #[cfg(feature = "test-host")]
     let host: Box<dyn Host> = if std::env::var_os("KITCHEN_TEST_AGENT").is_some() {
@@ -1997,6 +1992,9 @@ pub fn host(home: &Path) -> Result<Box<dyn Host>> {
         host
     };
     Ok(host)
+}
+pub fn host(home: &Path) -> Result<Box<dyn Host>> {
+    host_for(home, &load(home)?)
 }
 pub fn run(home: &Path) -> Result<()> {
     #[cfg(feature = "test-host")]

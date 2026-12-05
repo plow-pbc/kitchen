@@ -64,11 +64,6 @@ fn program() -> std::ffi::OsString {
     }
 }
 
-/// Whether `handle` is one this host made.
-pub fn is_handle(handle: &str) -> bool {
-    parse(handle).is_ok()
-}
-
 const RECORD: &str = "rex-host";
 
 impl RexHost {
@@ -76,10 +71,6 @@ impl RexHost {
         Self::with_program(home, program())
     }
     fn with_program(home: &Path, program: std::ffi::OsString) -> Result<Self> {
-        let record = home.join(RECORD);
-        if !record.exists() {
-            fs::write(&record, "")?;
-        }
         let name = crate::project::read(home).map_or_else(
             |_| {
                 home.file_name()
@@ -90,7 +81,7 @@ impl RexHost {
             |p| p.name,
         );
         Ok(Self {
-            record,
+            record: home.join(RECORD),
             label: format!("kitchen {name}"),
             program,
         })
@@ -144,22 +135,15 @@ impl RexHost {
     /// The command that shows `session`, at `window` if given, in the Rex app on this Mac.
     fn select(&self, session: &str, window: Option<&str>) -> Result<Vec<String>> {
         let clients = self.api("client.list", &json!({}))?;
-        let apps: Vec<_> = clients["clients"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|c| c["info"]["kind"] == "app")
-            .collect();
-        let local: Vec<_> = apps
-            .iter()
-            .filter(|c| c["principal"]["transport"] == "unix")
-            .copied()
-            .collect();
-        let app = match &local[..] {
-            [only] => only["client_id"].as_str().context("client id")?,
-            [] => bail!("no Rex app is open on this Mac to show the kitchen in"),
-            _ => bail!("several Rex apps are open on this Mac; kitchen can't tell which to use"),
-        };
+        let mut local = (clients["clients"].as_array().into_iter().flatten())
+            .filter(|c| c["info"]["kind"] == "app" && c["principal"]["transport"] == "unix");
+        let app = local
+            .next()
+            .context("no Rex app is open on this Mac to show the kitchen in")?;
+        if local.next().is_some() {
+            bail!("several Rex apps are open on this Mac; kitchen can't tell which to use");
+        }
+        let app = app["client_id"].as_str().context("client id")?;
         let mut argv: Vec<String> = [self.program.to_string_lossy().as_ref(), "--autostart=false"]
             .into_iter()
             .chain(["-C", app, "do", "session.select"])
@@ -407,8 +391,10 @@ impl Host for RexHost {
         {
             self.api("session.destroy", &json!({ "session_id": session }))?;
         }
-        fs::write(&self.record, "")?;
-        Ok(())
+        match fs::remove_file(&self.record) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -686,69 +672,59 @@ esac
     }
 
     #[test]
-    fn a_kitchen_keeps_the_host_it_was_first_given() {
-        use crate::{settings::Host, supervisor::host_choice};
+    fn a_kitchen_keeps_the_host_its_state_names() {
+        use crate::{settings::Host, state::State, supervisor::host_kind};
         let root = tempfile::tempdir().unwrap();
         let project = root.path().join("project");
         fs::create_dir_all(project.join(".kitchen")).unwrap();
-        let config = project.join(".kitchen/config.toml");
-        let kitchen =
-            |id: &str, global: Option<&str>, local: Option<&str>, handle: Option<&str>| {
-                let home = root.path().join("kitchens").join(id);
-                fs::create_dir_all(&home).unwrap();
-                let saved = json!({"name":"project","cwd":project});
-                fs::write(home.join("project.json"), saved.to_string()).unwrap();
-                let _ = fs::remove_file(root.path().join("config.toml"));
-                let _ = fs::remove_file(&config);
-                if let Some(text) = global {
-                    fs::write(root.path().join("config.toml"), text).unwrap();
+        let home = root.path().join("kitchens/k");
+        fs::create_dir_all(&home).unwrap();
+        let saved = json!({"name":"project","cwd":project});
+        fs::write(home.join("project.json"), saved.to_string()).unwrap();
+        let global = root.path().join("config.toml");
+        let local = project.join(".kitchen/config.toml");
+        let config = |global_text: Option<&str>, local_text: Option<&str>| {
+            for (path, text) in [(&global, global_text), (&local, local_text)] {
+                let _ = fs::remove_file(path);
+                if let Some(text) = text {
+                    fs::write(path, text).unwrap();
                 }
-                if let Some(text) = local {
-                    fs::write(&config, text).unwrap();
-                }
-                if let Some(handle) = handle {
-                    let cook = json!({"handle": {"Hosted": handle}});
-                    let state = json!({"agents": {"sous": {"handle": "Starting"}, "cook": cook}});
-                    fs::write(home.join("state.json"), state.to_string()).unwrap();
-                }
-                home
-            };
+            }
+        };
         let rex = Some("host = \"rex\"");
         let tmux = Some("host = \"tmux\"");
-        for (id, global, local, handle, host) in [
-            ("default", None, None, None, Host::Tmux),
-            ("global", rex, None, None, Host::Rex),
-            ("project-over-global", rex, tmux, None, Host::Tmux),
-            ("project", None, rex, None, Host::Rex),
-            // Saved before the choice was kept: the agents' own host wins over the setting.
-            ("running-tmux", rex, None, Some("%3:4242"), Host::Tmux),
-            (
-                "running-rex",
-                None,
-                tmux,
-                Some("session:s|block:a|4242|7"),
-                Host::Rex,
-            ),
+        let fresh = State::default();
+        for (global_text, local_text, host) in [
+            (None, None, Host::Tmux),
+            (rex, None, Host::Rex),
+            (rex, tmux, Host::Tmux),
+            (None, rex, Host::Rex),
         ] {
-            let home = kitchen(id, global, local, handle);
-            assert_eq!(host_choice(&home).unwrap(), host, "{id}");
-            // Changing the setting later doesn't move a kitchen that has chosen.
-            let flipped = if host == Host::Rex { tmux } else { rex };
-            fs::write(root.path().join("config.toml"), flipped.unwrap()).unwrap();
-            let _ = fs::remove_file(&config);
-            assert_eq!(
-                host_choice(&home).unwrap(),
-                host,
-                "{id} after the setting changed"
-            );
+            config(global_text, local_text);
+            let chose = host_kind(&home, &fresh).unwrap();
+            assert_eq!(chose, host, "{global_text:?} {local_text:?}");
         }
-        let broken = kitchen("broken", None, Some("host = \"bogus\""), None);
-        assert_eq!(host_choice(&broken).unwrap(), Host::Tmux);
-        fs::write(&config, "host = \"rex\"").unwrap();
-        assert_eq!(
-            host_choice(&broken).unwrap(),
-            Host::Rex,
-            "chosen once settings read"
-        );
+        config(None, Some("host = \"bogus\""));
+        assert!(host_kind(&home, &fresh).is_err());
+        // A kitchen that has chosen keeps its host whatever the settings say now.
+        let chosen = |host| State {
+            host: Some(host),
+            ..State::default()
+        };
+        config(rex, None);
+        assert_eq!(host_kind(&home, &chosen(Host::Tmux)).unwrap(), Host::Tmux);
+        config(None, tmux);
+        assert_eq!(host_kind(&home, &chosen(Host::Rex)).unwrap(), Host::Rex);
+        // State saved before kitchens kept a host ran its agents in tmux.
+        config(rex, None);
+        let cook = json!({"name":"cook","role":"cook","cwd":"/","execution":"e",
+            "handle":{"Hosted":"%3:4242"},"ready":true,"startup_deadline":null,"blocked":null,
+            "busy":false,"prompt":null,"active":null,"paused":null,"ticket_prompt":null,
+            "session":null,"last_observed_turn":null,"released":null,"context":null,
+            "transcript":null,"reported_turns":null,"imported":false});
+        let mut legacy = State::default();
+        let cook = serde_json::from_value(cook).unwrap();
+        legacy.agents.insert("cook".into(), cook);
+        assert_eq!(host_kind(&home, &legacy).unwrap(), Host::Tmux);
     }
 }
