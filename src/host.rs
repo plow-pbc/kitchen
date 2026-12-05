@@ -314,7 +314,13 @@ mod tests {
         };
         let mut host = Multiplexer::new(home.path()).unwrap();
         let first = host.start(&launch).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        // The whole output, however long the login shell takes to start.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !host.screen(&first, false).unwrap().contains("line-249") {
+            let screen = host.screen(&first, true).unwrap();
+            assert!(std::time::Instant::now() < deadline, "{screen}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let short_screen = host.screen(&first, false).unwrap();
         let full_screen = host.screen(&first, true).unwrap();
         let pane = first.split(':').next().unwrap();
@@ -374,7 +380,7 @@ mod tests {
         let old_alive = host.alive(&first);
         host.stop(&next).unwrap();
         host.close().unwrap();
-        assert!(full_screen.contains("line-0\n"), "{full_screen}");
+        assert!(full_screen.contains("line-0\n"));
         assert!(!short_screen.contains("line-0\n"));
         assert!(full_screen.lines().count() > short_screen.lines().count());
         println!(
