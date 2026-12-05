@@ -56,7 +56,7 @@ enum Action {
     Open {
         /// Worktree to open: the folder NAME beside this checkout, or CLONE-NAME beside a plain clone. A missing one is added on branch NAME.
         name: Option<String>,
-        /// Start the sous in tmux; view it with kitchen attach sous.
+        /// Start the sous in the kitchen's host, tmux or Rex, instead of this terminal; view it with kitchen attach sous.
         #[arg(long)]
         detach: bool,
         /// Restore saved conversations and restart stopped agents.

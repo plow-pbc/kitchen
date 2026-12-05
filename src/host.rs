@@ -240,13 +240,7 @@ impl Host for Multiplexer {
         ])
     }
     fn press(&self, h: &str, key: &str) -> Result<()> {
-        if !["Enter", "Escape", "Up", "Down", "Left", "Right", "Tab"].contains(&key)
-            && !(key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric())
-        {
-            bail!(
-                "unsupported key; choose a single letter/digit, Enter, Escape, Up, Down, Left, Right or Tab"
-            );
-        }
+        crate::session::named_key(key)?;
         self.run(&["send-keys", "-t", &self.target(h)?, key])?;
         Ok(())
     }

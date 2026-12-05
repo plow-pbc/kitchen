@@ -4365,6 +4365,17 @@ fn config_shows_the_host_and_the_file_that_chose_it() {
     fs::write(&project, "host = \"bogus\"\n").unwrap();
     let out = k.command().args(["open", "--detach"]).output().unwrap();
     assert!(!out.status.success());
+    fs::write(&project, "host = \"tmux\"\n").unwrap();
+    let out = (k
+        .command()
+        .args(["open", "--detach", "--model", "astra"])
+        .output())
+    .unwrap();
+    assert!(
+        !out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
     fs::write(&project, "host = \"rex\"\n").unwrap();
     k.open();
     let saved = || {

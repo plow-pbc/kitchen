@@ -34,8 +34,6 @@ pub struct Supervisor {
     pub home: PathBuf,
     pub state: State,
     host: Box<dyn Host>,
-    /// The host `host` is, as the kitchen's state chose it when this supervisor started.
-    host_kind: crate::settings::Host,
     closing: bool,
     last_liveness: Option<std::time::Instant>,
     /// Whether Claude is installed and signed in, so a relaunch can start; tests replace it.
@@ -157,7 +155,6 @@ impl Supervisor {
         fs::create_dir_all(home.join("notes"))?;
         let state = load(&home)?;
         Ok(Self {
-            host_kind: host_kind(&home, &state).unwrap_or_default(),
             home,
             state,
             host,
@@ -709,16 +706,13 @@ impl Supervisor {
                 terminal_pid,
             } => {
                 // A broken settings file refuses the open, even when every agent resumes.
-                let permissions = settings::for_kitchen(&self.home)?.permissions;
-                // The first open keeps the host; this supervisor may have started on settings
-                // that were broken then.
-                if self.state.host.is_none() {
-                    let host = host_kind(&self.home, &self.state)?;
-                    if host != self.host_kind {
-                        self.host = host_for(&self.home, &self.state)?;
-                        self.host_kind = host;
-                    }
-                    self.state.host = Some(host);
+                let settings = settings::for_kitchen(&self.home)?;
+                let permissions = settings.permissions;
+                // A new kitchen takes this open's host and saves it with its first agent, so an
+                // open that fails before launching leaves the next one free to choose again.
+                if self.state.agents.is_empty() {
+                    self.state.host = Some(settings.host);
+                    self.host = host_for(&self.home, &self.state)?;
                 }
                 let mut warnings = Vec::new();
                 if *resume {
@@ -1967,19 +1961,19 @@ struct Profile {
     effort: Option<String>,
     permissions: Permissions,
 }
-/// The host `state` keeps its agents in: the one its first open saved, tmux for a kitchen saved
-/// before that was kept, else the settings' choice.
+/// The host `state` keeps its agents in: the one its first agent was saved with, tmux for a
+/// kitchen saved before that was kept, else the settings' choice.
 pub fn host_kind(home: &Path, state: &State) -> Result<crate::settings::Host> {
     if let Some(host) = state.host {
         return Ok(host);
     }
-    if (state.agents.values()).any(|a| matches!(a.handle, Handle::Hosted(_))) {
+    if !state.agents.is_empty() {
         return Ok(crate::settings::Host::Tmux);
     }
     Ok(settings::for_kitchen(home)?.host)
 }
 /// The host for kitchen `home` as `state` keeps it. Broken settings give tmux until an open,
-/// which refuses them, saves a choice.
+/// which refuses them, chooses.
 pub fn host_for(home: &Path, state: &State) -> Result<Box<dyn Host>> {
     let host: Box<dyn Host> = match host_kind(home, state).unwrap_or_default() {
         crate::settings::Host::Rex => Box::new(crate::rex_host::RexHost::new(home)?),

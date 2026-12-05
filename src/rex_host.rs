@@ -357,19 +357,12 @@ impl Host for RexHost {
         Ok(lines[lines.len().saturating_sub(rows)..].join("\n"))
     }
     fn press(&self, handle: &str, key: &str) -> Result<()> {
-        let (command, key) = match key {
-            "Enter" => ("send-key", "enter"),
-            "Escape" => ("send-key", "escape"),
-            "Up" => ("send-key", "up"),
-            "Down" => ("send-key", "down"),
-            "Left" => ("send-key", "left"),
-            "Right" => ("send-key", "right"),
-            "Tab" => ("send-key", "tab"),
-            // send-key reads letters case-insensitively, so exact text goes through send.
-            k if k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric() => ("send", k),
-            _ => bail!(
-                "unsupported key; choose a single letter/digit, Enter, Escape, Up, Down, Left, Right or Tab"
-            ),
+        // send-key reads letters case-insensitively, so exact text goes through send.
+        let name = key.to_ascii_lowercase();
+        let (command, key) = if crate::session::named_key(key)? {
+            ("send-key", name.as_str())
+        } else {
+            ("send", key)
         };
         let t = self.current(handle)?;
         self.rex(&[command, "-b", t.block, key], None)?;
@@ -717,14 +710,14 @@ esac
         assert_eq!(host_kind(&home, &chosen(Host::Rex)).unwrap(), Host::Rex);
         // State saved before kitchens kept a host ran its agents in tmux.
         config(rex, None);
-        let cook = json!({"name":"cook","role":"cook","cwd":"/","execution":"e",
-            "handle":{"Hosted":"%3:4242"},"ready":true,"startup_deadline":null,"blocked":null,
-            "busy":false,"prompt":null,"active":null,"paused":null,"ticket_prompt":null,
-            "session":null,"last_observed_turn":null,"released":null,"context":null,
-            "transcript":null,"reported_turns":null,"imported":false});
-        let mut legacy = State::default();
-        let cook = serde_json::from_value(cook).unwrap();
-        legacy.agents.insert("cook".into(), cook);
+        let fixture = include_str!("../tests/fixtures/v2/state.json");
+        let legacy = crate::protocol::read_state(serde_json::from_str(fixture).unwrap(), "v2");
+        let mut legacy = legacy.unwrap();
+        assert_eq!(host_kind(&home, &legacy).unwrap(), Host::Tmux);
+        // Even when its only agent is a sous in the terminal that opened it.
+        legacy.agents.retain(|name, _| name == "sous");
+        let terminal = crate::platform::Process { pid: 1, started: 1 };
+        legacy.agents.get_mut("sous").unwrap().handle = crate::session::Handle::Terminal(terminal);
         assert_eq!(host_kind(&home, &legacy).unwrap(), Host::Tmux);
     }
 }
