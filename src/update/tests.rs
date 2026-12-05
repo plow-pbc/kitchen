@@ -314,6 +314,11 @@ fn an_unresponsive_supervisor_is_reported_not_skipped() {
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].starts_with("stuck: "), "{warnings:?}");
     assert!(warnings[0].contains("old build"), "{warnings:?}");
+    let open = invocation(root.path(), Path::new("/nonexistent"));
+    assert!(
+        warnings[0].ends_with(&format!("then run {open} open in its folder")),
+        "{warnings:?}"
+    );
 }
 
 #[test]
@@ -354,14 +359,32 @@ fn the_installer_installs_the_latest_release() {
     assert_eq!(fs::read(dest.join("kitchen")).unwrap(), NEW);
 }
 
-/// A kitchens folder that can't be read is an error, not a root with no kitchens to restart.
+/// A kitchens folder, or a kitchen in it, that can't be read is an error, not a root with no
+/// kitchens to restart; files beside the kitchens are not kitchens.
 #[test]
 fn an_unreadable_kitchens_folder_fails_the_restart() {
+    use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();
-    assert_eq!(
-        restart_supervisors(root.path(), Path::new("/nonexistent")).unwrap(),
-        (vec![], vec![])
+    let restart = || restart_supervisors(root.path(), Path::new("/nonexistent"));
+    assert_eq!(restart().unwrap(), (vec![], vec![]));
+    let kitchens = root.path().join("kitchens");
+    fs::write(&kitchens, "").unwrap();
+    let error = format!("{:#}", restart().unwrap_err());
+    assert!(
+        error.starts_with(&format!("cannot list kitchens in {}: ", kitchens.display())),
+        "{error}"
     );
-    fs::write(root.path().join("kitchens"), "").unwrap();
-    assert!(restart_supervisors(root.path(), Path::new("/nonexistent")).is_err());
+    fs::remove_file(&kitchens).unwrap();
+    fs::create_dir_all(kitchens.join("locked")).unwrap();
+    fs::write(kitchens.join("notes.txt"), "").unwrap();
+    assert_eq!(restart().unwrap(), (vec![], vec![]));
+    fs::set_permissions(kitchens.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
+    let error = restart().map(|_| ()).map_err(|err| format!("{err:#}"));
+    fs::set_permissions(kitchens.join("locked"), fs::Permissions::from_mode(0o700)).unwrap();
+    let marker = kitchens.join("locked/project.json");
+    assert!(
+        error
+            .unwrap_err()
+            .contains(&format!("cannot read {}: ", marker.display()))
+    );
 }

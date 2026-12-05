@@ -371,9 +371,10 @@ fn restart_supervisors(root: &Path, exe: &Path) -> Result<(Vec<String>, Vec<Stri
             [pid] => pid,
             ref found => {
                 warnings.push(format!(
-                    "{name}: found {} processes that could be its supervisor, so it still runs the old build; stop the `kitchen supervisor` process whose KITCHEN_INSTANCE is {}, then run kitchen open in that kitchen",
+                    "{name}: found {} processes that could be its supervisor, so it still runs the old build; stop the `kitchen supervisor` process whose KITCHEN_INSTANCE is {}, then run {} open in its folder",
                     found.len(),
-                    home.display()
+                    home.display(),
+                    invocation(root, exe)
                 ));
                 continue;
             }
@@ -400,8 +401,9 @@ fn restart_supervisors(root: &Path, exe: &Path) -> Result<(Vec<String>, Vec<Stri
         }
         if !proven && crate::platform::supervisor_running(&home) {
             warnings.push(format!(
-                "{name}: process {pid} stopped looking like its supervisor before it exited, so it was not killed and the kitchen still runs the old build; stop the `kitchen supervisor` process whose KITCHEN_INSTANCE is {}, then run kitchen open in that kitchen",
-                home.display()
+                "{name}: process {pid} stopped looking like its supervisor before it exited, so it was not killed and the kitchen still runs the old build; stop the `kitchen supervisor` process whose KITCHEN_INSTANCE is {}, then run {} open in its folder",
+                home.display(),
+                invocation(root, exe)
             ));
             continue;
         }

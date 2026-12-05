@@ -54,7 +54,7 @@ pub fn resolve(
     let kitchens = root.join("kitchens");
     fs::create_dir_all(&kitchens)?;
     if let Some(name) = name {
-        return select(&kitchens, name, cwd).map(|home| (home, false));
+        return select(root, name, cwd).map(|home| (home, false));
     }
     let cwd = fs::canonicalize(cwd)?;
     // Opening uses exactly this folder, even inside an agent, so nested kitchens can exist.
@@ -259,13 +259,10 @@ pub fn by_id(root: &Path, id: &str) -> Result<PathBuf> {
     Ok(home)
 }
 
-fn select(kitchens: &Path, name: &str, cwd: &Path) -> Result<PathBuf> {
+fn select(root: &Path, name: &str, cwd: &Path) -> Result<PathBuf> {
     let mut all = Vec::new();
-    for entry in fs::read_dir(kitchens)? {
-        let path = entry?.path();
-        if path.join("project.json").exists() {
-            all.push((read(&path)?, path));
-        }
+    for home in homes(root)? {
+        all.push((read(&home)?, home));
     }
     let worktree = worktree_folder(cwd, name);
     for rule in 0..3 {
@@ -704,15 +701,23 @@ pub fn forget(home: &Path) -> Result<usize> {
 
 /// The homes of the kitchens under `root`, sorted; none if it has no kitchens folder.
 pub fn homes(root: &Path) -> Result<Vec<PathBuf>> {
-    let entries = match fs::read_dir(root.join("kitchens")) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        entries => entries?,
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let kitchens = root.join("kitchens");
+    let context = || format!("cannot list kitchens in {}", kitchens.display());
+    let entries = match fs::read_dir(&kitchens) {
+        Err(err) if err.kind() == NotFound => return Ok(Vec::new()),
+        entries => entries.with_context(context)?,
     };
     let mut homes = Vec::new();
     for entry in entries {
-        let home = entry?.path();
-        if home.join("project.json").exists() {
-            homes.push(home);
+        let home = entry.with_context(context)?.path();
+        let marker = home.join("project.json");
+        match fs::metadata(&marker) {
+            Ok(_) => homes.push(home),
+            Err(err) if matches!(err.kind(), NotFound | NotADirectory) => {}
+            Err(err) => Err(err)
+                .with_context(|| format!("cannot read {}", marker.display()))
+                .with_context(context)?,
         }
     }
     homes.sort();
