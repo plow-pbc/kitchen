@@ -211,8 +211,17 @@ impl Backend {
     }
 }
 
-/// Prefixes of the variables Rex gives a terminal of its own.
-pub const REX_VARS: &[&str] = &["REX_", "OSC7577_"];
+/// The variables Rex gave the terminal this process started in, which name that terminal.
+pub fn rex_vars() -> Vec<std::ffi::OsString> {
+    let rex = |name: &std::ffi::OsStr| {
+        let name = name.to_string_lossy();
+        name.starts_with("REX_") || name.starts_with("OSC7577_")
+    };
+    env::vars_os()
+        .map(|(name, _)| name)
+        .filter(|name| rex(name))
+        .collect()
+}
 pub const SESSION_VARS: &[&str] = &[
     "CLAUDECODE",
     "CLAUDE_CODE_CHILD_SESSION",

@@ -1043,23 +1043,56 @@ fn child_session_markers_do_not_reach_launched_agents() {
 #[test]
 fn agents_do_not_inherit_the_opening_terminals_rex_variables() {
     let k = Kitchen::new();
-    let mut open = k.command();
-    for var in ["REX_SERVER", "REX_BLOCK", "REX_BIN_DIR", "OSC7577_TOKEN"] {
-        open.env(var, "from-the-opening-pane");
-    }
-    let opened = open.args(["open", "--detach"]).output().unwrap();
-    assert!(opened.status.success());
-    k.wait(|s| agent(s, "sous")["ready"] == true);
-    k.call(&["hire", "eng"]);
-    let state = k.wait(|s| agent(s, "eng")["ready"] == true);
-    for name in ["sous", "eng"] {
-        let execution = agent(&state, name)["execution"].as_str().unwrap();
+    let from_rex = |command: &mut Command| {
+        for var in ["REX_SERVER", "REX_BLOCK", "REX_BIN_DIR", "OSC7577_TOKEN"] {
+            command.env(var, "from-the-opening-pane");
+        }
+    };
+    let inherited = |state: &Value, name: &str| {
+        let execution = agent(state, name)["execution"].as_str().unwrap();
         let path = k
             .instance()
             .join(format!("agents/{execution}/launch-env.json"));
         let vars: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(vars["rex"], json!([]), "{name}");
+        vars["rex"].clone()
+    };
+    let mut open = k.command();
+    from_rex(&mut open);
+    assert!(
+        open.args(["open", "--detach"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    k.wait(|s| agent(s, "sous")["ready"] == true);
+    k.call(&["hire", "eng"]);
+    let state = k.wait(|s| agent(s, "eng")["ready"] == true);
+    assert_eq!(inherited(&state, "sous"), json!([]));
+    assert_eq!(inherited(&state, "eng"), json!([]));
+    // A supervisor started with them some other way, as by an older kitchen, drops them itself.
+    let pid = k.call(&["status", "--full"])["supervisor_pid"]
+        .as_i64()
+        .unwrap() as i32;
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        thread::sleep(Duration::from_millis(20));
     }
+    let mut supervisor = k.command();
+    from_rex(&mut supervisor);
+    supervisor
+        .arg("supervisor")
+        .env("KITCHEN_INSTANCE", k.instance())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let _supervisor = StandIn(supervisor.spawn().unwrap());
+    let socket = runtime::socket_path(&k.instance(), "control.sock").unwrap();
+    while !socket.exists() {
+        thread::sleep(Duration::from_millis(20));
+    }
+    k.call(&["hire", "qa"]);
+    let state = k.wait(|s| agent(s, "qa")["ready"] == true);
+    assert_eq!(inherited(&state, "qa"), json!([]));
 }
 
 #[test]
