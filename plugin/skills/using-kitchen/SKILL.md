@@ -20,7 +20,7 @@ terminal unless detached; `attach` takes over the terminal without printing JSON
 - `kitchen ls`: list known kitchens and running supervisors; a kitchen's `attach_command` attaches it from any folder, and is null while it is stopped or before any agent runs in the background.
 - `kitchen status`: agent state, active tickets and how long they have been open, unread reports, and context use. `kitchen status --full` includes history.
 - `kitchen release eng`: free a paused, blocked or stuck cook; its open ticket is reported interrupted and queued work moves on.
-- `kitchen attach eng`: view a hosted agent in the user’s terminal, or, in a kitchen hosted by Rex, select its tab in the Rex app. `kitchen attach` with no name shows every agent’s window.
+- `kitchen attach eng`: view a hosted agent in the user’s terminal, or, in a kitchen hosted by Rex, select its tab in the Rex app. `kitchen attach` with no name shows the kitchen's hosted session.
 - `kitchen peek eng`: agent state and screen lines as JSON; `kitchen peek eng --full` includes scrollback.
 - `kitchen reports`: list unacknowledged reports. Acknowledge a report after reading it with `kitchen reports --ack a1b2c3d4`, using its unique displayed ID prefix.
 - `kitchen clock-out eng`: stop a cook and mark outstanding tickets interrupted.

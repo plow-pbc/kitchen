@@ -66,6 +66,26 @@ fn program() -> std::ffi::OsString {
 
 const RECORD: &str = "rex-host";
 
+/// The characters of Rex's escape-sequence screen, with the gaps it skips with cursor moves as
+/// spaces.
+struct Text(String);
+impl vte::Perform for Text {
+    fn print(&mut self, c: char) {
+        self.0.push(c);
+    }
+    fn execute(&mut self, byte: u8) {
+        if byte == b'\n' {
+            self.0.push('\n');
+        }
+    }
+    fn csi_dispatch(&mut self, params: &vte::Params, _: &[u8], _: bool, action: char) {
+        if action == 'C' {
+            let n = params.iter().next().map_or(1, |p| p[0].max(1));
+            self.0.extend(std::iter::repeat_n(' ', n.into()));
+        }
+    }
+}
+
 impl RexHost {
     pub fn new(home: &Path) -> Result<Self> {
         Self::with_program(home, program())
@@ -343,17 +363,21 @@ impl Host for RexHost {
     }
     fn screen(&self, handle: &str, full: bool) -> Result<String> {
         let t = parse(handle)?;
-        let text = self.block(t.block, "format", json!({"trim": true}))?;
-        let text = text["content"].as_str().unwrap_or_default();
-        let text = text.trim_end_matches('\n');
         if full {
-            return Ok(text.to_owned());
+            let text = self.block(t.block, "format", json!({"trim": true}))?;
+            let text = text["content"].as_str().unwrap_or_default();
+            return Ok(text.trim_end_matches('\n').to_owned());
         }
-        // The reply is scrollback then screen; the screen is its last `rows` lines.
+        // Scrollback then screen, one line per row. The plain-text form drops the screen's
+        // trailing blank rows, so its last screen-height lines can reach into scrollback.
         let rows = self.block(t.block, "size", json!({}))?["rows"]
             .as_u64()
-            .unwrap_or(45) as usize;
-        let lines: Vec<_> = text.lines().collect();
+            .context("Rex gave no screen size")? as usize;
+        let vt = self.block(t.block, "format", json!({"format": "vt"}))?;
+        let vt = vt["content"].as_str().context("Rex gave no screen")?;
+        let mut text = Text(String::new());
+        vte::Parser::new().advance(&mut text, vt.as_bytes());
+        let lines: Vec<_> = text.0.split('\n').map(str::trim_end).collect();
         Ok(lines[lines.len().saturating_sub(rows)..].join("\n"))
     }
     fn press(&self, handle: &str, key: &str) -> Result<()> {
@@ -421,8 +445,13 @@ case "$2 $3 $4 $5" in
 "block call -b block:"*) case "$6" in
   process) exit=null; [ -e "$dir/exited" ] && exit='{"code":0}'
     echo "{\"last_exit\":$exit,\"child\":{\"pid\":$(cat "$dir/login")}}" ;;
-  format) printf '{"content":"old\\nline 1\\nline 2\\n"}\n' ;;
-  size) echo '{"rows":2}' ;;
+  format) case "$7" in
+    *vt*) if [ -e "$dir/raced" ]; then
+      printf '{"content":"old\\r\\nline 1\\r\\nline 2\\r\\nline 3\\r\\nline 4\\r\\nline 5"}\n'; exit; fi
+      printf '{"content":"old\\r\\nline 1\\r\\nline\\u001b[1C2\\u001b[0m\\r\\n\\u001b[0m\\r\\n\\u001b]8;;\\u0007\\r\\n\\u001b[3;1H"}\n' ;;
+    *) printf '{"content":"old\\nline 1\\nline 2\\n"}\n' ;;
+    esac ;;
+  size) echo '{"rows":4}' ;;
   esac ;;
 *) echo '{}' ;;
 esac
@@ -545,7 +574,13 @@ esac
                    "event":{"type":"paste","payload":{"text":"a secret"}}})
         );
         assert_eq!(fake.host.screen(&h, true).unwrap(), "old\nline 1\nline 2");
-        assert_eq!(fake.host.screen(&h, false).unwrap(), "line 1\nline 2");
+        // The screen ends in three blank rows, which keep "old" in the scrollback.
+        assert_eq!(fake.host.screen(&h, false).unwrap(), "line 2\n\n\n");
+        // Output that arrives after a plain-text capture fills those rows; the visible screen
+        // comes from one capture, so it shows that output and still not "old".
+        fake.set("raced", true);
+        let screen = fake.host.screen(&h, false).unwrap();
+        assert_eq!(screen, "line 2\nline 3\nline 4\nline 5");
     }
 
     #[test]
