@@ -786,6 +786,8 @@ mod tests {
 
     fn sh(dir: &Path, args: &[&str]) {
         let out = Command::new(args[0])
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .args(&args[1..])
