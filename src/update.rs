@@ -167,7 +167,7 @@ pub fn run(root: &Path, restart_only: bool) -> Result<Value> {
     let (restarted, warnings) = if result["updated"] == true {
         restart_from(root, &exe).with_context(|| {
             format!(
-                "kitchen updated from {} to {}, but kitchens may still run the old build; run kitchen update --restart-supervisors to restart every running kitchen",
+                "kitchen updated from {} to {}, but kitchens may still run the old build; run kitchen update --restart-supervisors to restart every running kitchen. If a kitchen stayed stopped, run kitchen open --resume in its folder",
                 result["from"].as_str().unwrap_or_default(),
                 result["to"].as_str().unwrap_or_default()
             )
@@ -327,13 +327,13 @@ fn restart_from(root: &Path, exe: &Path) -> Result<(Vec<String>, Vec<String>)> {
         .stdin(Stdio::null())
         .output()
         .map_err(anyhow::Error::from)
-        .and_then(|out| match out.status.success() {
-            true => Ok(serde_json::from_slice::<Pass>(&out.stdout)?),
-            false => bail!(
-                "{}: {}",
-                out.status,
-                String::from_utf8_lossy(&out.stderr).trim()
-            ),
+        .and_then(|out| {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if !out.status.success() {
+                bail!("{}: {}", out.status, stderr.trim());
+            }
+            serde_json::from_slice::<Pass>(&out.stdout)
+                .with_context(|| format!("its answer is not valid: {}", stderr.trim()))
         })
         .with_context(|| format!("{} update --restart-supervisors failed", exe.display()))?;
     Ok((pass.restarted, pass.warnings))
@@ -406,7 +406,9 @@ fn restart_supervisors(root: &Path, exe: &Path) -> (Vec<String>, Vec<String>) {
             continue;
         }
         if let Err(err) = crate::ensure_supervisor(&home, exe) {
-            warnings.push(format!("{name}: {err:#}"));
+            warnings.push(format!(
+                "{name}: {err:#}. If a kitchen stayed stopped, run kitchen open --resume in its folder"
+            ));
             continue;
         }
         restarted.push((home, name));

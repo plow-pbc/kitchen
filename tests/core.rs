@@ -3643,15 +3643,14 @@ fn update_restarts_every_kitchen_from_the_new_binary_before_checking_any() {
         .map(|entry| entry.unwrap().path())
         .collect();
     homes.sort();
-    // The kitchen restarted first gets a check that lasts until its worker's startup deadline.
+    // The kitchen restarted first gets a check that waits until the test ends it.
     let slow = &homes[0];
     let first = run(&k.cwd, &["status"])["kitchen_id"].clone();
-    let cwd = if slow.ends_with(first.as_str().unwrap()) {
-        &k.cwd
+    let (cwd, next) = if slow.ends_with(first.as_str().unwrap()) {
+        (k.cwd.as_path(), other.as_path())
     } else {
-        &other
+        (other.as_path(), k.cwd.as_path())
     };
-    let cwd = cwd.as_path();
     let status = || run(cwd, &["status", "--full"]);
     run(cwd, &["hire", "worker"]);
     let start = Instant::now();
@@ -3679,7 +3678,7 @@ fn update_restarts_every_kitchen_from_the_new_binary_before_checking_any() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs()
-        + 8;
+        + 600;
     let worker = &mut saved["agents"]["worker"];
     (
         worker["paused"],
@@ -3708,7 +3707,44 @@ fn update_restarts_every_kitchen_from_the_new_binary_before_checking_any() {
     );
     let releases = release::Releases::new();
     releases.release(42, script.as_bytes());
-    let out = update(&k, &exe, &releases, Some(41));
+    let old = run(next, &["status", "--full"])["supervisor_pid"].clone();
+    assert!(old.is_i64(), "{old}");
+    let updating = k
+        .command_with(&exe)
+        .arg("update")
+        .env("KITCHEN_TEST_UPDATE_URL", &releases.url)
+        .env("KITCHEN_TEST_RELEASE_KEY", releases.key.public())
+        .env("KITCHEN_TEST_BUILD", "41")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The other kitchen is restarted while the first one's check still waits.
+    let start = Instant::now();
+    let pid = || {
+        let out = k
+            .command()
+            .args(["status", "--full"])
+            .current_dir(next)
+            .output()
+            .unwrap();
+        // Between the stop and the start the kitchen is briefly not open.
+        serde_json::from_slice::<Value>(&out.stdout).unwrap_or_default()["supervisor_pid"].clone()
+    };
+    while [Value::Null, old.clone()].contains(&pid()) {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "the next kitchen was not restarted while the first check waited"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    let worker: i32 = agent(&state, "worker")["handle"]["Hosted"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    unsafe { libc::kill(worker, libc::SIGKILL) };
+    let out = updating.wait_with_output().unwrap();
     assert!(
         out.status.success(),
         "{}",
@@ -3729,20 +3765,51 @@ fn update_restarts_every_kitchen_from_the_new_binary_before_checking_any() {
         fs::read_to_string(&log).unwrap(),
         "update --restart-supervisors\n"
     );
-    // Both supervisors started before the slow check began its wait, not one after it ended.
-    for cwd in [&k.cwd, &other] {
-        let pid = run(cwd, &["status", "--full"])["supervisor_pid"].to_string();
-        let ps = Command::new("ps")
-            .args(["-o", "etime=", "-p", &pid])
-            .output()
-            .unwrap();
-        let etime = String::from_utf8_lossy(&ps.stdout);
-        let seconds = etime
-            .trim()
-            .split(':')
-            .fold(0, |total, part| total * 60 + part.parse::<u64>().unwrap());
-        assert!(seconds >= 4, "{} started {seconds}s ago", cwd.display());
-    }
+}
+
+/// A kitchen whose new supervisor can't start stays stopped; the warning says how to resume it.
+#[test]
+fn update_tells_how_to_resume_a_kitchen_whose_new_supervisor_cannot_start() {
+    let (k, exe) = installed_kitchen(Kitchen::new());
+    let out = k
+        .command_with(&exe)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    k.wait(|s| agent(s, "sous")["ready"] == true);
+    // The new supervisor's log can't be opened.
+    let log = k.instance().join("supervisor.log");
+    fs::rename(&log, log.with_extension("old")).unwrap();
+    fs::create_dir(&log).unwrap();
+    let releases = release::Releases::new();
+    releases.release(42, &fs::read(&exe).unwrap());
+    let out = update(&k, &exe, &releases, Some(41));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["restarted"], json!([]), "{answer}");
+    let warning = answer["warnings"][0].as_str().unwrap();
+    assert!(
+        warning.ends_with(". If a kitchen stayed stopped, run kitchen open --resume in its folder"),
+        "{answer}"
+    );
+
+    fs::remove_dir(&log).unwrap();
+    let out = k
+        .command_with(&exe)
+        .args(["open", "--resume", "--detach"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    k.wait(|s| agent(s, "sous")["ready"] == true);
 }
 
 /// When the installed release can't restart the kitchens, the update fails and keeps the
@@ -3778,7 +3845,7 @@ fn update_fails_loudly_when_the_new_binary_cannot_restart_the_kitchens() {
     let cargo = env!("CARGO_PKG_VERSION");
     for part in [
         format!("ERR_KITCHEN kitchen updated from v{cargo}-41 to v{cargo}-42, "),
-        "run kitchen update --restart-supervisors to restart every running kitchen: ".into(),
+        "run kitchen update --restart-supervisors to restart every running kitchen. If a kitchen stayed stopped, run kitchen open --resume in its folder: ".into(),
         format!(
             "{} update --restart-supervisors failed: exit status: 3: cannot start",
             exe.display()
