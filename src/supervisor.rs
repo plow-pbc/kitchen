@@ -1892,9 +1892,10 @@ impl Supervisor {
         }
         // Hooks may confirm a send or finish a turn while the supervisor is down.
         self.drain_events()?;
-        // Only a send without a confirmed prompt has an uncertain outcome. A posted Claude ticket
-        // stays for the agent's mod. One with nothing posted may have been sent by a build from
-        // before the mailbox, so like any other it is reported, never sent twice.
+        // Only a send without a confirmed prompt has an uncertain outcome. A Claude ticket still
+        // posted, or already claimed, stays for the agent's mod to settle. One with nothing in the
+        // mailbox may have been sent by a build from before it, so like any other it is reported,
+        // never sent twice.
         let active: Vec<_> = self
             .state
             .tickets
@@ -1908,7 +1909,11 @@ impl Supervisor {
                 .agents
                 .values()
                 .find(|a| a.active.as_deref() == Some(&id) && a.backend == Backend::Claude);
-            if claude.is_some_and(|a| claude::posted(&self.home, a, &id)) {
+            let kept = |a: &Agent| {
+                claude::posted(&self.home, a, &id)
+                    || claude::pickup(&self.home, a, &id) != claude::Pickup::Waiting
+            };
+            if claude.is_some_and(kept) {
                 continue;
             }
             let text = format!(
