@@ -165,7 +165,13 @@ pub fn run(root: &Path, restart_only: bool) -> Result<Value> {
     }
     let mut result = update(&Source::releases()?, &exe)?;
     let (restarted, warnings) = if result["updated"] == true {
-        restart_from(root, &exe)
+        restart_from(root, &exe).with_context(|| {
+            format!(
+                "kitchen updated from {} to {}",
+                result["from"].as_str().unwrap_or_default(),
+                result["to"].as_str().unwrap_or_default()
+            )
+        })?
     } else {
         (Vec::new(), Vec::new())
     };
@@ -308,23 +314,78 @@ fn check_ins(home: &Path, name: &str, window: Duration) -> Vec<String> {
 }
 
 /// Has the newly installed `exe` restart the supervisors, so it checks them in its own format,
-/// which this older build may not read. If that binary can't, this build restarts them itself.
-fn restart_from(root: &Path, exe: &Path) -> (Vec<String>, Vec<String>) {
+/// which this older build may not read. If it fails, names each running kitchen it left without
+/// a new supervisor.
+fn restart_from(root: &Path, exe: &Path) -> Result<(Vec<String>, Vec<String>)> {
     #[derive(Deserialize)]
     struct Pass {
         restarted: Vec<String>,
         warnings: Vec<String>,
     }
-    let out = Command::new(exe)
+    let running: Vec<_> = kitchens(root)
+        .into_iter()
+        .map(|(home, name)| (crate::platform::supervisor_pids(&home), home, name))
+        .filter(|(_, home, _)| crate::platform::supervisor_running(home))
+        .collect();
+    let failure = match Command::new(exe)
         .args(["update", "--restart-supervisors"])
         .env("KITCHEN_HOME", root)
         .stdin(Stdio::null())
-        .output();
-    let pass = out.ok().filter(|out| out.status.success());
-    match pass.and_then(|out| serde_json::from_slice::<Pass>(&out.stdout).ok()) {
-        Some(pass) => (pass.restarted, pass.warnings),
-        None => restart_supervisors(root, exe),
-    }
+        .output()
+    {
+        Ok(out) if out.status.success() => match serde_json::from_slice::<Pass>(&out.stdout) {
+            Ok(pass) => return Ok((pass.restarted, pass.warnings)),
+            Err(err) => format!("its answer is not valid: {err}"),
+        },
+        Ok(out) => format!(
+            "{}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
+        Err(err) => err.to_string(),
+    };
+    let left: Vec<_> = running
+        .into_iter()
+        .filter(|(pids, home, _)| {
+            let now = crate::platform::supervisor_pids(home);
+            now.is_empty() || now == *pids
+        })
+        .map(|(_, home, name)| {
+            let id = home.file_name().unwrap_or_default().to_string_lossy();
+            format!("{name}: stop any `kitchen supervisor` process whose KITCHEN_INSTANCE is {}, then run kitchen --kitchen-id {id} open --resume", home.display())
+        })
+        .collect();
+    bail!(
+        "the new binary did not restart the kitchens ({} update --restart-supervisors: {failure}). Not restarted: {}",
+        exe.display(),
+        if left.is_empty() {
+            "none".into()
+        } else {
+            left.join("; ")
+        }
+    )
+}
+
+/// The kitchens under `root`, sorted by folder, with their names.
+fn kitchens(root: &Path) -> Vec<(PathBuf, String)> {
+    let Ok(entries) = fs::read_dir(root.join("kitchens")) else {
+        return Vec::new();
+    };
+    let mut homes: Vec<_> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|home| home.join("project.json").exists())
+        .collect();
+    homes.sort();
+    homes
+        .into_iter()
+        .map(|home| {
+            let name = crate::project::read(&home)
+                .map(|project| project.name)
+                .unwrap_or_else(|_| home.display().to_string());
+            (home, name)
+        })
+        .collect()
 }
 
 /// Stops each running supervisor under `root` and starts it again from
@@ -333,20 +394,8 @@ fn restart_from(root: &Path, exe: &Path) -> (Vec<String>, Vec<String>) {
 /// the rest on the old build. Returns the restarted kitchens' names, and warnings for any that
 /// could not be restarted or checked.
 fn restart_supervisors(root: &Path, exe: &Path) -> (Vec<String>, Vec<String>) {
-    let (mut restarted, mut warnings) = (Vec::<(PathBuf, String)>::new(), Vec::new());
-    let Ok(entries) = fs::read_dir(root.join("kitchens")) else {
-        return (Vec::new(), warnings);
-    };
-    let mut homes: Vec<_> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|home| home.join("project.json").exists())
-        .collect();
-    homes.sort();
-    for home in homes {
-        let name = crate::project::read(&home)
-            .map(|project| project.name)
-            .unwrap_or_else(|_| home.display().to_string());
+    let (mut restarted, mut warnings) = (Vec::new(), Vec::new());
+    for (home, name) in kitchens(root) {
         if !crate::platform::supervisor_running(&home) {
             continue;
         }

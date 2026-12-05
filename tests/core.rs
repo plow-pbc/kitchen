@@ -3743,6 +3743,54 @@ fn update_restarts_every_kitchen_from_the_new_binary_before_checking_any() {
     }
 }
 
+/// When the installed release can't restart the kitchens, the update fails, keeps the release,
+/// and names each kitchen left on the old supervisor with the command that restarts it.
+#[test]
+fn update_fails_loudly_when_the_new_binary_cannot_restart_the_kitchens() {
+    let (k, exe) = installed_kitchen(Kitchen::new());
+    let out = k
+        .command_with(&exe)
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let before = k.wait(|s| agent(s, "sous")["ready"] == true);
+    let script = "#!/bin/sh\necho \"cannot start\" >&2\nexit 3\n";
+    let releases = release::Releases::new();
+    releases.release(42, script.as_bytes());
+    let out = update(&k, &exe, &releases, Some(41));
+    assert_eq!(out.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&out.stderr);
+    let id = k
+        .instance()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let cargo = env!("CARGO_PKG_VERSION");
+    for part in [
+        format!("ERR_KITCHEN kitchen updated from v{cargo}-41 to v{cargo}-42: "),
+        "exit status: 3: cannot start".into(),
+        format!(
+            "Not restarted: {}: ",
+            before["kitchen"]["name"].as_str().unwrap()
+        ),
+        format!("then run kitchen --kitchen-id {id} open --resume"),
+    ] {
+        assert!(error.contains(&part), "{part:?} not in {error}");
+    }
+    assert_eq!(
+        fs::read(&exe).unwrap(),
+        script.as_bytes(),
+        "the release stays installed"
+    );
+    assert_eq!(
+        k.call(&["status", "--full"])["supervisor_pid"],
+        before["supervisor_pid"],
+        "the old supervisor still runs"
+    );
+}
+
 #[test]
 fn a_cook_whose_folder_is_gone_keeps_running_until_it_is_back() {
     let k = Kitchen::new();
