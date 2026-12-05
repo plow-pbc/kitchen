@@ -15,9 +15,8 @@ use std::{
     time::Duration,
 };
 
-/// Seconds since kitchen posted the agent's Claude ticket, once it has waited for confirmation
-/// longer than `claude::UNCONFIRMED`. That counts time in the mailbox before a claim, so it can
-/// appear while the claim itself is still within its timeout.
+/// Seconds since kitchen posted the agent's Claude ticket, once it has waited unclaimed longer
+/// than `claude::UNCONFIRMED`.
 fn delivering_seconds(home: &Path, state: &State, a: &Agent) -> Option<u64> {
     let t = state
         .tickets
@@ -1425,11 +1424,11 @@ impl Supervisor {
                     t.status = "queued".into();
                 }
                 let short = crate::state::short(&ticket);
-                let stalled = "Claude stopped picking up tickets; ticket requeued; restart the cook (clock-out + hire, or kitchen open --resume)";
+                let stalled = "Claude stopped picking up tickets; ticket requeued";
                 let text = format!(
-                    "Cook {name} did not take ticket {short} within two minutes. {stalled}."
+                    "Cook {name} did not take ticket {short} within two minutes. {stalled}. To restart only this cook, keeping its conversation and queue: quit its Claude with /exit in its window (`kitchen attach {name}`; close any open dialog first), then run `kitchen open --resume`."
                 );
-                let reason = format!("{stalled}.");
+                let reason = format!("{stalled}; restart the cook.");
                 self.state.block_with(name, ticket, reason, text);
             }
             Lifecycle::Notice { key, text, outcome } => {

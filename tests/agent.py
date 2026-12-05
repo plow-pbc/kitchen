@@ -75,11 +75,12 @@ def deliveries():
             names = set()
         for name in sorted(names):
             if name.endswith('.json') and name[:-5] + '.claimed' not in names:
+                claimed = mailbox / (name[:-5] + '.claimed')
                 try:
-                    (mailbox / (name[:-5] + '.claimed')).mkdir()
-                except FileExistsError:
+                    (mailbox / name).rename(claimed)
+                except FileNotFoundError:
                     continue
-                yield name[:-5], json.loads((mailbox / name).read_text())
+                yield name[:-5], json.loads(claimed.read_text())
                 break
         else:
             time.sleep(0.02)

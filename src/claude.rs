@@ -653,12 +653,12 @@ pub fn pickup(home: &Path, agent: &Agent, key: &str) -> Pickup {
     }
 }
 
-/// Whether a delivery for `key` is still in the mailbox.
+/// Whether a delivery for `key` is still in the mailbox, unclaimed.
 pub fn posted(home: &Path, agent: &Agent, key: &str) -> bool {
     mailbox(home, agent).join(format!("{key}.json")).exists()
 }
 
-/// How long ago a delivery for `key` was posted, while it is still in the mailbox.
+/// How long ago a delivery for `key` was posted, while it waits unclaimed.
 pub fn posted_for(home: &Path, agent: &Agent, key: &str) -> Option<std::time::Duration> {
     age(&mailbox(home, agent).join(format!("{key}.json")))
 }
@@ -680,6 +680,7 @@ pub fn mod_ready(home: &Path, agent: &Agent) -> bool {
 }
 
 /// Withdraws a delivery the mod has not claimed yet; true if it was withdrawn before a claim.
+/// The mod claims by renaming the posted file, so removing it first leaves nothing to claim.
 pub fn withdraw(home: &Path, agent: &Agent, key: &str) -> bool {
     let _ = fs::remove_file(mailbox(home, agent).join(format!("{key}.json")));
     pickup(home, agent, key) == Pickup::Waiting

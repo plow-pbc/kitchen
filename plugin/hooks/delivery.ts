@@ -1,9 +1,10 @@
 import type { Register } from 'claude-code'
 
 // Kitchen's supervisor writes each ticket or report for this session to its mailbox as
-// <key>.json. The mod claims one by creating the folder <key>.claimed, which only one caller
-// can do, so a reload, restart or overlapping timer never submits it twice. Once the submit
-// settles it writes <key>.accepted (the prompt's turn has started) or <key>.refused (why not).
+// <key>.json. The mod claims one by renaming it to <key>.claimed, which only one caller can do,
+// so a reload, restart or overlapping timer never submits it twice, and one the supervisor
+// withdrew first is never claimed. The claim is touched to record when it was taken. Once the
+// submit settles it writes <key>.accepted (the prompt's turn has started) or <key>.refused.
 // The mailbox waits SUBMIT_TIMEOUT_MS for a submit, then moves on while that submit goes on and
 // records its own outcome when it settles.
 const SUBMIT_TIMEOUT_MS = 60_000
@@ -17,11 +18,11 @@ export const register: Register = on => {
     const box = `${home}/agents/${execution}/mailbox`
     const { version } = await $.session.version()
     await $.fs.write(`${box}/ready`, version)
-    const deliver = async (key: string, name: string) => {
+    const deliver = async (key: string) => {
       let outcome = 'accepted'
       let detail = ''
       try {
-        const delivery = JSON.parse(await $.fs.read(`${box}/${name}`))
+        const delivery = JSON.parse(await $.fs.read(`${box}/${key}.claimed`))
         if (delivery.execution !== execution) {
           ;[outcome, detail] = ['refused', 'the delivery names another session']
         } else {
@@ -47,9 +48,10 @@ export const register: Register = on => {
         for (const name of [...names].sort()) {
           const key = name.slice(0, -'.json'.length)
           if (!name.endsWith('.json') || names.has(`${key}.claimed`)) continue
-          const claim = await $.process.run(['/bin/mkdir', `${box}/${key}.claimed`])
+          const claim = await $.process.run(['/bin/mv', `${box}/${name}`, `${box}/${key}.claimed`])
           if (claim.exitCode !== 0) continue
-          await Promise.race([deliver(key, name), $.clock.sleep(SUBMIT_TIMEOUT_MS)])
+          await $.process.run(['/usr/bin/touch', `${box}/${key}.claimed`])
+          await Promise.race([deliver(key), $.clock.sleep(SUBMIT_TIMEOUT_MS)])
         }
       } finally {
         running = false
