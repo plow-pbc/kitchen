@@ -8,7 +8,7 @@ reads their **reports** when they finish.
 ## Install
 
 ```sh
-curl -fsSL https://releases.plow.co/kitchen/install.sh | sh
+curl -fsSL https://github.com/plow-pbc/kitchen/releases/latest/download/install.sh | sh
 ```
 
 The installer downloads the right build for your machine, checks its checksum, and puts `kitchen` in

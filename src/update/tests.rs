@@ -167,9 +167,10 @@ fn release_signature_rejections() {
     let world = World::new();
     let other = Key::new();
     let tag = tag_of(42);
-    let sums = format!("releases/{tag}/SHA256SUMS");
+    let sums = format!("download/{tag}/SHA256SUMS");
+    let latest = format!("download/{tag}/latest.json");
     for (path, key, signed_for, expected) in [
-        ("latest.json", &other, tag.as_str(), "not signed"),
+        (latest.as_str(), &other, tag.as_str(), "not signed"),
         (sums.as_str(), &other, tag.as_str(), "not signed"),
         (
             sums.as_str(),
@@ -200,7 +201,7 @@ fn corrupted_release_files_leave_install_untouched() {
         let tag = world.releases.release(42, NEW);
         world
             .releases
-            .put(&format!("releases/{tag}/{file}"), body.to_vec());
+            .put(&format!("download/{tag}/{file}"), body.to_vec());
         assert!(error(world.update(41)).contains(expected));
         world.untouched(41);
     }
@@ -211,7 +212,7 @@ fn a_release_without_this_platform_is_refused() {
     let world = World::new();
     let tag = world.releases.release(42, NEW);
     world.releases.put_signed(
-        &format!("releases/{tag}/SHA256SUMS"),
+        &format!("download/{tag}/SHA256SUMS"),
         b"0000  kitchen-other-platform\n",
         &world.releases.key,
         &tag,
@@ -280,7 +281,9 @@ fn an_installed_kitchen_that_cannot_report_its_build_is_not_replaced() {
     let message = error(world.update_installed());
     assert!(message.contains("cannot read the build"), "{message}");
     assert!(
-        message.ends_with("with curl -fsSL https://releases.plow.co/kitchen/install.sh | sh"),
+        message.ends_with(
+            "with curl -fsSL https://github.com/plow-pbc/kitchen/releases/latest/download/install.sh | sh"
+        ),
         "{message}"
     );
     assert_eq!(world.installed(), OLD);
@@ -324,4 +327,28 @@ fn an_update_names_a_kitchen_whose_status_stays_unavailable() {
         warnings[0].starts_with("demo: its supervisor gave no status, so kitchen couldn't check that its agents can take tickets: "),
         "{warnings:?}"
     );
+}
+
+/// The installer finds the latest release and its files the way GitHub serves them.
+#[test]
+fn the_installer_installs_the_latest_release() {
+    let world = World::new();
+    let tag = world.releases.release(42, NEW);
+    let dest = world.dir.path().join("bin");
+    let out = Command::new("sh")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/web/install.sh"))
+        .env("KITCHEN_UPDATE_URL", &world.releases.url)
+        .env("KITCHEN_INSTALL_DIR", &dest)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        format!(r#"{{"installed":true,"tag":"{tag}"}}"#)
+    );
+    assert_eq!(fs::read(dest.join("kitchen")).unwrap(), NEW);
 }

@@ -173,6 +173,10 @@ jobs:
             kitchen-linux-x86_64 kitchen-linux-aarch64 install.sh \
             LICENSE NOTICE THIRD-PARTY-LICENSES.txt > SHA256SUMS
           minisign -S -s "$key" -m SHA256SUMS -t "kitchen $TAG"
+          # Apart from dist, which also goes to S3: only GitHub releases carry latest.json.
+          mkdir ../latest
+          printf '{"tag":"%s","build":%s}\n' "$TAG" "${TAG##*-}" > ../latest/latest.json
+          minisign -S -s "$key" -m ../latest/latest.json -t "kitchen $TAG"
       - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           role-to-assume: ${{ vars.AWS_KITCHEN_RELEASE_ROLE_ARN }}
@@ -188,4 +192,4 @@ jobs:
           aws s3 cp dist "s3://releases.plow.co/kitchen/releases/$TAG/" --recursive \
             --cache-control 'public, max-age=31536000, immutable'
       - name: Add the files to the draft
-        run: gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$TAG" dist/* latest/* --repo "$GITHUB_REPOSITORY"

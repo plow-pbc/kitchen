@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 
 pub type Files = Arc<Mutex<HashMap<String, Vec<u8>>>>;
 
-/// Serves `files` by path over HTTP; counts the requests it saw.
+/// Serves `files` by path over HTTP; counts the requests it saw. Like GitHub,
+/// `latest/download/<file>` redirects to `download/<tag>/<file>` of the tag
+/// stored under `latest`.
 pub fn serve(files: Files, requests: Arc<Mutex<usize>>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -28,17 +30,21 @@ pub fn serve(files: Files, requests: Arc<Mutex<usize>>) -> String {
             }
             *requests.lock().unwrap() += 1;
             let path = first.split(' ').nth(1).unwrap_or("/");
-            let file = files
-                .lock()
-                .unwrap()
-                .get(path.trim_start_matches('/'))
-                .cloned();
-            let (status, body) = match file {
-                Some(body) => ("200 OK", body),
+            let files = files.lock().unwrap();
+            let latest = path.strip_prefix("/latest/download/").and_then(|file| {
+                let tag = String::from_utf8(files.get("latest")?.clone()).ok()?;
+                Some(format!("/download/{tag}/{file}"))
+            });
+            let (status, body) = match files.get(path.trim_start_matches('/')) {
+                _ if latest.is_some() => ("302 Found", Vec::new()),
+                Some(body) => ("200 OK", body.clone()),
                 None => ("404 Not Found", Vec::new()),
             };
+            drop(files);
+            let location = latest.map(|l| format!("Location: {l}\r\n"));
             let head = format!(
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 {status}\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                location.unwrap_or_default(),
                 body.len()
             );
             let _ = socket.write_all(head.as_bytes());
@@ -117,11 +123,12 @@ impl Releases {
         );
     }
 
-    /// Publishes `binary` as build `build` and names it newest; returns its tag.
+    /// Publishes `binary` as build `build`, with its signed `latest.json`, and
+    /// makes it the latest release; returns its tag.
     pub fn release(&self, build: u64, binary: &[u8]) -> String {
         use sha2::Digest;
         let tag = format!("v{}-{build}", env!("CARGO_PKG_VERSION"));
-        let folder = format!("releases/{tag}");
+        let folder = format!("download/{tag}");
         let hash = format!("{:x}", sha2::Sha256::digest(binary));
         let sums = format!("{hash}  {}\n{hash}  kitchen-other-platform\n", asset());
         self.put_signed(
@@ -132,7 +139,13 @@ impl Releases {
         );
         self.put(&format!("{folder}/{}", asset()), binary.to_vec());
         let latest = format!(r#"{{"tag":"{tag}","build":{build}}}"#);
-        self.put_signed("latest.json", latest.as_bytes(), &self.key, &tag);
+        self.put_signed(
+            &format!("{folder}/latest.json"),
+            latest.as_bytes(),
+            &self.key,
+            &tag,
+        );
+        self.put("latest", tag.clone().into_bytes());
         tag
     }
 }

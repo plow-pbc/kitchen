@@ -1,8 +1,8 @@
 //! `kitchen update`: replaces this binary with the newest release.
 //!
-//! Releases are published under `RELEASES`.
-//! `latest.json`, signed, names the newest release. Each release's files are
-//! in `releases/<tag>/`: a binary per platform, and `SHA256SUMS` signed with
+//! Releases are GitHub releases under `RELEASES`. The newest published one's
+//! `latest.json`, signed, names it. Each release's files are in
+//! `download/<tag>/`: a binary per platform, and `SHA256SUMS` signed with
 //! the trusted comment `kitchen <tag>`. Both are checked against `RELEASE_KEY`
 //! before anything is done with them. An update writes the new binary beside
 //! this one and renames it over it, so the path that kitchens' links name
@@ -24,12 +24,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-const RELEASES: &str = "https://releases.plow.co/kitchen";
+const RELEASES: &str = "https://github.com/plow-pbc/kitchen/releases";
+const INSTALL: &str =
+    "curl -fsSL https://github.com/plow-pbc/kitchen/releases/latest/download/install.sh | sh";
 
 /// The minisign public key (id 4A6D013116C5759E) that releases' `SHA256SUMS` and `latest.json` are
-/// signed with: the base64 line of its public key file. Its secret half is
-/// kept in 1Password, and only the release workflows load it.
+/// signed with: the base64 line of its public key file. Only the release
+/// workflows load its secret half.
 const RELEASE_KEY: &str = "RWSedcUWMQFtSqUudjZcwrlSNZhdpiJg41KYmGVXvc9oR1B8+ww7f4eF";
+
+/// The newest published release's `latest.json`, under `RELEASES`.
+const LATEST: &str = "latest/download/latest.json";
 
 /// This build's number, set by the release workflow; none for a local build.
 const BUILD: Option<&str> = option_env!("KITCHEN_BUILD_NUMBER");
@@ -150,7 +155,7 @@ pub fn run(root: &Path) -> Result<Value> {
         .is_none()
     {
         bail!(
-            "this kitchen is a local build, not a release, so it cannot update itself; install a release with curl -fsSL https://releases.plow.co/kitchen/install.sh | sh"
+            "this kitchen is a local build, not a release, so it cannot update itself; install a release with {INSTALL}"
         );
     }
     let mut result = update(&Source::releases()?, &exe)?;
@@ -173,9 +178,9 @@ fn update(source: &Source, exe: &Path) -> Result<Value> {
     // process started.
     let _lock = lock(exe)?;
     let build = installed_build(exe)?;
-    let latest = source.signed("latest.json", None)?;
+    let latest = source.signed(LATEST, None)?;
     let latest: Release = serde_json::from_slice(&latest)
-        .with_context(|| format!("{}/latest.json is not valid", source.url))?;
+        .with_context(|| format!("{}/{LATEST} is not valid", source.url))?;
     let from = tag_of(build);
     if latest.build <= build {
         return Ok(json!({"updated":false,"from":from,"to":from}));
@@ -222,7 +227,7 @@ fn installed_build(exe: &Path) -> Result<u64> {
         })
         .with_context(|| {
             format!(
-                "cannot read the build of the installed kitchen from {} --version, so it was not replaced; reinstall a release with curl -fsSL https://releases.plow.co/kitchen/install.sh | sh",
+                "cannot read the build of the installed kitchen from {} --version, so it was not replaced; reinstall a release with {INSTALL}",
                 exe.display()
             )
         })
@@ -232,7 +237,7 @@ fn installed_build(exe: &Path) -> Result<u64> {
 /// signed `SHA256SUMS`, and renames it over `exe`.
 fn install(source: &Source, release: &Release, exe: &Path) -> Result<()> {
     let asset = asset()?;
-    let folder = format!("releases/{}", release.tag);
+    let folder = format!("download/{}", release.tag);
     let comment = format!("kitchen {}", release.tag);
     let sums = source.signed(&format!("{folder}/SHA256SUMS"), Some(&comment))?;
     let listed = String::from_utf8_lossy(&sums)

@@ -1,9 +1,9 @@
 #!/bin/sh
-# curl -fsSL https://releases.plow.co/kitchen/install.sh | sh
+# curl -fsSL https://github.com/plow-pbc/kitchen/releases/latest/download/install.sh | sh
 # KITCHEN_UPDATE_URL and KITCHEN_INSTALL_DIR override the release URL and bin directory.
 set -eu
 
-releases=${KITCHEN_UPDATE_URL:-https://releases.plow.co/kitchen}
+releases=${KITCHEN_UPDATE_URL:-https://github.com/plow-pbc/kitchen/releases}
 dest=${KITCHEN_INSTALL_DIR:-$HOME/.local/bin}
 bin=$dest/kitchen
 
@@ -33,13 +33,13 @@ case "$os-$arch" in
 		;;
 esac
 
-manifest=$(curl -fsSL "$releases/latest.json")
+manifest=$(curl -fsSL "$releases/latest/download/latest.json")
 tag=$(printf '%s\n' "$manifest" | sed -n 's/.*"tag"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
 if ! printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-[1-9][0-9]*$'; then
-	echo "kitchen: could not read a release tag from $releases/latest.json" >&2
+	echo "kitchen: could not read a release tag from $releases/latest/download/latest.json" >&2
 	exit 1
 fi
-release=$releases/releases/$tag
+release=$releases/download/$tag
 checksums=$(curl -fsSL "$release/SHA256SUMS")
 sum=$(printf '%s\n' "$checksums" | awk -v asset="$asset" '$2 == asset { print $1 }')
 if [ -z "$sum" ]; then
