@@ -211,18 +211,27 @@ impl Backend {
     }
 }
 
-/// The variables Rex gave the terminal this process started in, which name that terminal.
-pub fn rex_vars() -> Vec<std::ffi::OsString> {
+/// The variables naming where this process was started: the terminal Rex gave it, and the agent
+/// it ran as. Every agent is given its own, so supervisors and Codex's shared daemon drop them.
+pub fn inherited_vars() -> Vec<std::ffi::OsString> {
+    const AGENT: &[&str] = &[
+        "KITCHEN_AGENT",
+        "KITCHEN_EXECUTION",
+        "KITCHEN_NAME",
+        "KITCHEN_WIKI",
+        "KITCHEN_NOTES",
+    ];
     let in_rex = env::var_os("TERM_PROGRAM").is_some_and(|p| p == "rex");
-    let rex = |name: &std::ffi::OsStr| {
+    let inherited = |name: &std::ffi::OsStr| {
         let name = name.to_string_lossy();
         name.starts_with("REX_")
             || name.starts_with("OSC7577_")
             || (in_rex && name.starts_with("TERM_PROGRAM"))
+            || AGENT.contains(&name.as_ref())
     };
     env::vars_os()
         .map(|(name, _)| name)
-        .filter(|name| rex(name))
+        .filter(|name| inherited(name))
         .collect()
 }
 pub const SESSION_VARS: &[&str] = &[

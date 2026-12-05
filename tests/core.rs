@@ -1090,6 +1090,76 @@ fn agents_do_not_inherit_the_opening_terminals_rex_variables() {
 }
 
 #[test]
+fn the_codex_daemon_does_not_inherit_the_opening_agents_identity() {
+    use std::os::unix::fs::PermissionsExt;
+    let k = Kitchen::new();
+    let bin = k.home.path().join("fake-codex");
+    fs::create_dir(&bin).unwrap();
+    let codex = bin.join("codex");
+    fs::write(&codex, "#!/bin/sh\nenv > \"$0.env\"\nexit 1\n").unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let from_sous = |command: &mut Command| {
+        for var in ["AGENT", "EXECUTION", "NAME", "WIKI", "NOTES"] {
+            command.env(format!("KITCHEN_{var}"), "the-opening-sous");
+        }
+        command.env("PATH", &path).env(
+            "KITCHEN_TEST_CODEX_SOCKET",
+            k.home.path().join("codex.sock"),
+        );
+    };
+    let daemon_env = |cook: &str| {
+        let _ = fs::remove_file(bin.join("codex.env"));
+        let mut hire = k.command();
+        from_sous(&mut hire);
+        hire.args(["hire", cook, "--backend", "codex"])
+            .output()
+            .unwrap();
+        let env = fs::read_to_string(bin.join("codex.env")).unwrap();
+        let mut names: Vec<_> = env
+            .lines()
+            .filter(|line| line.starts_with("KITCHEN_") && !line.starts_with("KITCHEN_TEST_"))
+            .map(|line| line.split('=').next().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let mut open = k.command();
+    from_sous(&mut open);
+    assert!(
+        open.args(["open", "--detach"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    k.wait(|s| agent(s, "sous")["ready"] == true);
+    let kept = ["KITCHEN_HOME", "KITCHEN_RUNTIME_DIR"];
+    assert_eq!(daemon_env("first"), kept);
+    // A supervisor started with them some other way drops them itself.
+    let pid = k.call(&["status", "--full"])["supervisor_pid"]
+        .as_i64()
+        .unwrap() as i32;
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let mut supervisor = k.command();
+    from_sous(&mut supervisor);
+    supervisor
+        .arg("supervisor")
+        .env("KITCHEN_INSTANCE", k.instance())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let _supervisor = StandIn(supervisor.spawn().unwrap());
+    let socket = runtime::socket_path(&k.instance(), "control.sock").unwrap();
+    while !socket.exists() {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(daemon_env("second"), kept);
+}
+
+#[test]
 fn clear_manual_reports_compact_status_and_project_memory() {
     let k = Kitchen::new();
     k.open();
