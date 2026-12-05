@@ -66,6 +66,26 @@ fn program() -> std::ffi::OsString {
 
 const RECORD: &str = "rex-host";
 
+/// Whether a row of Rex's escape-sequence screen shows nothing.
+fn blank(row: &str) -> bool {
+    let mut chars = row.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => match chars.next() {
+                // Control sequences end at a byte from @ to ~; strings at BEL or ESC \.
+                Some('[') => _ = chars.by_ref().find(|c| ('@'..='~').contains(c)),
+                Some(']' | 'P' | '_' | '^') => {
+                    _ = chars.by_ref().find(|c| matches!(c, '\x07' | '\x1b'))
+                }
+                _ => {}
+            },
+            c if !c.is_whitespace() => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
 impl RexHost {
     pub fn new(home: &Path) -> Result<Self> {
         Self::with_program(home, program())
@@ -349,11 +369,17 @@ impl Host for RexHost {
         if full {
             return Ok(text.to_owned());
         }
-        // The reply is scrollback then screen; the screen is its last `rows` lines.
+        // The reply is scrollback then screen, without the screen's trailing blank rows. The
+        // escape-sequence form keeps every row, so it says how many to put back before taking
+        // the screen as the last `rows` lines.
         let rows = self.block(t.block, "size", json!({}))?["rows"]
             .as_u64()
-            .unwrap_or(45) as usize;
-        let lines: Vec<_> = text.lines().collect();
+            .context("Rex gave no screen size")? as usize;
+        let vt = self.block(t.block, "format", json!({"format": "vt"}))?;
+        let vt = vt["content"].as_str().context("Rex gave no screen")?;
+        let blank = vt.split('\n').rev().take_while(|row| blank(row)).count();
+        let mut lines: Vec<_> = text.lines().collect();
+        lines.extend(std::iter::repeat_n("", blank));
         Ok(lines[lines.len().saturating_sub(rows)..].join("\n"))
     }
     fn press(&self, handle: &str, key: &str) -> Result<()> {
@@ -421,8 +447,11 @@ case "$2 $3 $4 $5" in
 "block call -b block:"*) case "$6" in
   process) exit=null; [ -e "$dir/exited" ] && exit='{"code":0}'
     echo "{\"last_exit\":$exit,\"child\":{\"pid\":$(cat "$dir/login")}}" ;;
-  format) printf '{"content":"old\\nline 1\\nline 2\\n"}\n' ;;
-  size) echo '{"rows":2}' ;;
+  format) case "$7" in
+    *vt*) printf '{"content":"old\\r\\nline 1\\r\\nline 2\\u001b[0m\\r\\n\\u001b[0m\\r\\n\\u001b]8;;\\u0007\\r\\n\\u001b[3;1H"}\n' ;;
+    *) printf '{"content":"old\\nline 1\\nline 2\\n"}\n' ;;
+    esac ;;
+  size) echo '{"rows":4}' ;;
   esac ;;
 *) echo '{}' ;;
 esac
@@ -545,7 +574,8 @@ esac
                    "event":{"type":"paste","payload":{"text":"a secret"}}})
         );
         assert_eq!(fake.host.screen(&h, true).unwrap(), "old\nline 1\nline 2");
-        assert_eq!(fake.host.screen(&h, false).unwrap(), "line 1\nline 2");
+        // The screen ends in three blank rows, which keep "old" in the scrollback.
+        assert_eq!(fake.host.screen(&h, false).unwrap(), "line 2\n\n\n");
     }
 
     #[test]

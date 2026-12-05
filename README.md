@@ -15,8 +15,9 @@ The installer downloads the right build for your machine, checks its checksum, a
 `~/.local/bin`. It tells you if that folder isn't on your PATH. Or download the binary for your platform from the
 [latest release](https://github.com/plow-pbc/kitchen/releases/latest).
 
-You need macOS or Linux, tmux, and Claude Code, installed and logged in. Codex is only needed for Codex cooks, and
-Google Antigravity (`agy`) is only needed for `agy` cooks.
+You need macOS or Linux and Claude Code, installed and logged in, plus tmux for agents run the default way, or a
+running Rex app for [agents run in Rex](#running-agents-in-rex). Codex is only needed for Codex cooks, and Google
+Antigravity (`agy`) is only needed for `agy` cooks.
 
 ## Quick start
 
@@ -124,8 +125,8 @@ rex.set("resume.trust.kitchen", {
 
 Agents run in tmux by default. To run a kitchen's agents as tabs of a [Rex](https://www.superlogical.com/rex/docs)
 session instead, with no tmux involved, put `host = "rex"` in the project's `.kitchen/config.toml` (or in
-`~/.kitchen/config.toml` for every kitchen) before opening it. Each kitchen gets its own Rex session, named
-`kitchen NAME`, with one tab per agent, and `kitchen attach NAME` shows that agent's tab in the Rex app on this Mac.
+`~/.kitchen/config.toml` for every kitchen) before opening it. Rex tabs are grouped in a session named `kitchen NAME`.
+Use `kitchen attach NAME` to select a hosted agent's tab in the Rex app on this Mac.
 The Rex app must be running; tmux isn't needed. `kitchen open --detach` starts the sous as a tab of that session,
 while plain `kitchen open` keeps the sous in your current terminal and opens only cooks in Rex.
 Each kitchen keeps the host its first open chose until it closes, so a changed setting applies to
