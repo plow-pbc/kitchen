@@ -49,9 +49,11 @@ impl Client {
             .unwrap_or(path);
         if !path.exists() {
             let mut start = Command::new("codex");
-            for name in session::rex_vars() {
+            // The daemon serves every kitchen, so it takes no supervisor's kitchen either.
+            for name in session::inherited_vars() {
                 start.env_remove(name);
             }
+            start.env_remove("KITCHEN_INSTANCE");
             let output = start
                 .args(["app-server", "daemon", "start"])
                 .output()

@@ -221,7 +221,7 @@ fn ensure_supervisor(home: &std::path::Path, exe: &std::path::Path) -> Result<()
         .append(true)
         .open(home.join("supervisor.log"))?;
     let mut command = Command::new(exe);
-    for name in session::rex_vars() {
+    for name in session::inherited_vars() {
         command.env_remove(name);
     }
     command
@@ -632,12 +632,12 @@ fn main() {
             command => break command,
         }
     };
-    // Rex's variables name the terminal that started the supervisor, which neither it, its tmux
-    // server nor its agents run in. kitchen open and update start it without them; a supervisor
-    // started any other way, such as by an older kitchen, drops them here. The Rex host gives
-    // each of its tabs their own.
+    // Rex's variables name the terminal that started the supervisor, and an agent's variables
+    // the agent that ran kitchen open or update; neither it, its tmux server nor its agents run
+    // as those. kitchen open and update start it without them; a supervisor started any other way,
+    // such as by an older kitchen, drops them here. Each agent and Rex tab is given its own.
     if command.as_deref() == Some("supervisor") {
-        for name in session::rex_vars() {
+        for name in session::inherited_vars() {
             // SAFETY: no other thread exists yet to read the environment concurrently.
             unsafe { env::remove_var(name) };
         }
