@@ -374,7 +374,7 @@ mod tests {
         let old_alive = host.alive(&first);
         host.stop(&next).unwrap();
         host.close().unwrap();
-        assert!(full_screen.contains("line-0\n"));
+        assert!(full_screen.contains("line-0\n"), "{full_screen}");
         assert!(!short_screen.contains("line-0\n"));
         assert!(full_screen.lines().count() > short_screen.lines().count());
         println!(
