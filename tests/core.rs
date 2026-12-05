@@ -851,6 +851,11 @@ fn claude_cooks_skip_project_mcp_servers_the_sous_keeps() {
             "{disabled}"
         );
     }
+    assert_eq!(
+        settings("cook")["enabledPlugins"],
+        json!({"cc-plugin-you-should-know@builtin": false})
+    );
+    assert!(settings("sous").get("enabledPlugins").is_none());
     assert!(
         settings("sous").get("disabledMcpjsonServers").is_none(),
         "{}",

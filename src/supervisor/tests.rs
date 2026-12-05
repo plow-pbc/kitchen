@@ -1845,6 +1845,44 @@ fn a_claimed_ticket_whose_outcome_was_lost_frees_the_sous_and_blocks_a_cook() {
     }
 }
 
+/// The overnight stall: the delivery mod stopped polling, so a posted ticket sat unclaimed for
+/// hours while the cook showed busy and nothing was reported.
+#[test]
+fn a_ticket_the_mod_never_takes_is_requeued_and_blocks_the_cook() {
+    let (_home, mut s) = active();
+    let mailbox = idle_with_queued_ticket(&mut s);
+    let mut next = s.state.tickets[0].clone();
+    next.id = "t2".into();
+    s.state.tickets.push(next);
+    s.tick().unwrap();
+    assert!(mailbox.join("t1.json").exists());
+    backdate(&mailbox.join("t1.json"), 121);
+    s.tick().unwrap();
+    s.tick().unwrap();
+    assert!(!mailbox.join("t1.json").exists());
+    assert!(!mailbox.join("t2.json").exists());
+    assert_eq!(s.state.tickets[0].status, "queued");
+    let a = &s.state.agents["eng"];
+    assert!(a.active.is_none() && !a.busy);
+    assert_eq!(a.blocked.as_ref().unwrap().id, "t1");
+    assert_eq!(s.state.reports.len(), 1);
+    let report = &s.state.reports[0];
+    assert_eq!(report.outcome, "blocked");
+    for part in [
+        "Cook eng",
+        "ticket t1",
+        "Claude stopped picking up tickets; ticket requeued; restart the cook (clock-out + hire, or kitchen open --resume)",
+    ] {
+        assert!(report.text.contains(part), "{}", report.text);
+    }
+    // Released, the requeued ticket goes first, ahead of the one queued behind it.
+    s.command(&request(json!({"op":"release","name":"eng"})))
+        .unwrap();
+    s.tick().unwrap();
+    assert!(mailbox.join("t1.json").exists());
+    assert!(!mailbox.join("t2.json").exists());
+}
+
 #[test]
 fn an_outcome_after_the_timeout_clears_the_block_it_caused() {
     let (_home, mut s, mailbox) = claimed_ticket("eng");

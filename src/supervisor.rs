@@ -1411,6 +1411,27 @@ impl Supervisor {
                     self.state.block_with(name, ticket, reason, text);
                 }
             }
+            // Never claimed, the ticket cannot have run, so it goes back to the head of the queue.
+            // A claim that wins the race keeps the ticket for the claimed path instead.
+            Lifecycle::Unclaimed { ticket } => {
+                if !claude::withdraw(&self.home, a, &ticket) {
+                    return;
+                }
+                a.active = None;
+                if a.prompt.is_none() {
+                    a.busy = false;
+                }
+                if let Some(t) = self.state.tickets.iter_mut().find(|t| t.id == ticket) {
+                    t.status = "queued".into();
+                }
+                let short = crate::state::short(&ticket);
+                let stalled = "Claude stopped picking up tickets; ticket requeued; restart the cook (clock-out + hire, or kitchen open --resume)";
+                let text = format!(
+                    "Cook {name} did not take ticket {short} within two minutes. {stalled}."
+                );
+                let reason = format!("{stalled}.");
+                self.state.block_with(name, ticket, reason, text);
+            }
             Lifecycle::Notice { key, text, outcome } => {
                 if outcome == "blocked" {
                     a.paused = Some(text.clone());
