@@ -448,13 +448,6 @@ impl Supervisor {
             bail!("invalid agent name; use letters, digits, underscore or hyphen");
         }
         self.drain_events()?;
-        let backend = profile.backend;
-        let model = backend.model(profile.model.as_deref())?;
-        let model = adapter(&mut self.claude, &mut self.codex, &mut self.agy, backend).model(
-            &self.home,
-            &self.state,
-            model,
-        )?;
         if let Some(a) = self.state.agents.get(name) {
             let outlives = adapter(&mut self.claude, &mut self.codex, &mut self.agy, a.backend)
                 .turns_outlive_ui();
@@ -463,7 +456,6 @@ impl Supervisor {
                     "agent already running: {name}; send a ticket or clock it out before rehiring"
                 );
             }
-            self.interrupt(name, "agent replaced before completing its tickets");
         }
         let cwd = fs::canonicalize(cwd)
             .context("working directory does not exist; pass --cwd with an existing folder")?;
@@ -471,9 +463,10 @@ impl Supervisor {
             bail!("working directory is not a folder; choose a directory with --cwd");
         }
         let Profile {
+            backend,
+            model,
             effort,
             permissions,
-            ..
         } = profile;
         if role != "sous" && !claude::has_role(role)? {
             bail!("unknown role: {role}; choose eng, reviewer, qa or _default (kitchen roles)");
@@ -485,7 +478,7 @@ impl Supervisor {
             cwd: cwd.clone(),
             execution: execution.clone(),
             backend,
-            model,
+            model: backend.model(model.as_deref())?,
             effort: backend.effort(effort.as_deref()),
             permissions,
             handle: Handle::Starting,
@@ -505,21 +498,22 @@ impl Supervisor {
             imported: false,
             reported_turns: None,
         };
-        let mut foreground = None;
         let hired = adapter(&mut self.claude, &mut self.codex, &mut self.agy, backend).hire(
             &self.home,
             &self.state,
             &mut agent,
         )?;
-        if let Some(launch) = hired {
+        if let Some(launch) = &hired {
             agent.handle = match terminal {
                 Some(pid) => Handle::Terminal(platform::Process::capture(pid)?),
-                None => Handle::Hosted(self.host.start(&launch)?),
+                None => Handle::Hosted(self.host.start(launch)?),
             };
-            if terminal.is_some() {
-                foreground = Some(launch);
-            }
-        } else {
+        }
+        // A hire that fails leaves the old cook's tickets queued for the next one.
+        if self.state.agents.contains_key(name) {
+            self.interrupt(name, "agent replaced before completing its tickets");
+        }
+        if hired.is_none() {
             // The conversation already exists outside kitchen, so save it before its first turn.
             self.state.agents.insert(name.into(), agent.clone());
             self.save()?;
@@ -529,6 +523,7 @@ impl Supervisor {
             agent.prompt = Some(turn);
             agent.busy = true;
         }
+        let foreground = terminal.and(hired);
         let view = agent.handle.view(&*self.host);
         self.state.agents.insert(name.into(), agent);
         self.save()?;

@@ -2014,74 +2014,60 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
         sent.map(|r| r["params"]["model"].clone())
             .collect::<Vec<_>>()
     };
-    let turn_models = || models("turn/start");
+    let resume = || {
+        k.call(&["suspend"]);
+        k.wait_for_supervisor_exit();
+        k.call(&["open", "--resume", "--detach"]);
+        k.wait(|s| agent(s, "worker")["ready"] == true);
+    };
+    let report = |text: &str| {
+        let id = k.call(&["ticket", "worker", text])["ticket"].clone();
+        let s = k.wait(|s| {
+            s["reports"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["ticket"] == id)
+        });
+        let reports = s["reports"].as_array().unwrap();
+        reports.iter().find(|r| r["ticket"] == id).unwrap().clone()
+    };
     // One lookup, two pages, serves the whole hire.
     assert_eq!(models("model/list").len(), 2);
     assert_eq!(models("thread/start"), ["gpt-6.2-sol"]);
-    assert_eq!(turn_models(), ["gpt-6.2-sol"]);
+    assert_eq!(models("turn/start"), ["gpt-6.2-sol"]);
 
     mock.release("gpt-6.10-sol");
-    k.call(&["suspend"]);
-    k.wait_for_supervisor_exit();
-    k.call(&["open", "--resume", "--detach"]);
-    k.wait(|s| agent(s, "worker")["ready"] == true);
-    let ticket = k.call(&["ticket", "worker", "after the release"])["ticket"].clone();
-    k.wait(|s| {
-        s["reports"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r["ticket"] == ticket)
-    });
-    assert_eq!(turn_models(), ["gpt-6.2-sol", "gpt-6.10-sol"]);
+    resume();
+    report("after the release");
+    assert_eq!(models("turn/start"), ["gpt-6.2-sol", "gpt-6.10-sol"]);
     // The thread's settings move to it, so turns typed in its window use it too.
-    assert_eq!(
-        models("thread/settings/update").last().unwrap(),
-        "gpt-6.10-sol"
-    );
+    let updates = models("thread/settings/update");
+    assert_eq!(updates.last().unwrap(), "gpt-6.10-sol");
 
     // A lookup that fails after a resume refuses the ticket and keeps the conversation.
     mock.reject(&["model/list"]);
-    k.call(&["suspend"]);
-    k.wait_for_supervisor_exit();
-    k.call(&["open", "--resume", "--detach"]);
-    k.wait(|s| agent(s, "worker")["ready"] == true);
-    let ticket = k.call(&["ticket", "worker", "no catalog"])["ticket"].clone();
-    let s = k.wait(|s| {
-        s["reports"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r["ticket"] == ticket)
-    });
-    let report = s["reports"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["ticket"] == ticket);
-    assert_eq!(report.unwrap()["outcome"], "interrupted", "{s}");
+    resume();
+    let failed = report("no catalog");
+    assert_eq!(failed["outcome"], "interrupted", "{failed}");
     assert!(
-        report.unwrap()["text"]
+        failed["text"]
             .as_str()
             .unwrap()
             .contains("rejected model/list")
     );
-    assert_eq!(turn_models().len(), 2);
+    assert_eq!(models("turn/start").len(), 2);
     assert!(
         mock.requests()
             .iter()
             .all(|r| r["method"] != "thread/archive")
     );
-    // Once the catalog recovers, the next ticket looks the model up again and runs.
+    // Once the catalog recovers, the next ticket looks the model up again, moves the thread's
+    // settings to it as a resume does, and runs.
     mock.reject(&[]);
-    let ticket = k.call(&["ticket", "worker", "catalog back"])["ticket"].clone();
-    k.wait(|s| {
-        let reports = s["reports"].as_array().unwrap();
-        reports
-            .iter()
-            .any(|r| r["ticket"] == ticket && r["outcome"] == "completed")
-    });
-    assert_eq!(turn_models().last().unwrap(), "gpt-6.10-sol");
+    assert_eq!(report("catalog back")["outcome"], "completed");
+    assert_eq!(models("turn/start").last().unwrap(), "gpt-6.10-sol");
+    assert_eq!(models("thread/settings/update").len(), updates.len() + 1);
 
     let out = k
         .command()
@@ -2098,7 +2084,7 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
 #[test]
 fn a_codex_tier_with_no_listed_model_refuses_the_rehire_and_keeps_the_old_cooks_tickets() {
     let k = Kitchen::new();
-    let _mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
     k.open();
     k.call(&["hire", "worker"]);
     k.wait(|s| agent(s, "worker")["ready"] == true);
@@ -2122,8 +2108,16 @@ fn a_codex_tier_with_no_listed_model_refuses_the_rehire_and_keeps_the_old_cooks_
     assert!(!out.status.success());
     assert!(
         String::from_utf8_lossy(&out.stderr)
-            .contains("Codex lists no luna model; pass a full model ID with --model")
+            .contains("Codex lists no luna model. To choose a model explicitly, pass its ID to kitchen hire --model.")
     );
+    // A thread that fails to start after the lookup succeeds refuses the rehire the same way.
+    mock.reject(&["thread/start"]);
+    let out = k
+        .command()
+        .args(["hire", "worker", "--backend", "codex", "--model", "sol"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
     let s = k.call(&["status", "--full"]);
     assert_eq!(agent(&s, "worker")["backend"], "claude");
     let ticket = s["tickets"]

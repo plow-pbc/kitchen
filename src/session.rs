@@ -176,13 +176,15 @@ pub enum Backend {
 
 impl Backend {
     pub fn model(self, model: Option<&str>) -> Result<Option<String>> {
-        match (self, model) {
-            (Self::Claude, Some("sol" | "luna" | "astra"))
-            | (Self::Codex, Some("fable" | "sonnet" | "opus")) => {
-                bail!("model shorthand belongs to the other backend; select the matching backend")
-            }
-            (_, model) => Ok(model.map(String::from)),
+        let other: &[&str] = match self {
+            Self::Claude => &crate::codex::TIERS,
+            Self::Codex => &["fable", "sonnet", "opus"],
+            Self::Agy => &[],
+        };
+        if model.is_some_and(|m| other.contains(&m)) {
+            bail!("model shorthand belongs to the other backend; select the matching backend")
         }
+        Ok(model.map(String::from))
     }
     pub fn effort(self, effort: Option<&str>) -> Option<String> {
         effort.map(|e| {
@@ -327,15 +329,6 @@ pub trait Adapter {
         state: &crate::state::State,
         agent: &mut Agent,
     ) -> Result<Option<Launch>>;
-    /// The full model ID for a hire's `--model`, resolved before the hire replaces anything.
-    fn model(
-        &mut self,
-        _home: &Path,
-        _state: &crate::state::State,
-        model: Option<String>,
-    ) -> Result<Option<String>> {
-        Ok(model)
-    }
     /// Sends the role as the first turn of a conversation `hire` opened without a UI and
     /// returns that turn's prompt id.
     fn bootstrap(&mut self, _home: &Path, _agent: &Agent) -> Result<String> {
