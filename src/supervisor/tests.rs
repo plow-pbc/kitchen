@@ -1786,7 +1786,7 @@ fn claimed_ticket(name: &str) -> (TestHome, Supervisor, PathBuf) {
     next.id = "t2".into();
     s.state.tickets.push(next);
     s.tick().unwrap();
-    fs::create_dir(mailbox.join("t1.claimed")).unwrap();
+    fs::rename(mailbox.join("t1.json"), mailbox.join("t1.claimed")).unwrap();
     (home, s, mailbox)
 }
 fn backdate(path: &Path, seconds: u64) {
@@ -1796,23 +1796,14 @@ fn backdate(path: &Path, seconds: u64) {
 }
 
 /// The shape a lost outcome leaves, as seen on a sous stuck for a day: `<id>.json` and the
-/// `<id>.claimed` folder with no `.accepted` or `.refused`, while its mod kept delivering reports.
+/// `<id>.claimed` with no `.accepted` or `.refused`, while its mod kept delivering reports.
 #[test]
 fn a_claimed_ticket_whose_outcome_was_lost_frees_the_sous_and_blocks_a_cook() {
     for name in ["sous", "eng"] {
         let (_home, mut s, mailbox) = claimed_ticket(name);
-        // A post that waited, then was claimed just now, has its full two minutes.
-        backdate(&mailbox.join("t1.json"), 180);
         s.tick().unwrap();
         assert_eq!(s.state.tickets[0].status, "delivering");
         assert!(s.state.reports.is_empty());
-        let status = s.command(&request(json!({"op":"status"}))).unwrap();
-        let row = &status["agents"].as_array().unwrap()[0];
-        assert!(row["delivering_seconds"].as_u64().unwrap() >= 180, "{row}");
-        let full = s
-            .command(&request(json!({"op":"status","full":true})))
-            .unwrap();
-        assert!(full["agents"][0]["delivering_seconds"].as_u64().unwrap() >= 180);
         backdate(&mailbox.join("t1.claimed"), 121);
         s.tick().unwrap();
         s.tick().unwrap();
@@ -1843,6 +1834,66 @@ fn a_claimed_ticket_whose_outcome_was_lost_frees_the_sous_and_blocks_a_cook() {
         }
         assert_eq!(s.state.reports.len(), 1);
     }
+}
+
+/// The overnight stall: the delivery mod stopped polling, so a posted ticket sat unclaimed for
+/// hours while the cook showed busy and nothing was reported.
+#[test]
+fn a_ticket_the_mod_never_takes_is_requeued_and_blocks_the_cook() {
+    let (_home, mut s) = active();
+    let mailbox = idle_with_queued_ticket(&mut s);
+    let mut next = s.state.tickets[0].clone();
+    next.id = "t2".into();
+    s.state.tickets.push(next);
+    s.tick().unwrap();
+    assert!(mailbox.join("t1.json").exists());
+    backdate(&mailbox.join("t1.json"), 121);
+    let status = s.command(&request(json!({"op":"status"}))).unwrap();
+    let row = &status["agents"].as_array().unwrap()[0];
+    assert!(row["delivering_seconds"].as_u64().unwrap() >= 121, "{row}");
+    s.tick().unwrap();
+    s.tick().unwrap();
+    // A mod that listed the post before it was withdrawn finds nothing left to claim.
+    assert!(fs::rename(mailbox.join("t1.json"), mailbox.join("t1.claimed")).is_err());
+    assert!(!mailbox.join("t2.json").exists());
+    assert_eq!(s.state.tickets[0].status, "queued");
+    let a = &s.state.agents["eng"];
+    assert!(a.active.is_none() && !a.busy);
+    assert_eq!(a.blocked.as_ref().unwrap().id, "t1");
+    assert_eq!(s.state.reports.len(), 1);
+    let report = &s.state.reports[0];
+    assert_eq!(report.outcome, "blocked");
+    for part in [
+        "Cook eng",
+        "ticket t1",
+        "Claude stopped picking up tickets; ticket requeued. To restart only this cook, keeping its conversation and queue: quit its Claude with /exit in its window (`kitchen attach eng`; close any open dialog first), then run `kitchen open --resume`.",
+    ] {
+        assert!(report.text.contains(part), "{}", report.text);
+    }
+    // Released, the requeued ticket goes first, ahead of the one queued behind it.
+    s.command(&request(json!({"op":"release","name":"eng"})))
+        .unwrap();
+    s.tick().unwrap();
+    assert!(mailbox.join("t1.json").exists());
+    assert!(!mailbox.join("t2.json").exists());
+}
+
+#[test]
+fn a_claim_that_wins_the_race_with_withdrawal_keeps_its_ticket() {
+    let (_home, mut s) = active();
+    let mailbox = idle_with_queued_ticket(&mut s);
+    s.tick().unwrap();
+    backdate(&mailbox.join("t1.json"), 121);
+    let events = s.claude.poll(&s.home, &s.state).unwrap();
+    assert_eq!(events.len(), 1);
+    fs::rename(mailbox.join("t1.json"), mailbox.join("t1.claimed")).unwrap();
+    for (name, fact) in events {
+        s.event(&name, fact);
+    }
+    assert_eq!(s.state.tickets[0].status, "delivering");
+    let a = &s.state.agents["eng"];
+    assert!(a.blocked.is_none() && a.active.as_deref() == Some("t1"));
+    assert!(s.state.reports.is_empty());
 }
 
 #[test]

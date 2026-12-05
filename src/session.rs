@@ -348,6 +348,10 @@ pub enum Lifecycle<'a> {
     Unconfirmed {
         ticket: String,
     },
+    /// A cook's posted ticket has waited `UNCONFIRMED` without its delivery mod claiming it.
+    Unclaimed {
+        ticket: String,
+    },
 }
 
 pub type Events<'a> = Vec<(String, Lifecycle<'a>)>;

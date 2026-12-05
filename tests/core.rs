@@ -704,12 +704,28 @@ fn a_supervisor_crash_mid_delivery_never_resends_a_ticket() {
         state["agents"]["worker"]["busy"] = json!(true);
         fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
         // Nothing posted: a build from before the mailbox sent it, or this one died before posting.
-        // A claim left without its delivery: settling withdrew it, then the supervisor died.
+        // Claimed: the mod took it while the supervisor was down, and its outcome settles it.
         if claimed {
-            fs::create_dir(mailbox.join("uncertain.claimed")).unwrap();
+            fs::write(mailbox.join("uncertain.claimed"), "{}").unwrap();
         }
         let output = k.command().args(["open", "--detach"]).output().unwrap();
         assert!(String::from_utf8_lossy(&output.stderr).contains("attach sous"));
+        if claimed {
+            let state = k.wait(|s| agent(s, "worker")["ready"] == true);
+            assert_eq!(agent(&state, "worker")["active"], "uncertain");
+            assert!(state["reports"].as_array().unwrap().is_empty(), "{state}");
+            fs::write(mailbox.join("uncertain.accepted"), "").unwrap();
+            let state = k.wait(|s| {
+                s["tickets"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["full_id"] == "uncertain" && t["status"] == "delivered")
+            });
+            assert_eq!(agent(&state, "worker")["active"], "uncertain");
+            assert!(state["reports"].as_array().unwrap().is_empty(), "{state}");
+            continue;
+        }
         let state = k.wait(|s| !s["reports"].as_array().unwrap().is_empty());
         let report = &state["reports"][0];
         let received = fs::read_to_string(mailbox.parent().unwrap().join("received.jsonl"))
@@ -851,6 +867,11 @@ fn claude_cooks_skip_project_mcp_servers_the_sous_keeps() {
             "{disabled}"
         );
     }
+    assert_eq!(
+        settings("cook")["enabledPlugins"],
+        json!({"cc-plugin-you-should-know@builtin": false})
+    );
+    assert!(settings("sous").get("enabledPlugins").is_none());
     assert!(
         settings("sous").get("disabledMcpjsonServers").is_none(),
         "{}",

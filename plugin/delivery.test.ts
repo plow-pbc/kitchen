@@ -2,22 +2,32 @@ import { expect, mock, test } from 'claude-code/testing'
 
 const BOX = '/k/agents/x/mailbox'
 
-// A mailbox in memory beneath the mod: file name to contents, folders as ''.
-function mailbox(on: Parameters<Parameters<typeof test>[1]>[1], files: Record<string, string>) {
+// A mailbox in memory beneath the mod: file name to contents. `listed` runs after each listing.
+function mailbox(
+  on: Parameters<Parameters<typeof test>[1]>[1],
+  files: Record<string, string>,
+  listed = (_: Map<string, string>) => {},
+) {
   const box = new Map(Object.entries(files))
   mock.env(on, { KITCHEN_INSTANCE: '/k', KITCHEN_EXECUTION: 'x' })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.version', () => ({ value: { version: 'test' } }))
-  on('fs.list', () => ({
-    value: [...box.keys()].map(name => ({ name, kind: 'file' as const, size: 0, mtimeMs: 0 })),
-  }))
+  on('fs.list', () => {
+    const value = [...box.keys()].map(name => ({ name, kind: 'file' as const, size: 0, mtimeMs: 0 }))
+    listed(box)
+    return { value }
+  })
   on('fs.read', (_, e) => ({ value: box.get(e.path.slice(BOX.length + 1)) ?? '' }))
   on('fs.write', (_, e) => (box.set(e.path.slice(BOX.length + 1), e.text), { value: undefined }))
   on('process.run', (_, e) => {
-    const name = e.argv[1].slice(BOX.length + 1)
-    if (box.has(name)) return { value: { exitCode: 1, stdout: '', stderr: 'File exists' } }
-    box.set(name, '')
-    return { value: { exitCode: 0, stdout: '', stderr: '' } }
+    const [command, ...paths] = e.argv
+    const [from, to] = paths.map(path => path.slice(BOX.length + 1))
+    const ok = { value: { exitCode: 0, stdout: '', stderr: '' } }
+    if (command === '/usr/bin/touch') return ok
+    if (!box.has(from)) return { value: { exitCode: 1, stdout: '', stderr: 'No such file' } }
+    box.set(to, box.get(from) ?? '')
+    box.delete(from)
+    return ok
   })
   return box
 }
@@ -68,4 +78,16 @@ test('a delivery a prompt hook drops is refused with the hook reason', async ($,
   await clock.advance(1000)
   expect(box.get('t1.refused')).toBe('a prompt hook dropped it: blocked by policy')
   expect(box.has('t1.accepted')).toBe(false)
+})
+
+test('a delivery withdrawn after the mod listed it is never claimed or refused', async ($, on) => {
+  const clock = mock.clock(on)
+  // The supervisor withdraws the post between the mod's listing and its claim.
+  const box = mailbox(on, { 't1.json': delivery('withdrawn') }, box => box.delete('t1.json'))
+  const submitted: string[] = []
+  on('prompt.submit', (_, e) => (submitted.push(e.text), { text: e.text }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  expect(submitted).toEqual([])
+  expect([...box.keys()]).toEqual(['ready'])
 })

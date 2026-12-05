@@ -15,9 +15,8 @@ use std::{
     time::Duration,
 };
 
-/// Seconds since kitchen posted the agent's Claude ticket, once it has waited for confirmation
-/// longer than `claude::UNCONFIRMED`. That counts time in the mailbox before a claim, so it can
-/// appear while the claim itself is still within its timeout.
+/// Seconds since kitchen posted the agent's Claude ticket, once it has waited unclaimed longer
+/// than `claude::UNCONFIRMED`.
 fn delivering_seconds(home: &Path, state: &State, a: &Agent) -> Option<u64> {
     let t = state
         .tickets
@@ -1411,6 +1410,27 @@ impl Supervisor {
                     self.state.block_with(name, ticket, reason, text);
                 }
             }
+            // Never claimed, the ticket cannot have run, so it goes back to the head of the queue.
+            // A claim that wins the race keeps the ticket for the claimed path instead.
+            Lifecycle::Unclaimed { ticket } => {
+                if !claude::withdraw(&self.home, a, &ticket) {
+                    return;
+                }
+                a.active = None;
+                if a.prompt.is_none() {
+                    a.busy = false;
+                }
+                if let Some(t) = self.state.tickets.iter_mut().find(|t| t.id == ticket) {
+                    t.status = "queued".into();
+                }
+                let short = crate::state::short(&ticket);
+                let stalled = "Claude stopped picking up tickets; ticket requeued";
+                let text = format!(
+                    "Cook {name} did not take ticket {short} within two minutes. {stalled}. To restart only this cook, keeping its conversation and queue: quit its Claude with /exit in its window (`kitchen attach {name}`; close any open dialog first), then run `kitchen open --resume`."
+                );
+                let reason = format!("{stalled}; restart the cook.");
+                self.state.block_with(name, ticket, reason, text);
+            }
             Lifecycle::Notice { key, text, outcome } => {
                 if outcome == "blocked" {
                     a.paused = Some(text.clone());
@@ -1872,9 +1892,10 @@ impl Supervisor {
         }
         // Hooks may confirm a send or finish a turn while the supervisor is down.
         self.drain_events()?;
-        // Only a send without a confirmed prompt has an uncertain outcome. A posted Claude ticket
-        // stays for the agent's mod. One with nothing posted may have been sent by a build from
-        // before the mailbox, so like any other it is reported, never sent twice.
+        // Only a send without a confirmed prompt has an uncertain outcome. A Claude ticket still
+        // posted, or already claimed, stays for the agent's mod to settle. One with nothing in the
+        // mailbox may have been sent by a build from before it, so like any other it is reported,
+        // never sent twice.
         let active: Vec<_> = self
             .state
             .tickets
@@ -1888,7 +1909,11 @@ impl Supervisor {
                 .agents
                 .values()
                 .find(|a| a.active.as_deref() == Some(&id) && a.backend == Backend::Claude);
-            if claude.is_some_and(|a| claude::posted(&self.home, a, &id)) {
+            let kept = |a: &Agent| {
+                claude::posted(&self.home, a, &id)
+                    || claude::pickup(&self.home, a, &id) != claude::Pickup::Waiting
+            };
+            if claude.is_some_and(kept) {
                 continue;
             }
             let text = format!(
