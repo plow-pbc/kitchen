@@ -47,3 +47,25 @@ test('a submit held past the timeout lets the mailbox go on and still records it
   expect(box.has('t1.accepted')).toBe(true)
   expect(box.has('t1.refused')).toBe(false)
 })
+
+test('a delivery that names another session is refused without a submit', async ($, on) => {
+  const clock = mock.clock(on)
+  const box = mailbox(on, { 't1.json': JSON.stringify({ execution: 'other', text: 'not yours' }) })
+  const submitted: string[] = []
+  on('prompt.submit', (_, e) => (submitted.push(e.text), { text: e.text }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  expect(submitted).toEqual([])
+  expect(box.get('t1.refused')).toBe('the delivery names another session')
+  expect(box.has('t1.accepted')).toBe(false)
+})
+
+test('a delivery a prompt hook drops is refused with the hook reason', async ($, on) => {
+  const clock = mock.clock(on)
+  const box = mailbox(on, { 't1.json': delivery('dropped') })
+  on('prompt.submit', () => ({ drop: 'blocked by policy' }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  expect(box.get('t1.refused')).toBe('a prompt hook dropped it: blocked by policy')
+  expect(box.has('t1.accepted')).toBe(false)
+})
