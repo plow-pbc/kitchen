@@ -3556,66 +3556,6 @@ fn update(k: &Kitchen, exe: &Path, releases: &release::Releases, build: Option<u
 }
 
 #[test]
-fn update_lists_a_paused_claude_that_never_checked_in() {
-    let (k, exe) = installed_kitchen(Kitchen::new());
-    let out = k
-        .command_with(&exe)
-        .args(["open", "--detach"])
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    k.call(&["hire", "worker"]);
-    let state = k.wait(|s| agent(s, "worker")["ready"] == true);
-    let pid = state["supervisor_pid"].as_i64().unwrap() as i32;
-    unsafe { libc::kill(pid, libc::SIGKILL) };
-    wait_for_exit(pid.into());
-    // Rate-limited, and its mod has not checked in; its startup check-in is due in a few seconds.
-    let execution = agent(&state, "worker")["execution"].as_str().unwrap();
-    fs::remove_file(
-        k.instance()
-            .join("agents")
-            .join(execution)
-            .join("mailbox/ready"),
-    )
-    .unwrap();
-    let path = k.instance().join("state.json");
-    let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    let due = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-        + 6;
-    let worker = &mut saved["agents"]["worker"];
-    (
-        worker["paused"],
-        worker["ready"],
-        worker["startup_deadline"],
-    ) = (json!("rate limited"), json!(false), json!(due));
-    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
-    // The sous is still running, so open only starts the supervisor.
-    k.command_with(&exe)
-        .args(["open", "--detach"])
-        .output()
-        .unwrap();
-    let releases = release::Releases::new();
-    releases.release(42, &fs::read(&exe).unwrap());
-    let out = update(&k, &exe, &releases, Some(41));
-    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let warnings = answer["warnings"].as_array().unwrap();
-    assert_eq!(warnings.len(), 1, "{answer}");
-    assert!(
-        warnings[0]
-            .as_str()
-            .unwrap()
-            .contains("worker can't take tickets"),
-        "{answer}"
-    );
-}
-
-/// The installed release, not the binary that downloaded it, restarts the kitchens, and it
-/// restarts every one before checking any: a slow check must not hold the next kitchen on the
-/// old build.
-#[test]
 fn update_restarts_every_kitchen_from_the_new_binary_before_checking_any() {
     use std::os::unix::fs::PermissionsExt;
     let (k, exe) = installed_kitchen(Kitchen::new());
@@ -3709,7 +3649,7 @@ fn update_restarts_every_kitchen_from_the_new_binary_before_checking_any() {
     releases.release(42, script.as_bytes());
     let old = run(next, &["status", "--full"])["supervisor_pid"].clone();
     assert!(old.is_i64(), "{old}");
-    let updating = k
+    let mut updating = k
         .command_with(&exe)
         .arg("update")
         .env("KITCHEN_TEST_UPDATE_URL", &releases.url)
@@ -3738,6 +3678,12 @@ fn update_restarts_every_kitchen_from_the_new_binary_before_checking_any() {
         );
         thread::sleep(Duration::from_millis(50));
     }
+    // The check waits on the paused worker that never checked in; it can't end on its own.
+    thread::sleep(Duration::from_secs(1));
+    assert!(
+        updating.try_wait().unwrap().is_none(),
+        "the check did not wait for the paused worker"
+    );
     let worker: i32 = agent(&state, "worker")["handle"]["Hosted"]
         .as_str()
         .unwrap()
