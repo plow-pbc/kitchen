@@ -7,7 +7,7 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashSet, VecDeque},
     env,
     io::ErrorKind,
     path::Path,
@@ -30,9 +30,9 @@ pub struct Client {
     socket: platform::CodexSocket,
     sequence: u64,
     events: VecDeque<Value>,
-    /// The model of each cook hired with a tier shorthand, by name: the tier's newest, looked up
-    /// when the cook's thread starts or resumes.
-    models: HashMap<String, String>,
+    /// The cooks hired with a tier shorthand whose threads are on the tier's newest model, as
+    /// looked up when the thread started, resumed or last took a ticket on this connection.
+    current: HashSet<String>,
 }
 impl Client {
     pub fn connect() -> Result<Self> {
@@ -82,7 +82,7 @@ impl Client {
             socket: platform::codex_socket(path)?,
             sequence: 0,
             events: VecDeque::new(),
-            models: HashMap::new(),
+            current: HashSet::new(),
         };
         client.request("initialize", json!({"clientInfo":{"name":"kitchen","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))?;
         client.socket.send(Message::Text(
@@ -156,27 +156,27 @@ impl Client {
         let thread = response["thread"]["id"]
             .as_str()
             .context("Codex returned no thread id")?;
-        if let Some(id) = model {
-            self.models.insert(agent.name.clone(), id);
+        if model.is_some() {
+            self.current.insert(agent.name.clone());
         }
         Ok(thread.into())
     }
-    /// The model a cook's turns run on: its tier's looked-up model, or the model ID it was hired
-    /// with. A cook with no model on record, such as one whose last lookup failed, is looked up
-    /// again here and its thread moved to the result, so a catalog that recovers serves it.
-    fn model(&mut self, agent: &Agent) -> Result<Option<String>> {
+    /// Moves a tier cook's thread to its tier's newest model unless it is already there on this
+    /// connection, so one whose last lookup failed is looked up again and a catalog that
+    /// recovers serves it.
+    fn follow_tier(&mut self, agent: &Agent) -> Result<()> {
         let Some(tier) = tier(agent) else {
-            return Ok(agent.model.clone());
+            return Ok(());
         };
-        if let Some(id) = self.models.get(&agent.name) {
-            return Ok(Some(id.clone()));
+        if self.current.contains(&agent.name) {
+            return Ok(());
         }
         let id = self.newest_model(tier)?;
         // Settings, unlike thread/resume, reach a window that already has the thread open.
         let params = json!({"threadId": agent.session, "model": id});
         self.request("thread/settings/update", params)?;
-        self.models.insert(agent.name.clone(), id.clone());
-        Ok(Some(id))
+        self.current.insert(agent.name.clone());
+        Ok(())
     }
     /// The listed model with the highest version in `tier`: gpt-6.2-sol over gpt-6.1-sol and
     /// gpt-6-sol, whatever order Codex lists them in.
@@ -218,10 +218,12 @@ impl Client {
         text: &str,
         writable: &[std::path::PathBuf],
     ) -> Result<String> {
+        self.follow_tier(agent)?;
         let mut params = json!({
             "threadId": agent.session,
             "input": [{"type": "text", "text": text}],
-            "model": self.model(agent)?,
+            // A turn with no model runs on the thread's, which a tier cook's thread already has.
+            "model": if tier(agent).is_some() { None } else { agent.model.as_deref() },
             "effort": agent.effort,
         });
         for (key, value) in turn_access(agent.permissions, writable) {
@@ -247,8 +249,8 @@ impl Client {
             params[key] = value;
         }
         self.request("thread/resume", params)?;
-        self.models.remove(&agent.name);
-        let _ = self.model(agent);
+        self.current.remove(&agent.name);
+        let _ = self.follow_tier(agent);
         Ok(())
     }
     pub fn prepare_ui_resume(&mut self, agent: &Agent) -> Result<()> {

@@ -509,19 +509,28 @@ impl Supervisor {
                 None => Handle::Hosted(self.host.start(launch)?),
             };
         }
-        // A hire that fails leaves the old cook's tickets queued for the next one.
-        if self.state.agents.contains_key(name) {
-            self.interrupt(name, "agent replaced before completing its tickets");
-        }
+        let replaced = self.state.agents.contains_key(name);
         if hired.is_none() {
             // The conversation already exists outside kitchen, so save it before its first turn.
-            self.state.agents.insert(name.into(), agent.clone());
+            let old = self.state.agents.insert(name.into(), agent.clone());
             self.save()?;
             let turn = adapter(&mut self.claude, &mut self.codex, &mut self.agy, backend)
-                .bootstrap(&self.home, &agent)?;
+                .bootstrap(&self.home, &agent);
+            if turn.is_err() {
+                match old {
+                    Some(old) => self.state.agents.insert(name.into(), old),
+                    None => self.state.agents.remove(name),
+                };
+                self.save()?;
+            }
+            let turn = turn?;
             agent.last_observed_turn = Some(turn.clone());
             agent.prompt = Some(turn);
             agent.busy = true;
+        }
+        // A hire that fails leaves the old cook and its queued tickets for the next one.
+        if replaced {
+            self.interrupt(name, "agent replaced before completing its tickets");
         }
         let foreground = terminal.and(hired);
         let view = agent.handle.view(&*self.host);

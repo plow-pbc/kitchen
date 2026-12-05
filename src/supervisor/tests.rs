@@ -1109,8 +1109,10 @@ fn a_codex_reconnect_looks_up_a_tier_cooks_model_again() {
         s.codex.client().unwrap().start_turn(&a, "go", &[]).unwrap();
     }
     let requests = mock.requests();
-    let turns = requests.iter().filter(|r| r["method"] == "turn/start");
-    let models: Vec<_> = turns.map(|r| r["params"]["model"].clone()).collect();
+    let moves = requests
+        .iter()
+        .filter(|r| r["method"] == "thread/settings/update");
+    let models: Vec<_> = moves.map(|r| r["params"]["model"].clone()).collect();
     assert_eq!(models, ["gpt-6.2-sol", "gpt-6.10-sol"]);
 }
 #[test]
