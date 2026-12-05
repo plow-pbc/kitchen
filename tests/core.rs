@@ -1995,7 +1995,7 @@ fn codex_names_and_archives_threads_and_expands_model_shorthand() {
     assert!(
         requests
             .iter()
-            .any(|r| r["method"] == "turn/start" && r["params"]["model"] == "gpt-6.2-astra")
+            .any(|r| r["method"] == "thread/start" && r["params"]["model"] == "gpt-6.2-astra")
     );
     drop(k);
 }
@@ -2035,12 +2035,13 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     // One lookup, two pages, serves the whole hire.
     assert_eq!(models("model/list").len(), 2);
     assert_eq!(models("thread/start"), ["gpt-6.2-sol"]);
-    assert_eq!(models("turn/start"), ["gpt-6.2-sol"]);
+    // Turns run on the thread's model, so they name none.
+    assert_eq!(models("turn/start"), [Value::Null]);
 
     mock.release("gpt-6.10-sol");
     resume();
     report("after the release");
-    assert_eq!(models("turn/start"), ["gpt-6.2-sol", "gpt-6.10-sol"]);
+    assert_eq!(models("turn/start").len(), 2);
     // The thread's settings move to it, so turns typed in its window use it too.
     let updates = models("thread/settings/update");
     assert_eq!(updates.last().unwrap(), "gpt-6.10-sol");
@@ -2066,8 +2067,9 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     // settings to it as a resume does, and runs.
     mock.reject(&[]);
     assert_eq!(report("catalog back")["outcome"], "completed");
-    assert_eq!(models("turn/start").last().unwrap(), "gpt-6.10-sol");
-    assert_eq!(models("thread/settings/update").len(), updates.len() + 1);
+    let moved = models("thread/settings/update");
+    assert_eq!(moved[updates.len()..], ["gpt-6.10-sol"]);
+    assert!(models("turn/start").iter().all(Value::is_null));
 
     let out = k
         .command()
@@ -2082,7 +2084,7 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
 }
 
 #[test]
-fn a_codex_tier_with_no_listed_model_refuses_the_rehire_and_keeps_the_old_cooks_tickets() {
+fn a_failed_codex_rehire_keeps_the_old_cook_and_its_tickets() {
     let k = Kitchen::new();
     let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
     k.open();
@@ -2099,33 +2101,50 @@ fn a_codex_tier_with_no_listed_model_refuses_the_rehire_and_keeps_the_old_cooks_
     unsafe {
         libc::kill(pid, libc::SIGKILL);
     }
-    k.wait(|s| agent(s, "worker")["ready"] == false);
-    let out = k
-        .command()
-        .args(["hire", "worker", "--backend", "codex", "--model", "luna"])
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    assert!(
-        String::from_utf8_lossy(&out.stderr)
-            .contains("Codex lists no luna model. To choose a model explicitly, pass its ID to kitchen hire --model.")
-    );
-    // A thread that fails to start after the lookup succeeds refuses the rehire the same way.
-    mock.reject(&["thread/start"]);
-    let out = k
-        .command()
-        .args(["hire", "worker", "--backend", "codex", "--model", "sol"])
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
+    let old = k.wait(|s| agent(s, "worker")["ready"] == false);
+    let archives = || {
+        let requests = mock.requests();
+        requests
+            .iter()
+            .filter(|r| r["method"] == "thread/archive")
+            .count()
+    };
+    // Any step of the replacement's start that fails, through its role's first turn, refuses
+    // the rehire and leaves the old cook and its queue as they were. A thread Codex refused a
+    // role turn for is archived.
+    for (tier, rejected, error, archived) in [
+        ("luna", "", "pass its ID to kitchen hire --model", 0),
+        ("sol", "thread/start", "rejected thread/start", 0),
+        ("sol", "thread/name/set", "rejected thread/name/set", 1),
+        ("sol", "turn/start", "rejected turn/start", 1),
+    ] {
+        let before = archives();
+        mock.reject(&[rejected]);
+        let out = k
+            .command()
+            .args(["hire", "worker", "--backend", "codex", "--model", tier])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && stderr.contains(error), "{stderr}");
+        let s = k.call(&["status", "--full"]);
+        assert_eq!(agent(&s, "worker")["backend"], "claude", "{rejected}");
+        let ticket = s["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == queued);
+        assert_eq!(ticket.unwrap()["status"], "queued", "{rejected}: {s}");
+        assert_eq!(archives(), before + archived, "{rejected}");
+    }
+    // A rehire that succeeds reports the old cook's tickets under the old cook's execution.
+    mock.reject(&[]);
+    k.call(&["hire", "worker", "--backend", "codex", "--model", "sol"]);
     let s = k.call(&["status", "--full"]);
-    assert_eq!(agent(&s, "worker")["backend"], "claude");
-    let ticket = s["tickets"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["id"] == queued);
-    assert_eq!(ticket.unwrap()["status"], "queued", "{s}");
+    let reports = s["reports"].as_array().unwrap();
+    let report = reports.iter().find(|r| r["ticket"] == queued).unwrap();
+    assert_eq!(report["outcome"], "interrupted", "{report}");
+    assert_eq!(report["execution"], agent(&old, "worker")["execution"]);
     k.call(&["close"]);
 }
 
