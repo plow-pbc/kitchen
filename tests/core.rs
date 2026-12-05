@@ -21,11 +21,7 @@ struct Kitchen {
 }
 impl Kitchen {
     fn new() -> Self {
-        Self::new_in(
-            &std::env::var_os("KITCHEN_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(std::env::temp_dir),
-        )
+        Self::new_in(&std::env::temp_dir())
     }
     fn new_in(base: &Path) -> Self {
         let home = tempfile::Builder::new()
@@ -49,9 +45,17 @@ impl Kitchen {
     }
     fn command_with(&self, program: &Path) -> Command {
         let mut c = Command::new(program);
-        // Run from a Rex terminal, kitchen open would report to it.
-        c.env_remove("KITCHEN_INSTANCE")
-            .env_remove("OSC7577_TOKEN")
+        // Nothing from the shell running the tests reaches kitchen: not an outer kitchen's
+        // variables, the developer's Claude or Codex settings, or a Rex terminal to report to.
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("KITCHEN_") {
+                c.env_remove(key);
+            }
+        }
+        c.env_remove("OSC7577_TOKEN")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CODEX_HOME")
+            .env("HOME", self.home.path())
             .env("KITCHEN_RUNTIME_DIR", runtime::test_runtime())
             .env("KITCHEN_HOME", self.home.path())
             .env(
@@ -582,15 +586,9 @@ fn confirmed_delivery_survives_restart() {
         } else {
             thread::sleep(Duration::from_millis(50));
         }
-        let output = Command::new(k.instance().join("bin/kitchen"))
+        let output = k
+            .command_with(&k.instance().join("bin/kitchen"))
             .args(["open", "--detach"])
-            .env("KITCHEN_RUNTIME_DIR", runtime::test_runtime())
-            .env("KITCHEN_HOME", k.home.path())
-            .env(
-                "KITCHEN_TEST_AGENT",
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/agent.py"),
-            )
-            .current_dir(&k.cwd)
             .output()
             .unwrap();
         assert!(!output.status.success());
@@ -1560,6 +1558,8 @@ fn outside_agent_resolves_git_projects_and_lists_kitchens() {
         ] {
             assert!(
                 Command::new("git")
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
                     .current_dir(&repo)
                     .args(args)
                     .status()
@@ -3137,6 +3137,8 @@ fn statusline_context_is_used_for_status_and_report_snapshots() {
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .args(["-c", "user.name=t", "-c", "user.email=t@t"])
         .args(args)
         .current_dir(dir)

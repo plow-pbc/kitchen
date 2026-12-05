@@ -311,10 +311,7 @@ fn serve(stream: UnixStream, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>, di
 
 #[test]
 fn handshake_allows_a_scheduled_client_to_resume() {
-    let home = tempfile::tempdir_in(
-        std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| std::env::temp_dir().into()),
-    )
-    .unwrap();
+    let home = tempfile::tempdir().unwrap();
     let path = home.path().join("codex.sock");
     let _server = Server::start(&path);
     let stream = UnixStream::connect(path).unwrap();

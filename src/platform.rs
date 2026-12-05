@@ -586,10 +586,7 @@ mod tests {
     }
     #[test]
     fn the_kitchen_lock_outlasts_the_kitchen_folder_and_excludes_a_second_holder() {
-        let root = tempfile::tempdir_in(
-            std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| std::env::temp_dir().into()),
-        )
-        .unwrap();
+        let root = tempfile::tempdir().unwrap();
         let home = root.path().join("kitchens/k1");
         fs::create_dir_all(&home).unwrap();
         let held = lock_kitchen(&home, Duration::ZERO).unwrap();
@@ -606,10 +603,7 @@ mod tests {
     }
     #[test]
     fn endpoint_lock_and_stale_cleanup() {
-        let root = tempfile::tempdir_in(
-            std::env::var_os("KITCHEN_HOME").unwrap_or_else(|| std::env::temp_dir().into()),
-        )
-        .unwrap();
+        let root = tempfile::tempdir().unwrap();
         // The lifecycle lock lives in <root>/locks, so the kitchen sits at <root>/kitchens/<id>.
         let home = tempfile::TempDir::new_in({
             let kitchens = root.path().join("kitchens");
