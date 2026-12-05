@@ -45,16 +45,9 @@ impl Kitchen {
     }
     fn command_with(&self, program: &Path) -> Command {
         let mut c = Command::new(program);
-        // Nothing from the shell running the tests reaches kitchen: not an outer kitchen's
-        // variables, the developer's Claude or Codex settings, or a Rex terminal to report to.
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("KITCHEN_") {
-                c.env_remove(key);
-            }
-        }
-        c.env_remove("OSC7577_TOKEN")
-            .env_remove("CLAUDE_CONFIG_DIR")
-            .env_remove("CODEX_HOME")
+        // Nothing from the shell running the tests reaches kitchen but the tools on its PATH.
+        c.env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
             .env("HOME", self.home.path())
             .env("KITCHEN_RUNTIME_DIR", runtime::test_runtime())
             .env("KITCHEN_HOME", self.home.path())
@@ -1547,26 +1540,16 @@ fn outside_agent_resolves_git_projects_and_lists_kitchens() {
     for name in ["repo-a", "repo-b"] {
         let repo = k.home.path().join(name);
         fs::create_dir(&repo).unwrap();
-        for args in [
-            vec!["init", "-q"],
-            vec![
+        git(&repo, &["init", "-q"]);
+        git(
+            &repo,
+            &[
                 "remote",
                 "add",
                 "origin",
                 "git@example.test:team/shared.git",
             ],
-        ] {
-            assert!(
-                Command::new("git")
-                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                    .env("GIT_CONFIG_NOSYSTEM", "1")
-                    .current_dir(&repo)
-                    .args(args)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-        }
+        );
         let nested = repo.join("nested");
         fs::create_dir(&nested).unwrap();
         assert!(
@@ -3147,6 +3130,8 @@ fn statusline_context_is_used_for_status_and_report_snapshots() {
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .args(["-c", "user.name=t", "-c", "user.email=t@t"])
