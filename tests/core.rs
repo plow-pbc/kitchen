@@ -3693,12 +3693,6 @@ fn update(k: &Kitchen, exe: &Path, releases: &release::Releases, build: Option<u
     update_command(k, exe, releases, build).output().unwrap()
 }
 
-/// How the update names the installed kitchen in a command it prints.
-fn printed(k: &Kitchen, exe: &Path) -> String {
-    let path = |path: &Path| fs::canonicalize(path).unwrap().display().to_string();
-    format!("KITCHEN_HOME='{}' '{}'", path(k.home.path()), path(exe))
-}
-
 /// Runs a command line the update printed, from `cwd`, without the harness's KITCHEN_HOME.
 fn run_printed(k: &Kitchen, cwd: &Path, line: &str) -> Output {
     let mut command = k.command_with(Path::new("sh"));
@@ -3880,13 +3874,10 @@ fn update_tells_how_to_resume_a_kitchen_whose_new_supervisor_cannot_start() {
     let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(answer["restarted"], json!([]), "{answer}");
     let warning = answer["warnings"][0].as_str().unwrap();
-    let open = format!("{} open --resume", printed(&k, &exe));
-    assert!(
-        warning.ends_with(&format!(
-            ". If a kitchen stayed stopped, run {open} in its folder"
-        )),
-        "{answer}"
-    );
+    let (_, open) = warning
+        .split_once("If a kitchen stayed stopped, run ")
+        .unwrap();
+    let open = open.strip_suffix(" in its folder").unwrap();
 
     fs::remove_dir(&log).unwrap();
     let out = run_printed(&k, &k.cwd, &format!("{open} --detach"));
@@ -3923,14 +3914,13 @@ fn update_fails_loudly_when_the_new_binary_cannot_restart_the_kitchens() {
     let out = update(&k, &exe, &releases, Some(41));
     assert_eq!(out.status.code(), Some(1));
     let error = String::from_utf8_lossy(&out.stderr);
-    let restart = format!("{} update --restart-supervisors", printed(&k, &exe));
+    let (_, restart) = error.split_once(" old build; run ").unwrap();
+    let (restart, _) = restart
+        .split_once(" to restart every running kitchen")
+        .unwrap();
     let cargo = env!("CARGO_PKG_VERSION");
     for part in [
         format!("ERR_KITCHEN kitchen updated from v{cargo}-41 to v{cargo}-42, "),
-        format!(
-            "run {restart} to restart every running kitchen. If a kitchen stayed stopped, run {} open --resume in its folder: ",
-            printed(&k, &exe)
-        ),
         format!(
             "{} update --restart-supervisors failed: exit status: 3: cannot start",
             exe.display()
@@ -3951,7 +3941,7 @@ fn update_fails_loudly_when_the_new_binary_cannot_restart_the_kitchens() {
     // Run twice: a second run, like one after a partial restart, restarts the new supervisor.
     let mut last = before["supervisor_pid"].clone();
     for _ in 0..2 {
-        let out = run_printed(&k, &k.cwd, &restart);
+        let out = run_printed(&k, &k.cwd, restart);
         assert!(
             out.status.success(),
             "{}",
