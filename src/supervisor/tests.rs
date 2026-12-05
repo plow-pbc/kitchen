@@ -805,6 +805,15 @@ fn startup_attention_reports_once_without_reading_the_screen_and_stale_press_nev
     let typed = s.command(&request(typing("Ready"))).unwrap();
     assert!(!typed.to_string().contains("s3cret"), "{typed}");
     assert_eq!(presses.get(), 2);
+    for text in ["code\n", "a\rb"] {
+        let lines = json!({"op":"type","name":"eng","text":text,"expect":"Ready"});
+        let error = s.command(&request(lines)).unwrap_err().to_string();
+        assert!(
+            error.contains("one line") && error.contains("press"),
+            "{error}"
+        );
+    }
+    assert_eq!(presses.get(), 2);
     fs::create_dir_all(s.home.join("agents/main-session/mailbox")).unwrap();
     fs::write(s.home.join("agents/main-session/mailbox/ready"), "").unwrap();
     s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"SessionStart"}}), "test-event");

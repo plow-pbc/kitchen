@@ -64,22 +64,9 @@ fn program() -> std::ffi::OsString {
     }
 }
 
-/// Whether kitchen `home` runs its agents in Rex. A kitchen keeps the host its saved agents run
-/// in until it closes, whatever the setting says now; one with none yet follows its Rex session,
-/// then `host = "rex"`. Broken settings choose tmux here; open and hire report them.
-pub fn chosen(home: &Path) -> bool {
-    let state: Option<Value> = fs::read(home.join("state.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-    let hosted = state.as_ref().and_then(|state| {
-        let agents = state["agents"].as_object()?;
-        agents.values().find_map(|a| a["handle"]["Hosted"].as_str())
-    });
-    if let Some(handle) = hosted {
-        return parse(handle).is_ok();
-    }
-    fs::read_to_string(home.join(RECORD)).is_ok_and(|id| !id.trim().is_empty())
-        || crate::settings::for_kitchen(home).is_ok_and(|s| s.host == crate::settings::Host::Rex)
+/// Whether `handle` is one this host made.
+pub fn is_handle(handle: &str) -> bool {
+    parse(handle).is_ok()
 }
 
 const RECORD: &str = "rex-host";
@@ -349,14 +336,14 @@ impl Host for RexHost {
     fn attach(&self, handle: &str) -> Result<Vec<String>> {
         let t = parse(handle)?;
         let view = self.api("session.view", &json!({ "session_id": t.session }))?;
-        let block = json!(t.block);
+        let holds = |window: &&Value| {
+            let layers = window["layers"].as_array().into_iter().flatten();
+            let mut blocks = layers.flat_map(|l| l["blocks"].as_array().into_iter().flatten());
+            blocks.any(|b| b["block_id"] == t.block)
+        };
         let window = view["windows"]
             .as_array()
-            .and_then(|windows| {
-                windows
-                    .iter()
-                    .find(|w| w.to_string().contains(&block.to_string()))
-            })
+            .and_then(|windows| windows.iter().find(holds))
             .and_then(|w| w["window_id"].as_str())
             .context("the agent's Rex tab is gone")?;
         self.select(t.session, Some(window))
@@ -405,11 +392,6 @@ impl Host for RexHost {
         Ok(())
     }
     fn type_text(&self, handle: &str, text: &str) -> Result<()> {
-        if text.contains(['\n', '\r']) {
-            bail!(
-                "type takes one line of text; send Enter with kitchen press NAME Enter --expect TEXT"
-            );
-        }
         let t = self.current(handle)?;
         // A paste event, which Rex brackets when the program asks for bracketed paste.
         self.api(
@@ -450,7 +432,7 @@ case "$2 $3 $4 $5" in
 "api call session.new_window -") echo '{"window_id":"window:b","block_ids":["block:b"]}' ;;
 "api call session.view -")
   if [ -e "$dir/destroyed" ]; then echo 'Error: session session:s not found (status=404 code=session_not_found)' >&2; exit 1; fi
-  echo '{"windows":[{"window_id":"window:a","layout":{"block":{"block_id":"block:a"}}},{"window_id":"window:b","layout":{"block":{"block_id":"block:b"}}}]}' ;;
+  echo '{"windows":[{"window_id":"window:a","layers":[{"blocks":[{"block_id":"block:a"}]}]},{"window_id":"window:b","layers":[{"blocks":[{"block_id":"block:c"},{"block_id":"block:b"}]}]}]}' ;;
 "api call session.destroy -") touch "$dir/destroyed"; echo '{}' ;;
 "api call client.list -")
   far='{"client_id":"client:far","info":{"kind":"app"},"principal":{"transport":"tailscale"}}'
@@ -481,6 +463,7 @@ esac
             fs::set_permissions(&rex, fs::Permissions::from_mode(0o755)).unwrap();
             let login = Command::new("sh")
                 .args(["-c", "sleep 60; :"])
+                .stderr(std::process::Stdio::null())
                 .spawn()
                 .unwrap();
             fs::write(dir.path().join("login"), login.id().to_string()).unwrap();
@@ -573,7 +556,6 @@ esac
         fake.host.press(&h, "G").unwrap();
         assert!(fake.host.press(&h, "F1").is_err());
         fake.host.type_text(&h, "a secret").unwrap();
-        assert!(fake.host.type_text(&h, "two\nlines").is_err());
         let calls = fake.calls();
         assert!(calls.contains(&"--autostart=false send-key -b block:a enter".into()));
         assert!(calls.contains(&"--autostart=false send -b block:a G".into()));
@@ -700,50 +682,73 @@ esac
             fake.input("session.destroy"),
             json!({"session_id":"session:s"})
         );
-        assert!(!chosen(fake.dir.path()));
         assert!(fake.host.attach_kitchen().is_err());
     }
 
     #[test]
-    fn a_kitchen_keeps_the_host_its_agents_run_in() {
+    fn a_kitchen_keeps_the_host_it_was_first_given() {
+        use crate::{settings::Host, supervisor::host_choice};
         let root = tempfile::tempdir().unwrap();
-        let (home, project) = (root.path().join("kitchens/k"), root.path().join("project"));
-        fs::create_dir_all(&home).unwrap();
+        let project = root.path().join("project");
         fs::create_dir_all(project.join(".kitchen")).unwrap();
-        let saved = json!({"name":"project","cwd":project});
-        fs::write(home.join("project.json"), saved.to_string()).unwrap();
         let config = project.join(".kitchen/config.toml");
-        for (global, local, rex) in [
-            (None, None, false),
-            (Some("host = \"rex\""), None, true),
-            (Some("host = \"rex\""), Some("host = \"tmux\""), false),
-            (None, Some("host = \"rex\""), true),
-            (None, Some("host = \"bogus\""), false),
+        let kitchen =
+            |id: &str, global: Option<&str>, local: Option<&str>, handle: Option<&str>| {
+                let home = root.path().join("kitchens").join(id);
+                fs::create_dir_all(&home).unwrap();
+                let saved = json!({"name":"project","cwd":project});
+                fs::write(home.join("project.json"), saved.to_string()).unwrap();
+                let _ = fs::remove_file(root.path().join("config.toml"));
+                let _ = fs::remove_file(&config);
+                if let Some(text) = global {
+                    fs::write(root.path().join("config.toml"), text).unwrap();
+                }
+                if let Some(text) = local {
+                    fs::write(&config, text).unwrap();
+                }
+                if let Some(handle) = handle {
+                    let cook = json!({"handle": {"Hosted": handle}});
+                    let state = json!({"agents": {"sous": {"handle": "Starting"}, "cook": cook}});
+                    fs::write(home.join("state.json"), state.to_string()).unwrap();
+                }
+                home
+            };
+        let rex = Some("host = \"rex\"");
+        let tmux = Some("host = \"tmux\"");
+        for (id, global, local, handle, host) in [
+            ("default", None, None, None, Host::Tmux),
+            ("global", rex, None, None, Host::Rex),
+            ("project-over-global", rex, tmux, None, Host::Tmux),
+            ("project", None, rex, None, Host::Rex),
+            // Saved before the choice was kept: the agents' own host wins over the setting.
+            ("running-tmux", rex, None, Some("%3:4242"), Host::Tmux),
+            (
+                "running-rex",
+                None,
+                tmux,
+                Some("session:s|block:a|4242|7"),
+                Host::Rex,
+            ),
         ] {
-            let _ = fs::remove_file(root.path().join("config.toml"));
+            let home = kitchen(id, global, local, handle);
+            assert_eq!(host_choice(&home).unwrap(), host, "{id}");
+            // Changing the setting later doesn't move a kitchen that has chosen.
+            let flipped = if host == Host::Rex { tmux } else { rex };
+            fs::write(root.path().join("config.toml"), flipped.unwrap()).unwrap();
             let _ = fs::remove_file(&config);
-            if let Some(text) = global {
-                fs::write(root.path().join("config.toml"), text).unwrap();
-            }
-            if let Some(text) = local {
-                fs::write(&config, text).unwrap();
-            }
-            assert_eq!(chosen(&home), rex, "{global:?} {local:?}");
+            assert_eq!(
+                host_choice(&home).unwrap(),
+                host,
+                "{id} after the setting changed"
+            );
         }
-        fs::write(home.join(RECORD), "session:s").unwrap();
-        assert!(chosen(&home), "a Rex session outlasts the setting");
-        let state = |handle: &str| {
-            let agent = json!({"handle": {"Hosted": handle}});
-            let state =
-                json!({"version": 1, "agents": {"sous": {"handle": "Starting"}, "cook": agent}});
-            fs::write(home.join("state.json"), state.to_string()).unwrap();
-        };
-        // A tmux kitchen that is told to use Rex while its agents run keeps tmux, and its hooks.
+        let broken = kitchen("broken", None, Some("host = \"bogus\""), None);
+        assert_eq!(host_choice(&broken).unwrap(), Host::Tmux);
         fs::write(&config, "host = \"rex\"").unwrap();
-        state("%3:4242");
-        assert!(!chosen(&home));
-        fs::write(&config, "host = \"tmux\"").unwrap();
-        state("session:s|block:a|4242|7");
-        assert!(chosen(&home));
+        assert_eq!(
+            host_choice(&broken).unwrap(),
+            Host::Rex,
+            "chosen once settings read"
+        );
     }
 }

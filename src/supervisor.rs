@@ -1059,6 +1059,13 @@ impl Supervisor {
                     .agents
                     .get(name)
                     .with_context(|| self.unknown_agent(name))?;
+                // A line break would submit before the separate Enter in agents that don't take
+                // pastes.
+                if matches!(request, Request::Type { .. }) && input.contains(['\n', '\r']) {
+                    bail!(
+                        "type takes one line of text; send Enter with kitchen press NAME Enter --expect TEXT"
+                    );
+                }
                 let screen = a.handle.screen(&*self.host, false)?;
                 if expect.is_empty() || !screen.contains(expect) {
                     bail!(
@@ -1945,8 +1952,40 @@ struct Profile {
     effort: Option<String>,
     permissions: Permissions,
 }
+/// The host kitchen `home` runs its agents in. The first call saves it with the kitchen, and
+/// hooks and restarts read that from then on, so a changed setting applies to kitchens opened
+/// after it. A kitchen saved before the choice was kept takes the host its saved agents run in.
+pub fn host_choice(home: &Path) -> Result<crate::settings::Host> {
+    use crate::settings::Host;
+    let path = home.join("host");
+    if let Ok(saved) = fs::read_to_string(&path) {
+        return Ok(if saved.trim() == "rex" {
+            Host::Rex
+        } else {
+            Host::Tmux
+        });
+    }
+    let state: Option<Value> = fs::read(home.join("state.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let saved = state.as_ref().and_then(|state| {
+        let agents = state["agents"].as_object()?;
+        agents.values().find_map(|a| a["handle"]["Hosted"].as_str())
+    });
+    let host = match saved {
+        Some(handle) if crate::rex_host::is_handle(handle) => Host::Rex,
+        Some(_) => Host::Tmux,
+        // Open and hire report broken settings; the choice waits until they can be read.
+        None => match crate::settings::for_kitchen(home) {
+            Ok(settings) => settings.host,
+            Err(_) => return Ok(Host::Tmux),
+        },
+    };
+    platform::atomic(&path, if host == Host::Rex { b"rex" } else { b"tmux" })?;
+    Ok(host)
+}
 pub fn host(home: &Path) -> Result<Box<dyn Host>> {
-    let host: Box<dyn Host> = if crate::rex_host::chosen(home) {
+    let host: Box<dyn Host> = if host_choice(home)? == crate::settings::Host::Rex {
         Box::new(crate::rex_host::RexHost::new(home)?)
     } else {
         Box::new(crate::host::Multiplexer::new(home)?)

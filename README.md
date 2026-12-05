@@ -126,8 +126,8 @@ Agents run in tmux by default. To run a kitchen's agents as tabs of a [Rex](http
 session instead, with no tmux involved, put `host = "rex"` in the project's `.kitchen/config.toml` (or in
 `~/.kitchen/config.toml` for every kitchen) before opening it. Each kitchen gets its own Rex session, named
 `kitchen NAME`, with one tab per agent, and `kitchen attach NAME` shows that agent's tab in the Rex app on this Mac.
-A running kitchen keeps the host its agents started in until it closes, so the setting applies to kitchens
-opened after it changes. Restarting or updating Rex ends its tabs and the agents in
+Each kitchen keeps the host it first started agents in until it closes, so a changed setting applies to
+kitchens opened after it. Restarting or updating Rex ends its tabs and the agents in
 them.
 
 ## Where things live
