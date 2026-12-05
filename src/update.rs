@@ -18,7 +18,7 @@ use std::{
     fs,
     io::Write,
     os::unix::{fs::PermissionsExt, io::AsRawFd},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::LazyLock,
     time::{Duration, Instant},
@@ -146,10 +146,15 @@ fn verify(key: &PublicKey, bytes: &[u8], signature: &[u8], comment: Option<&str>
 }
 
 /// `kitchen update`: replaces the running executable, then restarts the
-/// supervisors of the kitchens under `root`.
-pub fn run(root: &Path) -> Result<Value> {
+/// supervisors of the kitchens under `root`. With `restart_only`, the newly
+/// installed binary runs only that restart, for the update that installed it.
+pub fn run(root: &Path, restart_only: bool) -> Result<Value> {
     let exe = fs::canonicalize(std::env::current_exe()?)
         .context("cannot find this kitchen executable")?;
+    if restart_only {
+        let (restarted, warnings) = restart_supervisors(root, &exe);
+        return Ok(json!({"restarted":restarted,"warnings":warnings}));
+    }
     if build()
         .and_then(|build| build.parse::<u64>().ok())
         .is_none()
@@ -160,7 +165,13 @@ pub fn run(root: &Path) -> Result<Value> {
     }
     let mut result = update(&Source::releases()?, &exe)?;
     let (restarted, warnings) = if result["updated"] == true {
-        restart_supervisors(root, &exe)
+        restart_from(root, &exe).with_context(|| {
+            format!(
+                "kitchen updated from {} to {}, but kitchens may still run the old build; run kitchen update --restart-supervisors to restart every running kitchen. If a kitchen stayed stopped, run kitchen open --resume in its folder",
+                result["from"].as_str().unwrap_or_default(),
+                result["to"].as_str().unwrap_or_default()
+            )
+        })?
     } else {
         (Vec::new(), Vec::new())
     };
@@ -302,14 +313,41 @@ fn check_ins(home: &Path, name: &str, window: Duration) -> Vec<String> {
         .collect()
 }
 
+/// Has the newly installed `exe` restart the supervisors, so it checks them in its own format,
+/// which this older build may not read.
+fn restart_from(root: &Path, exe: &Path) -> Result<(Vec<String>, Vec<String>)> {
+    #[derive(Deserialize)]
+    struct Pass {
+        restarted: Vec<String>,
+        warnings: Vec<String>,
+    }
+    let pass = Command::new(exe)
+        .args(["update", "--restart-supervisors"])
+        .env("KITCHEN_HOME", root)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(anyhow::Error::from)
+        .and_then(|out| {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if !out.status.success() {
+                bail!("{}: {}", out.status, stderr.trim());
+            }
+            serde_json::from_slice::<Pass>(&out.stdout)
+                .with_context(|| format!("its answer is not valid: {}", stderr.trim()))
+        })
+        .with_context(|| format!("{} update --restart-supervisors failed", exe.display()))?;
+    Ok((pass.restarted, pass.warnings))
+}
+
 /// Stops each running supervisor under `root` and starts it again from
 /// `exe`. Agents are left running; the new supervisor picks them up from
-/// saved state. Returns the restarted kitchens' names, and warnings for any
-/// that could not be restarted.
+/// saved state. Every kitchen is restarted before any is checked, so a slow check doesn't leave
+/// the rest on the old build. Returns the restarted kitchens' names, and warnings for any that
+/// could not be restarted or checked.
 fn restart_supervisors(root: &Path, exe: &Path) -> (Vec<String>, Vec<String>) {
-    let (mut restarted, mut warnings) = (Vec::new(), Vec::new());
+    let (mut restarted, mut warnings) = (Vec::<(PathBuf, String)>::new(), Vec::new());
     let Ok(entries) = fs::read_dir(root.join("kitchens")) else {
-        return (restarted, warnings);
+        return (Vec::new(), warnings);
     };
     let mut homes: Vec<_> = entries
         .flatten()
@@ -368,13 +406,20 @@ fn restart_supervisors(root: &Path, exe: &Path) -> (Vec<String>, Vec<String>) {
             continue;
         }
         if let Err(err) = crate::ensure_supervisor(&home, exe) {
-            warnings.push(format!("{name}: {err:#}"));
+            warnings.push(format!(
+                "{name}: {err:#}. If a kitchen stayed stopped, run kitchen open --resume in its folder"
+            ));
             continue;
         }
-        warnings.extend(check_ins(&home, &name, Duration::from_secs(60)));
-        restarted.push(name);
+        restarted.push((home, name));
     }
-    (restarted, warnings)
+    for (home, name) in &restarted {
+        warnings.extend(check_ins(home, name, Duration::from_secs(60)));
+    }
+    (
+        restarted.into_iter().map(|(_, name)| name).collect(),
+        warnings,
+    )
 }
 
 #[cfg(test)]
