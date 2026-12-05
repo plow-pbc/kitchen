@@ -2034,8 +2034,11 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
             .any(|r| r["ticket"] == ticket)
     });
     assert_eq!(turn_models(), ["gpt-6.2-sol", "gpt-6.10-sol"]);
-    // The thread resumes on it, so turns typed in its window use it too.
-    assert_eq!(models("thread/resume").last().unwrap(), "gpt-6.10-sol");
+    // The thread's settings move to it, so turns typed in its window use it too.
+    assert_eq!(
+        models("thread/settings/update").last().unwrap(),
+        "gpt-6.10-sol"
+    );
 
     // A lookup that fails after a resume refuses the ticket and keeps the conversation.
     mock.reject(&["model/list"]);
@@ -2069,6 +2072,16 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
             .iter()
             .all(|r| r["method"] != "thread/archive")
     );
+    // Once the catalog recovers, the next ticket looks the model up again and runs.
+    mock.reject(&[]);
+    let ticket = k.call(&["ticket", "worker", "catalog back"])["ticket"].clone();
+    k.wait(|s| {
+        let reports = s["reports"].as_array().unwrap();
+        reports
+            .iter()
+            .any(|r| r["ticket"] == ticket && r["outcome"] == "completed")
+    });
+    assert_eq!(turn_models().last().unwrap(), "gpt-6.10-sol");
 
     let out = k
         .command()

@@ -31,8 +31,8 @@ pub struct Client {
     sequence: u64,
     events: VecDeque<Value>,
     /// The model of each cook hired with a tier shorthand, by name: the tier's newest, looked up
-    /// when the cook's thread starts or resumes, or why that lookup failed.
-    models: HashMap<String, Result<String, String>>,
+    /// when the cook's thread starts or resumes.
+    models: HashMap<String, String>,
     /// The model the hire check just looked up, for the thread that hire starts.
     hired: Option<String>,
 }
@@ -148,11 +148,12 @@ impl Client {
     }
     pub fn start_thread(&mut self, agent: &Agent, environment: Value) -> Result<String> {
         if let (Some(_), Some(id)) = (tier(agent), self.hired.take()) {
-            self.models.insert(agent.name.clone(), Ok(id));
+            self.models.insert(agent.name.clone(), id);
         }
-        let model = self.model(agent).ok();
-        let mut params =
-            json!({"cwd":agent.cwd,"ephemeral":false,"config":environment,"model":model});
+        let mut params = json!({"cwd":agent.cwd,"ephemeral":false,"config":environment});
+        if tier(agent).is_some() {
+            params["model"] = json!(self.model(agent)?);
+        }
         for (key, value) in thread_access(agent.permissions) {
             params[key] = value;
         }
@@ -162,16 +163,19 @@ impl Client {
             .context("Codex returned no thread id")?
             .into())
     }
-    /// The model a cook's turns run on: its tier's resolved model, or the model ID it was hired with.
-    fn model(&self, agent: &Agent) -> Result<Option<String>> {
-        if tier(agent).is_none() {
+    /// The model a cook's turns run on: its tier's looked-up model, or the model ID it was hired
+    /// with. A cook whose last lookup failed is looked up again here, so a catalog that recovers
+    /// serves it.
+    fn model(&mut self, agent: &Agent) -> Result<Option<String>> {
+        let Some(tier) = tier(agent) else {
             return Ok(agent.model.clone());
+        };
+        if let Some(id) = self.models.get(&agent.name) {
+            return Ok(Some(id.clone()));
         }
-        match self.models.get(&agent.name) {
-            Some(Ok(id)) => Ok(Some(id.clone())),
-            Some(Err(error)) => bail!("{error}"),
-            None => bail!("invariant: {} has no model looked up", agent.name),
-        }
+        let id = self.newest_model(tier)?;
+        self.models.insert(agent.name.clone(), id.clone());
+        Ok(Some(id))
     }
     /// The listed model with the highest version in `tier`: gpt-6.2-sol over gpt-6.1-sol and
     /// gpt-6-sol, whatever order Codex lists them in.
@@ -228,18 +232,13 @@ impl Client {
             .context("Codex returned no turn id")?
             .into())
     }
-    /// Resumes a thread on the newest model of its cook's tier, so turns typed in its window use it
-    /// too. A failed lookup keeps the conversation and refuses the cook's tickets instead.
+    /// Resumes a thread and moves a tier cook to its tier's newest model. A failed lookup keeps
+    /// the conversation; the cook's next ticket looks it up again.
     pub fn resume(&mut self, agent: &Agent, home: &Path) -> Result<()> {
-        if let Some(tier) = tier(agent) {
-            let id = self.newest_model(tier).map_err(|e| format!("{e:#}"));
-            self.models.insert(agent.name.clone(), id);
-        }
         let mut params = json!({
             "threadId": agent.session,
             "excludeTurns": true,
             "config": environment(home, agent)?,
-            "model": self.model(agent).ok(),
         });
         // A thread the server reloads would otherwise take the user's defaults for turns typed
         // in its window.
@@ -247,6 +246,17 @@ impl Client {
             params[key] = value;
         }
         self.request("thread/resume", params)?;
+        if let Some(tier) = tier(agent) {
+            // Settings, unlike thread/resume, reach a window that already has the thread open.
+            let id = self.newest_model(tier).and_then(|id| {
+                let params = json!({"threadId": agent.session, "model": id});
+                self.request("thread/settings/update", params).map(|_| id)
+            });
+            match id {
+                Ok(id) => self.models.insert(agent.name.clone(), id),
+                Err(_) => self.models.remove(&agent.name),
+            };
+        }
         Ok(())
     }
     pub fn prepare_ui_resume(&mut self, agent: &Agent) -> Result<()> {

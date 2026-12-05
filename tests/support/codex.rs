@@ -302,7 +302,7 @@ fn serve(stream: UnixStream, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>, di
                 }
                 json!({})
             }
-            "thread/name/set" | "thread/archive" => json!({}),
+            "thread/name/set" | "thread/archive" | "thread/settings/update" => json!({}),
             _ => panic!("unexpected method: {method}"),
         };
         send(&mut ws, json!({"id":request["id"],"result":result}));
