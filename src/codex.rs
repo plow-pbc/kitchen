@@ -451,6 +451,16 @@ impl Runtime {
         }
         warnings
     }
+    fn start_role(&mut self, home: &Path, agent: &Agent) -> Result<String> {
+        let name = format!("[{}/{}]", crate::project::read(home)?.name, agent.name);
+        self.client()?.request(
+            "thread/name/set",
+            json!({"threadId": agent.session, "name": name}),
+        )?;
+        let role = role(home, &agent.role)?;
+        let dirs = session::shared_dirs(home)?;
+        self.client()?.start_turn(agent, &role, &dirs)
+    }
     pub fn retire(&mut self, agent: &Agent) -> Vec<String> {
         let mut warnings = self.interrupt(agent);
         if agent.backend == session::Backend::Codex
@@ -729,14 +739,15 @@ impl Adapter for Runtime {
         Ok(None)
     }
     fn bootstrap(&mut self, home: &Path, agent: &Agent) -> Result<String> {
-        let name = format!("[{}/{}]", crate::project::read(home)?.name, agent.name);
-        self.client()?.request(
-            "thread/name/set",
-            json!({"threadId": agent.session, "name": name}),
-        )?;
-        let role = role(home, &agent.role)?;
-        let dirs = session::shared_dirs(home)?;
-        self.client()?.start_turn(agent, &role, &dirs)
+        let started = self.start_role(home, agent);
+        // A thread whose role turn Codex refused runs nothing, so it is archived, not left behind.
+        if started
+            .as_ref()
+            .is_err_and(|e| e.downcast_ref::<Refusal>().is_some())
+        {
+            self.retire(agent);
+        }
+        started
     }
     fn reopen(&mut self, home: &Path, state: &State, agent: &Agent) -> Result<()> {
         self.connect(home, state)?;

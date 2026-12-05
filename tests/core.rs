@@ -2101,15 +2101,24 @@ fn a_failed_codex_rehire_keeps_the_old_cook_and_its_tickets() {
     unsafe {
         libc::kill(pid, libc::SIGKILL);
     }
-    k.wait(|s| agent(s, "worker")["ready"] == false);
+    let old = k.wait(|s| agent(s, "worker")["ready"] == false);
+    let archives = || {
+        let requests = mock.requests();
+        requests
+            .iter()
+            .filter(|r| r["method"] == "thread/archive")
+            .count()
+    };
     // Any step of the replacement's start that fails, through its role's first turn, refuses
-    // the rehire and leaves the old cook and its queue as they were.
-    for (tier, rejected, error) in [
-        ("luna", "", "pass its ID to kitchen hire --model"),
-        ("sol", "thread/start", "rejected thread/start"),
-        ("sol", "thread/name/set", "rejected thread/name/set"),
-        ("sol", "turn/start", "rejected turn/start"),
+    // the rehire and leaves the old cook and its queue as they were. A thread Codex refused a
+    // role turn for is archived.
+    for (tier, rejected, error, archived) in [
+        ("luna", "", "pass its ID to kitchen hire --model", 0),
+        ("sol", "thread/start", "rejected thread/start", 0),
+        ("sol", "thread/name/set", "rejected thread/name/set", 1),
+        ("sol", "turn/start", "rejected turn/start", 1),
     ] {
+        let before = archives();
         mock.reject(&[rejected]);
         let out = k
             .command()
@@ -2126,7 +2135,16 @@ fn a_failed_codex_rehire_keeps_the_old_cook_and_its_tickets() {
             .iter()
             .find(|t| t["id"] == queued);
         assert_eq!(ticket.unwrap()["status"], "queued", "{rejected}: {s}");
+        assert_eq!(archives(), before + archived, "{rejected}");
     }
+    // A rehire that succeeds reports the old cook's tickets under the old cook's execution.
+    mock.reject(&[]);
+    k.call(&["hire", "worker", "--backend", "codex", "--model", "sol"]);
+    let s = k.call(&["status", "--full"]);
+    let reports = s["reports"].as_array().unwrap();
+    let report = reports.iter().find(|r| r["ticket"] == queued).unwrap();
+    assert_eq!(report["outcome"], "interrupted", "{report}");
+    assert_eq!(report["execution"], agent(&old, "worker")["execution"]);
     k.call(&["close"]);
 }
 
