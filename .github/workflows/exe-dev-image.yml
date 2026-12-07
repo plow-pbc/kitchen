@@ -1,0 +1,35 @@
+name: exe-dev image
+# Publishes exe-dev/Dockerfile to ghcr.io/plow-pbc/kitchen: :latest from main, :pr-N from this repo's own PRs.
+on:
+  pull_request:
+    paths: [exe-dev/**, .github/workflows/exe-dev-image.yml]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: exe-dev-image-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: python3 exe-dev/test_login_watch.py
+      - run: docker build -f exe-dev/Dockerfile -t image .
+      # A fork's PR gets a read-only token: it builds, and only this repo's PRs and main publish.
+      - if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.number) || 'latest' }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for t in "$TAG" "sha-${GITHUB_SHA::7}"; do
+            docker tag image "ghcr.io/plow-pbc/kitchen:$t"
+            docker push "ghcr.io/plow-pbc/kitchen:$t"
+          done
