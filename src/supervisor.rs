@@ -1366,6 +1366,21 @@ impl Supervisor {
             Lifecycle::Transcript(path) => a.transcript = Some(path.into()),
             Lifecycle::Checkpoint(turns) => a.reported_turns = Some(turns),
             Lifecycle::CheckedIn => self.state.check_in(name),
+            // Its queue waits; the report key is the stop's mark, so one stop is reported once.
+            Lifecycle::Stopped(Some(mark)) => {
+                let text = format!(
+                    "Cook {name} was stopped (Esc or Ctrl+C). Its Claude takes no kitchen tickets until someone types at it, so its queue waits.\nTo resume, type any line and press Enter: `kitchen type {name} ok --expect ❯`, then `kitchen press {name} Enter --expect ok`. Its queued tickets then go out on their own."
+                );
+                a.blocked.get_or_insert(crate::state::Blocked {
+                    id: claude::STOPPED.into(),
+                    reason: "stopped; Claude takes no tickets until someone types at it".into(),
+                    since: crate::pause::now(),
+                    reported: true,
+                });
+                self.state
+                    .untracked(name, format!("stopped:{mark}"), text, "blocked");
+            }
+            Lifecycle::Stopped(None) => a.blocked = None,
             Lifecycle::Delivery { ticket, refused } => {
                 let Some(t) = self.state.tickets.iter_mut().find(|t| t.id == ticket) else {
                     return;

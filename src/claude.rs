@@ -72,6 +72,15 @@ pub fn decode<'a>(event: &'a Value, key: &'a str) -> Option<Event<'a>> {
                 ),
             }
         }
+        "Interrupt" => Lifecycle::TurnFinished {
+            id: prompt?.into(),
+            outcome: "interrupted".into(),
+            text: format!(
+                "The turn was interrupted before it finished ({}).",
+                p["reason"].as_str().unwrap_or("other")
+            ),
+            silent: false,
+        },
         "SessionEnd" => Lifecycle::Ended,
         _ => return None,
     };
@@ -180,6 +189,11 @@ impl Adapter for Claude {
         {
             if a.startup_deadline.is_some() && mod_ready(home, a) {
                 facts.push((a.name.clone(), Lifecycle::CheckedIn));
+            }
+            let stopped = fs::read_to_string(mailbox(home, a).join("stopped")).ok();
+            let blocked = a.blocked.as_ref().is_some_and(|b| b.id == STOPPED);
+            if a.name != "sous" && stopped.is_some() != blocked {
+                facts.push((a.name.clone(), Lifecycle::Stopped(stopped)));
             }
             let delivering =
                 |t: &&Ticket| a.active.as_ref() == Some(&t.id) && t.status == "delivering";
@@ -632,6 +646,9 @@ pub fn post(home: &Path, agent: &Agent, key: &str, text: &str) -> Result<()> {
         &serde_json::to_vec(&delivery)?,
     )
 }
+
+/// The block id of a cook whose Claude was stopped; its delivery mod marks the stop in the mailbox.
+pub const STOPPED: &str = "stopped";
 
 /// What the delivery mod did with a posted delivery.
 #[derive(Debug, PartialEq)]

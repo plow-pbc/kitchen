@@ -19,6 +19,8 @@ function mailbox(
   })
   on('fs.read', (_, e) => ({ value: box.get(e.path.slice(BOX.length + 1)) ?? '' }))
   on('fs.write', (_, e) => (box.set(e.path.slice(BOX.length + 1), e.text), { value: undefined }))
+  on('fs.exists', (_, e) => ({ value: box.has(e.path.slice(BOX.length + 1)) }))
+  on('fs.remove', (_, e) => (box.delete(e.path.slice(BOX.length + 1)), { value: undefined }))
   on('process.run', (_, e) => {
     const [command, ...paths] = e.argv
     const [from, to] = paths.map(path => path.slice(BOX.length + 1))
@@ -90,4 +92,26 @@ test('a delivery withdrawn after the mod listed it is never claimed or refused',
   await clock.advance(1000)
   expect(submitted).toEqual([])
   expect([...box.keys()]).toEqual(['ready'])
+})
+
+test('after a Stop the mod claims nothing until a person sends input', async ($, on) => {
+  const clock = mock.clock(on)
+  const box = mailbox(on, { 't1.json': delivery('queued') })
+  const submitted: string[] = []
+  on('prompt.submit', (_, e) => (submitted.push(e.text), { text: e.text }))
+  on('session.stop', (_, e) => ({ isTurnRunning: e.isTurnRunning }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.session.stop({ isTurnRunning: true })
+  await clock.advance(1000)
+  expect(submitted).toEqual([])
+  expect(box.has('t1.json') && box.has('stopped')).toBe(true)
+  // A background task's own turn is not a person's input.
+  await $.prompt.submit({ text: 'task done', origin: { kind: 'task-notification' }, wait: true })
+  await clock.advance(1000)
+  expect(box.has('t1.json') && box.has('stopped')).toBe(true)
+  await $.prompt.submit({ text: 'ok', origin: { kind: 'composer' }, wait: true })
+  await clock.advance(1000)
+  expect(submitted).toEqual(['task done', 'ok', 'queued'])
+  expect(box.has('stopped')).toBe(false)
+  expect(box.has('t1.accepted')).toBe(true)
 })

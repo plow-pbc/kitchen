@@ -1942,3 +1942,45 @@ fn a_reply_reaches_the_socket_in_one_write() {
     reply(&mut writes, &response).unwrap();
     assert_eq!(writes.0, [format!("{response}\n").into_bytes()]);
 }
+
+/// Esc ends a Claude turn without a Stop hook, so before Interrupt was heard the cook stayed busy
+/// holding its ticket until someone released it.
+#[test]
+fn an_interrupted_turn_reports_its_ticket_interrupted_and_frees_the_cook() {
+    let (_home, mut s) = active();
+    s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"Interrupt","prompt_id":"p1","source":"user","reason":"stop"}}), "test-event");
+    assert_eq!(s.state.tickets[0].status, "interrupted");
+    let text = &s.state.reports[0].text;
+    assert!(
+        text.contains("interrupted before it finished (stop)"),
+        "{text}"
+    );
+    let a = &s.state.agents["eng"];
+    assert!(!a.busy && a.active.is_none());
+}
+
+/// After Esc, Claude drops every ticket the mod submits until someone types at it, so the queue
+/// waits behind one report instead of each ticket failing.
+#[test]
+fn a_stopped_cook_is_reported_once_and_its_queue_waits_until_it_takes_input() {
+    let (_home, mut s) = active();
+    let mailbox = idle_with_queued_ticket(&mut s);
+    fs::write(mailbox.join("stopped"), "1000").unwrap();
+    s.tick().unwrap();
+    assert!(!mailbox.join("t1.json").exists());
+    assert!(s.state.agents["eng"].blocked.as_ref().unwrap().id == "stopped");
+    // A background task's turn clears the block, but the same stop is not reported again.
+    s.hook(&json!({"execution":"main-session","payload":{"session_id":"main-session","hook_event_name":"UserPromptSubmit","prompt_id":"wake","prompt":"task done"}}), "wake");
+    s.state.agents.get_mut("eng").unwrap().busy = false;
+    s.tick().unwrap();
+    assert!(!mailbox.join("t1.json").exists());
+    assert_eq!(s.state.reports.len(), 1);
+    let (outcome, text) = (&s.state.reports[0].outcome, &s.state.reports[0].text);
+    let resume = "`kitchen type eng ok --expect ❯`, then `kitchen press eng Enter --expect ok`";
+    assert!(outcome == "blocked" && text.contains(resume), "{text}");
+    fs::remove_file(mailbox.join("stopped")).unwrap();
+    s.tick().unwrap();
+    s.tick().unwrap();
+    assert!(s.state.agents["eng"].blocked.is_none());
+    assert!(mailbox.join("t1.json").exists());
+}
