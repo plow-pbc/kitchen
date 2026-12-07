@@ -339,6 +339,9 @@ pub enum Lifecycle<'a> {
     Checkpoint(u64),
     /// The agent's delivery mod checked in, so it can take tickets.
     CheckedIn,
+    /// The agent's Claude was stopped and takes no tickets until a person types at it, marked
+    /// with when; `None` once it takes them again.
+    Stopped(Option<String>),
     /// A posted ticket's turn started, or its prompt was refused for the given reason.
     Delivery {
         ticket: String,

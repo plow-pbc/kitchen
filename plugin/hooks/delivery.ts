@@ -7,15 +7,35 @@ import type { Register } from 'claude-code'
 // submit settles it writes <key>.accepted (the prompt's turn has started) or <key>.refused.
 // The mailbox waits SUBMIT_TIMEOUT_MS for a submit, then moves on while that submit goes on and
 // records its own outcome when it settles.
+// After a Stop (Esc, Ctrl+C) Claude drops every plugin prompt until a person sends input, so
+// the mod claims nothing while <box>/stopped exists; a person's prompt removes it.
 const SUBMIT_TIMEOUT_MS = 60_000
 
 export const register: Register = on => {
+  let box = ''
+  let stopped = false
+  on('session.stop', async ($, e, next) => {
+    if (box) {
+      stopped = true
+      await $.fs.write(`${box}/stopped`, String(await $.clock.now()))
+    }
+    return next(e)
+  })
+  on('prompt.submit', async ($, e, next) => {
+    const result = await next(e)
+    if (stopped && !('drop' in result) && ['composer', 'bridge'].includes(e.origin.kind)) {
+      stopped = false
+      await $.fs.remove(`${box}/stopped`)
+    }
+    return result
+  })
   on('session.start', async ($, e, next) => {
     const result = await next(e)
     const home = await $.env.get('KITCHEN_INSTANCE')
     const execution = await $.env.get('KITCHEN_EXECUTION')
     if (!home || !execution) return result
-    const box = `${home}/agents/${execution}/mailbox`
+    box = `${home}/agents/${execution}/mailbox`
+    stopped = await $.fs.exists(`${box}/stopped`)
     const { version } = await $.session.version()
     await $.fs.write(`${box}/ready`, version)
     const deliver = async (key: string) => {
@@ -41,12 +61,13 @@ export const register: Register = on => {
     }
     let running = false
     $.clock.every(1000, async () => {
-      if (running) return
+      if (running || stopped) return
       running = true
       try {
         const names = new Set((await $.fs.list(box)).map(f => f.name))
         for (const name of [...names].sort()) {
           const key = name.slice(0, -'.json'.length)
+          if (stopped) break
           if (!name.endsWith('.json') || names.has(`${key}.claimed`)) continue
           const claim = await $.process.run(['/bin/mv', `${box}/${name}`, `${box}/${key}.claimed`])
           if (claim.exitCode !== 0) continue
