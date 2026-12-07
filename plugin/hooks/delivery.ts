@@ -67,6 +67,7 @@ export const register: Register = on => {
         const names = new Set((await $.fs.list(box)).map(f => f.name))
         for (const name of [...names].sort()) {
           const key = name.slice(0, -'.json'.length)
+          if (stopped) break
           if (!name.endsWith('.json') || names.has(`${key}.claimed`)) continue
           const claim = await $.process.run(['/bin/mv', `${box}/${name}`, `${box}/${key}.claimed`])
           if (claim.exitCode !== 0) continue

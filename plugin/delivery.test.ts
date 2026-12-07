@@ -96,9 +96,10 @@ test('a delivery withdrawn after the mod listed it is never claimed or refused',
 
 test('after a Stop the mod claims nothing until a person sends input', async ($, on) => {
   const clock = mock.clock(on)
-  const box = mailbox(on, { 't1.json': delivery('queued') })
+  const box = mailbox(on, { 't1.json': delivery('queued'), 't2.json': delivery('later') })
   const submitted: string[] = []
-  on('prompt.submit', (_, e) => (submitted.push(e.text), { text: e.text }))
+  // A Stop during the first delivery leaves the rest of the batch unclaimed.
+  on('prompt.submit', (_, e) => (submitted.push(e.text), e.text === 'queued' && void $.session.stop({ isTurnRunning: true }), { text: e.text }))
   on('session.stop', (_, e) => ({ isTurnRunning: e.isTurnRunning }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.session.stop({ isTurnRunning: true })
@@ -112,6 +113,5 @@ test('after a Stop the mod claims nothing until a person sends input', async ($,
   await $.prompt.submit({ text: 'ok', origin: { kind: 'composer' }, wait: true })
   await clock.advance(1000)
   expect(submitted).toEqual(['task done', 'ok', 'queued'])
-  expect(box.has('stopped')).toBe(false)
-  expect(box.has('t1.accepted')).toBe(true)
+  expect(box.has('t1.accepted') && box.has('t2.json')).toBe(true)
 })
