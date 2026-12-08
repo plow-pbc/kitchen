@@ -73,18 +73,76 @@ class LoginWatch(unittest.TestCase):
             with self.assertRaises(OSError):
                 w.text("cht_1", "hello")
 
-    def test_the_code_is_the_owners_newest_code_shaped_text_after_the_link(self):
-        code = "a" * 30 + "#" + "s" * 30
-        msgs = [{"id": "m1", "from_owner": True, "body": "b" * 30 + "#" + "s" * 30, "at": "1"},  # before the link
-                {"id": "m2", "from_owner": False, "body": "link", "at": "2"},
-                {"id": "m3", "from_owner": True, "body": "hi", "at": "3"}]                     # not a code
-        later = msgs + [{"id": "m4", "from_owner": True, "body": "here: " + code, "at": "4"}]
-        with mock.patch.object(w, "messages", side_effect=[msgs, later]), mock.patch.object(w.time, "sleep"):
-            self.assertEqual(code, w.wait_for_code("chat", {"m1", "m2"}))
+    def answer(self, status, body=b""):
+        r = mock.MagicMock(status=status)
+        r.__enter__.return_value.status = status
+        r.__enter__.return_value.read.return_value = body
+        return r
+
+    def test_a_secret_fetch_is_none_until_pasted_then_the_secret_then_gone(self):
+        gone = urllib.error.HTTPError("u", 410, "Gone", {}, None)
+        answers = [self.answer(202), self.answer(200, b'{"secret": "s3cret"}'), gone]
+        with mock.patch.dict(w.os.environ, {"PLOW_API_BASE": "http://plow/"}), \
+                mock.patch.object(w.urllib.request, "urlopen", side_effect=answers) as urlopen:
+            self.assertIsNone(w.fetch_secret("abc"))
+            self.assertEqual("s3cret", w.fetch_secret("abc"))
+            self.assertIs(w.GONE, w.fetch_secret("abc"))
+        req = urlopen.call_args.args[0]
+        self.assertEqual(("POST", "http://plow/v1/connectors/secret/connect-code/abc/fetch", "Bearer proxied"),
+                         (req.get_method(), req.full_url, req.get_header("Authorization")))
+
+    def waiting(self, fetches, chats=(), links=()):
+        """wait_for_code on a fake clock: each sleep moves it on. Returns (code, fetched link codes, texts)."""
+        clock = [0.0]
+        texts, fetched = [], []
+        fetches, chats = iter(fetches), iter(chats)
+
+        def fetch(code):
+            fetched.append(code)
+            return next(fetches)
+
+        with mock.patch.object(w.time, "time", side_effect=lambda: clock[0]), \
+                mock.patch.object(w.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)), \
+                mock.patch.object(w, "fetch_secret", side_effect=fetch), \
+                mock.patch.object(w, "secret_link", side_effect=list(links)), \
+                mock.patch.object(w, "messages", side_effect=lambda chat: next(chats)), \
+                mock.patch.object(w, "text", side_effect=lambda chat, body: texts.append(body)):
+            code = w.wait_for_code("chat", {"code": "c1", "url": "https://plow/connect/secret/c1"})
+        return code, fetched, texts
+
+    def test_the_code_is_the_pasted_secret_polled_until_it_arrives(self):
+        code, fetched, texts = self.waiting([None, None, " a#b\n"])
+        self.assertEqual(("a#b", ["c1"] * 3, []), (code, fetched, texts))
+
+    def test_an_expired_or_spent_link_is_replaced_and_texted(self):
+        fresh = {"code": "c2", "url": "https://plow/connect/secret/c2"}
+        code, fetched, texts = self.waiting([w.GONE, "a#b"], links=[fresh])
+        self.assertEqual(("a#b", ["c1", "c2"]), (code, fetched))
+        self.assertEqual([w.FRESH.format(secret_url=fresh["url"])], texts)
+
+    def test_after_ten_minutes_one_nudge_then_no_polling_until_the_owner_texts(self):
+        polls = w.NUDGE_AFTER // w.POLL
+        before = [{"id": "m1", "from_owner": True}]
+        after = before + [{"id": "m2", "from_owner": False}]  # the nudge itself
+        texted = after + [{"id": "m3", "from_owner": True}]
+        code, fetched, texts = self.waiting([None] * polls + ["a#b"], chats=[before, after, after, texted])
+        self.assertEqual(("a#b", polls + 1), (code, len(fetched)))  # none while waiting for the owner's text
+        self.assertEqual([w.NUDGE], texts)
+
+    def test_a_link_unpasted_for_twenty_minutes_is_replaced(self):
+        polls = w.NUDGE_AFTER // w.POLL
+        fresh = {"code": "c2", "url": "https://plow/connect/secret/c2"}
+        nudged = [{"id": "m1", "from_owner": False}]
+        texted = nudged + [{"id": "m2", "from_owner": True}]
+        rest = (w.LINK_LIFE - w.NUDGE_AFTER) // w.POLL
+        code, fetched, texts = self.waiting([None] * (polls + rest) + ["a#b"], chats=[nudged, texted], links=[fresh])
+        self.assertEqual([w.NUDGE, w.FRESH.format(secret_url=fresh["url"])], texts)
+        self.assertEqual(("a#b", "c2"), (code, fetched[-1]))
 
     def test_every_login_attempt_ends_its_claude_even_when_plow_fails(self):
         with mock.patch.object(w, "start", return_value=(123, 45, "url")), mock.patch.object(w, "stop") as stop, \
-                mock.patch.object(w, "messages", return_value=[]), mock.patch.object(w, "text", side_effect=OSError):
+                mock.patch.object(w, "secret_link", return_value={"code": "c", "url": "u"}), \
+                mock.patch.object(w, "text", side_effect=OSError):
             with self.assertRaises(OSError):
                 w.relogin("chat")
         stop.assert_called_once_with(123, 45)
