@@ -869,7 +869,7 @@ fn claude_cooks_skip_project_mcp_servers_the_sous_keeps() {
     }
     assert_eq!(
         settings("cook")["enabledPlugins"],
-        json!({"cc-plugin-you-should-know@builtin": false})
+        json!({"cc-plugin-you-should-know@builtin": false, "plow@plow": false, "switchboard@switchboard": false})
     );
     assert!(settings("sous").get("enabledPlugins").is_none());
     assert!(
