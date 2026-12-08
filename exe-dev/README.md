@@ -5,8 +5,9 @@ Claude in by text, with their own Claude plan. No other setup.
 
 ## Deploy
 
-Launch the image from Plow (texting Plow, or `POST /v1/agents` with the image), pinned by digest:
-`ghcr.io/plow-pbc/kitchen@sha256:...`. Plow makes the VM with `PLOW_API_BASE`, the VM's Plow proxy, which puts the
+Text "Let's cook" to Plow's main number (a straight or curly apostrophe both work) to start a kitchen. Plow
+launches this image, pinned by digest (`ghcr.io/plow-pbc/kitchen@sha256:...`); `POST /v1/agents` with the image
+does the same. Plow makes the VM with `PLOW_API_BASE`, the VM's Plow proxy, which puts the
 agent's credential on every call: no token or phone number is ever on the box.
 
 Once the owner has a chat with the agent, the box texts them a Claude login link there. The owner taps it,
@@ -29,7 +30,7 @@ code. ..." with the link by `plow chat send`, and types in the owner's next code
 
 ## Test
 
-1. Launch from Plow as your own agent. Text its line, approve the link, text back the code.
+1. Text "Let's cook" to Plow's main number. Text the new agent's line, approve the link, text back the code.
    `ssh NAME.exe.xyz tail login-watch.log` shows `logged in`.
 2. Text the line a question. The sous answers in iMessage. `ssh -t NAME.exe.xyz kitchen attach` shows the sous.
 3. Log out on purpose: `ssh NAME.exe.xyz claude auth logout`. A new link arrives within 15 s. Approve it and
