@@ -25,7 +25,7 @@ tells it to answer with plow's `send_message`.
 `login-watch.py` checks every 15 s with no model call, so no tokens: `claude auth status`, and Anthropic's profile
 call with the saved token. On a logout or a 401 it runs `claude auth login`, finds the agent's home chat (its
 owner alone with it, from `GET $PLOW_API_BASE/v1/agents/me`), sends "A subscription is needed to run Claude
-code. ..." with the link by `plow chat send`, and types in the owner's next code-shaped text, read by
+Code. ..." with the link by `plow chat send`, and types in the owner's next code-shaped text, read by
 `plow chat read`.
 
 ## Test
