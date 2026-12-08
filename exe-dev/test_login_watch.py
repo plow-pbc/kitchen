@@ -54,12 +54,14 @@ class LoginWatch(unittest.TestCase):
         with mock.patch.dict(os.environ, OWNER_PHONE="+12025550123"), mock.patch.object(w, "linq", return_value=chats):
             self.assertEqual("owner", w.owner_chat())
 
-    def test_the_code_is_the_owners_newest_text_after_the_link(self):
-        msgs = [{"id": "m1", "inbound": True, "body": "hi", "at": "1"},
+    def test_the_code_is_the_owners_newest_code_shaped_text_after_the_link(self):
+        code = "a" * 30 + "#" + "s" * 30
+        msgs = [{"id": "m1", "inbound": True, "body": "b" * 30 + "#" + "s" * 30, "at": "1"},  # before the link
                 {"id": "m2", "inbound": False, "body": "link", "at": "2"},
-                {"id": "m3", "inbound": True, "body": "here: abc123#state9", "at": "3"}]
-        with mock.patch.object(w, "messages", return_value=msgs), mock.patch.object(w.time, "sleep"):
-            self.assertEqual("abc123#state9", w.wait_for_code("chat", {"m1", "m2"}))
+                {"id": "m3", "inbound": True, "body": "hi", "at": "3"}]                     # not a code
+        later = msgs + [{"id": "m4", "inbound": True, "body": "here: " + code, "at": "4"}]
+        with mock.patch.object(w, "messages", side_effect=[msgs, later]), mock.patch.object(w.time, "sleep"):
+            self.assertEqual(code, w.wait_for_code("chat", {"m1", "m2"}))
 
     def test_the_link_comes_whole_from_the_terminal_hyperlink(self):
         url = "https://claude.com/cai/oauth/authorize?code=true&client_id=x&state=abc"

@@ -35,6 +35,7 @@ LOGGED_OUT = ("A subscription is needed to run Claude code.  Click here to conne
               "Then text me the code it shows.")
 AGAIN = "That code didn't work. Here's a fresh link; approve and text me the new code: {url}"
 ANSI = re.compile(rb"\x1b\][^\x07]*\x07|\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][0-9A-Za-z]")
+CODE = re.compile(r"[A-Za-z0-9_-]{20,}#[A-Za-z0-9_-]{20,}")
 OSC_LINK = re.compile(rb"\x1b\]8;[^;]*;(https://[^\x07\x1b]+)(?:\x07|\x1b\\)")
 
 
@@ -125,17 +126,20 @@ def start():
 
 
 def wait_for_code(chat, seen):
-    """The owner's newest text after the link. Anything sent before the link is not a code."""
+    """The owner's newest text after the link that holds a Claude code (Claude shows it as CODE#STATE). Any other
+    text, like a "hi", is not a code."""
     end = time.time() + CODE_WAIT
     while time.time() < end:
         time.sleep(5)
         try:
-            new = [m for m in messages(chat) if m["inbound"] and m["id"] not in seen and m["body"].strip()]
+            new = [m for m in messages(chat) if m["inbound"] and m["id"] not in seen]
         except OSError as e:
             log(f"chat read failed ({e})")
             continue
-        if new:
-            return max(new, key=lambda m: m["at"])["body"].strip().split()[-1]
+        for m in sorted(new, key=lambda m: m["at"], reverse=True):
+            found = CODE.search(m["body"])
+            if found:
+                return found.group(0)
     return None
 
 
