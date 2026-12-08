@@ -16,7 +16,7 @@ COPY --from=build --chown=kitchen:kitchen /src/target/release/kitchen /home/kitc
 USER kitchen
 ENV PATH=/home/kitchen/.local/bin:$PATH
 # Claude Code updates itself; plow and latch are pinned to signed releases, whose installers check their signatures
-# and checksums. latch is client-only and holds no login: `latch login` on the VM logs in as the agent via PLOW_API_BASE.
+# and checksums. latch is client-only and holds no login: on the VM its first command signs in as the agent by itself.
 # Skipping Claude's first-run screens lets the sous start at once.
 ARG PLOW_TAG=plow-v0.1.0-1
 ARG LATCH_TAG=v0.1.0-185
