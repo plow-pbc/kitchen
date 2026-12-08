@@ -11,7 +11,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl git procps python3 tmux \
     && rm -rf /var/lib/apt/lists/* \
     && npm install -g @linqapp/cli \
-    && useradd -m -s /bin/bash kitchen
+    && useradd -m -s /bin/bash kitchen \
+    && install -d -o kitchen -g kitchen /home/kitchen/work
 COPY exe-dev/start.sh exe-dev/login-watch.py /opt/kitchen-exe/
 COPY --chown=kitchen:kitchen exe-dev/CLAUDE.md /home/kitchen/work/CLAUDE.md
 COPY --from=build --chown=kitchen:kitchen /src/target/release/kitchen /home/kitchen/.local/bin/kitchen
