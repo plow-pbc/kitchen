@@ -873,6 +873,9 @@ fn mcp_kitchen_json_gives_each_claude_agent_its_servers() {
     // Claude gets standard entries: no kitchen key, ${VAR} left for it to expand.
     let args = launch_args(&k, agent(&s, "granted"));
     let config = &args[args.iter().position(|a| a == "--mcp-config").unwrap() + 1];
+    let mode =
+        std::os::unix::fs::PermissionsExt::mode(&fs::metadata(config).unwrap().permissions());
+    assert_eq!(mode & 0o777, 0o600, "inline credentials stay private");
     let config: Value = serde_json::from_slice(&fs::read(config).unwrap()).unwrap();
     assert_eq!(
         config["mcpServers"]["finance"],

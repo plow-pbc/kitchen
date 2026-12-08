@@ -480,10 +480,16 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
         .extend(permissions.iter().map(|arg| arg.to_string()));
     if !servers.is_empty() {
         let path = dir.join("mcp.json");
-        fs::write(
-            &path,
-            serde_json::to_vec_pretty(&json!({"mcpServers": servers}))?,
-        )?;
+        // Entries may carry inline credentials; one left by an earlier launch is narrowed too.
+        use std::{io::Write, os::unix::fs::OpenOptionsExt, os::unix::fs::PermissionsExt};
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&path)?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        file.write_all(&serde_json::to_vec_pretty(&json!({"mcpServers": servers}))?)?;
         launch
             .args
             .extend(["--mcp-config".into(), path.display().to_string()]);
