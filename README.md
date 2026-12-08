@@ -73,6 +73,16 @@ You rarely need these. Each prints indented JSON (`--pretty` is still accepted a
 
 `kitchen help COMMAND` shows every option.
 
+To wake the sous only when there is news, schedule a command that tickets it itself:
+
+```sh
+kitchen schedule add mail-check --every 5m --run ./check-mail.sh
+```
+
+`check-mail.sh` exits 0 and runs `kitchen ticket sous "New mail: ..."` only when there is some, so a quiet check costs
+no model turn. A command runs as an outside caller, so that ticket arrives `From: outside`. A failed run (nonzero
+exit, timeout) still tickets the schedule's `--to` with the end of its output, so don't print secrets.
+
 ## Worktrees
 
 Each Git worktree gets its own kitchen. Inside a checkout, `kitchen open gui` opens the kitchen of the worktree

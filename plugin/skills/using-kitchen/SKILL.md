@@ -48,7 +48,9 @@ A schedule tickets an agent on a timer:
 ticket starts with `Scheduled run: NAME`. A run is skipped while the schedule's previous ticket is
 unfinished. A command schedule (`--run "CMD" [--cwd DIR] [--timeout 2m]` in place of the text) runs
 CMD with no model turn: it is skipped while the previous run still runs, exit 0 sends nothing, and
-any failure tickets `--to` with the end of the output. `kitchen schedule ls` lists schedules,
+any failure tickets `--to` with the end of the output. To wake the sous only on news, the command
+exits 0 and runs `kitchen ticket sous "..."` itself when there is some; that ticket comes
+`From: outside`. `kitchen schedule ls` lists schedules,
 `kitchen schedule rm NAME` removes one. A schedule whose target is no longer in the kitchen, that
 has three unsuccessful cook runs without a completed run between them, or whose command fails three
 times in a row, pauses and sends the sous one notice; fix the cause, then `kitchen schedule resume NAME`.
