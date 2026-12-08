@@ -13,6 +13,7 @@ RUN apt-get update \
     && npm install -g @linqapp/cli \
     && useradd -m -s /bin/bash kitchen
 COPY exe-dev/start.sh exe-dev/login-watch.py /opt/kitchen-exe/
+COPY --chown=kitchen:kitchen exe-dev/CLAUDE.md /home/kitchen/work/CLAUDE.md
 COPY --from=build --chown=kitchen:kitchen /src/target/release/kitchen /home/kitchen/.local/bin/kitchen
 USER kitchen
 ENV PATH=/home/kitchen/.local/bin:$PATH
@@ -23,8 +24,10 @@ RUN curl -fsSL https://claude.ai/install.sh | bash \
     && python3 -c "import json, pathlib; p = pathlib.Path.home() / '.claude.json'; \
 d = json.loads(p.read_text()) if p.exists() else {}; d['hasCompletedOnboarding'] = True; \
 d.setdefault('projects', {})['/home/kitchen/work'] = {'hasTrustDialogAccepted': True}; p.write_text(json.dumps(d))"
-# exe.dev runs the command as root and logs ssh in as kitchen.
+# exe.dev runs the command as root and logs ssh in as kitchen. The links put claude, kitchen and switchboard on
+# the PATH of a plain `ssh NAME.exe.xyz COMMAND` too.
 USER root
+RUN ln -s /home/kitchen/.local/bin/claude /home/kitchen/.local/bin/kitchen /home/kitchen/.local/bin/switchboard /usr/local/bin/
 LABEL exe.dev/login-user=kitchen \
       org.opencontainers.image.source=https://github.com/plow-pbc/kitchen
 CMD ["/opt/kitchen-exe/start.sh"]

@@ -34,6 +34,9 @@ Use one Linq account per box: every listener on a Linq account sees all of its c
 4. When Claude is logged in, it writes the owner's chat into `~/work/switchboard.toml` (`joined`) and runs
    `kitchen open --detach`.
 
+`~/work/CLAUDE.md` tells the sous that the owner reads only iMessage, so it answers every text with switchboard's
+`send`.
+
 `login-watch.py` checks every 15 s, with no model call, so it uses no tokens: `claude auth status`, and
 Anthropic's profile call with the saved access token. When Claude is logged out, or Anthropic answers 401, it
 runs `claude auth login`, texts the owner "A subscription is needed to run Claude code. ..." with the link,
