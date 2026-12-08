@@ -4,13 +4,6 @@ WORKDIR /src
 COPY . .
 RUN cargo build --release --locked
 
-# plow, with no release yet: built from a pinned latch-cli commit, with the Rust latch-cli pins. When plow is
-# released, this stage becomes its installer at a pinned tag, writing the same /out/bin/plow.
-FROM rust:1.99.0-bookworm AS plow
-# A latch-cli main commit.
-ARG PLOW_REV=467e9165f18762d40801a759502b7a4a4041b8d0
-RUN cargo install --locked --root /out --git https://github.com/plow-pbc/latch-cli --rev "$PLOW_REV" plow-cli
-
 FROM node:22-bookworm-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl git procps python3 tmux \
@@ -20,11 +13,13 @@ RUN apt-get update \
 COPY exe-dev/start.sh exe-dev/login-watch.py /opt/kitchen-exe/
 COPY --chown=kitchen:kitchen exe-dev/CLAUDE.md /home/kitchen/work/CLAUDE.md
 COPY --from=build --chown=kitchen:kitchen /src/target/release/kitchen /home/kitchen/.local/bin/kitchen
-COPY --from=plow --chown=kitchen:kitchen /out/bin/plow /home/kitchen/.local/bin/plow
 USER kitchen
 ENV PATH=/home/kitchen/.local/bin:$PATH
-# Claude Code updates itself; skipping Claude's first-run screens lets the sous start at once.
+# Claude Code updates itself; plow is pinned to a signed release, whose installer checks its signature and checksum.
+# Skipping Claude's first-run screens lets the sous start at once.
+ARG PLOW_TAG=plow-v0.1.0-1
 RUN curl -fsSL https://claude.ai/install.sh | bash \
+    && curl -fsSL "https://releases.plow.co/latch-cli/releases/$PLOW_TAG/install.sh" | sh -s -- "$PLOW_TAG" && test -x "$HOME/.local/bin/plow" \
     && python3 -c "import json, pathlib; p = pathlib.Path.home() / '.claude.json'; \
 d = json.loads(p.read_text()) if p.exists() else {}; d['hasCompletedOnboarding'] = True; \
 d.setdefault('projects', {})['/home/kitchen/work'] = {'hasTrustDialogAccepted': True}; p.write_text(json.dumps(d))"
