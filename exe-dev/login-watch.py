@@ -28,7 +28,7 @@ from pathlib import Path
 CREDS = Path.home() / ".claude" / ".credentials.json"
 PROFILE = "https://api.anthropic.com/api/oauth/profile"
 LINQ_API = "https://api.linqapp.com/api/partner/v3"
-EVERY = int(os.environ.get("LOGIN_WATCH_EVERY", "15"))
+EVERY = 15
 ATTEMPTS = 5
 CODE_WAIT = 24 * 3600
 LOGGED_OUT = ("A subscription is needed to run Claude code.  Click here to connect your your Claude: {url}  "
@@ -111,18 +111,30 @@ def link_of(buf):
 
 
 def start():
-    """A fresh `claude auth login` in a wide pty: (pid, fd, its authorize link)."""
+    """A fresh `claude auth login` in a wide pty: (pid, fd, its authorize link). The caller stop()s it."""
     pid, fd = pty.fork()
     if pid == 0:
         os.environ["TERM"] = "xterm"
         os.execvp("claude", ["claude", "auth", "login"])
-    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 500, 0, 0))
-    buf = read_until(fd, lambda b: link_of(b) and b"pastecode" in flat(b), 60)
-    url = link_of(buf)
-    if not url:
-        os.kill(pid, 9)
+    try:
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 500, 0, 0))
+        url = link_of(read_until(fd, lambda b: link_of(b) and b"pastecode" in flat(b), 60))
+        if url:
+            return pid, fd, url
         raise RuntimeError("claude printed no login link")
-    return pid, fd, url
+    except BaseException:
+        stop(pid, fd)
+        raise
+
+
+def stop(pid, fd):
+    """End a login's claude, reap it and close its pty."""
+    try:
+        os.kill(pid, 9)
+    except ProcessLookupError:
+        pass
+    os.waitpid(pid, 0)
+    os.close(fd)
 
 
 def wait_for_code(chat, seen):
@@ -146,19 +158,20 @@ def wait_for_code(chat, seen):
 def relogin(chat):
     for attempt in range(ATTEMPTS):
         pid, fd, url = start()
-        seen = {m["id"] for m in messages(chat)}
-        text(chat, (AGAIN if attempt else LOGGED_OUT).format(url=url))
-        log(f"link texted (attempt {attempt + 1})")
-        code = wait_for_code(chat, seen)
-        if not code:
-            os.kill(pid, 9)
-            return False
-        # The code, then Enter on its own: in one write the Enter lands inside the pasted text.
-        os.write(fd, code.encode())
-        time.sleep(1)
-        os.write(fd, b"\r")
-        screen = flat(read_until(fd, lambda b: any(w in flat(b) for w in (b"loginsuccessful", b"error")), 90))
-        os.kill(pid, 9)
+        try:
+            seen = {m["id"] for m in messages(chat)}
+            text(chat, (AGAIN if attempt else LOGGED_OUT).format(url=url))
+            log(f"link texted (attempt {attempt + 1})")
+            code = wait_for_code(chat, seen)
+            if not code:
+                return False
+            # The code, then Enter on its own: in one write the Enter lands inside the pasted text.
+            os.write(fd, code.encode())
+            time.sleep(1)
+            os.write(fd, b"\r")
+            screen = flat(read_until(fd, lambda b: any(w in flat(b) for w in (b"loginsuccessful", b"error")), 90))
+        finally:
+            stop(pid, fd)
         if b"loginsuccessful" in screen:
             text(chat, "Logged in. I'm ready.")
             return True

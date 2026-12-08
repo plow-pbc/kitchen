@@ -63,6 +63,13 @@ class LoginWatch(unittest.TestCase):
         with mock.patch.object(w, "messages", side_effect=[msgs, later]), mock.patch.object(w.time, "sleep"):
             self.assertEqual(code, w.wait_for_code("chat", {"m1", "m2"}))
 
+    def test_every_login_attempt_ends_its_claude_even_when_linq_fails(self):
+        with mock.patch.object(w, "start", return_value=(123, 45, "url")), mock.patch.object(w, "stop") as stop, \
+                mock.patch.object(w, "messages", return_value=[]), mock.patch.object(w, "text", side_effect=OSError):
+            with self.assertRaises(OSError):
+                w.relogin("chat")
+        stop.assert_called_once_with(123, 45)
+
     def test_the_link_comes_whole_from_the_terminal_hyperlink(self):
         url = "https://claude.com/cai/oauth/authorize?code=true&client_id=x&state=abc"
         out = (b"Browser didn't open? Use the url below:\r\n\x1b]8;;" + url.encode() + b"\x07" + url[:40].encode()
