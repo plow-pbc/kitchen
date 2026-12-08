@@ -89,6 +89,22 @@ class LoginWatch(unittest.TestCase):
                 w.relogin("chat")
         stop.assert_called_once_with(123, 45)
 
+    def test_a_send_with_an_unknown_outcome_still_waits_for_the_code(self):
+        unknown = mock.Mock(returncode=5, stdout="", stderr=json.dumps(
+            {"error": {"code": "outcome_unknown", "exit": 5, "next": "plow chat read cht_1"}}))
+        with mock.patch.object(w.subprocess, "run", return_value=unknown):
+            with self.assertRaises(w.OutcomeUnknown):
+                w.text("cht_1", "link")
+        code = "a" * 30 + "#" + "s" * 30
+        with mock.patch.object(w, "start", return_value=(123, 45, "url")), mock.patch.object(w, "stop"), \
+                mock.patch.object(w, "messages", return_value=[]), \
+                mock.patch.object(w, "text", side_effect=[w.OutcomeUnknown("x"), None]), \
+                mock.patch.object(w, "wait_for_code", return_value=code), \
+                mock.patch.object(w.os, "write") as write, mock.patch.object(w.time, "sleep"), \
+                mock.patch.object(w, "read_until", return_value=b"Login successful"):
+            self.assertTrue(w.relogin("cht_1"))
+        write.assert_any_call(45, code.encode())
+
     def test_the_link_comes_whole_from_the_terminal_hyperlink(self):
         url = "https://claude.com/cai/oauth/authorize?code=true&client_id=x&state=abc"
         out = (b"Browser didn't open? Use the url below:\r\n\x1b]8;;" + url.encode() + b"\x07" + url[:40].encode()

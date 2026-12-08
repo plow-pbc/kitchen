@@ -32,12 +32,26 @@ def log(msg):
     print(time.strftime("%H:%M:%S"), "login-watch:", msg, file=sys.stderr, flush=True)
 
 
+class OutcomeUnknown(OSError):
+    """plow could not tell whether a send reached Plow: the message may have gone."""
+
+
+def error_code(stderr):
+    """The `error.code` of plow's JSON error, if it printed one."""
+    try:
+        return json.loads(stderr)["error"]["code"]
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
 def plow(*args):
     """A `plow` command's JSON answer; any failure is an OSError, as a network error would be."""
     try:
         ran = subprocess.run(["plow", *args], capture_output=True, text=True, timeout=90)
     except subprocess.TimeoutExpired as e:
         raise OSError(f"plow {args[0]} {args[1]} timed out") from e
+    if ran.returncode == 5 and error_code(ran.stderr) == "outcome_unknown":
+        raise OutcomeUnknown(f"plow {args[0]} {args[1]}: outcome unknown")
     if ran.returncode:
         raise OSError(f"plow {args[0]} {args[1]} failed: {ran.stdout.strip() or ran.stderr.strip()}")
     try:
@@ -169,8 +183,11 @@ def relogin(chat):
         pid, fd, url = start()
         try:
             seen = {m["id"] for m in messages(chat)}
-            text(chat, (AGAIN if attempt else LOGGED_OUT).format(url=url))
-            log(f"link texted (attempt {attempt + 1})")
+            try:
+                text(chat, (AGAIN if attempt else LOGGED_OUT).format(url=url))
+                log(f"link texted (attempt {attempt + 1})")
+            except OutcomeUnknown:
+                log(f"link may have been texted (attempt {attempt + 1}); waiting for a code")
             code = wait_for_code(chat, seen)
             if not code:
                 return False
