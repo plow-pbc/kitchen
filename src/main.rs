@@ -173,7 +173,7 @@ enum Action {
         #[arg(long)]
         expect: String,
     },
-    /// Send a ticket on a timer: add, list, remove or resume a schedule.
+    /// Send a ticket or run a command on a timer: add, list, remove or resume a schedule.
     Schedule {
         #[command(subcommand)]
         action: ScheduleAction,
@@ -191,9 +191,9 @@ enum Action {
 }
 #[derive(Subcommand)]
 enum ScheduleAction {
-    /// Ticket an agent every DURATION, or at a local time on some days.
+    /// Ticket an agent, or run a command, every DURATION or at a local time on some days.
     Add(protocol::ScheduleAdd),
-    /// List schedules with their next run, last ticket and any pause.
+    /// List schedules with their next run, last ticket or command result, and any pause.
     Ls {
         /// Accepted for scripts that pass it: the list is always JSON.
         #[arg(long = "json")]
@@ -450,7 +450,12 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
         }
         Action::Reports { ack } => Request::Reports { ack },
         Action::Schedule { action } => match action {
-            ScheduleAction::Add(add) => Request::ScheduleAdd(add),
+            ScheduleAction::Add(mut add) => {
+                if let Some(cwd) = add.cwd.take() {
+                    add.cwd = Some(env::current_dir()?.join(cwd));
+                }
+                Request::ScheduleAdd(add)
+            }
             ScheduleAction::Ls { .. } => Request::ScheduleLs,
             ScheduleAction::Rm { name } => Request::ScheduleRm { name },
             ScheduleAction::Resume { name } => Request::ScheduleResume { name },
