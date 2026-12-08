@@ -1,5 +1,5 @@
 """Keeps Claude Code logged in on a Kitchen box by text, in the agent's Plow home chat: see README.md.
-Codes are typed into `claude` only: never logged."""
+The owner pastes the login code into a Plow secret link, never a text; it is typed into `claude` only, never logged."""
 import fcntl
 import json
 import os
@@ -20,11 +20,15 @@ PROFILE = "https://api.anthropic.com/api/oauth/profile"
 EVERY = 15
 ATTEMPTS = 5
 CODE_WAIT = 24 * 3600
+POLL = 5
+NUDGE_AFTER = 10 * 60
 LOGGED_OUT = ("A subscription is needed to run Claude Code. Click here to connect your Claude: {url} "
-              "Then text me the code it shows.")
-AGAIN = "That code didn't work. Here's a fresh link; approve and text me the new code: {url}"
+              "Then paste the code it shows here: {secret_url}")
+AGAIN = "That code didn't work. Here's a fresh link: {url} Then paste the new code here: {secret_url}"
+NUDGE = "Haven't gotten it yet. Text me when you've pasted it"
+FRESH = "That link expired. Paste the code here instead: {secret_url}"
+GONE = object()  # a secret link that expired or was spent
 ANSI = re.compile(rb"\x1b\][^\x07]*\x07|\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][0-9A-Za-z]")
-CODE = re.compile(r"[A-Za-z0-9_-]{20,}#[A-Za-z0-9_-]{20,}")
 OSC_LINK = re.compile(rb"\x1b\]8;[^;]*;(https://[^\x07\x1b]+)(?:\x07|\x1b\\)")
 
 
@@ -46,12 +50,37 @@ def plow(*args):
         raise OSError(f"plow {args[0]} {args[1]} answered no JSON") from e
 
 
-def me():
-    """Plow's identity of this agent; the VM's proxy at PLOW_API_BASE adds its credential."""
-    req = urllib.request.Request(os.environ["PLOW_API_BASE"].rstrip("/") + "/v1/agents/me",
-                                 headers={"Authorization": "Bearer proxied", "Accept": "application/json"})
+def api(path, method="GET"):
+    """(status, JSON answer or None) from Plow; the VM's proxy at PLOW_API_BASE adds the agent's credential.
+    A 4xx or 5xx raises urllib.error.HTTPError, an OSError."""
+    req = urllib.request.Request(os.environ["PLOW_API_BASE"].rstrip("/") + path, method=method,
+                                 data=b"{}" if method == "POST" else None,
+                                 headers={"Authorization": "Bearer proxied", "Accept": "application/json",
+                                          "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:
-        return json.loads(r.read())
+        body = r.read()
+        return r.status, json.loads(body) if body else None
+
+
+def me():
+    """Plow's identity of this agent."""
+    return api("/v1/agents/me")[1]
+
+
+def secret_link():
+    """A fresh one-time link the owner pastes the code into: {"code", "url", ...}."""
+    return api("/v1/connectors/secret/connect-code", "POST")[1]
+
+
+def fetch_secret(code):
+    """The owner's pasted secret, once; None until they paste it; GONE after."""
+    try:
+        status, body = api(f"/v1/connectors/secret/connect-code/{code}/fetch", "POST")
+    except urllib.error.HTTPError as e:
+        if e.code == 410:
+            return GONE
+        raise OSError(f"secret fetch failed: HTTP {e.code}") from None
+    return body["secret"] if status == 200 else None
 
 
 def is_home(chat, line):
@@ -147,20 +176,39 @@ def stop(pid, fd):
     os.close(fd)
 
 
-def wait_for_code(chat, seen):
-    """The owner's newest code-shaped text (CODE#STATE) after the link; a "hi" is not a code."""
+def wait_for_code(chat, link):
+    """The code the owner pastes into a secret link, polled every POLL seconds. After NUDGE_AFTER with nothing,
+    one nudge, then no polling until the owner texts again. A link Plow calls expired or spent is replaced and
+    texted; a text that fails to send is sent again before anything else."""
     end = time.time() + CODE_WAIT
+    minted, nudged, seen = time.time(), False, None  # seen: the chat at the nudge, until the owner texts
+    pending = None
     while time.time() < end:
-        time.sleep(5)
+        time.sleep(POLL)
         try:
-            new = [m for m in messages(chat) if m["from_owner"] and m["id"] not in seen]
+            if pending:
+                text(chat, pending)
+                pending = None
+            if seen is not None:
+                if not [m for m in messages(chat) if m["from_owner"] and m["id"] not in seen]:
+                    continue
+                seen = None  # the owner texted: poll again, with no second nudge for this link
+            got = fetch_secret(link["code"])
+            if got is GONE:
+                link, minted, nudged = secret_link(), time.time(), False
+                pending = FRESH.format(secret_url=link["url"])
+                text(chat, pending)
+                pending = None
+                log("secret link expired: texted a fresh one")
+            elif got is not None:
+                return got.strip()
+            elif not nudged and time.time() - minted >= NUDGE_AFTER:
+                nudged, seen, pending = True, {m["id"] for m in messages(chat)}, NUDGE
+                text(chat, pending)
+                pending = None
+                log("no code yet: nudged the owner")
         except OSError as e:
-            log(f"chat read failed ({e})")
-            continue
-        for m in sorted(new, key=lambda m: m["at"], reverse=True):
-            found = CODE.search(m["body"])
-            if found:
-                return found.group(0)
+            log(f"waiting for the code failed ({e})")
     return None
 
 
@@ -168,10 +216,10 @@ def relogin(chat):
     for attempt in range(ATTEMPTS):
         pid, fd, url = start()
         try:
-            seen = {m["id"] for m in messages(chat)}
-            text(chat, (AGAIN if attempt else LOGGED_OUT).format(url=url))
-            log(f"link texted (attempt {attempt + 1})")
-            code = wait_for_code(chat, seen)
+            link = secret_link()
+            text(chat, (AGAIN if attempt else LOGGED_OUT).format(url=url, secret_url=link["url"]))
+            log(f"links texted (attempt {attempt + 1})")
+            code = wait_for_code(chat, link)
             if not code:
                 return False
             # The code, then Enter on its own: in one write the Enter lands inside the pasted text.

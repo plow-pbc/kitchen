@@ -10,9 +10,9 @@ launches this image, pinned by digest (`ghcr.io/plow-pbc/kitchen@sha256:...`); `
 does the same. Plow makes the VM with `PLOW_API_BASE`, the VM's Plow proxy, which puts the
 agent's credential on every call: no token or phone number is ever on the box.
 
-Once the owner has a chat with the agent, the box texts them a Claude login link there. The owner taps it,
-approves, and texts back the code it shows. The box texts "Logged in. I'm ready." From then on, the sous answers
-the owner's texts.
+Once the owner has a chat with the agent, the box texts them a Claude login link and a one-time Plow secret link
+there. The owner taps the first, approves, and pastes the code it shows into the second. The box texts "Logged in.
+I'm ready." From then on, the sous answers the owner's texts.
 
 ## What runs on the box
 
@@ -24,17 +24,20 @@ tells it to answer with plow's `send_message`.
 
 `login-watch.py` checks every 15 s with no model call, so no tokens: `claude auth status`, and Anthropic's profile
 call with the saved token. On a logout or a 401 it runs `claude auth login`, finds the agent's home chat (its
-owner alone with it, from `GET $PLOW_API_BASE/v1/agents/me`), sends "A subscription is needed to run Claude
-Code. ..." with the link by `plow chat send`, and types in the owner's next code-shaped text, read by
-`plow chat read`.
+owner alone with it, from `GET $PLOW_API_BASE/v1/agents/me`), mints a one-time secret link
+(`POST $PLOW_API_BASE/v1/connectors/secret/connect-code`), sends "A subscription is needed to
+run Claude Code. ..." with both links by `plow chat send`, and polls the link's `fetch` every 5 s. The code the owner
+pastes there is typed into Claude, never texted or logged. After 10 minutes with no code it nudges the owner once and
+waits for their next text before polling again. When Plow answers that the link expired or was used, it texts a
+fresh one.
 
 ## Test
 
-1. Text "Let's cook" to Plow's main number. Text the new agent's line, approve the link, text back the code.
-   `ssh NAME.exe.xyz tail login-watch.log` shows `logged in`.
+1. Text "Let's cook" to Plow's main number. Text the new agent's line, approve the link, paste the code into the
+   secret link. `ssh NAME.exe.xyz tail login-watch.log` shows `logged in`.
 2. Text the line a question. The sous answers in iMessage. `ssh -t NAME.exe.xyz kitchen attach` shows the sous.
 3. Log out on purpose: `ssh NAME.exe.xyz claude auth logout`. A new link arrives within 15 s. Approve it and
-   text back the code. The sous answers again.
+   paste the code into the new secret link. The sous answers again.
 4. Unit test: `python3 exe-dev/test_login_watch.py`.
 
 ## Image
