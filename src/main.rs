@@ -3,6 +3,7 @@ mod claude;
 mod codex;
 mod context;
 mod host;
+mod mcp;
 mod pause;
 mod platform;
 mod project;
@@ -93,6 +94,10 @@ enum Action {
         /// Reasoning effort; Claude Code maps ultra to max.
         #[arg(long)]
         effort: Option<String>,
+        /// Servers from the kitchen's .mcp.kitchen.json at level "request" to grant this Claude
+        /// cook, comma-separated; "connectors" grants claude.ai connectors at that level.
+        #[arg(long, value_delimiter = ',')]
+        mcp: Vec<String>,
     },
     /// Stop a cook and mark its outstanding work interrupted.
     ClockOut { name: String },
@@ -366,6 +371,7 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
             cwd,
             model,
             effort,
+            mcp,
         } => {
             if backend != session::Backend::Claude {
                 let capabilities = platform::request(&home, &Request::Wake)?;
@@ -389,6 +395,7 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
                 cwd,
                 model,
                 effort,
+                mcp,
             }
         }
         Action::ClockOut { name } => Request::ClockOut { name },

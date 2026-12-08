@@ -25,7 +25,9 @@ Security fixes ship in the latest release; older releases are not patched.
   agent configuration, but agents still load your global Claude Code or `agy`
   config, MCP servers, and plugins and act with your accounts. Codex cooks
   share your `~/.codex` app-server. (Project `.mcp.json` servers are disabled
-  for Claude cooks by default; global ones still load.)
+  for Claude cooks by default, and so are claude.ai connectors for every
+  agent unless `.mcp.kitchen.json` turns them on; global servers that file
+  doesn't name still load.)
 - **Cross-process and cross-kitchen reach.** Any process running as the local
   user can ticket a sous, and agents can ticket another kitchen's sous under
   the same `KITCHEN_HOME`. Cooks can read every kitchen's notes and their

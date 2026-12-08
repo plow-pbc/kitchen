@@ -44,6 +44,9 @@ pub struct Agent {
     /// Finished agy turns already reported, so a resumed cook reports only newer ones.
     #[serde(default)]
     pub reported_turns: Option<u64>,
+    /// Servers from `.mcp.kitchen.json` granted at hire, re-checked against the file at each launch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp: Vec<String>,
     /// Written by the Python-kitchen migration guide on agents it brings over. An imported Codex
     /// cook is saved as `Starting` with no turn, which a native hire only is when its role turn
     /// was cut off, so the marker tells resume this conversation is already set up.
