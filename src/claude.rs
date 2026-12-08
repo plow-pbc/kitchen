@@ -411,7 +411,13 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     if name != "sous" {
         settings["disabledMcpjsonServers"] = json!(project_mcp_servers(&agent.cwd)?);
         // Its notes wait under the last reply for a keypress no ticket gives; the sous keeps them.
-        settings["enabledPlugins"] = json!({"cc-plugin-you-should-know@builtin": false});
+        // plow and switchboard each let one session per folder receive the head chef's texts,
+        // and that session is the sous; a cook started first in its folder would take it.
+        settings["enabledPlugins"] = json!({
+            "cc-plugin-you-should-know@builtin": false,
+            "plow@plow": false,
+            "switchboard@switchboard": false,
+        });
     }
     let permissions: &[&str] = match agent.permissions {
         Permissions::Auto => &["--permission-mode", "auto"],
