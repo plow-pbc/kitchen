@@ -7,8 +7,8 @@ RUN cargo build --release --locked
 # plow, with no release yet: built from a pinned latch-cli commit, with the Rust latch-cli pins. When plow is
 # released, this stage becomes its installer at a pinned tag, writing the same /out/bin/plow.
 FROM rust:1.99.0-bookworm AS plow
-# latch-cli main plus #571 and #572 (on branch plow-v0-e2e), until those merge and main has a commit to pin.
-ARG PLOW_REV=e7058747c4e08a884d11889722b343e9af165f18
+# A latch-cli main commit.
+ARG PLOW_REV=467e9165f18762d40801a759502b7a4a4041b8d0
 RUN cargo install --locked --root /out --git https://github.com/plow-pbc/latch-cli --rev "$PLOW_REV" plow-cli
 
 FROM node:22-bookworm-slim
