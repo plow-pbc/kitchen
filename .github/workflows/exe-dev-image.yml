@@ -1,5 +1,4 @@
 name: exe-dev image
-# Publishes exe-dev/Dockerfile to ghcr.io/plow-pbc/kitchen: :latest from main, :pr-N from this repo's own PRs.
 on:
   pull_request:
     paths: [exe-dev/**, .github/workflows/exe-dev-image.yml]

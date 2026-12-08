@@ -1,6 +1,5 @@
 #!/bin/sh
 # exe.dev starts this as root at every boot; it runs the rest as the kitchen user.
-# Inputs, from `ssh exe.dev new --env ...`: LINQ_TOKEN (the Linq line's API token) and OWNER_PHONE (E.164).
 set -eu
 if [ "$(id -u)" = 0 ]; then exec runuser -u kitchen -- "$0" "$@"; fi
 : "${LINQ_TOKEN:?missing: ssh exe.dev new ... --env LINQ_TOKEN=...}" "${OWNER_PHONE:?missing: --env OWNER_PHONE=+...}"

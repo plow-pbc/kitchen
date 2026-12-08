@@ -1,6 +1,4 @@
-# Kitchen on exe.dev: Kitchen built from this repo, Claude Code, switchboard + the Linq CLI for an iMessage
-# line, and a watcher that texts the owner a Claude login link whenever Claude is logged out. See README.md.
-# Build from the repo root: docker build -f exe-dev/Dockerfile .
+# Kitchen on exe.dev (see README.md). Build from the repo root: docker build -f exe-dev/Dockerfile .
 FROM rust:1-bookworm AS build
 WORKDIR /src
 COPY . .
@@ -18,8 +16,7 @@ COPY --chown=kitchen:kitchen exe-dev/CLAUDE.md /home/kitchen/work/CLAUDE.md
 COPY --from=build --chown=kitchen:kitchen /src/target/release/kitchen /home/kitchen/.local/bin/kitchen
 USER kitchen
 ENV PATH=/home/kitchen/.local/bin:$PATH
-# Claude Code and switchboard from their own installers (both update themselves); Claude's first-run screens are
-# skipped so the sous starts straight into the kitchen.
+# Claude Code and switchboard update themselves; skipping Claude's first-run screens lets the sous start at once.
 RUN curl -fsSL https://claude.ai/install.sh | bash \
     && curl -fsSL https://github.com/plow-pbc/switchboard/releases/latest/download/install.sh | sh \
     && python3 -c "import json, pathlib; p = pathlib.Path.home() / '.claude.json'; \

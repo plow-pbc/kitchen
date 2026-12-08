@@ -1,15 +1,5 @@
-#!/usr/bin/env python3
-"""Keep Claude Code logged in on a Kitchen box, by text on the owner's iMessage line (Linq).
-
-Every 15 s, two checks that use no model, so no tokens: `claude auth status` says it is logged in, and
-Anthropic's profile call accepts the saved access token (a 401 there = the login was cancelled on
-Anthropic's side). When either says no (so also at first boot), it runs `claude auth login` in a pty, texts
-the owner its link, reads the code the owner texts back, and types it in.
-
-The owner's chat is the 1:1 chat with OWNER_PHONE on the Linq line the Linq CLI is logged into
-(~/.linq/config.json). It exists once the owner has texted that line. `login-watch.py --chat` prints its id.
-Codes are typed into `claude` only: never logged.
-"""
+"""Keeps Claude Code logged in on a Kitchen box by text, on the owner's iMessage line (Linq): see README.md.
+Codes are typed into `claude` only: never logged."""
 import fcntl
 import json
 import os
@@ -54,8 +44,7 @@ def linq(method, path, body=None):
 
 
 def owner_chat():
-    """The 1:1 chat with OWNER_PHONE; waits until the owner has texted the line. A stranger's chat on the same
-    line never gets a login link."""
+    """The 1:1 chat with OWNER_PHONE (never a stranger's or a group), once the owner has texted the line."""
     owner = os.environ["OWNER_PHONE"]
     while True:
         try:
@@ -138,8 +127,7 @@ def stop(pid, fd):
 
 
 def wait_for_code(chat, seen):
-    """The owner's newest text after the link that holds a Claude code (Claude shows it as CODE#STATE). Any other
-    text, like a "hi", is not a code."""
+    """The owner's newest code-shaped text (CODE#STATE) after the link; a "hi" is not a code."""
     end = time.time() + CODE_WAIT
     while time.time() < end:
         time.sleep(5)
@@ -189,8 +177,7 @@ def logged_in():
 
 
 def refused():
-    """True only when Anthropic answers 401 to the saved access token. An expired token or no network proves
-    nothing: Claude Code refreshes the token on its next call."""
+    """True only on Anthropic's 401 to the saved token: an expired token or no network proves nothing."""
     try:
         oauth = json.loads(CREDS.read_text())["claudeAiOauth"]
         if oauth.get("expiresAt", 0) <= time.time() * 1000:
@@ -217,7 +204,6 @@ def main():
     if sys.argv[1:] == ["--chat"]:
         print(owner_chat())
         return
-    log(f"watching Claude's login every {EVERY} s")
     while True:
         why = problem()
         if why:
