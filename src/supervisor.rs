@@ -9,6 +9,7 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     fs,
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
@@ -42,6 +43,8 @@ pub struct Supervisor {
     codex: codex::Runtime,
     agy: agy::Agy,
     changes: Changes,
+    /// Command schedules' runs in progress, by schedule name.
+    runs: HashMap<String, schedule::Run>,
 }
 /// A relaunch on the delivery mod in progress. Its slow steps are polled from tick to tick, so the
 /// supervisor keeps answering requests meanwhile.
@@ -164,6 +167,7 @@ impl Supervisor {
             claude: claude::Claude::default(),
             codex: codex::Runtime::default(),
             agy: agy::Agy::default(),
+            runs: HashMap::new(),
             changes: Changes {
                 epoch: crate::state::short_id(),
                 ..Changes::default()
@@ -1007,7 +1011,8 @@ impl Supervisor {
                 Ok(json!({"attach":self.host.attach(h)?}))
             }
             Request::ScheduleAdd(add) => {
-                let schedule = Schedule::new(add, crate::pause::now())?;
+                let folder = crate::project::read(&self.home)?.cwd;
+                let schedule = Schedule::new(add, crate::pause::now(), folder)?;
                 let (name, to) = (&add.name, &add.to);
                 if !self.state.agents.contains_key(to) {
                     bail!(
@@ -1026,6 +1031,7 @@ impl Supervisor {
             Request::ScheduleRm { name } => {
                 let index = self.schedule(name)?;
                 self.state.schedules.remove(index);
+                self.runs.remove(name);
                 self.save()?;
                 Ok(json!({"removed": name}))
             }
@@ -1042,7 +1048,7 @@ impl Supervisor {
                 (s.paused, s.failures) = (None, 0);
                 let now = crate::pause::now();
                 s.next_run = schedule::next_run(&s.when, now, now);
-                let resumed = s.public(&self.state.tickets);
+                let resumed = s.public(&self.state.tickets, self.runs.contains_key(name));
                 self.save()?;
                 Ok(json!({"schedule": resumed}))
             }
@@ -1126,6 +1132,7 @@ impl Supervisor {
             }
             Request::Close | Request::Suspend => {
                 let suspend = *request == Request::Suspend;
+                self.runs.clear();
                 self.drain_events()?;
                 let mut warnings = Vec::new();
                 // An unconfirmed Codex retirement may leave a turn running, so close counts it as not stopped.
@@ -1578,7 +1585,7 @@ impl Supervisor {
         self.state
             .schedules
             .iter()
-            .map(|s| s.public(&self.state.tickets))
+            .map(|s| s.public(&self.state.tickets, self.runs.contains_key(&s.name)))
             .collect()
     }
     fn schedule(&self, name: &str) -> Result<usize> {
@@ -1588,6 +1595,19 @@ impl Supervisor {
     /// Takes in each schedule's last result, then fires each one due at `now`. A firing's ticket
     /// and the schedule's new state are saved together, so a restart neither repeats nor loses it.
     fn fire_schedules(&mut self, now: u64) -> Result<()> {
+        let finished: Vec<_> = (self.runs.iter_mut())
+            .filter_map(|(name, run)| Some((name.clone(), run.finished()?)))
+            .collect();
+        for (name, ran) in finished {
+            self.runs.remove(&name);
+            let index = self.schedule(&name)?;
+            let mut s = self.state.schedules[index].clone();
+            if let Some(pause) = self.ran(&mut s, ran, now) {
+                self.pause(&mut s, pause, now);
+            }
+            self.state.schedules[index] = s;
+            self.save()?;
+        }
         for index in 0..self.state.schedules.len() {
             // Most ticks have nothing to do: look before copying the schedule.
             let s = &self.state.schedules[index];
@@ -1620,11 +1640,26 @@ impl Supervisor {
                 };
                 let skip = match self.state.agents.get(&s.to) {
                     None => {
-                        let notice = format!(
-                            "Schedule {0} paused because {1} is no longer in this kitchen. Add the agent again before running `kitchen schedule resume -- {0}`, or remove the schedule with `kitchen schedule rm -- {0}`.",
-                            s.name, s.to
-                        );
-                        pause = Some((format!("{} is no longer in this kitchen", s.to), notice));
+                        pause = Some(gone(&s));
+                        None
+                    }
+                    // A command runs whatever its target is doing; a failure's ticket waits.
+                    Some(_) if s.command.is_some() && self.runs.contains_key(&s.name) => {
+                        Some("previous run still running")
+                    }
+                    Some(_) if s.command.is_some() => {
+                        match schedule::Run::start(s.command.as_ref().unwrap(), now) {
+                            Ok(run) => drop(self.runs.insert(s.name.clone(), run)),
+                            Err(e) => {
+                                let ran = schedule::Ran {
+                                    at: now,
+                                    result: format!("could not start: {e}"),
+                                    seconds: 0,
+                                    tail: String::new(),
+                                };
+                                pause = self.ran(&mut s, ran, now);
+                            }
+                        }
                         None
                     }
                     Some(a)
@@ -1649,14 +1684,51 @@ impl Supervisor {
                     });
                 }
             }
-            if let Some((reason, notice)) = pause {
-                s.paused = Some(reason);
-                self.queue("sous", &s.name, notice, true, now);
+            if let Some(pause) = pause {
+                self.pause(&mut s, pause, now);
             }
             self.state.schedules[index] = s;
             self.save()?;
         }
         Ok(())
+    }
+    fn pause(&mut self, s: &mut Schedule, (reason, notice): (String, String), now: u64) {
+        s.paused = Some(reason);
+        self.queue("sous", &s.name, notice, true, now);
+    }
+    /// Takes in a command's result: a failure tickets the target, and a third in a row, or a
+    /// target that has left, returns the pause.
+    fn ran(&mut self, s: &mut Schedule, ran: schedule::Ran, now: u64) -> Option<(String, String)> {
+        let c = s.command.as_mut().expect("only command schedules run");
+        let failed = format!(
+            "Scheduled command failed: {}\nCommand: {}\nFolder: {}\nResult: {} after {}s\nLast output:\n{}",
+            s.name,
+            c.run,
+            c.cwd.display(),
+            ran.result,
+            ran.seconds,
+            ran.tail
+        );
+        let result = ran.result.clone();
+        c.last = Some(ran);
+        if result == "exit 0" {
+            s.failures = 0;
+            return None;
+        }
+        if !self.state.agents.contains_key(&s.to) {
+            return Some(gone(s));
+        }
+        let id = self.queue(&s.to, &s.name, failed, false, now);
+        s.last_ticket = Some(id.clone());
+        s.failures += 1;
+        (s.failures >= schedule::FAILURES).then(|| {
+            let notice = format!(
+                "Schedule {0} paused after three failed runs in a row. Check ticket {1}. After fixing the cause, run `kitchen schedule resume -- {0}`.",
+                s.name,
+                crate::state::short(&id)
+            );
+            (format!("three failed runs in a row; the last {result}"), notice)
+        })
     }
     /// Queues a schedule's ticket without the admission check, so a notice waits for a sous
     /// that is down.
@@ -1981,11 +2053,19 @@ fn ended<'a>(s: &Schedule, tickets: &'a [Ticket]) -> Option<&'a Ticket> {
     let id = s
         .last_ticket
         .as_ref()
-        .filter(|id| s.to != "sous" && s.counted.as_ref() != Some(id))?;
+        .filter(|id| s.to != "sous" && s.command.is_none() && s.counted.as_ref() != Some(id))?;
     tickets
         .iter()
         .find(|t| t.id == *id)
         .filter(|t| !t.is_pending())
+}
+/// Why a schedule whose target has left pauses, and the notice that tells the sous.
+fn gone(s: &Schedule) -> (String, String) {
+    let notice = format!(
+        "Schedule {0} paused because {1} is no longer in this kitchen. Add the agent again before running `kitchen schedule resume -- {0}`, or remove the schedule with `kitchen schedule rm -- {0}`.",
+        s.name, s.to
+    );
+    (format!("{} is no longer in this kitchen", s.to), notice)
 }
 /// Takes in an ended run's result and describes it. Completed resets the failure streak;
 /// interrupted (suspend, close, clock-out, release, update) leaves it; any other outcome adds to it.

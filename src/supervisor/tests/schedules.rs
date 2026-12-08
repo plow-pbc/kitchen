@@ -23,6 +23,7 @@ fn hourly(s: &mut Supervisor, to: &str) {
         failures: 0,
         counted: None,
         paused: None,
+        command: None,
     });
 }
 fn reload(home: &TestHome) -> Supervisor {
@@ -400,4 +401,173 @@ fn a_completed_run_resets_the_failure_streak_and_sous_runs_never_count() {
     }
     assert_eq!((runs(&s).len(), s.state.schedules[0].failures), (4, 0));
     assert!(notices(&s).is_empty());
+}
+
+/// Adds an hourly command schedule `standup` to `eng` with `args`, and returns when it is due.
+fn command(s: &mut Supervisor, mut args: Value) -> u64 {
+    args["every"] = json!("1h");
+    args["text"] = Value::Null;
+    add(s, args).unwrap();
+    s.state.schedules[0].next_run
+}
+/// Waits up to ten seconds for `done`, and fails with `what` if it never is.
+fn eventually(what: &str, mut done: impl FnMut() -> bool) {
+    let start = std::time::Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+/// Fires the schedules at `at` until no command is left running.
+fn settle(s: &mut Supervisor, at: u64) {
+    eventually("the run never ended", || {
+        s.fire_schedules(at).unwrap();
+        s.runs.is_empty()
+    });
+}
+/// Runs `sleep 60` in the background, writes its pid to `pid` and returns the command and a
+/// check that the sleep has gone.
+fn sleeper(pid: PathBuf) -> (String, impl Fn() -> bool) {
+    let run = format!("sleep 60 & echo $! > {}; wait", pid.display());
+    let gone = move || {
+        let pid = fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid, 0) != 0 }
+    };
+    (run, gone)
+}
+
+#[test]
+fn a_command_that_succeeds_sends_nothing_and_ls_shows_its_result() {
+    let (_home, mut s) = active();
+    let due = command(&mut s, json!({"run":"echo fine"}));
+    settle(&mut s, due);
+    assert!(scheduled(&s).is_empty());
+    let entry = &ls(&mut s)[0];
+    assert_eq!(
+        (&entry["command"]["run"], &entry["command"]["timeout"]),
+        (&json!("echo fine"), &json!(600))
+    );
+    assert_eq!(entry["command"]["last_run"]["result"], "exit 0");
+    assert_eq!(entry["command"]["running"], false);
+    assert_eq!(
+        (&entry["failures"], &entry["paused"]),
+        (&json!(0), &Value::Null)
+    );
+}
+
+#[test]
+fn a_failed_command_tickets_its_target_with_the_result_and_a_capped_tail() {
+    let (_home, mut s) = active();
+    let due = command(&mut s, json!({"run":"seq 1 30; exit 3"}));
+    settle(&mut s, due);
+    let [t] = runs(&s)[..] else {
+        panic!("{:?}", s.state.tickets)
+    };
+    assert_eq!((t.cook.as_str(), t.status.as_str()), ("eng", "queued"));
+    let lines: Vec<_> = (11..=30).map(|n| n.to_string()).collect();
+    let expected = format!("Last output:\n{}", lines.join("\n"));
+    assert!(
+        t.text
+            .starts_with("Scheduled command failed: standup\nCommand: seq 1 30; exit 3\n")
+    );
+    assert!(
+        t.text.contains("\nResult: exit 3 after ") && t.text.ends_with(&expected),
+        "{}",
+        t.text
+    );
+    assert_eq!(s.state.schedules[0].failures, 1);
+    // One long line is cut to the byte limit.
+    s.state.schedules[0].command.as_mut().unwrap().run =
+        "head -c 9000 /dev/zero | tr '\\0' x; exit 1".into();
+    settle(&mut s, due + HOUR);
+    let (_, output) = runs(&s)[1].text.split_once("Last output:\n").unwrap();
+    assert_eq!(output, "x".repeat(4096));
+}
+
+#[test]
+fn a_command_past_its_timeout_is_killed_with_its_process_group() {
+    let (home, mut s) = active();
+    let (run, gone) = sleeper(home.path().join("pid"));
+    let due = command(&mut s, json!({"run":run,"timeout":"1s"}));
+    settle(&mut s, due);
+    let text = &runs(&s)[0].text;
+    assert!(text.contains("\nResult: timed out after 1s\n"), "{text}");
+    eventually("the background sleep outlived the timeout", gone);
+}
+
+#[test]
+fn a_running_command_skips_its_next_firing_and_rm_kills_it_unseen() {
+    let (home, mut s) = active();
+    let pid = home.path().join("pid");
+    let (run, gone) = sleeper(pid.clone());
+    let due = command(&mut s, json!({"run":run}));
+    s.fire_schedules(due).unwrap();
+    assert!(ls(&mut s)[0]["command"]["running"] == true);
+    eventually("the command never started", || pid.exists());
+    s.fire_schedules(due + HOUR).unwrap();
+    let skip = s.state.schedules[0].last_skip.as_ref().unwrap();
+    assert_eq!(skip.reason, "previous run still running");
+    s.command(&request(json!({"op":"schedule-rm","name":"standup"})))
+        .unwrap();
+    eventually("rm left the run going", gone);
+    // A schedule added again under the name never sees the killed run's result.
+    let due = command(&mut s, json!({"run":"sleep 60"}));
+    s.fire_schedules(due - 1).unwrap();
+    assert!(scheduled(&s).is_empty());
+    assert!(
+        s.state.schedules[0]
+            .command
+            .as_ref()
+            .unwrap()
+            .last
+            .is_none()
+    );
+}
+
+#[test]
+fn three_commands_that_cannot_start_pause_with_one_notice() {
+    let (home, mut s) = active();
+    let due = command(
+        &mut s,
+        json!({"run":"true","cwd":home.path().join("missing")}),
+    );
+    for n in 0..3 {
+        settle(&mut s, due + n * HOUR);
+    }
+    let failed = runs(&s);
+    assert_eq!(failed.len(), 3);
+    assert!(
+        failed[0].text.contains("\nResult: could not start: "),
+        "{}",
+        failed[0].text
+    );
+    let [notice] = notices(&s)[..] else {
+        panic!("{:?}", s.state.tickets)
+    };
+    assert_eq!(
+        notice.text,
+        format!(
+            "Schedule standup paused after three failed runs in a row. Check ticket {}. After fixing the cause, run `kitchen schedule resume -- standup`.",
+            crate::state::short(&failed[2].id)
+        )
+    );
+    let paused = s.state.schedules[0].paused.as_deref().unwrap();
+    assert!(paused.starts_with("three failed runs in a row; the last could not start"));
+    settle(&mut s, due + 9 * HOUR);
+    assert_eq!(scheduled(&s).len(), 4);
+}
+
+#[test]
+fn add_refuses_both_payloads_or_neither_and_a_bad_timeout() {
+    let (_home, mut s) = active();
+    let refused = |s: &mut Supervisor, args: Value| format!("{:#}", add(s, args).unwrap_err());
+    let both = "give exactly one of a ticket text and --run";
+    assert_eq!(refused(&mut s, json!({"every":"1h","run":"true"})), both);
+    assert_eq!(refused(&mut s, json!({"every":"1h","text":null})), both);
+    for timeout in ["5", "0s", "1d", "1.5m"] {
+        let args = json!({"every":"1h","text":null,"run":"true","timeout":timeout});
+        assert!(refused(&mut s, args).starts_with("--timeout takes"));
+    }
+    assert!(s.state.schedules.is_empty());
 }

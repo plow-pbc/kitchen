@@ -19,11 +19,13 @@ use std::path::PathBuf;
 /// Version 4 delivers to Claude through its mailbox and drops each agent's `socket`; a version 3
 /// binary would wait for a socket and never deliver.
 /// Version 5 adds a ticket's `notice`; a version 4 supervisor would deliver it with a reply line.
-pub const VERSION: u64 = 5;
+/// Version 6 adds command schedules; a version 5 supervisor would add one as a ticket schedule.
+pub const VERSION: u64 = 6;
 /// The state format this build writes and the newest it reads. It counts on from `VERSION` 5,
 /// which state shared until then, so a new field in state alone needs no new request format.
 /// Version 6 adds `schedules`; a version 5 binary would drop them on save.
-pub const STATE_VERSION: u64 = 6;
+/// Version 7 adds command schedules; a version 6 binary would load one as a ticket schedule.
+pub const STATE_VERSION: u64 = 7;
 /// One control-socket request. Variant and field names are the wire format; old clients send them
 /// without `version`, so fields they never sent need a default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -142,11 +144,25 @@ pub struct ScheduleAdd {
     /// With --at: daily (the default), or days such as mon-fri or sat,sun.
     #[arg(long, requires = "at", conflicts_with = "every")]
     pub days: Option<String>,
-    /// The agent each run tickets.
+    /// The agent each run tickets; with --run, each failed run.
     #[arg(long, default_value = "sous")]
     pub to: String,
+    /// A command to run with sh -c instead of sending a ticket. A run that succeeds sends
+    /// nothing; a failed one tickets --to with the end of its output, so never print secrets.
+    #[arg(long, conflicts_with = "text")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    /// With --run: the folder it runs in (default: the kitchen's folder).
+    #[arg(long, requires = "run")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
+    /// With --run: how long a run may take before it is killed, such as 90s or 2m (default 10m).
+    #[arg(long, requires = "run")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<String>,
     /// The ticket text; each run's ticket starts with the line `Scheduled run: NAME`.
-    pub text: String,
+    #[arg(required_unless_present = "run")]
+    pub text: Option<String>,
 }
 
 /// Puts `version` first, ahead of the body's own fields.
@@ -437,6 +453,26 @@ mod tests {
             let reloaded = read_state(saved.clone(), "state file").unwrap();
             assert_eq!(stamp_state(&reloaded).unwrap(), saved);
         }
+    }
+
+    #[test]
+    fn ticket_schedules_saved_by_version_6_load_and_command_schedules_need_the_new_versions() {
+        let mut input: Value = serde_json::from_str(&fixture("state.json")).unwrap();
+        input["version"] = json!(6);
+        input["schedules"] = json!([{"name":"standup","when":{"every":3600},"to":"worker",
+            "text":"hello","next_run":5,"last_ticket":null,"last_skip":null,"failures":0,
+            "counted":null,"paused":null}]);
+        let state = read_state(input.clone(), "state file").unwrap();
+        assert!(state.schedules[0].command.is_none());
+        let saved = stamp_state(&state).unwrap();
+        assert_eq!(saved["schedules"], input["schedules"]);
+        // A binary from before command schedules reads neither the state nor the request.
+        let refused = read_up_to::<crate::state::State>(saved, "state file", 6).unwrap_err();
+        assert!(format!("{refused:#}").contains("version 7"), "{refused:#}");
+        let add =
+            json!({"op":"schedule-add","name":"agenda","every":"30m","to":"sous","run":"true"});
+        let request = stamp(&serde_json::from_value::<Request>(add).unwrap()).unwrap();
+        assert!(read_up_to::<Request>(request, "request", 5).is_err());
     }
 
     #[test]

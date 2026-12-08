@@ -1,9 +1,11 @@
-//! Recurring tickets: when a schedule runs and how its next run is found. The supervisor fires
-//! them (`Supervisor::fire_schedules`).
+//! Recurring tickets and commands: when a schedule runs, how its next run is found, and a
+//! command's run. The supervisor fires them (`Supervisor::fire_schedules`).
 use anyhow::{Context, Result, bail};
 use chrono::{Datelike, Duration, NaiveTime, TimeZone};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -33,6 +35,27 @@ pub struct Schedule {
     /// The last ticket whose result `failures` has taken in, so a restart doesn't count it again.
     pub counted: Option<String>,
     pub paused: Option<String>,
+    /// A command run in place of the ticket; only a failed run tickets `to`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<Command>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Command {
+    pub run: String,
+    pub cwd: PathBuf,
+    /// Seconds a run may take before its process group is killed.
+    pub timeout: u64,
+    pub last: Option<Ran>,
+}
+/// A command's last result.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Ran {
+    pub at: u64,
+    /// `exit 0` for a run that succeeded.
+    pub result: String,
+    pub seconds: u64,
+    #[serde(skip)]
+    pub tail: String,
 }
 /// After this many failed cook runs in a row a schedule pauses.
 pub const FAILURES: u32 = 3;
@@ -115,6 +138,16 @@ impl When {
         }
     }
 }
+/// Reads `--timeout`: a whole number of seconds, minutes or hours, such as 90s or 2m.
+fn timeout(value: &str) -> Result<u64> {
+    let units = [("s", 1), ("m", 60), ("h", 3600)];
+    let (n, unit) = units
+        .iter()
+        .find_map(|(u, f)| Some((value.strip_suffix(u)?.parse::<u32>().ok()?, *f)))
+        .filter(|(n, _)| *n > 0)
+        .context("--timeout takes a whole number and a unit s, m or h, such as 90s or 2m")?;
+    Ok(u64::from(n) * unit)
+}
 /// One day, or a range such as `mon-fri`, as a set of weekday bits.
 fn days_in(part: &str) -> Result<u8> {
     let day = |name: &str| {
@@ -170,6 +203,92 @@ pub fn next_at<Tz: TimeZone>(tz: &Tz, when: &When, now: u64) -> u64 {
     unreachable!("a weekday set that isn't empty matches within eight days")
 }
 
+/// How much of a failed run's output its ticket carries.
+const TAIL_LINES: usize = 20;
+const TAIL_BYTES: u64 = 4096;
+/// A command schedule's run in progress, in its own process group. Dropping a run whose shell
+/// is still running kills the whole group and reaps it, so its result is never seen.
+pub struct Run {
+    child: std::process::Child,
+    output: std::fs::File,
+    at: u64,
+    started: std::time::Instant,
+    timeout: u64,
+}
+impl Run {
+    pub fn start(command: &Command, now: u64) -> std::io::Result<Run> {
+        use std::os::unix::process::CommandExt;
+        let output = tempfile::tempfile()?;
+        let mut sh = std::process::Command::new("sh");
+        sh.args(["-c", &command.run])
+            .current_dir(&command.cwd)
+            .stdin(std::process::Stdio::null())
+            .stdout(output.try_clone()?)
+            .stderr(output.try_clone()?)
+            .process_group(0);
+        for name in crate::session::inherited_vars() {
+            sh.env_remove(name);
+        }
+        Ok(Run {
+            child: sh.spawn()?,
+            output,
+            at: now,
+            started: std::time::Instant::now(),
+            timeout: command.timeout,
+        })
+    }
+    /// The result once the run has exited, or has overrun its timeout and been killed.
+    pub fn finished(&mut self) -> Option<Ran> {
+        use std::os::unix::process::ExitStatusExt;
+        let seconds = self.started.elapsed().as_secs();
+        let result = match self.child.try_wait() {
+            Ok(None) if seconds < self.timeout => return None,
+            Ok(None) => {
+                self.kill();
+                "timed out".to_owned()
+            }
+            Ok(Some(s)) => match (s.code(), s.signal()) {
+                (Some(code), _) => format!("exit {code}"),
+                (_, signal) => format!("killed by signal {}", signal.unwrap_or_default()),
+            },
+            Err(e) => format!("could not be waited for: {e}"),
+        };
+        Some(Ran {
+            at: self.at,
+            result,
+            seconds,
+            tail: tail(&mut self.output),
+        })
+    }
+    fn kill(&mut self) {
+        // SAFETY: kill only sends a signal. The shell is not reaped yet, so the group id is still
+        // the one made at spawn.
+        unsafe { libc::kill(-(self.child.id() as i32), libc::SIGKILL) };
+        let _ = self.child.wait();
+    }
+}
+impl Drop for Run {
+    fn drop(&mut self) {
+        if let Ok(None) = self.child.try_wait() {
+            self.kill();
+        }
+    }
+}
+/// The end of a run's combined output: its last lines, within a byte limit.
+fn tail(output: &mut std::fs::File) -> String {
+    let start = output
+        .seek(SeekFrom::End(0))
+        .unwrap_or(0)
+        .saturating_sub(TAIL_BYTES);
+    let mut bytes = Vec::new();
+    let _ = output
+        .seek(SeekFrom::Start(start))
+        .and_then(|_| output.read_to_end(&mut bytes));
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<_> = text.trim_end().lines().collect();
+    lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n")
+}
+
 /// A local time as `schedule ls` shows it, such as `2026-12-03T09:00:00-08:00`.
 pub fn local(at: u64) -> String {
     let at = chrono::Local.timestamp_opt(at as i64, 0).unwrap();
@@ -177,8 +296,18 @@ pub fn local(at: u64) -> String {
 }
 impl Schedule {
     /// A schedule from `kitchen schedule add`, first due one run after `now`.
-    pub fn new(add: &crate::protocol::ScheduleAdd, now: u64) -> Result<Self> {
+    pub fn new(add: &crate::protocol::ScheduleAdd, now: u64, folder: PathBuf) -> Result<Self> {
         let when = When::parse(add.every.as_deref(), add.at.as_deref(), add.days.as_deref())?;
+        let command = match (&add.text, &add.run) {
+            (Some(_), None) => None,
+            (None, Some(run)) => Some(Command {
+                run: run.clone(),
+                cwd: add.cwd.clone().unwrap_or(folder),
+                timeout: add.timeout.as_deref().map_or(Ok(600), timeout)?,
+                last: None,
+            }),
+            _ => bail!("give exactly one of a ticket text and --run"),
+        };
         let name = &add.name;
         if name.is_empty()
             || name.starts_with('-')
@@ -193,15 +322,17 @@ impl Schedule {
             next_run: next_run(&when, now, now),
             when,
             to: add.to.clone(),
-            text: add.text.clone(),
+            text: add.text.clone().unwrap_or_default(),
             last_ticket: None,
             last_skip: None,
             failures: 0,
             counted: None,
             paused: None,
+            command,
         })
     }
-    pub fn public(&self, tickets: &[crate::state::Ticket]) -> Value {
+    /// The schedule as `schedule ls` shows it; `running` says whether its command is running.
+    pub fn public(&self, tickets: &[crate::state::Ticket], running: bool) -> Value {
         let last = self.last_ticket.as_ref().map(|id| {
             let state = tickets
                 .iter()
@@ -213,9 +344,16 @@ impl Schedule {
             .last_skip
             .as_ref()
             .map(|s| json!({"at": local(s.at), "reason": s.reason}));
-        json!({"name": self.name, "when": self.when.human(), "to": self.to,
+        let mut entry = json!({"name": self.name, "when": self.when.human(), "to": self.to,
             "next_run": self.paused.is_none().then(|| local(self.next_run)),
-            "last_ticket": last, "last_skip": skip, "failures": self.failures, "paused": self.paused})
+            "last_ticket": last, "last_skip": skip, "failures": self.failures, "paused": self.paused});
+        if let Some(c) = &self.command {
+            let last = (c.last.as_ref())
+                .map(|r| json!({"at": local(r.at), "result": r.result, "seconds": r.seconds}));
+            entry["command"] = json!({"run": c.run, "cwd": c.cwd, "timeout": c.timeout,
+                "running": running, "last_run": last});
+        }
+        entry
     }
 }
 
