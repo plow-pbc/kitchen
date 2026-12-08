@@ -18,5 +18,6 @@ python3 /opt/kitchen-exe/login-watch.py >>"$HOME/login-watch.log" 2>&1 &
 # Once Claude is logged in: join the sous to the owner's chat and open the kitchen.
 until claude auth status 2>/dev/null | grep -q '"loggedIn": true'; do sleep 5; done
 grep -q '^joined' switchboard.toml || printf 'joined = ["%s"]\n' "$(python3 /opt/kitchen-exe/login-watch.py --chat)" >>switchboard.toml
-kitchen open --detach
+# A reboot resumes the saved sous and cooks; only the first boot starts a new kitchen.
+if [ -d "$HOME/.kitchen/kitchens" ]; then kitchen open --resume --detach; else kitchen open --detach; fi
 wait
