@@ -40,4 +40,4 @@ code. ..." with the link by `plow chat send`, and types in the owner's next code
 
 `.github/workflows/exe-dev-image.yml` pushes `ghcr.io/plow-pbc/kitchen:latest` from main and `:pr-N` from this
 repo's PRs. Claude Code comes from its own installer and updates itself. `plow` has no release yet: the
-Dockerfile builds it from a pinned commit of latch-cli's `plow-v0-e2e` branch.
+Dockerfile builds it from the latch-cli main commit in `PLOW_REV`, a placeholder until that commit exists.
