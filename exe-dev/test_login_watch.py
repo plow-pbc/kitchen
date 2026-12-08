@@ -129,15 +129,26 @@ class LoginWatch(unittest.TestCase):
         self.assertEqual(("a#b", polls + 1), (code, len(fetched)))  # none while waiting for the owner's text
         self.assertEqual([w.NUDGE], texts)
 
-    def test_a_link_unpasted_for_twenty_minutes_is_replaced(self):
-        polls = w.NUDGE_AFTER // w.POLL
+    def test_a_fresh_link_whose_text_fails_is_sent_again_before_polling(self):
         fresh = {"code": "c2", "url": "https://plow/connect/secret/c2"}
-        nudged = [{"id": "m1", "from_owner": False}]
-        texted = nudged + [{"id": "m2", "from_owner": True}]
-        rest = (w.LINK_LIFE - w.NUDGE_AFTER) // w.POLL
-        code, fetched, texts = self.waiting([None] * (polls + rest) + ["a#b"], chats=[nudged, texted], links=[fresh])
-        self.assertEqual([w.NUDGE, w.FRESH.format(secret_url=fresh["url"])], texts)
-        self.assertEqual(("a#b", "c2"), (code, fetched[-1]))
+        sends = []
+
+        def send(chat, body):
+            sends.append(body)
+            if len(sends) == 1:
+                raise OSError("plow chat send failed")
+
+        clock = [0.0]
+        fetched = []
+        answers = iter([w.GONE, "a#b"])
+        with mock.patch.object(w.time, "time", side_effect=lambda: clock[0]), \
+                mock.patch.object(w.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)), \
+                mock.patch.object(w, "fetch_secret", side_effect=lambda c: fetched.append(c) or next(answers)), \
+                mock.patch.object(w, "secret_link", side_effect=[fresh]), \
+                mock.patch.object(w, "text", side_effect=send):
+            code = w.wait_for_code("chat", {"code": "c1", "url": "https://plow/connect/secret/c1"})
+        self.assertEqual([w.FRESH.format(secret_url=fresh["url"])] * 2, sends)
+        self.assertEqual(("a#b", ["c1", "c2"]), (code, fetched))
 
     def test_every_login_attempt_ends_its_claude_even_when_plow_fails(self):
         with mock.patch.object(w, "start", return_value=(123, 45, "url")), mock.patch.object(w, "stop") as stop, \

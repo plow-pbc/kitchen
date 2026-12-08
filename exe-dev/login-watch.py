@@ -22,7 +22,6 @@ ATTEMPTS = 5
 CODE_WAIT = 24 * 3600
 POLL = 5
 NUDGE_AFTER = 10 * 60
-LINK_LIFE = 20 * 60  # Plow's secret links last 20 minutes
 LOGGED_OUT = ("A subscription is needed to run Claude Code. Click here to connect your Claude: {url} "
               "Then paste the code it shows here: {secret_url}")
 AGAIN = "That code didn't work. Here's a fresh link: {url} Then paste the new code here: {secret_url}"
@@ -179,26 +178,34 @@ def stop(pid, fd):
 
 def wait_for_code(chat, link):
     """The code the owner pastes into a secret link, polled every POLL seconds. After NUDGE_AFTER with nothing,
-    one nudge, then no polling until the owner texts again. An expired or spent link is replaced and texted."""
+    one nudge, then no polling until the owner texts again. A link Plow calls expired or spent is replaced and
+    texted; a text that fails to send is sent again before anything else."""
     end = time.time() + CODE_WAIT
     minted, nudged, seen = time.time(), False, None  # seen: the chat at the nudge, until the owner texts
+    pending = None
     while time.time() < end:
         time.sleep(POLL)
         try:
+            if pending:
+                text(chat, pending)
+                pending = None
             if seen is not None:
                 if not [m for m in messages(chat) if m["from_owner"] and m["id"] not in seen]:
                     continue
                 seen = None  # the owner texted: poll again, with no second nudge for this link
             got = fetch_secret(link["code"])
-            if got is GONE or (got is None and time.time() - minted >= LINK_LIFE):
-                link, minted, nudged, seen = secret_link(), time.time(), False, None
-                text(chat, FRESH.format(secret_url=link["url"]))
+            if got is GONE:
+                link, minted, nudged = secret_link(), time.time(), False
+                pending = FRESH.format(secret_url=link["url"])
+                text(chat, pending)
+                pending = None
                 log("secret link expired: texted a fresh one")
             elif got is not None:
                 return got.strip()
             elif not nudged and time.time() - minted >= NUDGE_AFTER:
-                nudged, seen = True, {m["id"] for m in messages(chat)}
-                text(chat, NUDGE)
+                nudged, seen, pending = True, {m["id"] for m in messages(chat)}, NUDGE
+                text(chat, pending)
+                pending = None
                 log("no code yet: nudged the owner")
         except OSError as e:
             log(f"waiting for the code failed ({e})")

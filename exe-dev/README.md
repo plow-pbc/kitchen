@@ -25,10 +25,11 @@ tells it to answer with plow's `send_message`.
 `login-watch.py` checks every 15 s with no model call, so no tokens: `claude auth status`, and Anthropic's profile
 call with the saved token. On a logout or a 401 it runs `claude auth login`, finds the agent's home chat (its
 owner alone with it, from `GET $PLOW_API_BASE/v1/agents/me`), mints a one-time secret link
-(`POST $PLOW_API_BASE/v1/connectors/secret/connect-code`, valid 20 minutes), sends "A subscription is needed to
+(`POST $PLOW_API_BASE/v1/connectors/secret/connect-code`), sends "A subscription is needed to
 run Claude Code. ..." with both links by `plow chat send`, and polls the link's `fetch` every 5 s. The code the owner
 pastes there is typed into Claude, never texted or logged. After 10 minutes with no code it nudges the owner once and
-waits for their next text before polling again; an expired link is replaced with a fresh one.
+waits for their next text before polling again. When Plow answers that the link expired or was used, it texts a
+fresh one.
 
 ## Test
 
