@@ -437,7 +437,8 @@ fn hook_ignores_state_from_a_newer_kitchen() {
         (5, true),
         (6, true),
         (7, true),
-        (8, false),
+        (8, true),
+        (9, false),
         (0, false),
     ] {
         let home = k.home.path().join(format!("kitchens/v{version}"));
@@ -821,6 +822,108 @@ fn launch_preserves_remote_name_model_and_effort() {
     }
 }
 
+/// An agent's `--mcp-config` server names, its denied server names, and whether connectors load.
+fn kitchen_mcp(k: &Kitchen, a: &Value) -> Value {
+    let args = launch_args(k, a);
+    let file = |flag: &str| -> Value {
+        let i = args.iter().position(|x| x == flag);
+        i.map_or(json!({}), |i| {
+            serde_json::from_slice(&fs::read(&args[i + 1]).unwrap()).unwrap()
+        })
+    };
+    let settings = file("--settings");
+    let servers = file("--mcp-config")["mcpServers"]
+        .as_object()
+        .map(|m| m.keys().cloned().collect::<Vec<_>>());
+    let denied = settings["deniedMcpServers"].as_array().map(|d| {
+        d.iter()
+            .map(|d| d["serverName"].clone())
+            .collect::<Vec<_>>()
+    });
+    json!([
+        servers,
+        denied,
+        settings.get("disableClaudeAiConnectors").is_none()
+    ])
+}
+
+#[test]
+fn mcp_kitchen_json_gives_each_claude_agent_its_servers() {
+    let k = Kitchen::new();
+    let catalog = |finance: &str| {
+        let file = format!(
+            r#"{{"mcpServers":{{"docs":{{"command":"docs","args":["${{TOKEN}}"]}},
+            "retired":{{"command":"true","kitchen":"off"}}{finance}}},"kitchen":{{"connectors":"sous"}}}}"#
+        );
+        fs::write(k.cwd.join(".mcp.kitchen.json"), file).unwrap();
+    };
+    catalog(r#","finance":{"type":"http","url":"http://localhost:1","kitchen":"request"}"#);
+    k.open();
+    k.call(&["hire", "plain"]);
+    k.call(&["hire", "granted", "--mcp", "finance"]);
+    let s = k.wait(|s| agent(s, "plain")["ready"] == true && agent(s, "granted")["ready"] == true);
+    // A cook's denied list keeps a same-named local or user copy of a server it doesn't get off.
+    for (name, expected) in [
+        ("sous", json!([["docs", "finance"], ["retired"], true])),
+        ("plain", json!([["docs"], ["finance", "retired"], false])),
+        ("granted", json!([["docs", "finance"], ["retired"], false])),
+    ] {
+        assert_eq!(kitchen_mcp(&k, agent(&s, name)), expected, "{name}");
+    }
+    // Claude gets standard entries: no kitchen key, ${VAR} left for it to expand.
+    let args = launch_args(&k, agent(&s, "granted"));
+    let config = &args[args.iter().position(|a| a == "--mcp-config").unwrap() + 1];
+    let config: Value = serde_json::from_slice(&fs::read(config).unwrap()).unwrap();
+    assert_eq!(
+        config["mcpServers"]["finance"],
+        json!({"type":"http","url":"http://localhost:1"})
+    );
+    assert_eq!(config["mcpServers"]["docs"]["args"], json!(["${TOKEN}"]));
+    for (args, error) in [
+        (&["--mcp", "nosuch"][..], "has no server nosuch"),
+        (&["--mcp", "retired"], "server retired is off"),
+        (&["--mcp", "docs"], "already gets server docs"),
+        (&["--mcp", "connectors"], "at level \"sous\""),
+        (&["--backend", "codex", "--mcp", "docs"], "only; Codex"),
+        (&["--backend", "agy", "--mcp", "docs"], "only; Agy"),
+    ] {
+        let out = k
+            .command()
+            .args(["hire", "other"])
+            .args(args)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && stderr.contains(error), "{stderr}");
+    }
+    // Each launch reads the file again: a grant whose server is now off, or gone, is dropped.
+    let off = r#","finance":{"command":"x","kitchen":"off"}"#;
+    for (finance, denied) in [
+        (off, json!(["finance", "retired"])),
+        ("", json!(["retired"])),
+    ] {
+        catalog(finance);
+        let before = k.call(&["status", "--full"]);
+        kill_hosted_agents(&before, &["granted"]);
+        k.call(&["open", "--resume", "--detach"]);
+        let after = k.wait(|s| {
+            agent(s, "granted")["ready"] == true
+                && agent(s, "granted")["execution"] != agent(&before, "granted")["execution"]
+        });
+        assert_eq!(
+            kitchen_mcp(&k, agent(&after, "granted")),
+            json!([["docs"], denied, false])
+        );
+        let status = k.call(&["status"]);
+        let row = status["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["name"] == "granted");
+        assert_eq!(row.unwrap()["mcp_dropped"], json!(["finance"]));
+    }
+}
+
 #[test]
 fn claude_cooks_skip_project_mcp_servers_the_sous_keeps() {
     let k = Kitchen::new();
@@ -873,6 +976,12 @@ fn claude_cooks_skip_project_mcp_servers_the_sous_keeps() {
         json!({"cc-plugin-you-should-know@builtin": false, "plow@plow": false, "switchboard@switchboard": false})
     );
     assert!(settings("sous").get("enabledPlugins").is_none());
+    // Without .mcp.kitchen.json nothing else changes, but claude.ai connectors are off for all.
+    for name in ["sous", "cook"] {
+        assert_eq!(settings(name)["disableClaudeAiConnectors"], true);
+        assert!(settings(name).get("deniedMcpServers").is_none());
+        assert!(!launch_args(&k, agent(&state, name)).contains(&"--mcp-config".into()));
+    }
     assert!(
         settings("sous").get("disabledMcpjsonServers").is_none(),
         "{}",
@@ -924,7 +1033,7 @@ fn control_request_can_arrive_after_accept() {
     assert!(response.ends_with('\n'), "{response}");
     assert_eq!(
         serde_json::from_str::<Value>(&response).unwrap(),
-        json!({"ok":true,"backends":["claude","codex","agy"],"version":6})
+        json!({"ok":true,"backends":["claude","codex","agy"],"version":7})
     );
 }
 
@@ -933,10 +1042,10 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     use std::{io::Read, os::unix::net::UnixStream};
     let k = Kitchen::new();
     k.open();
-    assert_eq!(k.call(&["status"])["version"], 6);
+    assert_eq!(k.call(&["status"])["version"], 7);
     let state_path = k.instance().join("state.json");
     let state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
-    assert_eq!(state["version"], 7);
+    assert_eq!(state["version"], 8);
     let send = |line: &str| {
         let mut stream =
             UnixStream::connect(runtime::socket_path(&k.instance(), "control.sock").unwrap())
@@ -955,7 +1064,7 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
         r#"UNSUPPORTED: this kitchen doesn't know the request op "frobnicate"."#
     );
     let before = k.call(&["status", "--full"]);
-    let refused = send(r#"{"op":"wake","version":7}"#)["error"]
+    let refused = send(r#"{"op":"wake","version":8}"#)["error"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -964,7 +1073,7 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     assert_eq!(
         refused,
         format!(
-            "UNSUPPORTED: this kitchen's supervisor (pid {pid}) runs an older build and reads up to format version 6, but the request uses version 7. Restart it with kill {pid}, then kitchen --kitchen-id {id} open --resume."
+            "UNSUPPORTED: this kitchen's supervisor (pid {pid}) runs an older build and reads up to format version 7, but the request uses version 8. Restart it with kill {pid}, then kitchen --kitchen-id {id} open --resume."
         )
     );
     // Run the two commands the refusal prints, from a folder that belongs to no kitchen.
@@ -1018,13 +1127,13 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     let saved = fs::read(&state_path).unwrap();
     close_keeping_record(&k);
     let mut state: Value = serde_json::from_slice(&saved).unwrap();
-    state["version"] = json!(8);
+    state["version"] = json!(9);
     fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     let out = k.command().args(["open", "--detach"]).output().unwrap();
     assert!(!out.status.success());
     let log = fs::read_to_string(k.instance().join("supervisor.log")).unwrap();
     assert!(
-        log.contains("UNSUPPORTED: state file") && log.contains("uses kitchen format version 8"),
+        log.contains("UNSUPPORTED: state file") && log.contains("uses kitchen format version 9"),
         "{log}"
     );
 }
@@ -5367,7 +5476,7 @@ fn release_state_from_version_1_resumes_its_agents_as_auto() {
     }
     let saved: Value =
         serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved["version"], 7);
+    assert_eq!(saved["version"], 8);
 }
 
 fn wait_for_exit(pid: i64) {
@@ -5522,7 +5631,7 @@ fn release_state_from_version_2_resumes_its_agents() {
     }
     let saved: Value =
         serde_json::from_slice(&fs::read(k.instance().join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved["version"], 7);
+    assert_eq!(saved["version"], 8);
 }
 
 #[test]

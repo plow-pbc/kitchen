@@ -419,6 +419,7 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
             "switchboard@switchboard": false,
         });
     }
+    let servers = crate::mcp::read(&project.cwd)?.apply(name == "sous", &agent.mcp, &mut settings);
     let permissions: &[&str] = match agent.permissions {
         Permissions::Auto => &["--permission-mode", "auto"],
         Permissions::Yolo => {
@@ -477,6 +478,16 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     launch
         .args
         .extend(permissions.iter().map(|arg| arg.to_string()));
+    if !servers.is_empty() {
+        let path = dir.join("mcp.json");
+        fs::write(
+            &path,
+            serde_json::to_vec_pretty(&json!({"mcpServers": servers}))?,
+        )?;
+        launch
+            .args
+            .extend(["--mcp-config".into(), path.display().to_string()]);
+    }
     fs::create_dir_all(mailbox(home, agent))?;
     for (flag, value) in [("--model", &agent.model), ("--effort", &agent.effort)] {
         if let Some(value) = value {

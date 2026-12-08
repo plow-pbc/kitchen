@@ -146,6 +146,29 @@ A change applies to agents that start after it: a new kitchen's sous, newly hire
 `kitchen suspend`, then `kitchen open --resume`. `kitchen config` shows which file set it, and `kitchen status` shows
 any agent set to `yolo`.
 
+## MCP servers
+
+A folder's `.mcp.json` is for the sous only. To give Claude cooks servers too, put `.mcp.kitchen.json` beside it in
+the kitchen's folder, in the same format plus an optional `kitchen` level per server: absent gives it to every cook,
+`"request"` only to cooks hired with `kitchen hire NAME --mcp a,b`, and `"off"` to nobody. The sous gets every server
+that isn't `off`. claude.ai connectors are off for every agent, the sous included, unless `kitchen.connectors` is
+`"sous"`, `"everyone"` or `"request"` (granted as `--mcp connectors`).
+
+```json
+{
+  "mcpServers": {
+    "docs-search": { "command": "docs-search", "args": ["--stdio"] },
+    "finances": { "type": "http", "url": "https://example.com/mcp", "kitchen": "request" }
+  },
+  "kitchen": { "connectors": "sous" }
+}
+```
+
+A server the file names stays off for an agent that doesn't get it, even if Claude also has it at user or local
+scope; servers the file doesn't name still load from there. So move a sensitive server, such as a mail archive, into
+one of the two files and out of Claude's own registrations. To take a server away, set it to `off`: deleting it makes
+its name unmanaged again. Agents read the file when they launch.
+
 ## Build from source
 
 ```sh
