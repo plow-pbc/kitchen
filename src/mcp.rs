@@ -45,11 +45,20 @@ fn parse(file: &Value) -> Result<Catalog, String> {
         _ => return Err("mcpServers isn't a list of named servers".into()),
     };
     let servers = servers.into_iter().map(|(name, mut entry)| {
+        if name == CONNECTORS {
+            return Err(format!(
+                "server name {CONNECTORS} is reserved for claude.ai connectors"
+            ));
+        }
         let fields = entry
             .as_object_mut()
             .ok_or(format!("server {name} isn't an object"))?;
         let kitchen = fields.remove("kitchen").unwrap_or(Value::Null);
-        let level = level(&kitchen, &["request", "off"], &format!("server {name}"))?;
+        let level = level(
+            &kitchen,
+            &["request", "sous", "off"],
+            &format!("server {name}"),
+        )?;
         Ok((name, level, entry))
     });
     let kitchen = match &file["kitchen"] {
@@ -84,6 +93,7 @@ impl Catalog {
         {
             None => Some(format!("{FILE} has no server {name}")),
             Some(Some("request")) => None,
+            Some(Some("sous")) => Some(format!("server {name} is for the sous only in {FILE}")),
             Some(Some(_)) => Some(format!("server {name} is off in {FILE}")),
             Some(None) => Some(format!("every cook already gets server {name}")),
         }
@@ -100,6 +110,7 @@ impl Catalog {
                 Some("request") if sous || granted(name) => {
                     given.insert(name.clone(), entry.clone())
                 }
+                Some("sous") if sous => given.insert(name.clone(), entry.clone()),
                 _ => {
                     denied.push(json!({ "serverName": name }));
                     None
@@ -151,6 +162,20 @@ mod tests {
     }
 
     #[test]
+    fn a_grant_never_hands_a_cook_a_sous_server() {
+        let servers = vec![(CONNECTORS.into(), Some("sous".into()), json!({}))];
+        let catalog = Catalog {
+            servers,
+            connectors: "request".into(),
+        };
+        assert!(
+            catalog
+                .apply(false, &[CONNECTORS.into()], &mut json!({}))
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn a_bad_file_names_itself_and_the_problem() {
         let dir = tempfile::tempdir().unwrap();
         assert!(read(dir.path()).unwrap().servers.is_empty());
@@ -162,8 +187,12 @@ mod tests {
             ),
             (r#"{"mcpServers":{"a":1}}"#, "server a isn't an object"),
             (
-                r#"{"mcpServers":{"a":{"kitchen":"sous"}}}"#,
-                "server a has kitchen level \"sous\"",
+                r#"{"mcpServers":{"connectors":{}}}"#,
+                "server name connectors is reserved",
+            ),
+            (
+                r#"{"mcpServers":{"a":{"kitchen":"maybe"}}}"#,
+                "server a has kitchen level \"maybe\"",
             ),
             (
                 r#"{"kitchen":"sous"}"#,
