@@ -1,4 +1,4 @@
-"""Keeps Claude Code logged in on a Kitchen box by text, on the owner's iMessage line (Linq): see README.md.
+"""Keeps Claude Code logged in on a Kitchen box by text, in the agent's Plow home chat: see README.md.
 Codes are typed into `claude` only: never logged."""
 import fcntl
 import json
@@ -17,7 +17,6 @@ from pathlib import Path
 
 CREDS = Path.home() / ".claude" / ".credentials.json"
 PROFILE = "https://api.anthropic.com/api/oauth/profile"
-LINQ_API = "https://api.linqapp.com/api/partner/v3"
 EVERY = 15
 ATTEMPTS = 5
 CODE_WAIT = 24 * 3600
@@ -33,41 +32,63 @@ def log(msg):
     print(time.strftime("%H:%M:%S"), "login-watch:", msg, file=sys.stderr, flush=True)
 
 
-def linq(method, path, body=None):
-    cfg = json.loads((Path.home() / ".linq" / "config.json").read_text())
-    req = urllib.request.Request(LINQ_API + path, method=method,
-                                 data=json.dumps(body).encode() if body is not None else None,
-                                 headers={"Authorization": "Bearer " + cfg["profiles"][cfg.get("profile") or "default"]["token"],
-                                          "Content-Type": "application/json"})
+def plow(*args):
+    """A `plow` command's JSON answer; any failure is an OSError, as a network error would be."""
+    try:
+        ran = subprocess.run(["plow", *args], capture_output=True, text=True, timeout=90)
+    except subprocess.TimeoutExpired as e:
+        raise OSError(f"plow {args[0]} {args[1]} timed out") from e
+    if ran.returncode:
+        raise OSError(f"plow {args[0]} {args[1]} failed: {ran.stdout.strip() or ran.stderr.strip()}")
+    try:
+        return json.loads(ran.stdout)
+    except ValueError as e:
+        raise OSError(f"plow {args[0]} {args[1]} answered no JSON") from e
+
+
+def me():
+    """Plow's identity of this agent; the VM's proxy at PLOW_API_BASE adds its credential."""
+    req = urllib.request.Request(os.environ["PLOW_API_BASE"].rstrip("/") + "/v1/agents/me",
+                                 headers={"Authorization": "Bearer proxied", "Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:
-        return json.loads(r.read() or b"{}")
+        return json.loads(r.read())
 
 
-def owner_chat():
-    """The 1:1 chat with OWNER_PHONE (never a stranger's or a group), once the owner has texted the line."""
-    owner = os.environ["OWNER_PHONE"]
+def is_home(chat, line):
+    """Plow's home-chat rule: active, on this agent's own line, with only this agent and its owner in it."""
+    people = chat.get("participants") or []
+    agents = [p for p in people if p.get("type") == "agent"]
+    members = [p for p in people if p.get("type") == "member"]
+    return (chat.get("status") == "active" and len(agents) == 1 and agents[0].get("relationship") == "self"
+            and (agents[0].get("line") or {}).get("uid") == line
+            and len(members) == 1 and members[0].get("role") == "owner")
+
+
+def home_chat():
+    """The owner's 1:1 chat with this agent (never a stranger's or a group), once it exists; Plow lists oldest first."""
     while True:
         try:
-            for c in linq("GET", "/chats").get("chats") or []:
-                if not c.get("is_group") and any(h.get("handle") == owner and not h.get("is_me")
-                                                 for h in c.get("handles") or []):
-                    return c["id"]
-            log(f"waiting for the owner ({owner}) to text the line")
-        except OSError as e:
-            log(f"chat list failed ({e})")
+            ident = me()
+            line = (ident.get("line") or {}).get("uid")
+            for c in ident.get("chats") or []:
+                if is_home(c, line):
+                    return c["uid"]
+            log("waiting for the owner to text the agent's line")
+        except (OSError, ValueError) as e:
+            log(f"agent lookup failed ({e})")
         time.sleep(10)
 
 
 def messages(chat):
-    return [{"id": m["id"], "inbound": not m.get("is_from_me"),
-             "body": " ".join(p.get("value") or "" for p in m.get("parts") or [] if p.get("type") == "text"),
-             "at": m.get("sent_at") or m.get("created_at") or ""}
-            for m in linq("GET", f"/chats/{chat}/messages").get("messages") or []]
+    return [{"id": m["uid"],
+             "from_owner": m.get("direction") == "inbound" and (m.get("sender") or {}).get("type") == "member"
+             and (m.get("sender") or {}).get("role") == "owner",
+             "body": m.get("body") or "", "at": m.get("created_at") or ""}
+            for m in plow("chat", "read", chat, "--limit", "50").get("messages") or []]
 
 
 def text(chat, body):
-    linq("POST", f"/chats/{chat}/messages",
-         {"message": {"parts": [{"type": "text", "value": body}], "idempotency_key": os.urandom(16).hex()}})
+    plow("chat", "send", chat, body)
 
 
 def read_until(fd, done, seconds):
@@ -132,7 +153,7 @@ def wait_for_code(chat, seen):
     while time.time() < end:
         time.sleep(5)
         try:
-            new = [m for m in messages(chat) if m["inbound"] and m["id"] not in seen]
+            new = [m for m in messages(chat) if m["from_owner"] and m["id"] not in seen]
         except OSError as e:
             log(f"chat read failed ({e})")
             continue
@@ -201,15 +222,12 @@ def problem():
 
 
 def main():
-    if sys.argv[1:] == ["--chat"]:
-        print(owner_chat())
-        return
     while True:
         why = problem()
         if why:
             log(f"{why}: texting the owner a login link")
             try:
-                log("logged in" if relogin(owner_chat()) else "not logged in yet; checking again")
+                log("logged in" if relogin(home_chat()) else "not logged in yet; checking again")
             except (OSError, RuntimeError) as e:
                 log(f"login by text failed ({e}); checking again")
         time.sleep(EVERY)

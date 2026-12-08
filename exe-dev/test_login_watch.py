@@ -1,7 +1,6 @@
 """python3 exe-dev/test_login_watch.py: the login watcher texts a link only on a real logout, and only to the owner."""
 import importlib.util
 import json
-import os
 import tempfile
 import time
 import unittest
@@ -45,25 +44,45 @@ class LoginWatch(unittest.TestCase):
         with self.status("not json"):
             self.assertIsNone(w.problem())  # cannot tell: no link on a guess
 
-    def test_the_link_goes_only_to_the_owners_one_to_one_chat(self):
-        me = {"handle": "+12025550100", "is_me": True}
-        chats = {"chats": [
-            {"id": "stranger", "is_group": False, "handles": [me, {"handle": "+12025550199", "is_me": False}]},
-            {"id": "group", "is_group": True, "handles": [me, {"handle": "+12025550123", "is_me": False}]},
-            {"id": "owner", "is_group": False, "handles": [me, {"handle": "+12025550123", "is_me": False}]}]}
-        with mock.patch.dict(os.environ, OWNER_PHONE="+12025550123"), mock.patch.object(w, "linq", return_value=chats):
-            self.assertEqual("owner", w.owner_chat())
+    def test_the_link_goes_only_to_the_owners_one_to_one_chat_on_the_agents_line(self):
+        me = {"type": "agent", "relationship": "self", "line": {"uid": "ln_1"}}
+        owner = {"type": "member", "role": "owner"}
+        ident = {"line": {"uid": "ln_1"}, "chats": [
+            {"uid": "stranger", "status": "active", "participants": [me, {"type": "member", "role": "member"}]},
+            {"uid": "group", "status": "active", "participants": [me, owner, {"type": "member", "role": "member"}]},
+            {"uid": "peer", "status": "active", "participants": [me, owner, {"type": "agent", "relationship": "peer"}]},
+            {"uid": "mailbox", "status": "active",
+             "participants": [{"type": "agent", "relationship": "self", "line": {"uid": "ln_2"}}, owner]},
+            {"uid": "ended", "status": "ended", "participants": [me, owner]},
+            {"uid": "home", "status": "active", "participants": [me, owner]}]}
+        with mock.patch.object(w, "me", return_value=ident):
+            self.assertEqual("home", w.home_chat())
+
+    def test_messages_count_only_the_owners_texts_as_theirs(self):
+        page = {"messages": [
+            {"uid": "m2", "direction": "outbound", "body": "link", "sender": {"type": "agent"}, "created_at": "2"},
+            {"uid": "m1", "direction": "inbound", "body": "hi", "sender": {"type": "member", "role": "owner"},
+             "created_at": "1"}]}
+        ran = mock.Mock(returncode=0, stdout=json.dumps(page))
+        with mock.patch.object(w.subprocess, "run", return_value=ran) as run:
+            self.assertEqual([False, True], [m["from_owner"] for m in w.messages("cht_1")])
+        self.assertEqual(["plow", "chat", "read", "cht_1", "--limit", "50"], run.call_args.args[0])
+
+    def test_a_failed_plow_command_is_an_os_error(self):
+        with mock.patch.object(w.subprocess, "run", return_value=mock.Mock(returncode=1, stdout='{"error":"x"}')):
+            with self.assertRaises(OSError):
+                w.text("cht_1", "hello")
 
     def test_the_code_is_the_owners_newest_code_shaped_text_after_the_link(self):
         code = "a" * 30 + "#" + "s" * 30
-        msgs = [{"id": "m1", "inbound": True, "body": "b" * 30 + "#" + "s" * 30, "at": "1"},  # before the link
-                {"id": "m2", "inbound": False, "body": "link", "at": "2"},
-                {"id": "m3", "inbound": True, "body": "hi", "at": "3"}]                     # not a code
-        later = msgs + [{"id": "m4", "inbound": True, "body": "here: " + code, "at": "4"}]
+        msgs = [{"id": "m1", "from_owner": True, "body": "b" * 30 + "#" + "s" * 30, "at": "1"},  # before the link
+                {"id": "m2", "from_owner": False, "body": "link", "at": "2"},
+                {"id": "m3", "from_owner": True, "body": "hi", "at": "3"}]                     # not a code
+        later = msgs + [{"id": "m4", "from_owner": True, "body": "here: " + code, "at": "4"}]
         with mock.patch.object(w, "messages", side_effect=[msgs, later]), mock.patch.object(w.time, "sleep"):
             self.assertEqual(code, w.wait_for_code("chat", {"m1", "m2"}))
 
-    def test_every_login_attempt_ends_its_claude_even_when_linq_fails(self):
+    def test_every_login_attempt_ends_its_claude_even_when_plow_fails(self):
         with mock.patch.object(w, "start", return_value=(123, 45, "url")), mock.patch.object(w, "stop") as stop, \
                 mock.patch.object(w, "messages", return_value=[]), mock.patch.object(w, "text", side_effect=OSError):
             with self.assertRaises(OSError):

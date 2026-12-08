@@ -2,21 +2,18 @@
 # exe.dev starts this as root at every boot; it runs the rest as the kitchen user.
 set -eu
 if [ "$(id -u)" = 0 ]; then exec runuser -u kitchen -- "$0" "$@"; fi
-: "${LINQ_TOKEN:?missing: ssh exe.dev new ... --env LINQ_TOKEN=...}" "${OWNER_PHONE:?missing: --env OWNER_PHONE=+...}"
-cd "$HOME"
+: "${PLOW_API_BASE:?missing: launch this image from Plow, which sets PLOW_API_BASE to the Plow proxy of the VM}"
+mkdir -p "$HOME/work" && cd "$HOME/work"
 
-# The Linq CLI's login is the line switchboard and the login watcher use; a shared line takes texts only from contacts.
-[ -f .linq/config.json ] || linq login --token "$LINQ_TOKEN" >/dev/null
-linq contacts add "$OWNER_PHONE" >/dev/null 2>&1 || true
-mkdir -p work && cd work
-[ -f switchboard.toml ] || switchboard install claude
+# plow's MCP server and plugin for ~/work only: the sous here is the session that receives the agent's chats.
+# Cooks work in other folders, where a user-wide install would have each of them receive every chat too.
+plow install claude --scope local >/dev/null
 
-# Texts the owner a Claude login link now (once they have texted the line) and whenever Claude is logged out.
+# Texts the owner a Claude login link in the agent's home chat now (once it exists) and whenever Claude is logged out.
 python3 /opt/kitchen-exe/login-watch.py >>"$HOME/login-watch.log" 2>&1 &
 
-# Once Claude is logged in: join the sous to the owner's chat and open the kitchen.
+# Once Claude is logged in, open the kitchen. A reboot resumes the saved sous and cooks; only the first boot
+# starts a new kitchen.
 until claude auth status 2>/dev/null | grep -q '"loggedIn": true'; do sleep 5; done
-grep -q '^joined' switchboard.toml || printf 'joined = ["%s"]\n' "$(python3 /opt/kitchen-exe/login-watch.py --chat)" >>switchboard.toml
-# A reboot resumes the saved sous and cooks; only the first boot starts a new kitchen.
 if [ -d "$HOME/.kitchen/kitchens" ]; then kitchen open --resume --detach; else kitchen open --detach; fi
 wait
