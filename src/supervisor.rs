@@ -1701,9 +1701,8 @@ impl Supervisor {
     fn ran(&mut self, s: &mut Schedule, ran: schedule::Ran, now: u64) -> Option<(String, String)> {
         let c = s.command.as_mut().expect("only command schedules run");
         let failed = format!(
-            "Scheduled command failed: {}\nCommand: {}\nFolder: {}\nResult: {} after {}s\nLast output:\n{}",
+            "Scheduled command failed: {}\nFolder: {}\nResult: {} after {}s\nLast output:\n{}",
             s.name,
-            c.run,
             c.cwd.display(),
             ran.result,
             ran.seconds,

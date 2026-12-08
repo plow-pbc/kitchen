@@ -425,10 +425,10 @@ fn settle(s: &mut Supervisor, at: u64) {
         s.runs.is_empty()
     });
 }
-/// Runs `sleep 60` in the background, writes its pid to `pid` and returns the command and a
-/// check that the sleep has gone.
-fn sleeper(pid: PathBuf) -> (String, impl Fn() -> bool) {
-    let run = format!("sleep 60 & echo $! > {}; wait", pid.display());
+/// Runs `sleep 60` in the background, writes its pid to `pid`, then runs `then`. Returns the
+/// command and a check that the sleep has gone.
+fn sleeper(pid: PathBuf, then: &str) -> (String, impl Fn() -> bool) {
+    let run = format!("sleep 60 & echo $! > {}; {then}", pid.display());
     let gone = move || {
         let pid = fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
         // SAFETY: signal 0 only checks that the process exists.
@@ -459,7 +459,7 @@ fn a_command_that_succeeds_sends_nothing_and_ls_shows_its_result() {
 #[test]
 fn a_failed_command_tickets_its_target_with_the_result_and_a_capped_tail() {
     let (_home, mut s) = active();
-    let due = command(&mut s, json!({"run":"seq 1 30; exit 3"}));
+    let due = command(&mut s, json!({"run":"TOKEN=hunter2; seq 1 30; exit 3"}));
     settle(&mut s, due);
     let [t] = runs(&s)[..] else {
         panic!("{:?}", s.state.tickets)
@@ -467,10 +467,12 @@ fn a_failed_command_tickets_its_target_with_the_result_and_a_capped_tail() {
     assert_eq!((t.cook.as_str(), t.status.as_str()), ("eng", "queued"));
     let lines: Vec<_> = (11..=30).map(|n| n.to_string()).collect();
     let expected = format!("Last output:\n{}", lines.join("\n"));
+    // The command itself may hold a credential, so only its output reaches the ticket.
     assert!(
         t.text
-            .starts_with("Scheduled command failed: standup\nCommand: seq 1 30; exit 3\n")
+            .starts_with("Scheduled command failed: standup\nFolder: ")
     );
+    assert!(!t.text.contains("hunter2"), "{}", t.text);
     assert!(
         t.text.contains("\nResult: exit 3 after ") && t.text.ends_with(&expected),
         "{}",
@@ -488,7 +490,7 @@ fn a_failed_command_tickets_its_target_with_the_result_and_a_capped_tail() {
 #[test]
 fn a_command_past_its_timeout_is_killed_with_its_process_group() {
     let (home, mut s) = active();
-    let (run, gone) = sleeper(home.path().join("pid"));
+    let (run, gone) = sleeper(home.path().join("pid"), "wait");
     let due = command(&mut s, json!({"run":run,"timeout":"1s"}));
     settle(&mut s, due);
     let text = &runs(&s)[0].text;
@@ -497,10 +499,21 @@ fn a_command_past_its_timeout_is_killed_with_its_process_group() {
 }
 
 #[test]
+fn what_a_command_leaves_running_is_killed_when_its_run_ends() {
+    let (home, mut s) = active();
+    let (run, gone) = sleeper(home.path().join("pid"), "exit 1");
+    let due = command(&mut s, json!({"run":run}));
+    settle(&mut s, due);
+    let text = &runs(&s)[0].text;
+    assert!(text.contains("\nResult: exit 1 after "), "{text}");
+    eventually("the background sleep outlived its run", gone);
+}
+
+#[test]
 fn a_running_command_skips_its_next_firing_and_rm_kills_it_unseen() {
     let (home, mut s) = active();
     let pid = home.path().join("pid");
-    let (run, gone) = sleeper(pid.clone());
+    let (run, gone) = sleeper(pid.clone(), "wait");
     let due = command(&mut s, json!({"run":run}));
     s.fire_schedules(due).unwrap();
     assert!(ls(&mut s)[0]["command"]["running"] == true);

@@ -206,14 +206,15 @@ pub fn next_at<Tz: TimeZone>(tz: &Tz, when: &When, now: u64) -> u64 {
 /// How much of a failed run's output its ticket carries.
 const TAIL_LINES: usize = 20;
 const TAIL_BYTES: u64 = 4096;
-/// A command schedule's run in progress, in its own process group. Dropping a run whose shell
-/// is still running kills the whole group and reaps it, so its result is never seen.
+/// A command schedule's run in progress, in its own process group. The run owns the group: when
+/// it ends, or is dropped unfinished, whatever is left in it is killed and the shell reaped.
 pub struct Run {
     child: std::process::Child,
     output: std::fs::File,
     at: u64,
     started: std::time::Instant,
     timeout: u64,
+    reaped: bool,
 }
 impl Run {
     pub fn start(command: &Command, now: u64) -> std::io::Result<Run> {
@@ -235,19 +236,21 @@ impl Run {
             at: now,
             started: std::time::Instant::now(),
             timeout: command.timeout,
+            reaped: false,
         })
     }
     /// The result once the run has exited, or has overrun its timeout and been killed.
     pub fn finished(&mut self) -> Option<Ran> {
         use std::os::unix::process::ExitStatusExt;
         let seconds = self.started.elapsed().as_secs();
-        let result = match self.child.try_wait() {
-            Ok(None) if seconds < self.timeout => return None,
-            Ok(None) => {
-                self.kill();
-                "timed out".to_owned()
-            }
-            Ok(Some(s)) => match (s.code(), s.signal()) {
+        let exited = self.exited();
+        if !exited && seconds < self.timeout {
+            return None;
+        }
+        // Whatever the shell left running in its group goes with it.
+        let result = match self.kill() {
+            Ok(_) if !exited => "timed out".to_owned(),
+            Ok(s) => match (s.code(), s.signal()) {
                 (Some(code), _) => format!("exit {code}"),
                 (_, signal) => format!("killed by signal {}", signal.unwrap_or_default()),
             },
@@ -260,17 +263,28 @@ impl Run {
             tail: tail(&mut self.output),
         })
     }
-    fn kill(&mut self) {
+    /// Whether the shell has exited, leaving it unreaped so its group id stays its own.
+    fn exited(&self) -> bool {
+        // SAFETY: waitid only fills `info`; WNOWAIT leaves the shell to be reaped by `kill`.
+        unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            libc::waitid(libc::P_PID, self.child.id(), &mut info, flags) != 0 || info.si_pid() != 0
+        }
+    }
+    /// Kills the run's whole process group, then reaps the shell.
+    fn kill(&mut self) -> std::io::Result<std::process::ExitStatus> {
         // SAFETY: kill only sends a signal. The shell is not reaped yet, so the group id is still
         // the one made at spawn.
         unsafe { libc::kill(-(self.child.id() as i32), libc::SIGKILL) };
-        let _ = self.child.wait();
+        self.reaped = true;
+        self.child.wait()
     }
 }
 impl Drop for Run {
     fn drop(&mut self) {
-        if let Ok(None) = self.child.try_wait() {
-            self.kill();
+        if !self.reaped {
+            let _ = self.kill();
         }
     }
 }
