@@ -41,4 +41,4 @@ Code. ..." with the link by `plow chat send`, and types in the owner's next code
 
 `.github/workflows/exe-dev-image.yml` pushes `ghcr.io/plow-pbc/kitchen:latest` from main and `:pr-N` from this
 repo's PRs. Claude Code comes from its own installer and updates itself. `plow` is installed from the signed
-release pinned in `PLOW_TAG`.
+release pinned in `PLOW_TAG`, and the `latch` client (no host, no login) from the one pinned in `LATCH_TAG`.
