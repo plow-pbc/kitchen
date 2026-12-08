@@ -227,9 +227,12 @@ impl Run {
             .stdout(output.try_clone()?)
             .stderr(output.try_clone()?)
             .process_group(0);
+        // Without the supervisor's KITCHEN_INSTANCE the command is an outside caller, so its
+        // `kitchen ticket sous` finds the kitchen from its folder like a shell's would.
         for name in crate::session::inherited_vars() {
             sh.env_remove(name);
         }
+        sh.env_remove("KITCHEN_INSTANCE");
         Ok(Run {
             child: sh.spawn()?,
             output,

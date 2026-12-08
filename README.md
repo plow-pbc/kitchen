@@ -64,7 +64,7 @@ You rarely need these. Each prints indented JSON (`--pretty` is still accepted a
 | `kitchen hire reviewer --backend codex` | Adds a Codex cook. |
 | `kitchen hire gem --backend agy` | Adds an `agy` (Google Antigravity) cook. Needs `agy` installed and signed in; pass `--model` to pick from `agy models`. |
 | `kitchen ticket eng "Write hello.txt"` | Gives eng a task; it waits until eng is free. |
-| `kitchen schedule add standup --at 09:00 --days mon-fri "Summarize yesterday's merged PRs."` | Sends a ticket on a recurring timer (`--every` or `--at`). Tickets the sous by default; pass `--to NAME` for a cook. `ls`, `rm` and `resume` manage schedules. |
+| `kitchen schedule add standup --at 09:00 --days mon-fri "Summarize yesterday's merged PRs."` | Sends a ticket on a recurring timer (`--every` or `--at`). Tickets the sous by default; pass `--to NAME` for a cook. With `--run CMD` it runs a command instead, ticketing only its failures; the command runs as an outside caller, so it can `kitchen ticket sous` itself. `ls`, `rm` and `resume` manage schedules. |
 | `kitchen reports` | Lists unread reports. `kitchen reports --ack ID` marks one read. |
 | `kitchen peek eng` | Shows a cook's screen without switching to it. |
 | `kitchen release eng` | Frees a cook that is paused, blocked or idle but still holding a ticket. |

@@ -153,6 +153,7 @@ pub struct ScheduleAdd {
     pub to: String,
     /// A command to run with sh -c instead of sending a ticket. A run that succeeds sends
     /// nothing; a failed one tickets --to with the end of its output, so never print secrets.
+    /// It runs as an outside caller, so it can wake the sous itself with `kitchen ticket sous`.
     #[arg(long, conflicts_with = "text")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,

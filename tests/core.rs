@@ -6397,6 +6397,47 @@ fn reports_reach_the_sous_in_the_layout_kitchen_view_reads() {
 }
 
 #[test]
+fn a_scheduled_command_tickets_its_sous_as_an_outside_caller() {
+    let k = Kitchen::new();
+    k.open();
+    let run = format!(
+        "'{}' ticket sous FROM_THE_SCHEDULE",
+        env!("CARGO_BIN_EXE_kitchen")
+    );
+    k.call(&["schedule", "add", "wake", "--every", "1h", "--run", &run]);
+    // Make it due now: it fires as soon as the kitchen opens again.
+    k.call(&["suspend"]);
+    let path = k.instance().join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    saved["schedules"][0]["next_run"] = json!(0);
+    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    k.call(&["open", "--resume", "--detach"]);
+    let state = k.wait(|s| s["schedules"][0]["command"]["last_run"]["result"].is_string());
+    // A refused ticket would fail the run and ticket the sous with the refusal instead.
+    let tickets = state["tickets"].as_array().unwrap();
+    assert_eq!(
+        state["schedules"][0]["command"]["last_run"]["result"], "exit 0",
+        "{tickets:?}"
+    );
+    let received = k
+        .instance()
+        .join("agents")
+        .join(agent(&state, "sous")["execution"].as_str().unwrap())
+        .join("received.jsonl");
+    let start = Instant::now();
+    while !fs::read_to_string(&received).is_ok_and(|r| r.contains("FROM_THE_SCHEDULE")) {
+        assert!(start.elapsed() < Duration::from_secs(10), "{state}");
+        thread::sleep(Duration::from_millis(30));
+    }
+    let received = fs::read_to_string(&received).unwrap();
+    let line = received
+        .lines()
+        .find(|l| l.contains("FROM_THE_SCHEDULE"))
+        .unwrap();
+    assert!(line.contains(r"\nFrom: outside\n"), "{line}");
+}
+
+#[test]
 fn schedule_commands_add_list_and_remove_through_the_cli() {
     let k = Kitchen::new();
     k.open();
