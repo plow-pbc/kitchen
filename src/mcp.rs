@@ -45,6 +45,11 @@ fn parse(file: &Value) -> Result<Catalog, String> {
         _ => return Err("mcpServers isn't a list of named servers".into()),
     };
     let servers = servers.into_iter().map(|(name, mut entry)| {
+        if name == CONNECTORS {
+            return Err(format!(
+                "server name {CONNECTORS} is reserved for claude.ai connectors"
+            ));
+        }
         let fields = entry
             .as_object_mut()
             .ok_or(format!("server {name} isn't an object"))?;
@@ -102,9 +107,10 @@ impl Catalog {
         for (name, level, entry) in &self.servers {
             match level.as_deref() {
                 None => given.insert(name.clone(), entry.clone()),
-                Some("request" | "sous") if sous || granted(name) => {
+                Some("request") if sous || granted(name) => {
                     given.insert(name.clone(), entry.clone())
                 }
+                Some("sous") if sous => given.insert(name.clone(), entry.clone()),
                 _ => {
                     denied.push(json!({ "serverName": name }));
                     None
@@ -156,6 +162,20 @@ mod tests {
     }
 
     #[test]
+    fn a_grant_never_hands_a_cook_a_sous_server() {
+        let servers = vec![(CONNECTORS.into(), Some("sous".into()), json!({}))];
+        let catalog = Catalog {
+            servers,
+            connectors: "request".into(),
+        };
+        assert!(
+            catalog
+                .apply(false, &[CONNECTORS.into()], &mut json!({}))
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn a_bad_file_names_itself_and_the_problem() {
         let dir = tempfile::tempdir().unwrap();
         assert!(read(dir.path()).unwrap().servers.is_empty());
@@ -166,6 +186,10 @@ mod tests {
                 "mcpServers isn't a list of named servers",
             ),
             (r#"{"mcpServers":{"a":1}}"#, "server a isn't an object"),
+            (
+                r#"{"mcpServers":{"connectors":{}}}"#,
+                "server name connectors is reserved",
+            ),
             (
                 r#"{"mcpServers":{"a":{"kitchen":"maybe"}}}"#,
                 "server a has kitchen level \"maybe\"",
