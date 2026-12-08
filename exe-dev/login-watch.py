@@ -84,7 +84,7 @@ def messages(chat):
              "from_owner": m.get("direction") == "inbound" and (m.get("sender") or {}).get("type") == "member"
              and (m.get("sender") or {}).get("role") == "owner",
              "body": m.get("body") or "", "at": m.get("created_at") or ""}
-            for m in plow("chat", "read", chat, "--limit", "50").get("messages") or []]
+            for m in plow("chat", "read", chat, "--limit", "5").get("messages") or []]
 
 
 def text(chat, body):
@@ -151,7 +151,7 @@ def wait_for_code(chat, seen):
     """The owner's newest code-shaped text (CODE#STATE) after the link; a "hi" is not a code."""
     end = time.time() + CODE_WAIT
     while time.time() < end:
-        time.sleep(5)
+        time.sleep(3)
         try:
             new = [m for m in messages(chat) if m["from_owner"] and m["id"] not in seen]
         except OSError as e:

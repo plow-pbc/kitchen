@@ -4,14 +4,12 @@ WORKDIR /src
 COPY . .
 RUN cargo build --release --locked
 
-# plow, with no release yet: built from a pinned latch-cli main commit, with the Rust latch-cli pins. When plow is
+# plow, with no release yet: built from a pinned latch-cli commit, with the Rust latch-cli pins. When plow is
 # released, this stage becomes its installer at a pinned tag, writing the same /out/bin/plow.
 FROM rust:1.99.0-bookworm AS plow
-# PLACEHOLDER: no latch-cli main commit has plow's live receiving yet (latch-cli #571 and #572). The build stops here
-# until this is that commit's full sha, or one is given with --build-arg PLOW_REV=<sha>.
-ARG PLOW_REV=PLACEHOLDER-latch-cli-main-sha
-RUN case "$PLOW_REV" in PLACEHOLDER*) echo "set PLOW_REV to a latch-cli main commit" >&2; exit 1;; esac \
-    && cargo install --locked --root /out --git https://github.com/plow-pbc/latch-cli --rev "$PLOW_REV" plow-cli
+# latch-cli main plus #571 and #572 (on branch plow-v0-e2e), until those merge and main has a commit to pin.
+ARG PLOW_REV=e7058747c4e08a884d11889722b343e9af165f18
+RUN cargo install --locked --root /out --git https://github.com/plow-pbc/latch-cli --rev "$PLOW_REV" plow-cli
 
 FROM node:22-bookworm-slim
 RUN apt-get update \

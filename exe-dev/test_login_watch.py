@@ -66,7 +66,7 @@ class LoginWatch(unittest.TestCase):
         ran = mock.Mock(returncode=0, stdout=json.dumps(page))
         with mock.patch.object(w.subprocess, "run", return_value=ran) as run:
             self.assertEqual([False, True], [m["from_owner"] for m in w.messages("cht_1")])
-        self.assertEqual(["plow", "chat", "read", "cht_1", "--limit", "50"], run.call_args.args[0])
+        self.assertEqual(["plow", "chat", "read", "cht_1", "--limit", "5"], run.call_args.args[0])
 
     def test_a_failed_plow_command_is_an_os_error(self):
         with mock.patch.object(w.subprocess, "run", return_value=mock.Mock(returncode=1, stdout='{"error":"x"}')):
