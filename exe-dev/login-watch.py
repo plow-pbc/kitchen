@@ -32,26 +32,12 @@ def log(msg):
     print(time.strftime("%H:%M:%S"), "login-watch:", msg, file=sys.stderr, flush=True)
 
 
-class OutcomeUnknown(OSError):
-    """plow could not tell whether a send reached Plow: the message may have gone."""
-
-
-def error_code(stderr):
-    """The `error.code` of plow's JSON error, if it printed one."""
-    try:
-        return json.loads(stderr)["error"]["code"]
-    except (ValueError, KeyError, TypeError):
-        return None
-
-
 def plow(*args):
     """A `plow` command's JSON answer; any failure is an OSError, as a network error would be."""
     try:
         ran = subprocess.run(["plow", *args], capture_output=True, text=True, timeout=90)
     except subprocess.TimeoutExpired as e:
         raise OSError(f"plow {args[0]} {args[1]} timed out") from e
-    if ran.returncode == 5 and error_code(ran.stderr) == "outcome_unknown":
-        raise OutcomeUnknown(f"plow {args[0]} {args[1]}: outcome unknown")
     if ran.returncode:
         raise OSError(f"plow {args[0]} {args[1]} failed: {ran.stdout.strip() or ran.stderr.strip()}")
     try:
@@ -87,9 +73,9 @@ def home_chat():
             for c in ident.get("chats") or []:
                 if is_home(c, line):
                     return c["uid"]
-            log("waiting for the owner to text the agent's line")
+            log("waiting for the owner to text the line")
         except (OSError, ValueError) as e:
-            log(f"agent lookup failed ({e})")
+            log(f"chat list failed ({e})")
         time.sleep(10)
 
 
@@ -98,7 +84,7 @@ def messages(chat):
              "from_owner": m.get("direction") == "inbound" and (m.get("sender") or {}).get("type") == "member"
              and (m.get("sender") or {}).get("role") == "owner",
              "body": m.get("body") or "", "at": m.get("created_at") or ""}
-            for m in plow("chat", "read", chat, "--limit", "5").get("messages") or []]
+            for m in plow("chat", "read", chat).get("messages") or []]
 
 
 def text(chat, body):
@@ -165,7 +151,7 @@ def wait_for_code(chat, seen):
     """The owner's newest code-shaped text (CODE#STATE) after the link; a "hi" is not a code."""
     end = time.time() + CODE_WAIT
     while time.time() < end:
-        time.sleep(3)
+        time.sleep(5)
         try:
             new = [m for m in messages(chat) if m["from_owner"] and m["id"] not in seen]
         except OSError as e:
@@ -183,11 +169,8 @@ def relogin(chat):
         pid, fd, url = start()
         try:
             seen = {m["id"] for m in messages(chat)}
-            try:
-                text(chat, (AGAIN if attempt else LOGGED_OUT).format(url=url))
-                log(f"link texted (attempt {attempt + 1})")
-            except OutcomeUnknown:
-                log(f"link may have been texted (attempt {attempt + 1}); waiting for a code")
+            text(chat, (AGAIN if attempt else LOGGED_OUT).format(url=url))
+            log(f"link texted (attempt {attempt + 1})")
             code = wait_for_code(chat, seen)
             if not code:
                 return False

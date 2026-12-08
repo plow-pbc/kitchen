@@ -66,7 +66,7 @@ class LoginWatch(unittest.TestCase):
         ran = mock.Mock(returncode=0, stdout=json.dumps(page))
         with mock.patch.object(w.subprocess, "run", return_value=ran) as run:
             self.assertEqual([False, True], [m["from_owner"] for m in w.messages("cht_1")])
-        self.assertEqual(["plow", "chat", "read", "cht_1", "--limit", "5"], run.call_args.args[0])
+        self.assertEqual(["plow", "chat", "read", "cht_1"], run.call_args.args[0])
 
     def test_a_failed_plow_command_is_an_os_error(self):
         with mock.patch.object(w.subprocess, "run", return_value=mock.Mock(returncode=1, stdout='{"error":"x"}')):
@@ -88,22 +88,6 @@ class LoginWatch(unittest.TestCase):
             with self.assertRaises(OSError):
                 w.relogin("chat")
         stop.assert_called_once_with(123, 45)
-
-    def test_a_send_with_an_unknown_outcome_still_waits_for_the_code(self):
-        unknown = mock.Mock(returncode=5, stdout="", stderr=json.dumps(
-            {"error": {"code": "outcome_unknown", "exit": 5, "next": "plow chat read cht_1"}}))
-        with mock.patch.object(w.subprocess, "run", return_value=unknown):
-            with self.assertRaises(w.OutcomeUnknown):
-                w.text("cht_1", "link")
-        code = "a" * 30 + "#" + "s" * 30
-        with mock.patch.object(w, "start", return_value=(123, 45, "url")), mock.patch.object(w, "stop"), \
-                mock.patch.object(w, "messages", return_value=[]), \
-                mock.patch.object(w, "text", side_effect=[w.OutcomeUnknown("x"), None]), \
-                mock.patch.object(w, "wait_for_code", return_value=code), \
-                mock.patch.object(w.os, "write") as write, mock.patch.object(w.time, "sleep"), \
-                mock.patch.object(w, "read_until", return_value=b"Login successful"):
-            self.assertTrue(w.relogin("cht_1"))
-        write.assert_any_call(45, code.encode())
 
     def test_the_link_comes_whole_from_the_terminal_hyperlink(self):
         url = "https://claude.com/cai/oauth/authorize?code=true&client_id=x&state=abc"
