@@ -20,7 +20,7 @@ PROFILE = "https://api.anthropic.com/api/oauth/profile"
 EVERY = 15
 ATTEMPTS = 5
 CODE_WAIT = 24 * 3600
-LOGGED_OUT = ("A subscription is needed to run Claude code.  Click here to connect your your Claude: {url}  "
+LOGGED_OUT = ("A subscription is needed to run Claude code.  Click here to connect your Claude: {url}  "
               "Then text me the code it shows.")
 AGAIN = "That code didn't work. Here's a fresh link; approve and text me the new code: {url}"
 ANSI = re.compile(rb"\x1b\][^\x07]*\x07|\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][0-9A-Za-z]")
