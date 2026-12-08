@@ -150,8 +150,9 @@ any agent set to `yolo`.
 
 A folder's `.mcp.json` is for the sous only. To give Claude cooks servers too, put `.mcp.kitchen.json` beside it in
 the kitchen's folder, in the same format plus an optional `kitchen` level per server: absent gives it to every cook,
-`"request"` only to cooks hired with `kitchen hire NAME --mcp a,b`, and `"off"` to nobody. The sous gets every server
-that isn't `off`. claude.ai connectors are off for every agent, the sous included, unless `kitchen.connectors` is
+`"request"` only to cooks hired with `kitchen hire NAME --mcp a,b`, `"sous"` to the sous alone, and `"off"` to nobody.
+The sous gets every server that isn't `off`, so a folder can keep all its servers in `.mcp.kitchen.json` and need no
+`.mcp.json`. claude.ai connectors are off for every agent, the sous included, unless `kitchen.connectors` is
 `"sous"`, `"everyone"` or `"request"` (granted as `--mcp connectors`).
 
 ```json

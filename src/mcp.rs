@@ -49,7 +49,11 @@ fn parse(file: &Value) -> Result<Catalog, String> {
             .as_object_mut()
             .ok_or(format!("server {name} isn't an object"))?;
         let kitchen = fields.remove("kitchen").unwrap_or(Value::Null);
-        let level = level(&kitchen, &["request", "off"], &format!("server {name}"))?;
+        let level = level(
+            &kitchen,
+            &["request", "sous", "off"],
+            &format!("server {name}"),
+        )?;
         Ok((name, level, entry))
     });
     let kitchen = match &file["kitchen"] {
@@ -84,6 +88,7 @@ impl Catalog {
         {
             None => Some(format!("{FILE} has no server {name}")),
             Some(Some("request")) => None,
+            Some(Some("sous")) => Some(format!("server {name} is for the sous only in {FILE}")),
             Some(Some(_)) => Some(format!("server {name} is off in {FILE}")),
             Some(None) => Some(format!("every cook already gets server {name}")),
         }
@@ -97,7 +102,7 @@ impl Catalog {
         for (name, level, entry) in &self.servers {
             match level.as_deref() {
                 None => given.insert(name.clone(), entry.clone()),
-                Some("request") if sous || granted(name) => {
+                Some("request" | "sous") if sous || granted(name) => {
                     given.insert(name.clone(), entry.clone())
                 }
                 _ => {
@@ -162,8 +167,8 @@ mod tests {
             ),
             (r#"{"mcpServers":{"a":1}}"#, "server a isn't an object"),
             (
-                r#"{"mcpServers":{"a":{"kitchen":"sous"}}}"#,
-                "server a has kitchen level \"sous\"",
+                r#"{"mcpServers":{"a":{"kitchen":"maybe"}}}"#,
+                "server a has kitchen level \"maybe\"",
             ),
             (
                 r#"{"kitchen":"sous"}"#,

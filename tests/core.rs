@@ -853,7 +853,7 @@ fn mcp_kitchen_json_gives_each_claude_agent_its_servers() {
     let catalog = |finance: &str| {
         let file = format!(
             r#"{{"mcpServers":{{"docs":{{"command":"docs","args":["${{TOKEN}}"]}},
-            "retired":{{"command":"true","kitchen":"off"}}{finance}}},"kitchen":{{"connectors":"sous"}}}}"#
+            "retired":{{"command":"true","kitchen":"off"}},"own":{{"command":"true","kitchen":"sous"}}{finance}}},"kitchen":{{"connectors":"sous"}}}}"#
         );
         fs::write(k.cwd.join(".mcp.kitchen.json"), file).unwrap();
     };
@@ -864,9 +864,18 @@ fn mcp_kitchen_json_gives_each_claude_agent_its_servers() {
     let s = k.wait(|s| agent(s, "plain")["ready"] == true && agent(s, "granted")["ready"] == true);
     // A cook's denied list keeps a same-named local or user copy of a server it doesn't get off.
     for (name, expected) in [
-        ("sous", json!([["docs", "finance"], ["retired"], true])),
-        ("plain", json!([["docs"], ["finance", "retired"], false])),
-        ("granted", json!([["docs", "finance"], ["retired"], false])),
+        (
+            "sous",
+            json!([["docs", "finance", "own"], ["retired"], true]),
+        ),
+        (
+            "plain",
+            json!([["docs"], ["finance", "own", "retired"], false]),
+        ),
+        (
+            "granted",
+            json!([["docs", "finance"], ["own", "retired"], false]),
+        ),
     ] {
         assert_eq!(kitchen_mcp(&k, agent(&s, name)), expected, "{name}");
     }
@@ -885,6 +894,7 @@ fn mcp_kitchen_json_gives_each_claude_agent_its_servers() {
     for (args, error) in [
         (&["--mcp", "nosuch"][..], "has no server nosuch"),
         (&["--mcp", "retired"], "server retired is off"),
+        (&["--mcp", "own"], "server own is for the sous only"),
         (&["--mcp", "docs"], "already gets server docs"),
         (&["--mcp", "connectors"], "at level \"sous\""),
         (&["--backend", "codex", "--mcp", "docs"], "only; Codex"),
@@ -899,13 +909,14 @@ fn mcp_kitchen_json_gives_each_claude_agent_its_servers() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && stderr.contains(error), "{stderr}");
     }
-    // Each launch reads the file again: a grant whose server is now off, or gone, is dropped.
-    let off = r#","finance":{"command":"x","kitchen":"off"}"#;
+    // Each launch reads the file again: a grant whose server is now off, sous only or gone is dropped.
+    let level = |l| format!(r#","finance":{{"command":"x","kitchen":"{l}"}}"#);
     for (finance, denied) in [
-        (off, json!(["finance", "retired"])),
-        ("", json!(["retired"])),
+        (level("off"), json!(["finance", "own", "retired"])),
+        (level("sous"), json!(["finance", "own", "retired"])),
+        (String::new(), json!(["own", "retired"])),
     ] {
-        catalog(finance);
+        catalog(&finance);
         let before = k.call(&["status", "--full"]);
         kill_hosted_agents(&before, &["granted"]);
         k.call(&["open", "--resume", "--detach"]);
