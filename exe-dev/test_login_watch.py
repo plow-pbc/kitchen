@@ -177,7 +177,7 @@ class LoginWatch(unittest.TestCase):
             return mock.Mock(returncode=0, stdout=json.dumps({"hosts": a}))
         return (mock.patch.object(w.subprocess, "run", side_effect=run),
                 mock.patch.object(w, "text", side_effect=lambda chat, body: sent.append((chat, body))),
-                mock.patch.object(w, "home_chat", return_value="home"), sent)
+                mock.patch.object(w, "find_home", return_value="home"), sent)
 
     def test_an_owner_with_a_machine_connected_gets_no_latch_text(self):
         run, text, home, sent = self.latch([{"name": "old", "online": False}, {"name": "mac", "online": True}])
@@ -196,10 +196,13 @@ class LoginWatch(unittest.TestCase):
                           "always say no.")], sent)
 
     def test_a_machine_that_connects_after_the_offer_is_confirmed_once(self):
-        run, text, home, sent = self.latch(None, [], [{"name": "studio", "online": True}])
+        reachable = {"name": "studio", "online": True, "plugins": [], "plugins_reason": None}
+        unreachable = {"name": "studio", "online": True, "plugins": None, "plugins_reason": "host_unreachable"}
+        run, text, home, sent = self.latch(None, [], [unreachable], [reachable])
         with run, text, home:
             w.offer_latch("home")
             w.follow_latch()
+            w.follow_latch()  # online by Plow's word, but it didn't answer
             w.follow_latch()
             w.follow_latch()  # done: latch isn't asked again
         self.assertEqual([("home", w.LATCH_OFFER), ("home", "Connected to studio. I can use it when you ask.")], sent)
@@ -216,7 +219,18 @@ class LoginWatch(unittest.TestCase):
             w.follow_latch()
         self.assertEqual([], sent)
         with mock.patch.object(w.subprocess, "run", side_effect=w.subprocess.TimeoutExpired("latch", 60)):
-            self.assertIsNone(w.latch_host())
+            self.assertIsNone(w.latch_hosts())
+
+    def test_the_confirmation_waits_for_no_chat_and_nothing_runs_before_an_offer(self):
+        with mock.patch.object(w.subprocess, "run") as run, mock.patch.object(w, "log") as log:
+            w.follow_latch()  # no offer yet
+        run.assert_not_called()
+        log.assert_not_called()
+        w.LATCH_MARK.write_text("offered")
+        run, text, home, sent = self.latch([{"name": "mac", "online": True, "plugins": []}])
+        with run, text, mock.patch.object(w, "me", return_value={"chats": []}):
+            w.follow_latch()  # the home chat isn't found: try again later, without waiting for it
+        self.assertEqual(([], "offered"), (sent, w.LATCH_MARK.read_text()))
 
 
 if __name__ == "__main__":

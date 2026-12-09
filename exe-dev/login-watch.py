@@ -103,15 +103,20 @@ def home_chat():
     """The owner's 1:1 chat with this agent (never a stranger's or a group), once it exists; Plow lists oldest first."""
     while True:
         try:
-            ident = me()
-            line = (ident.get("line") or {}).get("uid")
-            for c in ident.get("chats") or []:
-                if is_home(c, line):
-                    return c["uid"]
+            chat = find_home()
+            if chat:
+                return chat
             log("waiting for the owner to text the line")
         except (OSError, ValueError) as e:
             log(f"chat list failed ({e})")
         time.sleep(10)
+
+
+def find_home():
+    """The home chat now, or None."""
+    ident = me()
+    line = (ident.get("line") or {}).get("uid")
+    return next((c["uid"] for c in ident.get("chats") or [] if is_home(c, line)), None)
 
 
 def messages(chat):
@@ -126,17 +131,11 @@ def text(chat, body):
     plow("chat", "send", chat, body)
 
 
-def latch_host():
-    """The name of an online machine the owner connected through latch, "" if none, None if latch can't say."""
-    env = {**os.environ, "LATCH_STATE_DIR": os.environ.get("LATCH_STATE_DIR") or str(Path.home() / ".latch")}
+def latch_hosts():
+    """The owner's machines `latch status` lists, or None if latch can't say."""
     try:
-        ran = subprocess.run(["latch", "status"], capture_output=True, text=True, timeout=60, env=env)
-        if ran.returncode:
-            return None
-        hosts = json.loads(ran.stdout).get("hosts") or []
-        online = [h.get("name") or "your machine" for h in (hosts.values() if isinstance(hosts, dict) else hosts)
-                  if h.get("online")]
-        return online[0] if online else ""
+        ran = subprocess.run(["latch", "status"], capture_output=True, text=True, timeout=60)
+        return None if ran.returncode else json.loads(ran.stdout).get("hosts") or []
     except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
         return None
 
@@ -145,29 +144,34 @@ def offer_latch(chat):
     """Once ever: offer latch to an owner with no machine connected yet."""
     if LATCH_MARK.exists():
         return
-    host = latch_host()
+    hosts = latch_hosts()
     try:
-        if host == "":
+        if hosts is None:
+            return
+        online = any(h.get("online") for h in hosts)
+        if not online:
             text(chat, LATCH_OFFER)
-        if host is not None:
-            LATCH_MARK.write_text("offered" if host == "" else "done")
+        LATCH_MARK.write_text("done" if online else "offered")
     except OSError as e:
         log(f"latch offer failed ({e})")
 
 
 def follow_latch():
-    """For LATCH_WAIT after the offer: texts once when the owner's first machine connects."""
+    """For LATCH_WAIT after the offer: texts once when one of the owner's machines answers latch (a host that
+    answered has its plugins listed). Never waits for the home chat, so login checks go on."""
     try:
-        if LATCH_MARK.read_text() != "offered":
+        if not LATCH_MARK.exists() or LATCH_MARK.read_text() != "offered":
             return
         if time.time() - LATCH_MARK.stat().st_mtime > LATCH_WAIT:
             LATCH_MARK.write_text("done")
             return
-        host = latch_host()
-        if host:
-            text(home_chat(), LATCH_CONNECTED.format(host=host))
+        host = next((h.get("name") or "your machine" for h in latch_hosts() or []
+                     if h.get("online") and h.get("plugins") is not None), None)
+        chat = host and find_home()
+        if chat:
+            text(chat, LATCH_CONNECTED.format(host=host))
             LATCH_MARK.write_text("done")
-    except OSError as e:
+    except (OSError, ValueError) as e:
         log(f"latch check failed ({e})")
 
 

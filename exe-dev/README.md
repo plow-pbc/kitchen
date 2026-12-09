@@ -36,11 +36,11 @@ pastes there is typed into Claude, never texted or logged. After 10 minutes with
 waits for their next text before polling again. When Plow answers that the link expired or was used, it texts a
 fresh one.
 
-After the "Logged in." text it runs `latch status`. If no machine is online, it texts the owner one
-optional offer ("Optional: want me to be able to use a browser on your Mac? Set up Latch at https://plow.co/latch.
-..."), then checks every 3 minutes for 24 hours and texts "Connected to NAME." once when a
-machine comes online. `~/.latch-offer` records this, so neither text repeats after a restart. When latch fails it
-texts nothing.
+After the "Logged in." text it runs `latch status`. If that succeeds and lists no online machine (or no machine at
+all), it texts the owner one optional offer ("Optional: want me to be able to use a browser on your Mac? Set up
+Latch at https://plow.co/latch. ..."), then checks every 3 minutes for 24 hours and texts "Connected to NAME." once
+when a machine is online and answers latch. `~/.latch-offer` records this, so neither text repeats after a restart.
+When latch fails it texts nothing.
 
 ## Test
 
