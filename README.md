@@ -189,6 +189,12 @@ cooks don't take a block yet, and one for them is an error:
 in the `.mcp.json` format, and `env` adds environment variables. Agents read the file each time they launch; `kitchen
 open` checks it first. A key kitchen sets itself, such as `statusLine` or a `KITCHEN_*` variable, is an error.
 
+If the folder has a `.mcp.json`, set `"enableAllProjectMcpServers": true` in both roles' `settings`. Without it, a cook
+in a folder with unapproved `.mcp.json` servers stops at Claude's approval prompt and its hire times out (`kitchen peek`
+shows the prompt). To keep a server from a role, also list it in that role's `"disabledMcpjsonServers"`. Closing a
+kitchen while an agent sits at that prompt can make Claude write `disabledMcpjsonServers` to the folder's
+`.claude/settings.local.json`, which then applies to the sous too.
+
 ## Build from source
 
 ```sh
