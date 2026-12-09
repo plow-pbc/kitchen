@@ -2159,7 +2159,9 @@ fn lifecycle_lock(home: &Path) -> Result<platform::KitchenLock> {
 
 /// A supervisor from another release, for tests: it holds the lock and answers every request
 /// with `reply`. On SIGTERM it keeps running with KITCHEN_TEST_IGNORE_TERM, or with
-/// KITCHEN_TEST_TERM_BECOMES turns into that program while still holding the lock.
+/// KITCHEN_TEST_TERM_BECOMES turns into that program while still holding the lock. With
+/// KITCHEN_TEST_TERM_LINGERS=MS it frees its supervisor lock first and exits MS later, holding the
+/// lifecycle lock until then, as an exiting supervisor does for a moment.
 #[cfg(feature = "test-host")]
 fn stand_in(home: &Path, reply: &str) -> Result<()> {
     if std::env::var_os("KITCHEN_TEST_IGNORE_TERM").is_some() {
@@ -2169,11 +2171,24 @@ fn stand_in(home: &Path, reply: &str) -> Result<()> {
         }
     }
     let becomes = std::env::var("KITCHEN_TEST_TERM_BECOMES").ok();
-    if becomes.is_some() {
+    let lingers = std::env::var("KITCHEN_TEST_TERM_LINGERS")
+        .ok()
+        .and_then(|ms| ms.parse().ok());
+    if becomes.is_some() || lingers.is_some() {
         platform::watch_termination()?;
     }
     let endpoint = platform::Endpoint::bind(home, lifecycle_lock(home)?)?;
     loop {
+        if let Some(ms) = lingers
+            && platform::termination_requested()
+        {
+            // In a real supervisor's order: socket gone, then the supervisor lock freed.
+            let _ = std::fs::remove_file(crate::runtime::socket_path(home, "control.sock")?);
+            // SAFETY: flock only releases this descriptor's lock; it touches no memory of ours.
+            unsafe { libc::flock(endpoint.lock_fd(), libc::LOCK_UN) };
+            std::thread::sleep(Duration::from_millis(ms));
+            return Ok(());
+        }
         if let Some(program) = &becomes
             && platform::termination_requested()
         {

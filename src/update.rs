@@ -411,6 +411,12 @@ fn restart_supervisors(root: &Path, exe: &Path) -> Result<(Vec<String>, Vec<Stri
             warnings.push(format!("{name}: supervisor did not stop"));
             continue;
         }
+        // An exiting supervisor frees its supervisor lock just before its lifecycle lock, and a
+        // new one started in between would find the kitchen busy and exit.
+        if let Err(err) = crate::platform::lock_kitchen(&home, Duration::from_secs(5)) {
+            warnings.push(format!("{name}: {err:#}. {}", if_stopped(root, exe)));
+            continue;
+        }
         if let Err(err) = crate::ensure_supervisor(&home, exe) {
             warnings.push(format!("{name}: {err:#}. {}", if_stopped(root, exe)));
             continue;

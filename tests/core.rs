@@ -4549,6 +4549,21 @@ fn a_live_claude_from_before_the_mod_is_resumed_on_it_once() {
 }
 
 #[test]
+fn update_waits_for_the_lifecycle_lock_a_stopping_supervisor_still_holds() {
+    let k = Kitchen::new();
+    k.open();
+    let name = k.call(&["status", "--full"])["kitchen"]["name"].clone();
+    let _old = replace_supervisor(
+        &k,
+        r#"{"version":1}"#,
+        Some(("KITCHEN_TEST_TERM_LINGERS", "1000")),
+    );
+    let answer = k.call(&["update", "--restart-supervisors"]);
+    assert_eq!(answer, json!({"restarted": [name], "warnings": []}));
+    assert!(k.call(&["status", "--full"])["supervisor_pid"].is_i64());
+}
+
+#[test]
 fn update_restarts_running_supervisors_and_keeps_agents() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let (k, exe) = installed_kitchen(Kitchen::new());

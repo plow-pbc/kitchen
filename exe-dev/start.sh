@@ -7,7 +7,8 @@ mkdir -p "$HOME/work" && cd "$HOME/work"
 
 # plow's MCP server and plugin for ~/work only: the sous here is the session that receives the agent's chats.
 # A user-wide install would have every cook in another folder receive every chat too.
-grep -qs '"plow@plow"' .claude/settings.local.json || plow install claude --scope local >/dev/null
+# Every boot, so Claude's cached copy of the plugin matches the plow this image installed.
+plow install claude --scope local >/dev/null
 # Cooks work in ~/work too. Only one session per folder receives the chats, so plow and switchboard stay the
 # sous's; you-should-know's notes would wait under a cook's reply for a keypress no ticket gives. A file the
 # owner wrote is kept.
