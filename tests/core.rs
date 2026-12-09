@@ -1236,13 +1236,11 @@ fn agents_do_not_inherit_the_opening_terminals_rex_variables() {
 
 #[test]
 fn the_codex_daemon_does_not_inherit_the_opening_agents_identity() {
-    use std::os::unix::fs::PermissionsExt;
     let k = Kitchen::new();
     let bin = k.home.path().join("fake-codex");
     fs::create_dir(&bin).unwrap();
     let codex = bin.join("codex");
-    fs::write(&codex, "#!/bin/sh\nenv > \"$0.env\"\nexit 1\n").unwrap();
-    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&codex, b"#!/bin/sh\nenv > \"$0.env\"\nexit 1\n", "755");
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let from_sous = |command: &mut Command| {
         for var in ["AGENT", "EXECUTION", "NAME", "WIKI", "NOTES"] {
@@ -3952,13 +3950,30 @@ fn worktree_kitchens_open_resume_and_close() {
 /// A kitchen run from an installed copy of the binary; `update` then swaps
 /// that copy for a signed release served locally.
 fn installed_kitchen(k: Kitchen) -> (Kitchen, PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
     let bin = k.home.path().join("bin");
     fs::create_dir(&bin).unwrap();
     let exe = bin.join("kitchen");
-    fs::copy(env!("CARGO_BIN_EXE_kitchen"), &exe).unwrap();
-    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    write_executable(
+        &exe,
+        &fs::read(env!("CARGO_BIN_EXE_kitchen")).unwrap(),
+        "700",
+    );
     (k, exe)
+}
+
+/// Writes a program for a test to run, through a child process. A file this process held open for
+/// writing could not be run: any child another test thread forks meanwhile inherits that open
+/// file until it execs, and Linux refuses to exec a file open for writing (ETXTBSY).
+fn write_executable(path: &Path, contents: &[u8], mode: &str) {
+    let mut child = Command::new("sh")
+        .args(["-c", r#"cat > "$1" && chmod "$2" "$1""#, "sh"])
+        .arg(path)
+        .arg(mode)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(contents).unwrap();
+    assert!(child.wait().unwrap().success(), "cannot write {path:?}");
 }
 
 fn update_command(
