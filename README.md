@@ -187,7 +187,9 @@ Codex cooks:
 ```
 
 `cooks.codex` takes Codex's own `config`, `mcpServers` and `env`, sent with each Codex cook thread. Codex applies an
-edit when it next loads the thread: after `kitchen suspend` and `kitchen open --resume`, or a re-hire.
+edit when it next loads the thread: after `kitchen suspend` and `kitchen open --resume`, or a re-hire. Codex merges a
+`cooks.codex` server into your own Codex server of the same name, which then keeps fields such as its headers and env,
+so give `.kitchen.json` servers their own names.
 
 `pluginDirs` load plugin folders (relative to the kitchen folder) without installing them, `mcpServers` adds servers
 in the `.mcp.json` format, and environment variables go in Claude's own `settings.env`. Agents read the file each

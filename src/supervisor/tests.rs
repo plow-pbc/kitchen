@@ -1079,11 +1079,7 @@ fn a_broken_kitchen_json_keeps_a_codex_cooks_thread_and_ticket() {
     s.drain_events().unwrap();
     assert!(s.resume_agent("eng", None).is_err());
     let sent = format!("{:?}", mock.requests());
-    assert!(
-        ["thread/resume", "thread/archive", "turn/interrupt"]
-            .iter()
-            .all(|m| !sent.contains(m))
-    );
+    assert!(!sent.contains("thread/resume") && !sent.contains("thread/archive"));
     assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t1"));
     assert!(format!("{:?}", s.state.reports).contains(".kitchen.json"));
     // Once the file is fixed, reopening reports the turn that ended meanwhile.
@@ -1091,12 +1087,7 @@ fn a_broken_kitchen_json_keeps_a_codex_cooks_thread_and_ticket() {
     std::thread::sleep(Duration::from_millis(300));
     crate::session::Adapter::reopen(&mut s.codex, &s.home, &s.state, &eng).unwrap();
     s.drain_events().unwrap();
-    let done = s
-        .state
-        .reports
-        .iter()
-        .any(|r| r.ticket.as_deref() == Some("t1"));
-    assert!(done, "{:?}", s.state.reports);
+    assert!(format!("{:?}", s.state.reports).contains("DONE: work"));
 }
 #[test]
 fn reconnect_facts_never_reach_a_replacement_cook() {

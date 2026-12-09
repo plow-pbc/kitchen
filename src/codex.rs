@@ -548,12 +548,36 @@ impl Runtime {
     }
     /// Checks each saved Codex conversation against the server after a (re)connect.
     fn reconcile(&mut self, home: &Path, state: &State) -> Result<()> {
-        let mut events = Vec::new();
-        for agent in state
+        let mut resumed = Vec::new();
+        let codex = state
             .agents
             .values()
-            .filter(|a| a.backend == session::Backend::Codex)
-        {
+            .filter(|a| a.backend == session::Backend::Codex);
+        for agent in codex {
+            let fact = match environment(home, agent) {
+                // A file the user can fix is no reason to give up the thread or its turn.
+                Err(error) => Lifecycle::Notice {
+                    outcome: "warning",
+                    key: format!("{}:kitchen-json", agent.execution),
+                    text: format!("Codex thread not resumed: {error:#}"),
+                },
+                Ok(config) => match self.client()?.resume(agent, config) {
+                    Err(e) => self.failed(agent, format!("cannot reconcile Codex thread: {e:#}")),
+                    Ok(()) => {
+                        resumed.push(agent);
+                        Lifecycle::Ready(true)
+                    }
+                },
+            };
+            let fact = (agent.execution.clone(), (agent.name.clone(), fact));
+            self.pending.push(fact);
+        }
+        self.catch_up(resumed)
+    }
+    /// Reports what each resumed thread's turns did while kitchen wasn't watching.
+    fn catch_up(&mut self, agents: Vec<&Agent>) -> Result<()> {
+        let mut events = Vec::new();
+        for agent in agents {
             let mut emit = |fact| {
                 events.push((agent.execution.clone(), (agent.name.clone(), fact)));
             };
@@ -561,90 +585,64 @@ impl Runtime {
                 .session
                 .as_deref()
                 .context("missing Codex thread id")?;
-            // A file the user can fix is no reason to give up the thread or its turn.
-            let config = match environment(home, agent) {
-                Ok(config) => config,
-                Err(error) => {
-                    let text = format!("Codex thread not resumed: {error:#}");
-                    let key = format!("{}:kitchen-json", agent.execution);
-                    emit(Lifecycle::Notice {
-                        outcome: "warning",
-                        key,
-                        text,
-                    });
-                    continue;
+            if let Some(id) = &agent.prompt {
+                match self.client()?.turn(thread, id) {
+                    Ok(turn) if turn["status"] != "inProgress" => {
+                        if let Some(fact) = finished(&turn) {
+                            emit(fact);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => emit(self.failed(
+                        agent,
+                        format!("Codex turn outcome could not be confirmed: {error:#}"),
+                    )),
                 }
-            };
-            if let Err(error) = self.client()?.resume(agent, config) {
-                emit(self.failed(agent, format!("cannot reconcile Codex thread: {error:#}")));
-                continue;
+            } else if matches!(agent.handle, session::Handle::Starting) && !agent.imported {
+                emit(self.failed(
+                    agent,
+                    "Codex role start was interrupted before its turn id was saved".into(),
+                ));
             }
-            emit(Lifecycle::Ready(true));
-            for fact in self.catch_up(agent, thread)? {
+            // A released turn has no ticket left, so only an end it reached is reported.
+            if let Some(id) = &agent.released
+                && let Ok(turn) = self.client()?.turn(thread, id)
+                && turn["status"] != "inProgress"
+                && let Some(fact) = finished(&turn)
+            {
                 emit(fact);
+            }
+            let Some(marker) = agent.last_observed_turn.as_deref() else {
+                continue;
+            };
+            match self.client()?.turns_through(thread, marker) {
+                Ok(turns) => {
+                    for turn in turns.into_iter().rev().skip(1) {
+                        let Some(id) = turn["id"].as_str() else {
+                            continue;
+                        };
+                        if Some(id) == agent.prompt.as_deref()
+                            || Some(id) == agent.released.as_deref()
+                        {
+                            continue;
+                        }
+                        emit(Lifecycle::TurnStarted(id.into()));
+                        if turn["status"] != "inProgress"
+                            && let Some(fact) = finished(&turn)
+                        {
+                            emit(fact);
+                        }
+                    }
+                }
+                Err(error) => emit(Lifecycle::Notice {
+                    outcome: "warning",
+                    key: format!("{}:turn-history", agent.execution),
+                    text: format!("Could not reconcile later Codex turns: {error:#}"),
+                }),
             }
         }
         self.pending.extend(events);
         Ok(())
-    }
-    /// Facts about a resumed thread's turns that ended or started while kitchen wasn't watching.
-    fn catch_up(&mut self, agent: &Agent, thread: &str) -> Result<Vec<Lifecycle<'static>>> {
-        let mut facts = Vec::new();
-        if let Some(id) = &agent.prompt {
-            match self.client()?.turn(thread, id) {
-                Ok(turn) if turn["status"] != "inProgress" => {
-                    if let Some(fact) = finished(&turn) {
-                        facts.push(fact);
-                    }
-                }
-                Ok(_) => {}
-                Err(error) => facts.push(self.failed(
-                    agent,
-                    format!("Codex turn outcome could not be confirmed: {error:#}"),
-                )),
-            }
-        } else if matches!(agent.handle, session::Handle::Starting) && !agent.imported {
-            facts.push(self.failed(
-                agent,
-                "Codex role start was interrupted before its turn id was saved".into(),
-            ));
-        }
-        // A released turn has no ticket left, so only an end it reached is reported.
-        if let Some(id) = &agent.released
-            && let Ok(turn) = self.client()?.turn(thread, id)
-            && turn["status"] != "inProgress"
-            && let Some(fact) = finished(&turn)
-        {
-            facts.push(fact);
-        }
-        let Some(marker) = agent.last_observed_turn.as_deref() else {
-            return Ok(facts);
-        };
-        match self.client()?.turns_through(thread, marker) {
-            Ok(turns) => {
-                for turn in turns.into_iter().rev().skip(1) {
-                    let Some(id) = turn["id"].as_str() else {
-                        continue;
-                    };
-                    if Some(id) == agent.prompt.as_deref() || Some(id) == agent.released.as_deref()
-                    {
-                        continue;
-                    }
-                    facts.push(Lifecycle::TurnStarted(id.into()));
-                    if turn["status"] != "inProgress"
-                        && let Some(fact) = finished(&turn)
-                    {
-                        facts.push(fact);
-                    }
-                }
-            }
-            Err(error) => facts.push(Lifecycle::Notice {
-                outcome: "warning",
-                key: format!("{}:turn-history", agent.execution),
-                text: format!("Could not reconcile later Codex turns: {error:#}"),
-            }),
-        }
-        Ok(facts)
     }
     pub fn failed(&mut self, agent: &Agent, text: String) -> Lifecycle<'static> {
         let interrupted = self.client().and_then(|c| c.interrupt(agent));
@@ -819,13 +817,10 @@ impl Adapter for Runtime {
         let connected = self.client.is_some();
         self.connect(home, state)?;
         self.client()?.resume(agent, config)?;
-        // A new connection's reconcile has caught up every cook already.
-        if connected
-            && let Some(thread) = agent.session.as_deref()
-            && let Ok(facts) = self.catch_up(agent, thread)
-        {
-            let fact = |f| (agent.execution.clone(), (agent.name.clone(), f));
-            self.pending.extend(facts.into_iter().map(fact));
+        // A new connection's reconcile has caught up every cook already. The thread is resumed
+        // either way, so a failed catch-up is no reason to replace it.
+        if connected {
+            let _ = self.catch_up(vec![agent]);
         }
         Ok(())
     }
