@@ -1,0 +1,16 @@
+{
+  "cooks": {
+    "claude": {
+      "settings": {
+        "enabledPlugins": {
+          "plow@plow": false,
+          "switchboard@switchboard": false,
+          "cc-plugin-you-should-know@builtin": false
+        },
+        "permissions": {
+          "deny": ["mcp__plow"]
+        }
+      }
+    }
+  }
+}

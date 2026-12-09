@@ -22,6 +22,10 @@ Claude is logged in, it opens the kitchen in `~/work` (`kitchen open --resume` a
 session in `~/work`, receives each of the agent's chat messages as a `<plow-message>` prompt; `~/work/CLAUDE.md`
 tells it to answer with plow's `send_message`.
 
+If `~/work/.kitchen.json` doesn't exist, `start.sh` copies the image's `kitchen.json` there; an existing file is
+never overwritten. It turns plow's MCP server and the plow, switchboard and you-should-know plugins off for Claude
+cooks, so only the sous receives chats.
+
 `login-watch.py` checks every 15 s with no model call, so no tokens: `claude auth status`, and Anthropic's profile
 call with the saved token. On a logout or a 401 it runs `claude auth login`, finds the agent's home chat (its
 owner alone with it, from `GET $PLOW_API_BASE/v1/agents/me`), mints a one-time secret link
