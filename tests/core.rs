@@ -977,15 +977,16 @@ fn without_kitchen_json_agents_get_what_claude_gives_the_folder() {
 }
 
 #[test]
-fn a_kitchen_json_that_isnt_json_of_its_shape_stops_a_launch() {
+fn a_kitchen_json_that_isnt_json_of_its_shape_stops_a_launch_naming_it() {
     let k = Kitchen::new();
     k.open();
     for (text, error) in [
-        ("{not json", "key must be a string"),
+        (&b"{not json"[..], "key must be a string"),
         (
-            r#"{"cooks":{"claude":{"settings":[]}}}"#,
+            br#"{"cooks":{"claude":{"settings":[]}}}"#,
             "invalid type: sequence",
         ),
+        (b"\xff", "valid UTF-8"),
     ] {
         fs::write(k.cwd.join(".kitchen.json"), text).unwrap();
         let out = k.command().args(["hire", "cook"]).output().unwrap();

@@ -38,7 +38,8 @@ pub fn read(folder: &std::path::Path) -> Result<File> {
     let path = folder.join(FILE);
     match std::fs::read_to_string(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(File::default()),
-        text => serde_json::from_str(&text?).with_context(|| path.display().to_string()),
+        Err(e) => Err(e).with_context(|| path.display().to_string()),
+        Ok(text) => serde_json::from_str(&text).with_context(|| path.display().to_string()),
     }
 }
 

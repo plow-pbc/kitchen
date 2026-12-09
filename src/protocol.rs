@@ -238,7 +238,7 @@ pub fn decode_request(line: &str, kitchen: &str) -> Result<Request> {
     let op = value.get("op").cloned().unwrap_or(Value::Null);
     if op == "hire" && value.get("mcp").is_some() {
         bail!(
-            "UNSUPPORTED: hire --mcp is gone; a cook's servers now come from .kitchen.json in the kitchen folder. Update this kitchen binary and hire without --mcp."
+            "UNSUPPORTED: hire --mcp is gone. Retry without --mcp. To add servers for Claude cooks, use cooks.claude.mcpServers in .kitchen.json."
         );
     }
     match serde_json::from_value(value).context("invalid request")? {
