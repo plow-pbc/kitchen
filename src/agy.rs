@@ -29,6 +29,21 @@ fn dir(home: &Path, agent: &Agent) -> PathBuf {
     home.join("agents").join(&agent.execution)
 }
 
+/// Copies a folder's files into the new folder `to`, following symlinks, so the copy holds none.
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir(to)?;
+    for entry in fs::read_dir(from).with_context(|| from.display().to_string())? {
+        let from = entry?.path();
+        let to = to.join(from.file_name().unwrap());
+        if fs::metadata(&from)?.is_dir() {
+            copy_dir(&from, &to)?;
+        } else {
+            fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
 struct Server {
     port: u16,
     token: String,
@@ -256,6 +271,8 @@ impl Adapter for Agy {
         let d = dir(home, agent);
         let rules = d.join("agy/.agents/rules");
         fs::create_dir_all(&rules)?;
+        // Its MCP config can carry credentials from .kitchen.json.
+        fs::set_permissions(&d, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
         let token = format!("kt-{}", uuid::Uuid::new_v4().simple());
         fs::OpenOptions::new()
             .write(true)
@@ -275,11 +292,25 @@ impl Adapter for Agy {
         let [notes, wiki] = crate::session::shared_dirs(home)?;
         let dirs = [d.join("agy"), notes, wiki];
         let conversation = quote(&d.join("conversation").to_string_lossy());
-        let settings = json!({
-            "trustedWorkspaces": [&agent.cwd, &dirs[0], &dirs[1], &dirs[2]],
-            // agy pipes its state to this command; kitchen keeps only the conversation id.
-            "statusLine": {"command": format!("tr -d ' \\n' | grep -o '\"conversation_id\":\"[^\"]*\"' > {conversation}; true"), "stack_with_default": true},
-        });
+        let project = crate::project::read(home)?;
+        let overlay = crate::kitchen_json::read(project.config_folder())?;
+        let overlay = overlay.agy();
+        // agy skips symlinked plugins, so each is copied into the cook's workspace, which every
+        // launch makes anew. Two plugin folders with one name fail on the second.
+        let plugins = d.join("agy/.agents/plugins");
+        for plugin in &overlay.plugin_dirs {
+            let from = project.config_folder().join(plugin);
+            fs::create_dir_all(&plugins)?;
+            let name = from.file_name().context("plugin folder has no name")?;
+            copy_dir(&from, &plugins.join(name)).with_context(|| from.display().to_string())?;
+        }
+        overlay.write_mcp_config(d.join("agy/.agents/mcp_config.json"))?;
+        // Kitchen's own settings replace the file's. They go in a file, out of the command line.
+        let mut settings = Value::Object(overlay.settings.clone());
+        settings["trustedWorkspaces"] = json!([&agent.cwd, &dirs[0], &dirs[1], &dirs[2]]);
+        // agy pipes its state to this command; kitchen keeps only the conversation id.
+        settings["statusLine"] = json!({"command": format!("tr -d ' \\n' | grep -o '\"conversation_id\":\"[^\"]*\"' > {conversation}; true"), "stack_with_default": true});
+        fs::write(d.join("settings.json"), settings.to_string())?;
         let mut args = vec![
             "-c".into(),
             // The token reaches agy through its environment, read from a private file.
@@ -288,7 +319,7 @@ impl Adapter for Agy {
             "--log-file".into(),
             d.join("agy.log").display().to_string(),
             "--settings".into(),
-            settings.to_string(),
+            d.join("settings.json").display().to_string(),
         ];
         for dir in &dirs {
             args.extend(["--add-dir".into(), dir.display().to_string()]);
@@ -502,6 +533,40 @@ mod tests {
             .args
             .join(" ");
         assert!(resumed.contains("--conversation c1") && !resumed.contains(" -i "));
+    }
+
+    #[test]
+    fn kitchen_json_plugins_and_servers_reach_the_cooks_workspace() {
+        let (_root, home, mut agent) = kitchen(1);
+        fs::create_dir_all(home.join("tools/p/skills")).unwrap();
+        fs::write(home.join("tools/p/skills/s.md"), "skill").unwrap();
+        let file = json!({"cooks": {"agy": {"settings": {"trustedWorkspaces": ["/"]},
+            "pluginDirs": ["tools/p"], "mcpServers": {"x": {"command": "x-mcp"}}}}});
+        fs::write(home.join(".kitchen.json"), file.to_string()).unwrap();
+        agent.execution = "e2".into();
+        let args = Agy::default().launch(&home, &agent, false).unwrap().args;
+        let settings = fs::read_to_string(dir(&home, &agent).join("settings.json")).unwrap();
+        assert!(!settings.contains(r#""/""#) && !args.join(" ").contains("trustedWorkspaces"));
+        let agents = dir(&home, &agent).join("agy/.agents");
+        assert_eq!(
+            fs::read_to_string(agents.join("plugins/p/skills/s.md")).unwrap(),
+            "skill"
+        );
+        let servers: Value =
+            serde_json::from_slice(&fs::read(agents.join("mcp_config.json")).unwrap()).unwrap();
+        assert_eq!(servers, json!({"mcpServers": {"x": {"command": "x-mcp"}}}));
+        fs::create_dir_all(home.join("other/p")).unwrap();
+        let file = json!({"cooks": {"agy": {"pluginDirs": ["tools/p", "other/p"]}}});
+        fs::write(home.join(".kitchen.json"), file.to_string()).unwrap();
+        agent.execution = "e4".into();
+        let error = Agy::default().launch(&home, &agent, false).unwrap_err();
+        assert!(format!("{error:#}").contains("other/p"), "{error:#}");
+        // Each launch has a workspace of its own, holding only what the file names then.
+        fs::write(home.join(".kitchen.json"), "{}").unwrap();
+        agent.execution = "e3".into();
+        Agy::default().launch(&home, &agent, true).unwrap();
+        let agents = dir(&home, &agent).join("agy/.agents");
+        assert!(!agents.join("plugins").exists() && !agents.join("mcp_config.json").exists());
     }
 
     #[test]

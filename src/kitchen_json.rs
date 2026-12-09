@@ -1,6 +1,6 @@
 //! `.kitchen.json` in the kitchen folder: extra Claude configuration for the sous and for the
-//! cooks, and Codex configuration for Codex cooks, layered on what each CLI already gives the
-//! folder. Without the file kitchen adds nothing about an agent's tools.
+//! cooks, and agy and Codex configuration for the cooks, layered on what each CLI already gives
+//! the folder. Without the file kitchen adds nothing about an agent's tools.
 
 use anyhow::{Context, Result, anyhow};
 use serde::Deserialize;
@@ -20,10 +20,11 @@ pub struct File {
 #[serde(default)]
 pub struct Role {
     claude: Block,
+    agy: Block,
     pub codex: Codex,
 }
 
-/// A Claude block: `settings` is Claude's own settings format.
+/// A Claude or agy block: `settings` is that CLI's own settings format.
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Block {
@@ -62,6 +63,18 @@ pub fn read(folder: &std::path::Path) -> Result<File> {
     }
 }
 
+impl Block {
+    /// Writes the block's servers to `path` as an `.mcp.json`-shaped file, if it has any.
+    pub fn write_mcp_config(&self, path: PathBuf) -> Result<Option<PathBuf>> {
+        if self.mcp_servers.is_empty() {
+            return Ok(None);
+        }
+        let config = serde_json::json!({"mcpServers": self.mcp_servers});
+        std::fs::write(&path, serde_json::to_vec_pretty(&config)?)?;
+        Ok(Some(path))
+    }
+}
+
 impl File {
     /// The Claude block for the sous or for a cook.
     pub fn claude(&self, sous: bool) -> &Block {
@@ -70,6 +83,11 @@ impl File {
         } else {
             &self.cooks.claude
         }
+    }
+
+    /// The agy block for a cook.
+    pub fn agy(&self) -> &Block {
+        &self.cooks.agy
     }
 }
 
