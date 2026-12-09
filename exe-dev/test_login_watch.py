@@ -159,6 +159,24 @@ class LoginWatch(unittest.TestCase):
                 w.relogin("chat")
         stop.assert_called_once_with(123, 45)
 
+    def test_the_claude_link_and_the_secret_link_are_two_texts_in_order(self):
+        sent = []
+        links = [{"code": "c1", "url": "s1"}, {"code": "c2", "url": "s2"}]
+        screens = iter([b"Error: bad code", b"Login successful"])
+        with mock.patch.object(w, "start", return_value=(123, 45, "https://claude.ai/oauth")), \
+                mock.patch.object(w, "stop"), mock.patch.object(w.os, "write"), mock.patch.object(w.time, "sleep"), \
+                mock.patch.object(w, "secret_link", side_effect=links), \
+                mock.patch.object(w, "wait_for_code", return_value="code"), mock.patch.object(w, "offer_latch"), \
+                mock.patch.object(w, "read_until", side_effect=lambda *a: next(screens)), \
+                mock.patch.object(w, "text", side_effect=lambda chat, body: sent.append(body)):
+            self.assertTrue(w.relogin("chat"))
+        self.assertEqual([
+            "A subscription is needed to run Claude Code. Connect your Claude here: https://claude.ai/oauth",
+            "Then paste the code it shows here: s1",
+            "That code didn't work. Here's a fresh link: https://claude.ai/oauth",
+            "Then paste the new code here: s2",
+            "Logged in. I'm ready."], sent)
+
     def test_the_link_comes_whole_from_the_terminal_hyperlink(self):
         url = "https://claude.com/cai/oauth/authorize?code=true&client_id=x&state=abc"
         out = (b"Browser didn't open? Use the url below:\r\n\x1b]8;;" + url.encode() + b"\x07" + url[:40].encode()

@@ -22,9 +22,10 @@ ATTEMPTS = 5
 CODE_WAIT = 24 * 3600
 POLL = 5
 NUDGE_AFTER = 10 * 60
-LOGGED_OUT = ("A subscription is needed to run Claude Code. Click here to connect your Claude: {url} "
+# Each login sends the Claude link and the secret link as two texts, in this order.
+LOGGED_OUT = ("A subscription is needed to run Claude Code. Connect your Claude here: {url}",
               "Then paste the code it shows here: {secret_url}")
-AGAIN = "That code didn't work. Here's a fresh link: {url} Then paste the new code here: {secret_url}"
+AGAIN = ("That code didn't work. Here's a fresh link: {url}", "Then paste the new code here: {secret_url}")
 NUDGE = "Haven't gotten it yet. Text me when you've pasted it"
 FRESH = "That link expired. Paste the code here instead: {secret_url}"
 GONE = object()  # a secret link that expired or was spent
@@ -272,7 +273,8 @@ def relogin(chat):
         pid, fd, url = start()
         try:
             link = secret_link()
-            text(chat, (AGAIN if attempt else LOGGED_OUT).format(url=url, secret_url=link["url"]))
+            for body in AGAIN if attempt else LOGGED_OUT:
+                text(chat, body.format(url=url, secret_url=link["url"]))
             log(f"links texted (attempt {attempt + 1})")
             code = wait_for_code(chat, link)
             if not code:

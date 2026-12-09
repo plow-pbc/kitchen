@@ -30,7 +30,7 @@ server and the plow, switchboard and you-should-know plugins off for Claude cook
 call with the saved token. On a logout or a 401 it runs `claude auth login`, finds the agent's home chat (its
 owner alone with it, from `GET $PLOW_API_BASE/v1/agents/me`), mints a one-time secret link
 (`POST $PLOW_API_BASE/v1/connectors/secret/connect-code`), sends "A subscription is needed to
-run Claude Code. ..." with both links by `plow chat send`, and polls the link's `fetch` every 5 s. The code the owner
+run Claude Code. Connect your Claude here: ..." and then the secret link as a second text by `plow chat send`, and polls the link's `fetch` every 5 s. The code the owner
 pastes there is typed into Claude, never texted or logged. After 10 minutes with no code it nudges the owner once and
 waits for their next text before polling again. When Plow answers that the link expired or was used, it texts a
 fresh one.
@@ -59,4 +59,5 @@ built, from their own installers; only the plow and latch installer scripts are 
 can reuse Docker's cached layer and keep old versions: `docker build --no-cache -f exe-dev/Dockerfile .` refreshes
 them.
 On the VM, latch's first command signs in as the agent with no `latch login`; there is no default host, so each
-call names one with `--host NAME`, and browser use prefers `--engine chrome` on the host.
+command that runs on a host (such as `browser` or `exec`) names one with `--host NAME`, and browser use prefers
+`--engine chrome` on the host. Account-wide commands such as `latch status`, which `login-watch.py` runs, need no host.
