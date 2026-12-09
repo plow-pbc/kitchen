@@ -118,11 +118,12 @@ impl Client {
                 };
                 if value["id"] == id && value.get("method").is_none() {
                     if let Some(error) = value.get("error") {
-                        // Codex quotes a rejected config value, which may be a secret.
-                        let mut error = error.clone();
-                        if matches!(method, "thread/start" | "thread/resume") {
-                            error["message"] = json!("refused; check .kitchen.json's cooks.codex");
-                        }
+                        // Codex's message and data can quote config values, which may be secrets.
+                        let error = match method {
+                            "thread/start" | "thread/resume" => json!({"code": error["code"],
+                                "message": "refused; check .kitchen.json's cooks.codex"}),
+                            _ => error.clone(),
+                        };
                         return Err(Refusal(format!("Codex {method}: {error}"), error).into());
                     }
                     return Ok(value["result"].clone());
