@@ -3,9 +3,9 @@
 //! for one launch. Without the file kitchen adds nothing about an agent's tools.
 
 use anyhow::{Context, Result, anyhow};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::Deserialize;
 use serde_json::{Map, Value};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub const FILE: &str = ".kitchen.json";
 
@@ -35,34 +35,10 @@ pub struct Block {
 }
 
 /// The file in the kitchen's config folder, `Project::config_folder`.
-pub fn read(folder: &Path) -> Result<File> {
-    parse(&folder.join(FILE))
-}
-
-/// `kitchen.json` in the kitchen root: settings for every kitchen, read when the sous launches.
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Global {
-    pub review: Review,
-}
-
-/// Who reviews each chunk: `reviewer` cooks, or the knightwatch CLI run by the sous.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Review {
-    #[default]
-    Cooks,
-    Knightwatch,
-}
-
-pub fn read_global(root: &Path) -> Result<Global> {
-    parse(&root.join("kitchen.json"))
-}
-
-/// A missing file is the default.
-fn parse<T: Default + DeserializeOwned>(path: &Path) -> Result<T> {
-    match std::fs::read_to_string(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+pub fn read(folder: &std::path::Path) -> Result<File> {
+    let path = folder.join(FILE);
+    match std::fs::read_to_string(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(File::default()),
         Err(e) => Err(e).with_context(|| path.display().to_string()),
         // A type error quotes the rejected value, which may be a secret, so only its place is given.
         Ok(text) => serde_json::from_str(&text).map_err(|e| match e.classify() {

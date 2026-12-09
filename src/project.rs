@@ -25,10 +25,9 @@ impl Project {
     }
 }
 
-/// The kitchen root holding the kitchen at `home`, `<root>/kitchens/<id>`.
-pub fn root_for_instance(home: &Path) -> Result<&Path> {
-    let root = home.parent().and_then(Path::parent);
-    root.context("invalid kitchen home")
+/// The kitchen root holding the kitchen at `instance`, `<root>/kitchens/<id>`.
+pub fn kitchen_root(instance: &Path) -> Option<&Path> {
+    instance.parent().and_then(Path::parent)
 }
 
 pub fn read(home: &Path) -> Result<Project> {
@@ -470,7 +469,9 @@ fn wiki_path(home: &Path, id: &str) -> Result<PathBuf> {
     if !one_name {
         bail!("its wiki id {id:?} isn't a single folder name");
     }
-    let wikis = root_for_instance(home)?.join("wiki");
+    let wikis = kitchen_root(home)
+        .context("invalid kitchen home")?
+        .join("wiki");
     let path = wikis.join(id);
     let is_link = |p: &Path| fs::symlink_metadata(p).is_ok_and(|meta| meta.is_symlink());
     if home.join("wiki").is_dir() && (is_link(&wikis) || is_link(&path)) {
@@ -659,7 +660,7 @@ pub fn check_deletable(root: &Path, home: &Path) -> Result<PathBuf> {
 /// older kitchen's folder is moved out first, and a kitchen whose inside wiki can't be moved is
 /// kept.
 pub fn forget(home: &Path) -> Result<usize> {
-    let root = root_for_instance(home)?;
+    let root = kitchen_root(home).context("invalid kitchen home")?;
     let home = check_deletable(root, home)?;
     let inside = home.join("wiki");
     if fs::symlink_metadata(&inside).is_ok_and(|meta| meta.is_dir()) {

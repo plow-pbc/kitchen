@@ -3049,8 +3049,20 @@ fn suspend_stops_agents_and_preserves_conversations_notes_and_queue() {
             .iter()
             .any(|r| r["method"] == "thread/archive")
     );
-    let global = k.home.path().join("kitchen.json");
-    fs::write(global, r#"{"review":"knightwatch"}"#).unwrap();
+    // A malformed review setting refuses the open before any cook restarts.
+    let global = k.home.path().join("config.toml");
+    fs::write(&global, "review = \"reviewers\"\n").unwrap();
+    let refused = k
+        .command()
+        .args(["open", "--resume", "--detach"])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    let status = k.call(&["status"]);
+    for a in status["agents"].as_array().unwrap() {
+        assert_eq!(a["state"], "exited", "{a}");
+    }
+    fs::write(&global, "review = \"knightwatch\"\n").unwrap();
     k.call(&["open", "--resume", "--detach"]);
     let after = k.wait(|s| {
         ["sous", "claude", "codex"]
