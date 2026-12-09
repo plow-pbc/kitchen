@@ -162,7 +162,8 @@ Each agent gets what its CLI gives the folder it works in: your settings, the fo
 installed plugins, `.mcp.json` servers and claude.ai connectors. To add or take away something for the sous or the
 cooks, put `.kitchen.json` in the kitchen's folder (for `kitchen open NAME`, the checkout you ran it in). Each role
 has a `claude` block, whose `settings` are Claude's own settings, passed for that launch only; your saved config is
-never written. Codex and agy cooks don't read the file yet:
+never written. `cooks` can also have an `agy` block with the same three keys, for agy cooks. Codex cooks don't read the
+file yet:
 
 ```json
 {
@@ -189,6 +190,9 @@ never written. Codex and agy cooks don't read the file yet:
 in the `.mcp.json` format, and environment variables go in Claude's own `settings.env`. Agents read the file each
 time they launch, and one that isn't valid JSON of this shape stops the launch. Kitchen's own settings, such as its
 `statusLine` and permission rules, go over the file's.
+
+For agy cooks, `settings` are agy's own `--settings` keys (agy refuses any other key, and so does the hire), plugin
+folders are copied into the cook's workspace, and `mcpServers` become that workspace's `.agents/mcp_config.json`.
 
 If the folder has a `.mcp.json`, set `"enableAllProjectMcpServers": true` in both roles' `settings`. Without it, a cook
 in a folder with unapproved `.mcp.json` servers stops at Claude's approval prompt and its hire times out (`kitchen peek`

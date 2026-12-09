@@ -1,6 +1,6 @@
 //! `.kitchen.json` in the kitchen folder: extra Claude configuration for the sous and for the
-//! cooks, layered on what Claude already gives the folder for one launch. Without the file
-//! kitchen adds nothing about an agent's tools.
+//! cooks, and agy configuration for the cooks, layered on what each CLI already gives the folder
+//! for one launch. Without the file kitchen adds nothing about an agent's tools.
 
 use anyhow::{Context, Result, anyhow};
 use serde::Deserialize;
@@ -20,9 +20,10 @@ pub struct File {
 #[serde(default)]
 struct Role {
     claude: Block,
+    agy: Block,
 }
 
-/// A Claude block: `settings` is Claude's own settings format.
+/// A Claude or agy block: `settings` is that CLI's own settings format.
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Block {
@@ -60,6 +61,11 @@ impl File {
         } else {
             &self.cooks.claude
         }
+    }
+
+    /// The agy block for a cook.
+    pub fn agy(&self) -> &Block {
+        &self.cooks.agy
     }
 }
 

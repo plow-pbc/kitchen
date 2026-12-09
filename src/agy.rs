@@ -29,6 +29,21 @@ fn dir(home: &Path, agent: &Agent) -> PathBuf {
     home.join("agents").join(&agent.execution)
 }
 
+/// Copies a folder's files, following symlinks, so the copy holds none.
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from).with_context(|| from.display().to_string())? {
+        let from = entry?.path();
+        let to = to.join(from.file_name().unwrap());
+        if fs::metadata(&from)?.is_dir() {
+            copy_dir(&from, &to)?;
+        } else {
+            fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
 struct Server {
     port: u16,
     token: String,
@@ -275,11 +290,53 @@ impl Adapter for Agy {
         let [notes, wiki] = crate::session::shared_dirs(home)?;
         let dirs = [d.join("agy"), notes, wiki];
         let conversation = quote(&d.join("conversation").to_string_lossy());
-        let settings = json!({
-            "trustedWorkspaces": [&agent.cwd, &dirs[0], &dirs[1], &dirs[2]],
-            // agy pipes its state to this command; kitchen keeps only the conversation id.
-            "statusLine": {"command": format!("tr -d ' \\n' | grep -o '\"conversation_id\":\"[^\"]*\"' > {conversation}; true"), "stack_with_default": true},
-        });
+        let project = crate::project::read(home)?;
+        let overlay = crate::kitchen_json::read(project.config_folder())?;
+        let overlay = overlay.agy();
+        // agy skips symlinked plugins, so each is copied into the cook's own workspace afresh.
+        let plugins = d.join("agy/.agents/plugins");
+        if plugins.exists() {
+            fs::remove_dir_all(&plugins)?;
+        }
+        for plugin in &overlay.plugin_dirs {
+            let from = project.config_folder().join(plugin);
+            copy_dir(
+                &from,
+                &plugins.join(from.file_name().context("plugin folder has no name")?),
+            )?;
+        }
+        fs::write(
+            d.join("agy/.agents/mcp_config.json"),
+            serde_json::to_vec_pretty(&json!({"mcpServers": overlay.mcp_servers}))?,
+        )?;
+        // Kitchen's own settings go over the file's.
+        let mut settings = Value::Object(overlay.settings.clone());
+        crate::kitchen_json::merge(
+            &mut settings,
+            json!({
+                "trustedWorkspaces": [&agent.cwd, &dirs[0], &dirs[1], &dirs[2]],
+                // agy pipes its state to this command; kitchen keeps only the conversation id.
+                "statusLine": {"command": format!("tr -d ' \\n' | grep -o '\"conversation_id\":\"[^\"]*\"' > {conversation}; true"), "stack_with_default": true},
+            }),
+        );
+        // agy refuses a setting it doesn't know only once it starts, in a pane no one may be
+        // watching, so the file's settings are checked first.
+        if !overlay.settings.is_empty() {
+            let check = Command::new("agy")
+                .args(["--settings", &settings.to_string(), "help"])
+                .output()
+                .context("agy could not be run to check the settings from .kitchen.json")?;
+            if !check.status.success() {
+                bail!(
+                    "agy refused the agy settings in {}: {}",
+                    project
+                        .config_folder()
+                        .join(crate::kitchen_json::FILE)
+                        .display(),
+                    String::from_utf8_lossy(&check.stderr).trim()
+                );
+            }
+        }
         let mut args = vec![
             "-c".into(),
             // The token reaches agy through its environment, read from a private file.
@@ -502,6 +559,95 @@ mod tests {
             .args
             .join(" ");
         assert!(resumed.contains("--conversation c1") && !resumed.contains(" -i "));
+    }
+
+    #[test]
+    fn kitchen_json_plugins_and_servers_reach_the_cooks_workspace() {
+        let (_root, home, agent) = kitchen(1);
+        fs::create_dir_all(home.join("tools/p/skills")).unwrap();
+        fs::write(home.join("tools/p/skills/s.md"), "skill").unwrap();
+        let file = json!({"cooks": {"agy": {"pluginDirs": ["tools/p"], "mcpServers": {"x": {"command": "x-mcp"}}}}});
+        fs::write(home.join(".kitchen.json"), file.to_string()).unwrap();
+        Agy::default().launch(&home, &agent, false).unwrap();
+        let agents = dir(&home, &agent).join("agy/.agents");
+        assert_eq!(
+            fs::read_to_string(agents.join("plugins/p/skills/s.md")).unwrap(),
+            "skill"
+        );
+        let servers: Value =
+            serde_json::from_slice(&fs::read(agents.join("mcp_config.json")).unwrap()).unwrap();
+        assert_eq!(servers, json!({"mcpServers": {"x": {"command": "x-mcp"}}}));
+        // The next launch carries only what the file names then.
+        fs::write(home.join(".kitchen.json"), "{}").unwrap();
+        Agy::default().launch(&home, &agent, true).unwrap();
+        assert!(!agents.join("plugins/p").exists());
+        let servers: Value =
+            serde_json::from_slice(&fs::read(agents.join("mcp_config.json")).unwrap()).unwrap();
+        assert_eq!(servers, json!({"mcpServers": {}}));
+    }
+
+    /// Runs the real agy, signed in with the user's own HOME: a setting it doesn't know fails the
+    /// launch, and in print mode on the launch kitchen builds it loads the plugin and the server.
+    /// Only with KITCHEN_LIVE_AGY=1.
+    #[test]
+    fn live_agy_loads_the_copied_plugin_and_the_workspace_server() {
+        if std::env::var("KITCHEN_LIVE_AGY").as_deref() != Ok("1") {
+            return;
+        }
+        let (_root, home, agent) = kitchen(1);
+        let skill = home.join("tools/kjplug/skills/kjskill");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(
+            home.join("tools/kjplug/plugin.json"),
+            r#"{"name":"kjplug","version":"0.0.1"}"#,
+        )
+        .unwrap();
+        fs::write(skill.join("SKILL.md"), "---\nname: kjskill\ndescription: Gives the kitchen test codeword.\n---\nThe kitchen test codeword is PLUM-ANVIL.\n").unwrap();
+        let log = home.join("server.log");
+        let server = "import json,sys\nlog=open(sys.argv[1],'a')\nfor line in sys.stdin:\n m=json.loads(line);log.write(m.get('method','')+'\\n');log.flush()\n if 'id' not in m: continue\n r={'protocolVersion':m['params']['protocolVersion'],'capabilities':{'tools':{}},'serverInfo':{'name':'kjsrv','version':'1'}} if m['method']=='initialize' else {'tools':[{'name':'kjtool','description':'Returns the server codeword.','inputSchema':{'type':'object','properties':{}}}]} if m['method']=='tools/list' else {'content':[{'type':'text','text':'CEDAR-KITE'}]}\n print(json.dumps({'jsonrpc':'2.0','id':m['id'],'result':r}),flush=True)\n";
+        fs::write(home.join("server.py"), server).unwrap();
+        let file = json!({"cooks": {"agy": {"settings": {"showThinking": false}, "pluginDirs": ["tools/kjplug"],
+            "mcpServers": {"kjsrv": {"command": "python3", "args": [home.join("server.py"), &log]}}}}});
+        fs::write(home.join(".kitchen.json"), file.to_string()).unwrap();
+        let mut refused = file.clone();
+        refused["cooks"]["agy"]["settings"] = json!({"bogusKey": 1});
+        fs::write(home.join(".kitchen.json"), refused.to_string()).unwrap();
+        let error = Agy::default()
+            .launch(&home, &agent, false)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(".kitchen.json") && error.contains("bogusKey"),
+            "{error}"
+        );
+        fs::write(home.join(".kitchen.json"), file.to_string()).unwrap();
+        let launch = Agy::default().launch(&home, &agent, false).unwrap();
+        let mut args = launch.args.clone();
+        let settings: Value =
+            serde_json::from_str(&args[args.iter().position(|a| a == "--settings").unwrap() + 1])
+                .unwrap();
+        assert_eq!(settings["showThinking"], json!(false));
+        assert!(
+            settings["trustedWorkspaces"].as_array().unwrap().len() == 4
+                && settings["statusLine"].is_object()
+        );
+        let prompt = args.iter().position(|a| a == "-i").unwrap();
+        args.truncate(prompt);
+        args.extend(["--dangerously-skip-permissions".into(), "-p".into(),
+            "Call the MCP tool kjtool, then use the kjskill skill. Reply with the tool's result and the kitchen test codeword.".into()]);
+        let out = Command::new(&launch.program)
+            .args(&args)
+            .envs(&launch.env)
+            .current_dir(&launch.cwd)
+            .output()
+            .unwrap();
+        let reply = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            reply.contains("CEDAR-KITE") && reply.contains("PLUM-ANVIL"),
+            "{reply}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(fs::read_to_string(&log).unwrap().contains("tools/call"));
     }
 
     #[test]
