@@ -1240,7 +1240,7 @@ fn the_codex_daemon_does_not_inherit_the_opening_agents_identity() {
     let bin = k.home.path().join("fake-codex");
     fs::create_dir(&bin).unwrap();
     let codex = bin.join("codex");
-    write_executable(&codex, b"#!/bin/sh\nenv > \"$0.env\"\nexit 1\n", "755");
+    release::write_executable(&codex, b"#!/bin/sh\nenv > \"$0.env\"\nexit 1\n", "755");
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let from_sous = |command: &mut Command| {
         for var in ["AGENT", "EXECUTION", "NAME", "WIKI", "NOTES"] {
@@ -3953,27 +3953,12 @@ fn installed_kitchen(k: Kitchen) -> (Kitchen, PathBuf) {
     let bin = k.home.path().join("bin");
     fs::create_dir(&bin).unwrap();
     let exe = bin.join("kitchen");
-    write_executable(
+    release::write_executable(
         &exe,
         &fs::read(env!("CARGO_BIN_EXE_kitchen")).unwrap(),
         "700",
     );
     (k, exe)
-}
-
-/// Writes a program for a test to run, through a child process. A file this process held open for
-/// writing could not be run: any child another test thread forks meanwhile inherits that open
-/// file until it execs, and Linux refuses to exec a file open for writing (ETXTBSY).
-fn write_executable(path: &Path, contents: &[u8], mode: &str) {
-    let mut child = Command::new("sh")
-        .args(["-c", r#"cat > "$1" && chmod "$2" "$1""#, "sh"])
-        .arg(path)
-        .arg(mode)
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(contents).unwrap();
-    assert!(child.wait().unwrap().success(), "cannot write {path:?}");
 }
 
 fn update_command(

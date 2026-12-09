@@ -22,21 +22,6 @@ fn stand_in(build: u64) -> Vec<u8> {
     .into_bytes()
 }
 
-/// Writes an executable through `cp`, so no thread of this process ever holds it open for
-/// writing. On Linux a child forked meanwhile by another test (to run curl) inherits such a
-/// descriptor until it execs, and running the file then fails with ETXTBSY.
-fn write_executable(path: &std::path::Path, bytes: &[u8], mode: u32) {
-    let source = tempfile::NamedTempFile::new().unwrap();
-    fs::write(source.path(), bytes).unwrap();
-    let copied = std::process::Command::new("cp")
-        .arg(source.path())
-        .arg(path)
-        .status()
-        .unwrap();
-    assert!(copied.success());
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-}
-
 /// A release server, the key kitchen trusts, and an installed stand-in.
 struct World {
     dir: tempfile::TempDir,
@@ -64,7 +49,7 @@ impl World {
     }
 
     fn install(&self, bytes: &[u8]) {
-        write_executable(&self.exe(), bytes, 0o700);
+        release::write_executable(&self.exe(), bytes, "700");
     }
 
     fn update_installed(&self) -> Result<Value> {
@@ -262,7 +247,7 @@ fn a_waiting_update_never_installs_an_older_build_over_a_newer_one() {
     );
     let newer = stand_in(43);
     let tmp = world.dir.path().join("newer");
-    write_executable(&tmp, &newer, 0o755);
+    release::write_executable(&tmp, &newer, "755");
     fs::rename(&tmp, world.exe()).unwrap();
     drop(lock);
     let answer = waiting.join().unwrap();
