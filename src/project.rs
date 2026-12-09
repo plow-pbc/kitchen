@@ -18,6 +18,13 @@ pub struct Project {
     pub created_worktree: bool,
 }
 
+impl Project {
+    /// Where the kitchen's config lives: a worktree kitchen's untracked files are in its source.
+    pub fn config_folder(&self) -> &Path {
+        self.source.as_deref().unwrap_or(&self.cwd)
+    }
+}
+
 pub fn read(home: &Path) -> Result<Project> {
     Ok(serde_json::from_slice(&fs::read(
         home.join("project.json"),
@@ -495,7 +502,7 @@ pub fn wiki(home: &Path) -> Result<(PathBuf, bool)> {
 /// Runs `<source>/.kitchen/<script>.sh` in the project folder; a failure becomes a warning.
 pub fn script(home: &Path, script: &str) -> Option<String> {
     let project = read(home).ok()?;
-    let source = project.source.unwrap_or_else(|| project.cwd.clone());
+    let source = project.config_folder();
     let path = source.join(".kitchen").join(format!("{script}.sh"));
     if !path.is_file() || !project.cwd.is_dir() {
         return None;
@@ -504,7 +511,7 @@ pub fn script(home: &Path, script: &str) -> Option<String> {
         .arg(&path)
         .current_dir(&project.cwd)
         .env("KITCHEN_NAME", &project.name)
-        .env("KITCHEN_SOURCE", &source)
+        .env("KITCHEN_SOURCE", source)
         .stdin(Stdio::null())
         .stdout(std::io::stderr())
         .status();

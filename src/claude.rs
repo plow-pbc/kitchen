@@ -405,7 +405,7 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
         platform::account_home().as_deref(),
         env_home.as_deref(),
     )?);
-    let overlay = crate::kitchen_json::for_kitchen(home)?;
+    let overlay = crate::kitchen_json::read(project.config_folder())?;
     let overlay = overlay.claude(name == "sous");
     // Kitchen's own settings go over the file's.
     let mut settings = Value::Object(overlay.settings.clone());
@@ -472,6 +472,7 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
         .args
         .extend(permissions.iter().map(|arg| arg.to_string()));
     for plugin in &overlay.plugin_dirs {
+        let plugin = project.config_folder().join(plugin);
         launch
             .args
             .extend(["--plugin-dir".into(), plugin.display().to_string()]);

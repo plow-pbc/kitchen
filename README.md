@@ -196,6 +196,9 @@ shows the prompt). To keep a server from a role, also list it in that role's `"d
 kitchen while an agent sits at that prompt can make Claude write `disabledMcpjsonServers` to the folder's
 `.claude/settings.local.json`, which then applies to the sous too.
 
+A kitchen that kept claude.ai connectors to the sous with the old `.mcp.kitchen.json` setting `"connectors": "sous"`
+should now set `"disableClaudeAiConnectors": true` in `cooks.claude.settings`.
+
 ## Build from source
 
 ```sh

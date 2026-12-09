@@ -33,22 +33,13 @@ pub struct Block {
     pub mcp_servers: Map<String, Value>,
 }
 
-/// The file for the kitchen at `home`. A worktree kitchen reads its source checkout's, as it does
-/// `.kitchen/config.toml`, so a file kept out of git still reaches it.
-pub fn for_kitchen(home: &std::path::Path) -> Result<File> {
-    let project = crate::project::read(home)?;
-    let folder = project.source.unwrap_or(project.cwd);
+/// The file in the kitchen's config folder, `Project::config_folder`.
+pub fn read(folder: &std::path::Path) -> Result<File> {
     let path = folder.join(FILE);
-    let mut file: File = match std::fs::read_to_string(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(File::default()),
-        text => serde_json::from_str(&text?).with_context(|| path.display().to_string())?,
-    };
-    for block in [&mut file.sous.claude, &mut file.cooks.claude] {
-        for dir in &mut block.plugin_dirs {
-            *dir = folder.join(&*dir);
-        }
+    match std::fs::read_to_string(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(File::default()),
+        text => serde_json::from_str(&text?).with_context(|| path.display().to_string()),
     }
-    Ok(file)
 }
 
 impl File {
