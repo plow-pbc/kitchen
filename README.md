@@ -191,8 +191,9 @@ of its threads; an edit applies when the cook is hired again. An `mcpServers` na
 servers stops the hire, but a same-name entry in `config` merges with yours and keeps fields such as its headers.
 
 `pluginDirs` load plugin folders (relative to the kitchen folder) without installing them, `mcpServers` adds servers
-in the `.mcp.json` format, and environment variables go in Claude's own `settings.env`. Agents read the file each
-time they launch, and one that isn't valid JSON of this shape stops the launch. Kitchen's own settings, such as its
+in the `.mcp.json` format, and environment variables go in Claude's own `settings.env`. Claude and agy agents read the
+file each time they launch; a resumed Codex cook keeps its hire's settings. A file that isn't valid JSON of this shape
+stops the launch or hire. Kitchen's own settings, such as its
 `statusLine` and permission rules, go over the file's.
 
 For agy cooks, `settings` are agy's own `--settings` keys (with any other key agy won't start and the cook shows as

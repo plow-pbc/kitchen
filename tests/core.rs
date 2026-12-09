@@ -2291,6 +2291,14 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     let hire = ["hire", "worker", "--backend", "codex", "--model", "sol"];
     let out = k.command().args(hire).output().unwrap();
     assert!(String::from_utf8_lossy(&out.stderr).contains("cooks.codex.mcpServers.s is also"));
+    // A dotted name would reach into the user's server `s` through Codex's config path.
+    let dotted = r#"{"cooks":{"codex":{"mcpServers":{"s.url":{}}}}}"#;
+    fs::write(k.cwd.join(".kitchen.json"), dotted).unwrap();
+    let out = k.command().args(hire).output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("s.url: server names can't contain dots")
+    );
+    overlay("1").unwrap();
     fs::remove_dir_all(&user).unwrap();
     k.call(&["hire", "worker", "--backend", "codex", "--model", "sol"]);
     let s = k.wait(|s| agent(s, "worker")["ready"] == true);

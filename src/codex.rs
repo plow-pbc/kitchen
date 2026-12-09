@@ -393,6 +393,13 @@ fn overlay(home: &Path) -> Result<Value> {
         .unwrap_or_default();
     let mut config = Value::Object(overlay.config);
     for (name, mut server) in overlay.mcp_servers {
+        // A dot would make the name a path into another of Codex's servers.
+        if name.contains('.') {
+            bail!(
+                "{}: cooks.codex.mcpServers.{name}: server names can't contain dots",
+                crate::kitchen_json::FILE
+            );
+        }
         // Codex merges a same-name server with the user's, which would keep its credentials.
         if user.get("mcp_servers").and_then(|s| s.get(&name)).is_some() {
             bail!(
