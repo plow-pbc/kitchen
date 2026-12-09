@@ -722,7 +722,7 @@ impl Supervisor {
             } => {
                 // A broken settings file refuses the open, even when every agent resumes.
                 let settings = settings::for_kitchen(&self.home)?;
-                crate::kitchen_json::read(&crate::project::read(&self.home)?.cwd)?;
+                crate::kitchen_json::for_kitchen(&self.home)?;
                 let permissions = settings.permissions;
                 // A new kitchen takes this open's host and saves it with its first agent, so an
                 // open that fails before launching leaves the next one free to choose again.

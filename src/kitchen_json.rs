@@ -23,15 +23,16 @@ struct Sous {
     claude: Block,
 }
 
+/// Codex and agy cooks don't take an overlay yet; a block for either is refused.
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Cooks {
     claude: Block,
-    codex: Codex,
-    agy: Block,
+    codex: Option<Value>,
+    agy: Option<Value>,
 }
 
-/// A Claude or agy block: `settings` is that CLI's own settings format.
+/// A Claude block: `settings` is Claude's own settings format.
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct Block {
@@ -43,23 +44,21 @@ pub struct Block {
     pub env: BTreeMap<String, String>,
 }
 
-/// Codex takes per-thread `config` instead of settings, and has no plugin folders.
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
-pub struct Codex {
-    pub config: Map<String, Value>,
-    pub mcp_servers: Map<String, Value>,
-    pub env: BTreeMap<String, String>,
-}
-
 /// Environment variables kitchen sets for every agent, besides `KITCHEN_*`.
 pub const OWNED_ENV: [&str; 2] = [
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
     "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION",
 ];
 
-/// Reads and checks the file in the kitchen folder `folder`, resolving plugin folders against it.
-pub fn read(folder: &Path) -> Result<File> {
+/// The file for the kitchen at `home`. A worktree kitchen reads its source checkout's, as it does
+/// `.kitchen/config.toml`, so a file kept out of git still reaches it.
+pub fn for_kitchen(home: &Path) -> Result<File> {
+    let project = crate::project::read(home)?;
+    read(&project.source.unwrap_or(project.cwd))
+}
+
+/// Reads and checks the file in `folder`, resolving plugin folders against it.
+fn read(folder: &Path) -> Result<File> {
     let path = folder.join(FILE);
     let text = match std::fs::read_to_string(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(File::default()),
@@ -81,31 +80,32 @@ impl File {
         }
     }
 
-    /// Refuses keys kitchen sets itself and plugin folders that aren't folders.
+    /// Refuses keys kitchen sets itself, plugin folders that aren't folders, and blocks for
+    /// backends kitchen doesn't apply them to.
     fn check(&mut self, folder: &Path) -> Result<(), String> {
+        for (cli, block) in [("codex", &self.cooks.codex), ("agy", &self.cooks.agy)] {
+            if block.is_some() {
+                return Err(format!(
+                    "cooks.{cli}: kitchen doesn't support a .kitchen.json overlay for {cli} cooks yet; remove that block"
+                ));
+            }
+        }
         let owned = |key: &str| Err(format!("{key} is set by kitchen; remove it"));
         let own_plugins = [
             include_str!("../plugin/.claude-plugin/plugin.json"),
             include_str!("../plugin-view/.claude-plugin/plugin.json"),
         ]
         .map(|manifest| serde_json::from_str::<Value>(manifest).unwrap()["name"].clone());
-        let Cooks { claude, codex, agy } = &mut self.cooks;
         for (at, block) in [
             ("sous.claude", &mut self.sous.claude),
-            ("cooks.claude", claude),
-            ("cooks.agy", agy),
+            ("cooks.claude", &mut self.cooks.claude),
         ] {
-            let claude = at.ends_with("claude");
-            let owned_settings: &[&str] = if claude {
-                // Turning off every hook would silence kitchen's delivery and report hooks.
-                &[
-                    "statusLine",
-                    "skipDangerousModePermissionPrompt",
-                    "disableAllHooks",
-                ]
-            } else {
-                &["trustedWorkspaces", "statusLine"]
-            };
+            // Turning off every hook would silence kitchen's delivery and report hooks.
+            let owned_settings = [
+                "statusLine",
+                "skipDangerousModePermissionPrompt",
+                "disableAllHooks",
+            ];
             if let Some(key) = owned_settings
                 .iter()
                 .find(|k| block.settings.contains_key(**k))
@@ -120,7 +120,7 @@ impl File {
                     .into_iter()
                     .flatten()
             };
-            if let Some(key) = keys("env").map(|e| e.0).find(|k| claude && owned_env(k)) {
+            if let Some(key) = keys("env").map(|e| e.0).find(|k| owned_env(k)) {
                 return owned(&format!("{at}.settings.env.{key}"));
             }
             let own = |id: &String| {
@@ -128,10 +128,7 @@ impl File {
                     .iter()
                     .any(|own| own == id.split('@').next().unwrap())
             };
-            if let Some(id) = keys("enabledPlugins")
-                .map(|p| p.0)
-                .find(|id| claude && own(id))
-            {
+            if let Some(id) = keys("enabledPlugins").map(|p| p.0).find(|id| own(id)) {
                 return owned(&format!("{at}.settings.enabledPlugins.{id}"));
             }
             for dir in &mut block.plugin_dirs {
@@ -143,31 +140,26 @@ impl File {
                     ));
                 }
             }
-            check_common(at, &block.mcp_servers, &block.env)?;
+            if let Some(name) = block
+                .mcp_servers
+                .iter()
+                .find(|s| !s.1.is_object())
+                .map(|s| s.0)
+            {
+                return Err(format!("{at}.mcpServers.{name} isn't a server entry"));
+            }
+            let name = |k: &str| {
+                k.starts_with(|c: char| !c.is_ascii_digit())
+                    && k.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
+            };
+            if let Some(key) = block.env.keys().find(|k| !name(k)) {
+                return Err(format!("{at}.env has {key:?}, which isn't a variable name"));
+            }
+            if let Some(key) = block.env.keys().find(|k| owned_env(k)) {
+                return owned(&format!("{at}.env.{key}"));
+            }
         }
-        // Kitchen sets the cook's environment through this table; `env` adds to it.
-        if let Some(key) = codex
-            .config
-            .keys()
-            .find(|k| k.starts_with("shell_environment_policy"))
-        {
-            return owned(&format!("cooks.codex.config.{key}"));
-        }
-        check_common("cooks.codex", &codex.mcp_servers, &codex.env)
-    }
-}
-
-fn check_common(
-    at: &str,
-    servers: &Map<String, Value>,
-    env: &BTreeMap<String, String>,
-) -> Result<(), String> {
-    if let Some(name) = servers.iter().find(|s| !s.1.is_object()).map(|s| s.0) {
-        return Err(format!("{at}.mcpServers.{name} isn't a server entry"));
-    }
-    match env.keys().find(|k| owned_env(k)) {
-        Some(key) => Err(format!("{at}.env.{key} is set by kitchen; remove it")),
-        None => Ok(()),
+        Ok(())
     }
 }
 

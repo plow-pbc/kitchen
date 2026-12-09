@@ -406,7 +406,7 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
         env_home.as_deref(),
     )?);
     let mut settings = json!({"permissions":{"allow":allow}, "statusLine":{"type":"command","command":format!("{} statusline",platform::quote(&home.join("bin/kitchen").to_string_lossy()))}});
-    let overlay = crate::kitchen_json::read(&project.cwd)?;
+    let overlay = crate::kitchen_json::for_kitchen(home)?;
     let overlay = overlay.claude(name == "sous");
     let permissions: &[&str] = match agent.permissions {
         Permissions::Auto => &["--permission-mode", "auto"],
@@ -430,7 +430,6 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     let [memory, suggestions] = crate::kitchen_json::OWNED_ENV;
     vars.insert(memory.into(), "1".into());
     vars.insert(suggestions.into(), "false".into());
-    vars.extend(overlay.env.clone());
     let program = String::from("claude");
     #[cfg(feature = "test-host")]
     let program = env::var("KITCHEN_TEST_AGENT").unwrap_or(program);
@@ -474,19 +473,30 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     let servers = &overlay.mcp_servers;
     if !servers.is_empty() {
         let path = dir.join("mcp.json");
-        // Entries may carry inline credentials; one left by an earlier launch is narrowed too.
-        use std::{io::Write, os::unix::fs::OpenOptionsExt, os::unix::fs::PermissionsExt};
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&path)?;
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
-        file.write_all(&serde_json::to_vec_pretty(&json!({"mcpServers": servers}))?)?;
+        write_private(
+            &path,
+            &serde_json::to_vec_pretty(&json!({"mcpServers": servers}))?,
+        )?;
         launch
             .args
             .extend(["--mcp-config".into(), path.display().to_string()]);
+    }
+    if !overlay.env.is_empty() {
+        // Values may be secrets, so they reach Claude through a private file its shell sources,
+        // never through a command line other processes can read.
+        let path = dir.join("env");
+        let exports: String = overlay
+            .env
+            .iter()
+            .map(|(key, value)| format!("export {key}={}\n", platform::quote(value)))
+            .collect();
+        write_private(&path, exports.as_bytes())?;
+        let program = std::mem::replace(&mut launch.program, "sh".into());
+        let script = r#". "$0" && exec "$@""#.to_string();
+        launch.args.splice(
+            0..0,
+            ["-c".into(), script, path.display().to_string(), program],
+        );
     }
     fs::create_dir_all(mailbox(home, agent))?;
     for (flag, value) in [("--model", &agent.model), ("--effort", &agent.effort)] {
@@ -499,6 +509,19 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
 
 /// The route line of a notice; kitchen-view (plugin-view/hooks/view.tsx) matches it exactly.
 const NOTICE: &str = "Notice: information only. This is not a new work ticket; do not answer it.";
+/// Writes a file only its owner can read; one left by an earlier launch is narrowed too.
+fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt, os::unix::fs::PermissionsExt};
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    Ok(file.write_all(bytes)?)
+}
+
 /// Layers `.kitchen.json` settings onto kitchen's: objects merge key by key and lists gain the
 /// file's entries; any other value kitchen already set is its own and stops the launch.
 fn merge(base: &mut Value, overlay: &serde_json::Map<String, Value>, at: &str) -> Result<()> {

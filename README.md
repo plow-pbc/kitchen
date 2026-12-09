@@ -160,8 +160,9 @@ any agent set to `yolo`.
 
 Each agent gets what its CLI gives the folder it works in: your settings, the folder's project and local settings,
 installed plugins, `.mcp.json` servers and claude.ai connectors. To add or take away something for the sous or the
-cooks, put `.kitchen.json` in the kitchen's folder. Each role has a block per CLI, whose `settings` are that CLI's own
-settings, merged into what kitchen passes for that launch only; your saved config is never written:
+cooks, put `.kitchen.json` in the kitchen's folder (for `kitchen open NAME`, the checkout you ran it in). Each role has a `claude` block, whose `settings` are Claude's own
+settings, merged into what kitchen passes for that launch only; your saved config is never written. Codex and agy
+cooks don't take a block yet, and one for them is an error:
 
 ```json
 {

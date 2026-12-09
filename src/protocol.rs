@@ -21,12 +21,14 @@ use std::path::PathBuf;
 /// Version 5 adds a ticket's `notice`; a version 4 supervisor would deliver it with a reply line.
 /// Version 6 adds command schedules; a version 5 supervisor would add one as a ticket schedule.
 /// Version 7 adds a hire's MCP grants; a version 6 supervisor would hire the cook without them.
+/// This build refuses a hire that carries them.
 pub const VERSION: u64 = 7;
 /// The state format this build writes and the newest it reads. It counts on from `VERSION` 5,
 /// which state shared until then, so a new field in state alone needs no new request format.
 /// Version 6 adds `schedules`; a version 5 binary would drop them on save.
 /// Version 7 adds command schedules; a version 6 binary would load one as a ticket schedule.
-/// Version 8 adds each cook's MCP grants; a version 7 binary would drop them on save.
+/// Version 8 adds each cook's MCP grants; a version 7 binary would drop them on save, as this
+/// build does.
 pub const STATE_VERSION: u64 = 8;
 /// One control-socket request. Variant and field names are the wire format; old clients send them
 /// without `version`, so fields they never sent need a default.
@@ -234,6 +236,11 @@ pub fn decode_request(line: &str, kitchen: &str) -> Result<Request> {
         );
     }
     let op = value.get("op").cloned().unwrap_or(Value::Null);
+    if op == "hire" && value.get("mcp").is_some() {
+        bail!(
+            "UNSUPPORTED: hire --mcp is gone; a cook's servers now come from .kitchen.json in the kitchen folder. Update this kitchen binary and hire without --mcp."
+        );
+    }
     match serde_json::from_value(value).context("invalid request")? {
         Request::Unknown => bail!("UNSUPPORTED: this kitchen doesn't know the request op {op}."),
         request => Ok(request),
@@ -254,6 +261,17 @@ pub fn decode_response(line: &str) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_hire_with_mcp_grants_from_an_older_cli_is_refused() {
+        let line =
+            r#"{"version":7,"op":"hire","name":"eng","role":"qa","cwd":"/w","mcp":["finance"]}"#;
+        let error = decode_request(line, KITCHEN).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("UNSUPPORTED: hire --mcp is gone"),
+            "{error:#}"
+        );
+    }
+
     #[test]
     fn a_malformed_version_stamp_is_refused_without_quoting_it() {
         for line in [

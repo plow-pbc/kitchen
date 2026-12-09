@@ -854,7 +854,7 @@ fn kitchen_json_layers_each_role_its_own_claude_overlay() {
             "settings": {"enabledPlugins": {"texts@market": false}, "deniedMcpServers": [{"serverName": "vault"}, {"serverName": "plugin:quickbooks:intuit-quickbooks"}],
                          "permissions": {"allow": ["Bash(ls:*)"]}},
             "pluginDirs": ["tools/cook-plugin"],
-            "env": {"OVERLAY_SENTINEL": "cook"}}}
+            "env": {"OVERLAY_SENTINEL": "cook's $HOME `secret`"}}}
         }"#,
     )
     .unwrap();
@@ -898,7 +898,12 @@ fn kitchen_json_layers_each_role_its_own_claude_overlay() {
         [folder.join("tools/cook-plugin").display().to_string()]
     );
     assert!(!launch_args(&k, agent(&s, "cook")).contains(&"--mcp-config".into()));
-    assert_eq!(env("cook"), "cook");
+    // Values reach the process as written, from a file only the user can read.
+    assert_eq!(env("cook"), "cook's $HOME `secret`");
+    let execution = agent(&s, "cook")["execution"].as_str().unwrap();
+    let file = fs::metadata(k.instance().join(format!("agents/{execution}/env"))).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::mode(&file.permissions());
+    assert_eq!(mode & 0o777, 0o600);
     // The sous gets its own overlay and none of the cooks'.
     let sous = launch_settings(&k, agent(&s, "sous"));
     assert_eq!(sous["enabledPlugins"], json!({"helper@market": true}));
@@ -917,6 +922,100 @@ fn kitchen_json_layers_each_role_its_own_claude_overlay() {
     assert_eq!(
         config,
         json!({"mcpServers": {"ledger": {"type": "http", "url": "http://localhost:1", "headers": {"A": "${TOKEN}"}}}})
+    );
+    // The overlay leaves kitchen's own delivery and reporting working.
+    let id = k.call(&["ticket", "cook", "report through the overlay"])["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    k.wait(|s| {
+        let done = |t: &Value| t["id"] == id && t["status"] == "completed";
+        s["tickets"].as_array().unwrap().iter().any(done)
+            && s["reports"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["ticket"] == id)
+    });
+}
+
+#[test]
+fn every_cook_reads_kitchen_json_from_the_kitchen_folder() {
+    // `kitchen open side` makes a worktree kitchen of a checkout whose .kitchen.json isn't in git,
+    // and its cook works in yet another folder.
+    let mut k = Kitchen::new();
+    let base = fs::canonicalize(k.home.path()).unwrap();
+    k.cwd = base.join("repo");
+    fs::create_dir(&k.cwd).unwrap();
+    git(&k.cwd, &["init", "-q", "-b", "main"]);
+    git(&k.cwd, &["commit", "-q", "--allow-empty", "-m", "seed"]);
+    let overlay = r#"{"cooks":{"claude":{"settings":{"enabledPlugins":{"texts@market":false}}}}}"#;
+    fs::write(k.cwd.join(".kitchen.json"), overlay).unwrap();
+    let elsewhere = base.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let broken = r#"{"cooks":{"claude":{"bogus":1}}}"#;
+    fs::write(elsewhere.join(".kitchen.json"), broken).unwrap();
+    k.call(&["open", "side", "--detach"]);
+    k.cwd = base.join("repo-side");
+    assert!(!k.cwd.join(".kitchen.json").exists());
+    k.call(&["hire", "cook", "--cwd", elsewhere.to_str().unwrap()]);
+    let s = k.wait(|s| agent(s, "cook")["ready"] == true);
+    assert_eq!(
+        launch_settings(&k, agent(&s, "cook"))["enabledPlugins"],
+        json!({"texts@market": false})
+    );
+}
+
+#[test]
+fn the_exe_dev_image_keeps_the_chat_receiver_to_the_sous() {
+    let k = Kitchen::new();
+    let image = Path::new(env!("CARGO_MANIFEST_DIR")).join("exe-dev");
+    // start.sh's line, run against this checkout: it writes the file only when it is absent.
+    let start = fs::read_to_string(image.join("start.sh")).unwrap();
+    let line = start
+        .lines()
+        .find(|l| l.contains(".kitchen.json ]"))
+        .unwrap();
+    let line = line.replace("/opt/kitchen-exe/", &format!("{}/", image.display()));
+    let provision = || {
+        let out = Command::new("sh")
+            .args(["-c", &line])
+            .current_dir(&k.cwd)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        fs::read_to_string(k.cwd.join(".kitchen.json")).unwrap()
+    };
+    assert_eq!(
+        provision(),
+        fs::read_to_string(image.join("kitchen.json")).unwrap()
+    );
+    fs::write(k.cwd.join(".kitchen.json"), "{}").unwrap();
+    assert_eq!(provision(), "{}", "the owner's own file is kept");
+    fs::copy(image.join("kitchen.json"), k.cwd.join(".kitchen.json")).unwrap();
+    // plow installs its receiver plugin for the folder; a cook hired there has it turned off.
+    fs::create_dir(k.cwd.join(".claude")).unwrap();
+    fs::write(
+        k.cwd.join(".claude/settings.local.json"),
+        r#"{"enabledPlugins":{"plow@plow":true}}"#,
+    )
+    .unwrap();
+    k.open();
+    k.call(&["hire", "cook"]);
+    let s = k.wait(|s| agent(s, "cook")["ready"] == true);
+    assert_eq!(agent(&s, "cook")["cwd"], agent(&s, "sous")["cwd"]);
+    assert_eq!(
+        launch_settings(&k, agent(&s, "cook"))["enabledPlugins"]["plow@plow"],
+        false
+    );
+    assert!(
+        launch_settings(&k, agent(&s, "sous"))
+            .get("enabledPlugins")
+            .is_none()
     );
 }
 
@@ -967,6 +1066,11 @@ fn a_broken_kitchen_json_stops_the_open_and_each_launch_naming_the_key() {
         &["open", "--detach"],
         "cooks.claude.settings.statusLine is set by kitchen",
     );
+    fs::write(&file, r#"{"cooks":{"agy":{"settings":{}}}}"#).unwrap();
+    refused(
+        &["open", "--detach"],
+        "cooks.agy: kitchen doesn't support a .kitchen.json overlay for agy cooks yet",
+    );
     fs::remove_file(&file).unwrap();
     k.open();
     for (text, error) in [
@@ -977,8 +1081,8 @@ fn a_broken_kitchen_json_stops_the_open_and_each_launch_naming_the_key() {
         (r#"{"chefs":{}}"#, "unknown field `chefs`"),
         (r#"{"sous":{"codex":{}}}"#, "unknown field `codex`"),
         (
-            r#"{"cooks":{"codex":{"pluginDirs":[]}}}"#,
-            "unknown field `pluginDirs`",
+            r#"{"cooks":{"codex":{}}}"#,
+            "cooks.codex: kitchen doesn't support a .kitchen.json overlay for codex cooks yet",
         ),
         (
             r#"{"cooks":{"claude":{"env":{"KITCHEN_AGENT":"x"}}}}"#,
@@ -999,14 +1103,6 @@ fn a_broken_kitchen_json_stops_the_open_and_each_launch_naming_the_key() {
         (
             r#"{"cooks":{"claude":{"settings":{"disableAllHooks":true}}}}"#,
             "cooks.claude.settings.disableAllHooks is set by kitchen",
-        ),
-        (
-            r#"{"cooks":{"agy":{"settings":{"trustedWorkspaces":[]}}}}"#,
-            "cooks.agy.settings.trustedWorkspaces",
-        ),
-        (
-            r#"{"cooks":{"codex":{"config":{"shell_environment_policy.exclude":[]}}}}"#,
-            "cooks.codex.config.shell_environment_policy.exclude",
         ),
         (
             r#"{"cooks":{"claude":{"pluginDirs":["missing"]}}}"#,
