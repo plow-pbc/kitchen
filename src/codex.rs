@@ -118,9 +118,15 @@ impl Client {
                 };
                 if value["id"] == id && value.get("method").is_none() {
                     if let Some(error) = value.get("error") {
-                        return Err(
-                            Refusal(format!("Codex {method}: {error}"), error.clone()).into()
-                        );
+                        // Codex quotes a rejected config value, which may be a secret.
+                        let text = match method {
+                            "thread/start" | "thread/resume" => format!(
+                                "Codex {method} was refused (code {}); check cooks.codex in .kitchen.json and your Codex config",
+                                error["code"]
+                            ),
+                            _ => format!("Codex {method}: {error}"),
+                        };
+                        return Err(Refusal(text, error.clone()).into());
                     }
                     return Ok(value["result"].clone());
                 }
@@ -243,11 +249,11 @@ impl Client {
     }
     /// Resumes a thread and moves a tier cook to its tier's newest model. A failed lookup or
     /// settings update keeps the conversation; the cook's next ticket tries both again.
-    pub fn resume(&mut self, agent: &Agent, home: &Path) -> Result<()> {
+    pub fn resume(&mut self, agent: &Agent, config: Value) -> Result<()> {
         let mut params = json!({
             "threadId": agent.session,
             "excludeTurns": true,
-            "config": environment(home, agent)?,
+            "config": config,
         });
         // A thread the server reloads would otherwise take the user's defaults for turns typed
         // in its window.
@@ -384,16 +390,17 @@ pub fn environment(home: &Path, agent: &Agent) -> Result<Value> {
         // One key per server, so the user's own servers stay.
         config[format!("mcp_servers.{name}")] = server;
     }
-    crate::kitchen_json::merge(
-        &mut config,
-        json!({"shell_environment_policy.set": overlay.env}),
-    );
     // Commands take the shared daemon's environment, which may be that of the terminal that
-    // started it. Kitchen's own settings go over the file's.
+    // started it. Kitchen's own variables go over the file's.
+    let mut env = overlay.env;
+    env.extend(
+        vars.into_iter()
+            .map(|(key, value)| (key, Value::String(value))),
+    );
     crate::kitchen_json::merge(
         &mut config,
         json!({
-            "shell_environment_policy.set": vars,
+            "shell_environment_policy.set": env,
             "shell_environment_policy.exclude": ["REX_*", "OSC7577_*", "TERM_PROGRAM*"],
         }),
     );
@@ -549,7 +556,19 @@ impl Runtime {
                 .session
                 .as_deref()
                 .context("missing Codex thread id")?;
-            if let Err(error) = self.client()?.resume(agent, home) {
+            // A file the user can fix is no reason to give up the thread or its turn.
+            let config = match environment(home, agent) {
+                Ok(config) => config,
+                Err(error) => {
+                    emit(Lifecycle::Notice {
+                        outcome: "warning",
+                        key: format!("{}:environment", agent.execution),
+                        text: format!("Codex thread not resumed: {error:#}"),
+                    });
+                    continue;
+                }
+            };
+            if let Err(error) = self.client()?.resume(agent, config) {
                 emit(self.failed(agent, format!("cannot reconcile Codex thread: {error:#}")));
                 continue;
             }
@@ -783,7 +802,8 @@ impl Adapter for Runtime {
     }
     fn reopen(&mut self, home: &Path, state: &State, agent: &Agent) -> Result<()> {
         self.connect(home, state)?;
-        self.client()?.resume(agent, home)
+        let config = environment(home, agent)?;
+        self.client()?.resume(agent, config)
     }
     fn launch(&mut self, home: &Path, agent: &Agent, resume: bool) -> Result<Launch> {
         if resume {

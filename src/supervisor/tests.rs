@@ -1058,6 +1058,60 @@ fn release_frees_the_cook_and_keeps_its_late_reply() {
     assert!(a.busy);
 }
 #[test]
+fn a_broken_kitchen_json_keeps_a_codex_cooks_thread_and_ticket() {
+    let (home, mut s) = active();
+    let path = home.path().join("codex.sock");
+    let mock = codex_mock::Server::start(&path);
+    s.codex = codex::Runtime::for_test(&path);
+    let eng = s.state.agents.get_mut("eng").unwrap();
+    eng.backend = Backend::Codex;
+    eng.session = Some("thread".into());
+    fs::write(home.path().join(".kitchen.json"), "{").unwrap();
+    // Neither a reconnect nor restoring the cook gives up its thread or its turn.
+    s.codex
+        .reconnect_for_test(&path, home.path(), &s.state)
+        .unwrap();
+    s.drain_events().unwrap();
+    let error = s.resume_agent("eng", None).unwrap_err();
+    assert!(format!("{error:#}").contains(".kitchen.json"), "{error:#}");
+    let requests = mock.requests();
+    let methods: Vec<_> = requests.iter().map(|r| &r["method"]).collect();
+    assert!(
+        methods
+            .iter()
+            .all(|m| *m != "thread/resume" && *m != "turn/interrupt" && *m != "thread/archive"),
+        "{methods:?}"
+    );
+    let eng = &s.state.agents["eng"];
+    assert_eq!(eng.session.as_deref(), Some("thread"));
+    assert_eq!(eng.active.as_deref(), Some("t1"));
+    let warned = s
+        .state
+        .reports
+        .iter()
+        .any(|r| r.outcome == "warning" && r.text.contains(".kitchen.json"));
+    assert!(warned, "{:?}", s.state.reports);
+}
+#[test]
+fn a_refused_codex_thread_start_or_resume_quotes_none_of_its_config() {
+    let (home, mut s) = active();
+    let path = home.path().join("codex.sock");
+    let mock = codex_mock::Server::start(&path);
+    s.codex = codex::Runtime::for_test(&path);
+    mock.reject(&["thread/start", "thread/resume"]);
+    let eng = s.state.agents["eng"].clone();
+    let client = s.codex.client().unwrap();
+    let start = client.start_thread(&eng, json!({})).unwrap_err();
+    let resume = client.resume(&eng, json!({})).unwrap_err();
+    for error in [start, resume] {
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("-32000") && !text.contains("rejected"),
+            "{text}"
+        );
+    }
+}
+#[test]
 fn reconnect_facts_never_reach_a_replacement_cook() {
     let (home, mut s) = active();
     let path = home.path().join("codex.sock");
@@ -1144,7 +1198,9 @@ fn codex_resume_sends_the_saved_permissions() {
     eng.model = Some("gpt-6.2-sol".into());
     let client = s.codex.client().unwrap();
     eng.session = Some(client.start_thread(&eng, json!({})).unwrap());
-    client.resume(&eng, &s.home).unwrap();
+    client
+        .resume(&eng, codex::environment(&s.home, &eng).unwrap())
+        .unwrap();
     let requests = mock.requests();
     let resume = requests
         .iter()

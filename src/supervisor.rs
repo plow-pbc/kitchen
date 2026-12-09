@@ -558,6 +558,10 @@ impl Supervisor {
         self.drain_events()?;
         let saved = &self.state.agents[name];
         let backend = saved.backend;
+        // A broken .kitchen.json fails here, before a failed resume replaces the saved thread.
+        if backend == Backend::Codex {
+            codex::environment(&self.home, saved)?;
+        }
         let reopened = adapter(&mut self.claude, &mut self.codex, &mut self.agy, backend).reopen(
             &self.home,
             &self.state,

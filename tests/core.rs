@@ -2433,7 +2433,12 @@ fn a_failed_codex_rehire_keeps_the_old_cook_and_its_tickets() {
     // role turn for is archived.
     for (tier, rejected, error, archived) in [
         ("luna", "", "pass its ID to kitchen hire --model", 0),
-        ("sol", "thread/start", "rejected thread/start", 0),
+        (
+            "sol",
+            "thread/start",
+            "Codex thread/start was refused (code -32000)",
+            0,
+        ),
         ("sol", "thread/name/set", "rejected thread/name/set", 1),
         ("sol", "turn/start", "rejected turn/start", 1),
     ] {
@@ -2919,7 +2924,7 @@ fn rejected_codex_resume_starts_fresh_and_reports_the_loss() {
         r["text"]
             .as_str()
             .unwrap()
-            .contains("rejected thread/resume")
+            .contains("Codex thread/resume was refused (code -32000)")
     }));
     assert!(
         after["reports"]
