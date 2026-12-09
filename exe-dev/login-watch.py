@@ -136,7 +136,7 @@ def latch_host():
             return None
         hosts = json.loads(ran.stdout).get("hosts") or []
         online = [h.get("name") or "your machine" for h in (hosts.values() if isinstance(hosts, dict) else hosts)
-                  if h.get("online") and h.get("name") != "cloud"]
+                  if h.get("online")]
         return online[0] if online else ""
     except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
         return None

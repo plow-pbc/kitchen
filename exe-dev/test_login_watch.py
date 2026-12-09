@@ -180,14 +180,14 @@ class LoginWatch(unittest.TestCase):
                 mock.patch.object(w, "home_chat", return_value="home"), sent)
 
     def test_an_owner_with_a_machine_connected_gets_no_latch_text(self):
-        run, text, home, sent = self.latch([{"name": "cloud", "online": True}, {"name": "mac", "online": True}])
+        run, text, home, sent = self.latch([{"name": "old", "online": False}, {"name": "mac", "online": True}])
         with run, text, home:
             w.offer_latch("home")
             w.follow_latch()
         self.assertEqual([], sent)
 
     def test_the_latch_offer_is_sent_once_ever(self):
-        run, text, home, sent = self.latch([{"name": "cloud", "online": True}, {"name": "mac", "online": False}])
+        run, text, home, sent = self.latch([{"name": "mac", "online": False}])
         with run, text, home:
             w.offer_latch("home")
             w.offer_latch("home")  # a later login, or a restart
