@@ -97,7 +97,12 @@ impl File {
         ] {
             let claude = at.ends_with("claude");
             let owned_settings: &[&str] = if claude {
-                &["statusLine", "skipDangerousModePermissionPrompt"]
+                // Turning off every hook would silence kitchen's delivery and report hooks.
+                &[
+                    "statusLine",
+                    "skipDangerousModePermissionPrompt",
+                    "disableAllHooks",
+                ]
             } else {
                 &["trustedWorkspaces", "statusLine"]
             };

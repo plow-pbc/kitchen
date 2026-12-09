@@ -851,7 +851,7 @@ fn kitchen_json_layers_each_role_its_own_claude_overlay() {
             "mcpServers": {"ledger": {"type": "http", "url": "http://localhost:1", "headers": {"A": "${TOKEN}"}}},
             "env": {"OVERLAY_SENTINEL": "sous"}}},
           "cooks": {"claude": {
-            "settings": {"enabledPlugins": {"texts@market": false}, "deniedMcpServers": [{"serverName": "vault"}],
+            "settings": {"enabledPlugins": {"texts@market": false}, "deniedMcpServers": [{"serverName": "vault"}, {"serverName": "plugin:quickbooks:intuit-quickbooks"}],
                          "permissions": {"allow": ["Bash(ls:*)"]}},
             "pluginDirs": ["tools/cook-plugin"],
             "env": {"OVERLAY_SENTINEL": "cook"}}}
@@ -873,7 +873,10 @@ fn kitchen_json_layers_each_role_its_own_claude_overlay() {
     // connector stays as Claude gives the folder, and its permissions gain the file's rule.
     let cook = launch_settings(&k, agent(&s, "cook"));
     assert_eq!(cook["enabledPlugins"], json!({"texts@market": false}));
-    assert_eq!(cook["deniedMcpServers"], json!([{"serverName": "vault"}]));
+    assert_eq!(
+        cook["deniedMcpServers"],
+        json!([{"serverName": "vault"}, {"serverName": "plugin:quickbooks:intuit-quickbooks"}])
+    );
     let allow = cook["permissions"]["allow"].as_array().unwrap();
     assert!(
         allow.len() > 1 && allow.last() == Some(&json!("Bash(ls:*)")),
@@ -988,6 +991,14 @@ fn a_broken_kitchen_json_stops_the_open_and_each_launch_naming_the_key() {
         (
             r#"{"cooks":{"claude":{"settings":{"enabledPlugins":{"kitchen@inline":false}}}}}"#,
             "cooks.claude.settings.enabledPlugins.kitchen@inline is set by kitchen",
+        ),
+        (
+            r#"{"cooks":{"claude":{"settings":{"enabledPlugins":{"kitchen-view@inline":false}}}}}"#,
+            "cooks.claude.settings.enabledPlugins.kitchen-view@inline is set by kitchen",
+        ),
+        (
+            r#"{"cooks":{"claude":{"settings":{"disableAllHooks":true}}}}"#,
+            "cooks.claude.settings.disableAllHooks is set by kitchen",
         ),
         (
             r#"{"cooks":{"agy":{"settings":{"trustedWorkspaces":[]}}}}"#,
