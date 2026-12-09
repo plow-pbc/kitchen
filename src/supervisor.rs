@@ -475,6 +475,7 @@ impl Supervisor {
             model,
             effort,
             permissions,
+            overlay,
         } = profile;
         if role != "sous" && !claude::has_role(role)? {
             bail!("unknown role: {role}; choose eng, reviewer, qa or _default (kitchen roles)");
@@ -505,7 +506,7 @@ impl Supervisor {
             transcript: None,
             imported: false,
             reported_turns: None,
-            overlay: serde_json::Value::Null,
+            overlay,
         };
         let hired = adapter(&mut self.claude, &mut self.codex, &mut self.agy, backend).hire(
             &self.home,
@@ -636,6 +637,7 @@ impl Supervisor {
                 model: old.model.clone(),
                 effort: old.effort.clone(),
                 permissions: old.permissions,
+                overlay: old.overlay.clone(),
             },
         );
         match fresh {
@@ -798,6 +800,7 @@ impl Supervisor {
                         model: model.clone(),
                         effort: effort.clone(),
                         permissions,
+                        overlay: Value::Null,
                     },
                 )?;
                 self.opened(result)
@@ -826,6 +829,7 @@ impl Supervisor {
                         model: model.clone(),
                         effort: effort.clone(),
                         permissions: settings::for_kitchen(&self.home)?.permissions,
+                        overlay: Value::Null,
                     },
                 )
             }
@@ -2095,6 +2099,8 @@ struct Profile {
     model: Option<String>,
     effort: Option<String>,
     permissions: Permissions,
+    /// A replacement thread keeps the saved cook's `.kitchen.json` overlay; a hire reads the file.
+    overlay: Value,
 }
 /// The host `state` keeps its agents in: the one its first agent was saved with, tmux for a
 /// kitchen saved before that was kept, else the settings' choice.

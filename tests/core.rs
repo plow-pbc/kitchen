@@ -2337,17 +2337,9 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
         sent.map(|r| r["params"]["config"].clone())
             .collect::<Vec<_>>()
     };
-    let exclude = |method: &str| {
-        config(method)
-            .into_iter()
-            .map(|c| c["shell_environment_policy.exclude"].clone())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        exclude("thread/start"),
-        [json!(["REX_*", "OSC7577_*", "TERM_PROGRAM*"])]
-    );
     let start = &config("thread/start")[0];
+    let exclude = &start["shell_environment_policy.exclude"];
+    assert_eq!(*exclude, json!(["REX_*", "OSC7577_*", "TERM_PROGRAM*"]));
     assert_eq!(start["mcp_servers.s"]["http_headers"]["A"], "b");
     assert_eq!(start["shell_environment_policy.set"]["FOO"], "1");
     assert_eq!(start["shell_environment_policy.set"]["RAW"], "r");
@@ -2359,11 +2351,14 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     // An edit applies when the cook is hired again; resumes send the hire's.
     overlay("2").unwrap();
     resume();
-    let resumed = &config("thread/resume")[0];
-    assert_eq!(resumed["shell_environment_policy.set"]["FOO"], "1");
-    assert_eq!(resumed["mcp_servers.s"], start["mcp_servers.s"]);
-    let resumed = exclude("thread/resume");
-    assert!(!resumed.is_empty() && resumed.iter().all(|e| *e == exclude("thread/start")[0]));
+    let resumed = config("thread/resume");
+    assert_eq!(resumed[0]["shell_environment_policy.set"]["FOO"], "1");
+    assert_eq!(resumed[0]["mcp_servers.s"], start["mcp_servers.s"]);
+    assert!(
+        resumed
+            .iter()
+            .all(|c| c["shell_environment_policy.exclude"] == *exclude)
+    );
     report("after the release");
     assert_eq!(models("turn/start").len(), 2);
     // The thread's settings move to it, so turns typed in its window use it too.
@@ -2879,6 +2874,8 @@ fn failed_claude_resume_starts_fresh_and_reports_the_loss() {
 fn rejected_codex_resume_starts_fresh_and_reports_the_loss() {
     let k = Kitchen::new();
     let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    let foo = |v: &str| format!(r#"{{"cooks":{{"codex":{{"env":{{"FOO":"{v}"}}}}}}}}"#);
+    fs::write(k.cwd.join(".kitchen.json"), foo("1")).unwrap();
     k.open();
     k.call(&["hire", "worker", "--backend", "codex"]);
     let before = k.wait(|s| agent(s, "worker")["ready"] == true);
@@ -2898,6 +2895,7 @@ fn rejected_codex_resume_starts_fresh_and_reports_the_loss() {
     mock.complete_on_interrupt();
     kill_hosted_agents(&before, &["sous", "worker"]);
     mock.reject(&["thread/resume"]);
+    fs::write(k.cwd.join(".kitchen.json"), foo("2")).unwrap();
     fs::write(
         k.home.path().join("config.toml"),
         "permissions = \"yolo\"\n",
@@ -2915,6 +2913,11 @@ fn rejected_codex_resume_starts_fresh_and_reports_the_loss() {
         .find(|r| r["method"] == "thread/start")
         .unwrap();
     assert_eq!(thread["params"]["approvalPolicy"], "never");
+    // It keeps the hire's .kitchen.json settings, as a resume would.
+    assert_eq!(
+        thread["params"]["config"]["shell_environment_policy.set"]["FOO"],
+        "1"
+    );
     assert_ne!(
         agent(&after, "worker")["session"],
         agent(&before, "worker")["session"]

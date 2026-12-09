@@ -795,7 +795,9 @@ impl Adapter for Runtime {
             bail!("the sous must use Claude");
         }
         check_login()?;
-        agent.overlay = overlay(home)?;
+        if agent.overlay.is_null() {
+            agent.overlay = overlay(home)?;
+        }
         self.connect(home, state)?;
         let environment = environment(home, agent)?;
         agent.session = Some(self.client()?.start_thread(agent, environment)?);
