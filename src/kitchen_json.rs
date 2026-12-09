@@ -5,7 +5,7 @@
 use anyhow::{Result, anyhow};
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use std::{collections::BTreeMap, path::Path, path::PathBuf};
+use std::{path::Path, path::PathBuf};
 
 pub const FILE: &str = ".kitchen.json";
 
@@ -41,7 +41,6 @@ pub struct Block {
     pub plugin_dirs: Vec<PathBuf>,
     /// Servers in the `.mcp.json` server format.
     pub mcp_servers: Map<String, Value>,
-    pub env: BTreeMap<String, String>,
 }
 
 /// Environment variables kitchen sets for every agent, besides `KITCHEN_*`.
@@ -180,16 +179,6 @@ impl File {
                 .map(|s| s.0)
             {
                 return Err(format!("{at}.mcpServers.{name} isn't a server entry"));
-            }
-            let name = |k: &str| {
-                k.starts_with(|c: char| !c.is_ascii_digit())
-                    && k.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
-            };
-            if let Some(key) = block.env.keys().find(|k| !name(k)) {
-                return Err(format!("{at}.env has {key:?}, which isn't a variable name"));
-            }
-            if let Some(key) = block.env.keys().find(|k| owned_env(k)) {
-                return owned(&format!("{at}.env.{key}"));
             }
         }
         Ok(())

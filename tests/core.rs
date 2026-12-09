@@ -848,27 +848,17 @@ fn kitchen_json_layers_each_role_its_own_claude_overlay() {
           "sous": {"claude": {
             "settings": {"enabledPlugins": {"helper@market": true}},
             "pluginDirs": ["tools/sous-plugin"],
-            "mcpServers": {"ledger": {"type": "http", "url": "http://localhost:1", "headers": {"A": "${TOKEN}"}}},
-            "env": {"OVERLAY_SENTINEL": "sous"}}},
+            "mcpServers": {"ledger": {"type": "http", "url": "http://localhost:1", "headers": {"A": "${TOKEN}"}}}}},
           "cooks": {"claude": {
             "settings": {"enabledPlugins": {"texts@market": false}, "deniedMcpServers": [{"serverName": "vault"}, {"serverName": "plugin:quickbooks:intuit-quickbooks"}],
                          "permissions": {"allow": ["Bash(ls:*)"]}, "env": {"SETTINGS_SECRET": "s"}},
-            "pluginDirs": ["tools/cook-plugin"],
-            "env": {"OVERLAY_SENTINEL": "cook's $HOME `secret`"}}}
+            "pluginDirs": ["tools/cook-plugin"]}}
         }"#,
     )
     .unwrap();
     k.open();
     k.call(&["hire", "cook"]);
     let s = k.wait(|s| agent(s, "cook")["ready"] == true);
-    let env = |name: &str| -> Value {
-        let execution = agent(&s, name)["execution"].as_str().unwrap().to_owned();
-        let path = k
-            .instance()
-            .join(format!("agents/{execution}/launch-env.json"));
-        serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap()["OVERLAY_SENTINEL"]
-            .clone()
-    };
     // A cook loses only the plugin and server the file names; every other plugin, server and
     // connector stays as Claude gives the folder, and its permissions gain the file's rule.
     let cook = launch_settings(&k, agent(&s, "cook"));
@@ -899,15 +889,15 @@ fn kitchen_json_layers_each_role_its_own_claude_overlay() {
         [folder.join("tools/cook-plugin").display().to_string()]
     );
     assert!(!launch_args(&k, agent(&s, "cook")).contains(&"--mcp-config".into()));
-    // Values reach the process as written. Both ways in, env and settings.env, stay in files
-    // only the user can read.
-    assert_eq!(env("cook"), "cook's $HOME `secret`");
+    // settings.env may carry secrets, so the settings file stays readable by the user only.
     let execution = agent(&s, "cook")["execution"].as_str().unwrap();
-    for file in ["env", "settings.json"] {
-        let file = fs::metadata(k.instance().join(format!("agents/{execution}/{file}"))).unwrap();
-        let mode = std::os::unix::fs::PermissionsExt::mode(&file.permissions());
-        assert_eq!(mode & 0o777, 0o600);
-    }
+    let file = fs::metadata(
+        k.instance()
+            .join(format!("agents/{execution}/settings.json")),
+    )
+    .unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::mode(&file.permissions());
+    assert_eq!(mode & 0o777, 0o600);
     // The sous gets its own overlay and none of the cooks'.
     let sous = launch_settings(&k, agent(&s, "sous"));
     assert_eq!(sous["enabledPlugins"], json!({"helper@market": true}));
@@ -916,7 +906,6 @@ fn kitchen_json_layers_each_role_its_own_claude_overlay() {
         extra_plugin_dirs(&k, agent(&s, "sous")),
         [folder.join("tools/sous-plugin").display().to_string()]
     );
-    assert_eq!(env("sous"), "sous");
     let args = launch_args(&k, agent(&s, "sous"));
     let config = &args[args.iter().position(|a| a == "--mcp-config").unwrap() + 1];
     let mode =
@@ -1109,16 +1098,16 @@ fn a_broken_kitchen_json_stops_the_open_and_each_launch_naming_the_key() {
             "cooks.codex: kitchen doesn't support a .kitchen.json overlay for codex cooks yet",
         ),
         (
-            r#"{"cooks":{"claude":{"env":{"PATH":"/bin"}}}}"#,
-            "cooks.claude.env.PATH is set by kitchen",
+            r#"{"cooks":{"claude":{"env":{"A":"1"}}}}"#,
+            "unknown field `env`",
         ),
         (
             r#"{"sous":{"claude":{"settings":{"env":{"PATH":"/bin"}}}}}"#,
             "sous.claude.settings.env.PATH is set by kitchen",
         ),
         (
-            r#"{"cooks":{"claude":{"env":{"KITCHEN_AGENT":"x"}}}}"#,
-            "cooks.claude.env.KITCHEN_AGENT is set by kitchen",
+            r#"{"cooks":{"claude":{"settings":{"env":{"KITCHEN_AGENT":"x"}}}}}"#,
+            "cooks.claude.settings.env.KITCHEN_AGENT is set by kitchen",
         ),
         (
             r#"{"sous":{"claude":{"settings":{"env":{"CLAUDE_CODE_DISABLE_AUTO_MEMORY":"0"}}}}}"#,
@@ -1203,7 +1192,7 @@ fn control_request_can_arrive_after_accept() {
     assert!(response.ends_with('\n'), "{response}");
     assert_eq!(
         serde_json::from_str::<Value>(&response).unwrap(),
-        json!({"ok":true,"backends":["claude","codex","agy"],"version":7})
+        json!({"ok":true,"backends":["claude","codex","agy"],"version":8})
     );
 }
 
@@ -1212,7 +1201,7 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     use std::{io::Read, os::unix::net::UnixStream};
     let k = Kitchen::new();
     k.open();
-    assert_eq!(k.call(&["status"])["version"], 7);
+    assert_eq!(k.call(&["status"])["version"], 8);
     let state_path = k.instance().join("state.json");
     let state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
     assert_eq!(state["version"], 8);
@@ -1234,7 +1223,7 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
         r#"UNSUPPORTED: this kitchen doesn't know the request op "frobnicate"."#
     );
     let before = k.call(&["status", "--full"]);
-    let refused = send(r#"{"op":"wake","version":8}"#)["error"]
+    let refused = send(r#"{"op":"wake","version":9}"#)["error"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -1243,7 +1232,7 @@ fn versioned_protocol_and_state_refuse_newer_formats() {
     assert_eq!(
         refused,
         format!(
-            "UNSUPPORTED: this kitchen's supervisor (pid {pid}) runs an older build and reads up to format version 7, but the request uses version 8. Restart it with kill {pid}, then kitchen --kitchen-id {id} open --resume."
+            "UNSUPPORTED: this kitchen's supervisor (pid {pid}) runs an older build and reads up to format version 8, but the request uses version 9. Restart it with kill {pid}, then kitchen --kitchen-id {id} open --resume."
         )
     );
     // Run the two commands the refusal prints, from a folder that belongs to no kitchen.

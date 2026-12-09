@@ -487,23 +487,6 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
             .args
             .extend(["--mcp-config".into(), path.display().to_string()]);
     }
-    if !overlay.env.is_empty() {
-        // Values may be secrets, so they reach Claude through a private file its shell sources,
-        // never through a command line other processes can read.
-        let path = dir.join("env");
-        let exports: String = overlay
-            .env
-            .iter()
-            .map(|(key, value)| format!("export {key}={}\n", platform::quote(value)))
-            .collect();
-        write_private(&path, exports.as_bytes())?;
-        let program = std::mem::replace(&mut launch.program, "sh".into());
-        let script = r#". "$0" && exec "$@""#.to_string();
-        launch.args.splice(
-            0..0,
-            ["-c".into(), script, path.display().to_string(), program],
-        );
-    }
     fs::create_dir_all(mailbox(home, agent))?;
     for (flag, value) in [("--model", &agent.model), ("--effort", &agent.effort)] {
         if let Some(value) = value {

@@ -177,16 +177,16 @@ cooks don't take a block yet, and one for them is an error:
       "settings": {
         "enabledPlugins": { "texts@example-marketplace": false },
         "deniedMcpServers": [{ "serverName": "mail-archive" }],
-        "disableClaudeAiConnectors": true
-      },
-      "env": { "LOG_LEVEL": "debug" }
+        "disableClaudeAiConnectors": true,
+        "env": { "LOG_LEVEL": "debug" }
+      }
     }
   }
 }
 ```
 
 `pluginDirs` load plugin folders (relative to the kitchen folder) without installing them, `mcpServers` adds servers
-in the `.mcp.json` format, and `env` adds environment variables. Agents read the file each time they launch; `kitchen
+in the `.mcp.json` format, and environment variables go in Claude's own `settings.env`. Agents read the file each time they launch; `kitchen
 open` checks it first. A key kitchen sets itself, such as `statusLine` or a `KITCHEN_*` variable, is an error.
 
 If the folder has a `.mcp.json`, set `"enableAllProjectMcpServers": true` in both roles' `settings`. Without it, a cook
