@@ -1063,18 +1063,40 @@ fn a_broken_kitchen_json_keeps_a_codex_cooks_thread_and_ticket() {
     let path = home.path().join("codex.sock");
     let mock = codex_mock::Server::start(&path);
     s.codex = codex::Runtime::for_test(&path);
-    let eng = s.state.agents.get_mut("eng").unwrap();
-    (eng.backend, eng.session) = (Backend::Codex, Some("thread".into()));
-    fs::write(home.path().join(".kitchen.json"), "{").unwrap();
+    let mut eng = s.state.agents["eng"].clone();
+    eng.backend = Backend::Codex;
+    let client = s.codex.client().unwrap();
+    eng.session = Some(client.start_thread(&eng, json!({})).unwrap());
+    let p1 = client.start_turn(&eng, "work", &[]).unwrap();
+    (eng.prompt, eng.ticket_prompt) = (Some(p1.clone()), Some(p1));
+    s.state.agents.insert("eng".into(), eng.clone());
+    let file = home.path().join(".kitchen.json");
+    fs::write(&file, "{").unwrap();
     // Neither a reconnect nor restoring the cook resumes, interrupts or archives its thread.
     s.codex
         .reconnect_for_test(&path, home.path(), &s.state)
         .unwrap();
     s.drain_events().unwrap();
     assert!(s.resume_agent("eng", None).is_err());
-    assert!(!format!("{:?}", mock.requests()).contains("thread/"));
+    let sent = format!("{:?}", mock.requests());
+    assert!(
+        ["thread/resume", "thread/archive", "turn/interrupt"]
+            .iter()
+            .all(|m| !sent.contains(m))
+    );
     assert_eq!(s.state.agents["eng"].active.as_deref(), Some("t1"));
     assert!(format!("{:?}", s.state.reports).contains(".kitchen.json"));
+    // Once the file is fixed, reopening reports the turn that ended meanwhile.
+    fs::remove_file(&file).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    crate::session::Adapter::reopen(&mut s.codex, &s.home, &s.state, &eng).unwrap();
+    s.drain_events().unwrap();
+    let done = s
+        .state
+        .reports
+        .iter()
+        .any(|r| r.ticket.as_deref() == Some("t1"));
+    assert!(done, "{:?}", s.state.reports);
 }
 #[test]
 fn reconnect_facts_never_reach_a_replacement_cook() {
@@ -1163,7 +1185,8 @@ fn codex_resume_sends_the_saved_permissions() {
     eng.model = Some("gpt-6.2-sol".into());
     let client = s.codex.client().unwrap();
     eng.session = Some(client.start_thread(&eng, json!({})).unwrap());
-    client.resume(&eng, &s.home).unwrap();
+    let config = codex::environment(&s.home, &eng).unwrap();
+    client.resume(&eng, config).unwrap();
     let requests = mock.requests();
     let resume = requests
         .iter()
