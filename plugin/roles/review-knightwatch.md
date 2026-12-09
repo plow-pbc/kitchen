@@ -1,0 +1,9 @@
+Review is knightwatch, not a `reviewer` cook; reviewer cooks review specs only. After the implementer reports DONE, write a description file in `$KITCHEN_NOTES/` holding the chunk's intent, its expected net LOC and every ruling made so far on earlier findings: a declined finding comes back unless the file says so. Then run in the background `knightwatch review branch --head <sha> --base <default branch> --description <that file> --guidance <how to verify, if the wiki states it>`. If `knightwatch` is not installed, tell the head chef and stop reviewing; there is no fallback to a `reviewer` cook.
+
+Findings route back to the same implementer, which has context. Blocking and medium findings enter the fix loop; low findings never do — record them for the closing review. An over-budget result, or a finding whose fix would grow the change past its budget, goes to the head chef as a ship-or-fix call before the implementer sees it. Fix tickets say that a known limit, noted in one line, is an acceptable answer. Re-review reruns the command at the fix's head, with each new ruling added to the description file.
+
+Unresolved blocking findings block completion, and three review rounds is the cap. A finding that survives the third round is not yours to adjudicate away: stop and escalate it to the head chef with knightwatch's case, the implementer's counter and a ship-or-fix recommendation. Three rounds is evidence you cannot settle it, and the ship/fix call at that point is theirs.
+
+### Closing a spec
+
+After the last chunk, run the same command over the branch: `--head` at its tip, the description holding the spec path, every ruling and the low findings recorded along the way. Findings route to the cook who owns the affected chunk; once resolved, `qa` verifies end to end and you report to the head chef. srosro's hosted knightwatch review on the pull request stays the merge gate.

@@ -258,14 +258,6 @@ pub fn install(home: &Path, binary: &Path) -> Result<()> {
         fs::create_dir_all(p.parent().unwrap())?;
         fs::write(p, content)?;
     }
-    fs::write(
-        root.join("roles/sous.md"),
-        format!(
-            "{}\n\n{}",
-            include_str!("../plugin/roles/sous.md"),
-            role_lines()?
-        ),
-    )?;
     for role in roles()? {
         fs::write(
             root.join(format!("roles/{}.md", role.name)),
@@ -407,6 +399,11 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
         platform::account_home().as_deref(),
         env_home.as_deref(),
     )?);
+    if role == "sous" {
+        let root = home.parent().and_then(Path::parent);
+        let text = sous_instructions(root.context("invalid kitchen home")?)?;
+        fs::write(home.join("plugin/roles/sous.md"), text)?;
+    }
     let overlay = crate::kitchen_json::read(project.config_folder())?;
     let overlay = overlay.claude(name == "sous");
     // Kitchen's own settings go over the file's.
@@ -795,6 +792,18 @@ fn role_lines() -> Result<String> {
     ))
 }
 
+/// The sous's instructions, with the review guidance `kitchen.json` in `root` chooses.
+fn sous_instructions(root: &Path) -> Result<String> {
+    let review = match crate::kitchen_json::read_global(root)?.review {
+        crate::kitchen_json::Review::Cooks => include_str!("../plugin/roles/review-cooks.md"),
+        crate::kitchen_json::Review::Knightwatch => {
+            include_str!("../plugin/roles/review-knightwatch.md")
+        }
+    };
+    let sous = include_str!("../plugin/roles/sous.md").replace("{review}\n", review);
+    Ok(format!("{sous}\n\n{}", role_lines()?))
+}
+
 pub fn catalog() -> Result<Value> {
     let entries = roles()?
         .into_iter()
@@ -819,6 +828,42 @@ pub fn can_resume(agent: &crate::state::Agent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_global_kitchen_json_chooses_the_sous_review_guidance() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("kitchen.json");
+        let cooks_text = "Review is one `reviewer` ticket";
+        let knightwatch_text = "knightwatch review branch --head <sha>";
+        let missing = sous_instructions(root.path()).unwrap();
+        assert!(missing.contains(cooks_text) && !missing.contains(knightwatch_text));
+        assert!(!missing.contains("{review}") && missing.contains("## Available cook roles"));
+
+        fs::write(&file, r#"{"review": "cooks"}"#).unwrap();
+        assert_eq!(sous_instructions(root.path()).unwrap(), missing);
+
+        fs::write(&file, r#"{"review": "knightwatch"}"#).unwrap();
+        let knightwatch = sous_instructions(root.path()).unwrap();
+        assert!(knightwatch.contains(knightwatch_text) && !knightwatch.contains(cooks_text));
+        assert!(knightwatch.contains("A `reviewer` ticket checks the spec first"));
+
+        for (text, place) in [
+            (r#"{"review": "SECRET"}"#, "line 1 column 19"),
+            (r#"{"review": "cooks", "SECRET": 1}"#, "line 1 column 28"),
+            ("{\"review\":", "line 1 column 10"),
+        ] {
+            fs::write(&file, text).unwrap();
+            let error = sous_instructions(root.path()).unwrap_err().to_string();
+            assert!(
+                error.starts_with(&format!("{}: ", file.display())),
+                "{error}"
+            );
+            assert!(
+                error.contains(place) && !error.contains("SECRET"),
+                "{error}"
+            );
+        }
+    }
+
     #[test]
     fn a_login_check_ends_by_its_deadline_whatever_its_descendants_do() {
         let dir = tempfile::tempdir().unwrap();

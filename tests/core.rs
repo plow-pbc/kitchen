@@ -1418,6 +1418,11 @@ fn role_catalog_is_installed_and_listed_for_the_sous() {
         assert!(entry.get("data").is_some() && entry.get("url").is_none());
     }
 
+    fs::write(
+        k.home.path().join("kitchen.json"),
+        r#"{"review":"knightwatch"}"#,
+    )
+    .unwrap();
     k.open();
     let plugin = k.instance().join("plugin");
     let installed: Value =
@@ -1427,6 +1432,7 @@ fn role_catalog_is_installed_and_listed_for_the_sous() {
     for (_, name, description) in expected {
         assert!(sous.contains(&format!("- `{name}`: {description}")));
     }
+    assert!(sous.contains("knightwatch review branch") && !sous.contains("{review}"));
     let qa = fs::read_to_string(plugin.join("roles/qa.md")).unwrap();
     assert!(qa.starts_with("You are a kitchen cook.") && !qa.contains("name: qa"));
 }
