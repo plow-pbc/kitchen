@@ -153,6 +153,8 @@ pub fn load(home: &Path) -> Result<State> {
 impl Supervisor {
     pub fn new(home: PathBuf, host: Box<dyn Host>) -> Result<Self> {
         fs::create_dir_all(home.join("events"))?;
+        // Saved state can hold secrets from .kitchen.json.
+        fs::set_permissions(&home, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
 
         fs::create_dir_all(home.join("notes"))?;
         let state = load(&home)?;
@@ -226,7 +228,8 @@ impl Supervisor {
                 report
             })
             .collect();
-        let agents:Vec<_>=self.state.agents.values().map(|a|json!({"agent":a,"alive":a.handle.alive(&mut *self.host),"view":a.handle.view(&*self.host),"delivering_seconds":delivering_seconds(&self.home, &self.state, a)})).collect();
+        // A cook's saved overlay can hold secrets from .kitchen.json.
+        let agents:Vec<_>=self.state.agents.values().map(|a|json!({"agent":Agent{overlay:Value::Null,..a.clone()},"alive":a.handle.alive(&mut *self.host),"view":a.handle.view(&*self.host),"delivering_seconds":delivering_seconds(&self.home, &self.state, a)})).collect();
         let mut status = json!({"kitchen":crate::project::read(&self.home).ok(),"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"supervisor_pid":std::process::id(),"agents":agents,"tickets":tickets,"reports":reports,"schedules":self.schedules()});
         if cursor {
             status["cursor"] = json!(format!("{}.{}", self.changes.epoch, self.changes.seq));

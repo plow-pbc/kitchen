@@ -36,13 +36,7 @@ pub struct Client {
 }
 impl Client {
     pub fn connect() -> Result<Self> {
-        let home = env::var_os("CODEX_HOME")
-            .map(std::path::PathBuf::from)
-            .unwrap_or(
-                std::path::PathBuf::from(env::var_os("HOME").context("HOME is not set")?)
-                    .join(".codex"),
-            );
-        let path = home.join("app-server-control/app-server-control.sock");
+        let path = codex_home()?.join("app-server-control/app-server-control.sock");
         #[cfg(feature = "test-host")]
         let path = env::var_os("KITCHEN_TEST_CODEX_SOCKET")
             .map(std::path::PathBuf::from)
@@ -121,7 +115,7 @@ impl Client {
                         // Codex's message and data can quote config values, which may be secrets.
                         let error = match method {
                             "thread/start" | "thread/resume" => json!({"code": error["code"],
-                                "message": "refused; check .kitchen.json's cooks.codex"}),
+                                "message": "request refused"}),
                             _ => error.clone(),
                         };
                         return Err(Refusal(format!("Codex {method}: {error}"), error).into());
@@ -393,11 +387,7 @@ fn overlay(home: &Path) -> Result<Value> {
     let overlay = crate::kitchen_json::read(project.config_folder())?
         .cooks
         .codex;
-    let path = env::var_os("CODEX_HOME").map_or_else(
-        || std::path::PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(".codex"),
-        std::path::PathBuf::from,
-    );
-    let user: toml::Table = std::fs::read_to_string(path.join("config.toml"))
+    let user: toml::Table = std::fs::read_to_string(codex_home()?.join("config.toml"))
         .ok()
         .and_then(|text| text.parse().ok())
         .unwrap_or_default();
@@ -418,8 +408,19 @@ fn overlay(home: &Path) -> Result<Value> {
         }
         config[format!("mcp_servers.{name}")] = server;
     }
-    config["shell_environment_policy.set"] = json!(overlay.env);
+    crate::kitchen_json::merge(
+        &mut config,
+        json!({"shell_environment_policy.set": overlay.env}),
+    );
     Ok(config)
+}
+fn codex_home() -> Result<std::path::PathBuf> {
+    Ok(match env::var_os("CODEX_HOME") {
+        Some(home) => home.into(),
+        None => {
+            std::path::PathBuf::from(env::var_os("HOME").context("HOME is not set")?).join(".codex")
+        }
+    })
 }
 fn launch(home: &Path, agent: &Agent) -> Result<Launch> {
     std::fs::create_dir_all(home.join("agents").join(&agent.execution))?;

@@ -2271,7 +2271,8 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
     // .kitchen.json's cooks.codex block goes with each thread, in Codex's own field names.
     let overlay = |foo: &str| {
-        let codex = json!({"env": {"FOO": foo}, "mcpServers": {"s": {"headers": {"A": "b"}}}});
+        let codex = json!({"env": {"FOO": foo}, "mcpServers": {"s": {"headers": {"A": "b"}}},
+            "config": {"shell_environment_policy.set": {"RAW": "r"}}});
         fs::write(
             k.cwd.join(".kitchen.json"),
             json!({"cooks": {"codex": codex}}).to_string(),
@@ -2341,6 +2342,8 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     let start = &config("thread/start")[0];
     assert_eq!(start["mcp_servers.s"]["http_headers"]["A"], "b");
     assert_eq!(start["shell_environment_policy.set"]["FOO"], "1");
+    assert_eq!(start["shell_environment_policy.set"]["RAW"], "r");
+    assert!(agent(&s, "worker").get("overlay").is_none());
     // Turns run on the thread's model, so they name none.
     assert_eq!(models("turn/start"), [Value::Null]);
 
@@ -2427,7 +2430,7 @@ fn a_failed_codex_rehire_keeps_the_old_cook_and_its_tickets() {
     // role turn for is archived.
     for (tier, rejected, error, archived) in [
         ("luna", "", "pass its ID to kitchen hire --model", 0),
-        ("sol", "thread/start", "\"message\":\"refused; check", 0),
+        ("sol", "thread/start", "\"message\":\"request refused", 0),
         ("sol", "thread/name/set", "rejected thread/name/set", 1),
         ("sol", "turn/start", "rejected turn/start", 1),
     ] {
@@ -2913,7 +2916,7 @@ fn rejected_codex_resume_starts_fresh_and_reports_the_loss() {
         r["text"]
             .as_str()
             .unwrap()
-            .contains("\"message\":\"refused; check .kitchen.json's cooks.codex\"")
+            .contains("\"message\":\"request refused\"")
     }));
     assert!(
         after["reports"]

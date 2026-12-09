@@ -50,7 +50,7 @@ pub struct Agent {
     #[serde(default)]
     pub imported: bool,
     /// A Codex cook's `.kitchen.json` thread config from its hire, sent again on every resume.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub overlay: serde_json::Value,
 }
 impl Agent {
