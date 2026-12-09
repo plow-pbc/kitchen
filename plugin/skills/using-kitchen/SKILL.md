@@ -15,7 +15,7 @@ terminal unless detached; `attach` takes over the terminal without printing JSON
 - `kitchen suspend`: stop agents and keep conversations, queued tickets, reports, and notes for `kitchen open --resume`. Check warnings for processes or remote turns still running.
 - `kitchen close`: stop the kitchen and delete it (agents, conversations, notes, tickets, reports); the wiki is kept. Read and acknowledge reports first, since close deletes unread ones; use `kitchen suspend` to come back later.
 - `kitchen hire eng`: start a cook. Use `kitchen hire --help` for options.
-- A cook gets the plugins, MCP servers and connectors its CLI gives its folder; `.kitchen.json` in the kitchen folder adds or removes them per role and CLI at each launch (see the kitchen README).
+- A cook gets the plugins, MCP servers and connectors its CLI gives its folder; `.kitchen.json` in the kitchen folder adds or removes them per role for Claude agents at each launch (see the kitchen README).
 - `kitchen ticket eng "Implement the assigned change and report the result."`: queue a ticket, even before the cook is ready.
 - `kitchen roles`: list roles; the default is `_default`.
 - `kitchen ls`: list known kitchens and running supervisors; a kitchen's `attach_command` attaches it from any folder, and is null while it is stopped or before any agent runs in the background.

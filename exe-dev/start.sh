@@ -6,13 +6,9 @@ if [ "$(id -u)" = 0 ]; then exec runuser -u kitchen -- "$0" "$@"; fi
 mkdir -p "$HOME/work" && cd "$HOME/work"
 
 # plow's MCP server and plugin for ~/work only: the sous here is the session that receives the agent's chats.
-# A user-wide install would have every cook in another folder receive every chat too.
+# Cooks work in other folders, where a user-wide install would have each of them receive every chat too.
 # Every boot, so Claude's cached copy of the plugin matches the plow this image installed.
 plow install claude --scope local >/dev/null
-# Cooks work in ~/work too. Only one session per folder receives the chats, so plow and switchboard stay the
-# sous's; you-should-know's notes would wait under a cook's reply for a keypress no ticket gives. A file the
-# owner wrote is kept.
-[ -e .kitchen.json ] || cp /opt/kitchen-exe/kitchen.json .kitchen.json
 
 # Texts the owner a Claude login link in the agent's home chat now (once it exists) and whenever Claude is logged out.
 python3 /opt/kitchen-exe/login-watch.py >>"$HOME/login-watch.log" 2>&1 &

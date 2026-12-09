@@ -22,8 +22,7 @@ use std::path::PathBuf;
 /// Version 6 adds command schedules; a version 5 supervisor would add one as a ticket schedule.
 /// Version 7 adds a hire's MCP grants; a version 6 supervisor would hire the cook without them.
 /// This build refuses a hire that carries them.
-/// Version 8 launches agents with `.kitchen.json`; a version 7 supervisor would launch them without.
-pub const VERSION: u64 = 8;
+pub const VERSION: u64 = 7;
 /// The state format this build writes and the newest it reads. It counts on from `VERSION` 5,
 /// which state shared until then, so a new field in state alone needs no new request format.
 /// Version 6 adds `schedules`; a version 5 binary would drop them on save.

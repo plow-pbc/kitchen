@@ -20,8 +20,7 @@ At every boot `start.sh` (as the `kitchen` user) runs `plow install claude --sco
 MCP server and plugin load only for sessions there, and starts `login-watch.py` (log: `~/login-watch.log`). Once
 Claude is logged in, it opens the kitchen in `~/work` (`kitchen open --resume` after a reboot). The sous, the first
 session in `~/work`, receives each of the agent's chat messages as a `<plow-message>` prompt; `~/work/CLAUDE.md`
-tells it to answer with plow's `send_message`. Cooks work in `~/work` too, so unless it already exists `start.sh`
-writes `~/work/.kitchen.json` from `kitchen.json`, which turns plow and switchboard off for cooks.
+tells it to answer with plow's `send_message`.
 
 `login-watch.py` checks every 15 s with no model call, so no tokens: `claude auth status`, and Anthropic's profile
 call with the saved token. On a logout or a 401 it runs `claude auth login`, finds the agent's home chat (its

@@ -405,9 +405,14 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
         platform::account_home().as_deref(),
         env_home.as_deref(),
     )?);
-    let mut settings = json!({"permissions":{"allow":allow}, "statusLine":{"type":"command","command":format!("{} statusline",platform::quote(&home.join("bin/kitchen").to_string_lossy()))}});
     let overlay = crate::kitchen_json::for_kitchen(home)?;
     let overlay = overlay.claude(name == "sous");
+    // Kitchen's own settings go over the file's.
+    let mut settings = Value::Object(overlay.settings.clone());
+    crate::kitchen_json::merge(
+        &mut settings,
+        json!({"permissions":{"allow":allow}, "statusLine":{"type":"command","command":format!("{} statusline",platform::quote(&home.join("bin/kitchen").to_string_lossy()))}}),
+    );
     let permissions: &[&str] = match agent.permissions {
         Permissions::Auto => &["--permission-mode", "auto"],
         Permissions::Yolo => {
@@ -416,16 +421,9 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
             &["--dangerously-skip-permissions"]
         }
     };
-    crate::kitchen_json::merge(&mut settings, &overlay.settings, "settings").map_err(|e| {
-        anyhow::anyhow!(
-            "{}: {e}. Fix that file, then try again.",
-            crate::kitchen_json::FILE
-        )
-    })?;
-    // The file's settings.env may carry secrets.
-    write_private(
-        &dir.join("settings.json"),
-        &serde_json::to_vec_pretty(&settings)?,
+    fs::write(
+        dir.join("settings.json"),
+        serde_json::to_vec_pretty(&settings)?,
     )?;
     let mut vars = crate::session::environment(home, name, execution)?;
     if let Some(command) = crate::statusline::user_command() {
@@ -433,9 +431,11 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     } else {
         vars.remove("KITCHEN_USER_STATUSLINE");
     }
-    let [memory, suggestions] = crate::kitchen_json::OWNED_ENV;
-    vars.insert(memory.into(), "1".into());
-    vars.insert(suggestions.into(), "false".into());
+    vars.insert("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into());
+    vars.insert(
+        "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION".into(),
+        "false".into(),
+    );
     let program = String::from("claude");
     #[cfg(feature = "test-host")]
     let program = env::var("KITCHEN_TEST_AGENT").unwrap_or(program);
@@ -479,9 +479,9 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     let servers = &overlay.mcp_servers;
     if !servers.is_empty() {
         let path = dir.join("mcp.json");
-        write_private(
+        fs::write(
             &path,
-            &serde_json::to_vec_pretty(&json!({"mcpServers": servers}))?,
+            serde_json::to_vec_pretty(&json!({"mcpServers": servers}))?,
         )?;
         launch
             .args
@@ -498,18 +498,6 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
 
 /// The route line of a notice; kitchen-view (plugin-view/hooks/view.tsx) matches it exactly.
 const NOTICE: &str = "Notice: information only. This is not a new work ticket; do not answer it.";
-/// Writes a file only its owner can read; one left by an earlier launch is narrowed too.
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    use std::{io::Write, os::unix::fs::OpenOptionsExt, os::unix::fs::PermissionsExt};
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    Ok(file.write_all(bytes)?)
-}
 
 /// Read and Edit allow rules for whole folders. Rule paths are gitignore-style patterns, so a
 /// pattern character in a folder's path could match its siblings too; such a path is refused.

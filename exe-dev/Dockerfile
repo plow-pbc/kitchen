@@ -10,7 +10,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -m -s /bin/bash kitchen \
     && install -d -o kitchen -g kitchen /home/kitchen/work
-COPY exe-dev/start.sh exe-dev/login-watch.py exe-dev/kitchen.json /opt/kitchen-exe/
+COPY exe-dev/start.sh exe-dev/login-watch.py /opt/kitchen-exe/
 COPY --chown=kitchen:kitchen exe-dev/CLAUDE.md /home/kitchen/work/CLAUDE.md
 COPY --from=build --chown=kitchen:kitchen /src/target/release/kitchen /home/kitchen/.local/bin/kitchen
 USER kitchen
