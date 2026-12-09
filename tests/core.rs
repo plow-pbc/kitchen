@@ -857,6 +857,8 @@ fn kitchen_json_layers_each_role_its_own_claude_overlay() {
         }"#,
     )
     .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(k.home.path(), fs::Permissions::from_mode(0o750)).unwrap();
     k.open();
     k.call(&["hire", "cook"]);
     let s = k.wait(|s| agent(s, "cook")["ready"] == true);
@@ -903,6 +905,10 @@ fn kitchen_json_layers_each_role_its_own_claude_overlay() {
     );
     let args = launch_args(&k, agent(&s, "sous"));
     let config = &args[args.iter().position(|a| a == "--mcp-config").unwrap() + 1];
+    // Its launch files sit in a folder only the user can open; the kitchen home keeps its mode.
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(Path::new(config).parent().unwrap()), 0o700);
+    assert_eq!(mode(k.home.path()), 0o750);
     let config: Value = serde_json::from_slice(&fs::read(config).unwrap()).unwrap();
     assert_eq!(
         config,
@@ -1000,23 +1006,6 @@ fn a_kitchen_json_that_isnt_json_of_its_shape_stops_a_launch_naming_it() {
             "{stderr}"
         );
     }
-}
-
-#[test]
-fn launch_files_sit_in_an_owner_only_folder() {
-    use std::os::unix::fs::PermissionsExt;
-    let k = Kitchen::new();
-    fs::set_permissions(k.home.path(), fs::Permissions::from_mode(0o750)).unwrap();
-    k.open();
-    let s = k.wait(|s| agent(s, "sous")["ready"] == true);
-    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    let settings = launch_args(&k, agent(&s, "sous"))
-        .windows(2)
-        .find(|w| w[0] == "--settings")
-        .map(|w| PathBuf::from(&w[1]))
-        .unwrap();
-    assert_eq!(mode(settings.parent().unwrap()), 0o700);
-    assert_eq!(mode(k.home.path()), 0o750);
 }
 
 #[test]
