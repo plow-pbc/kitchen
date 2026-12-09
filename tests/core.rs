@@ -2269,7 +2269,37 @@ fn codex_names_and_archives_threads_and_expands_model_shorthand() {
 fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     let k = Kitchen::new();
     let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    // .kitchen.json's cooks.codex block goes with each thread, in Codex's own field names.
+    let overlay = |foo: &str| {
+        let codex = json!({"env": {"FOO": foo}, "mcpServers": {"s": {"headers": {"A": "b"}}},
+            "config": {"shell_environment_policy.set": {"RAW": "r"}}});
+        fs::write(
+            k.cwd.join(".kitchen.json"),
+            json!({"cooks": {"codex": codex}}).to_string(),
+        )
+    };
+    overlay("1").unwrap();
     k.open();
+    // A server named like one of the user's own would inherit its credentials.
+    let user = k.home.path().join(".codex");
+    fs::create_dir_all(&user).unwrap();
+    fs::write(
+        user.join("config.toml"),
+        "[mcp_servers.s]\ncommand = \"x\"\n",
+    )
+    .unwrap();
+    let hire = ["hire", "worker", "--backend", "codex", "--model", "sol"];
+    let out = k.command().args(hire).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("cooks.codex.mcpServers.s is also"));
+    // A dotted name would reach into the user's server `s` through Codex's config path.
+    let dotted = r#"{"cooks":{"codex":{"mcpServers":{"s.url":{}}}}}"#;
+    fs::write(k.cwd.join(".kitchen.json"), dotted).unwrap();
+    let out = k.command().args(hire).output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("s.url: server names can't contain dots")
+    );
+    overlay("1").unwrap();
+    fs::remove_dir_all(&user).unwrap();
     k.call(&["hire", "worker", "--backend", "codex", "--model", "sol"]);
     let s = k.wait(|s| agent(s, "worker")["ready"] == true);
     assert_eq!(agent(&s, "worker")["model"], "sol");
@@ -2301,23 +2331,34 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     assert_eq!(models("model/list").len(), 2);
     assert_eq!(models("thread/start"), ["gpt-6.2-sol"]);
     // Commands run with the shared daemon's environment, minus any Rex terminal's.
-    let exclude = |method: &str| {
+    let config = |method: &str| {
         let requests = mock.requests();
         let sent = requests.iter().filter(|r| r["method"] == method);
-        sent.map(|r| r["params"]["config"]["shell_environment_policy.exclude"].clone())
+        sent.map(|r| r["params"]["config"].clone())
             .collect::<Vec<_>>()
     };
-    assert_eq!(
-        exclude("thread/start"),
-        [json!(["REX_*", "OSC7577_*", "TERM_PROGRAM*"])]
-    );
+    let start = &config("thread/start")[0];
+    let exclude = &start["shell_environment_policy.exclude"];
+    assert_eq!(*exclude, json!(["REX_*", "OSC7577_*", "TERM_PROGRAM*"]));
+    assert_eq!(start["mcp_servers.s"]["http_headers"]["A"], "b");
+    assert_eq!(start["shell_environment_policy.set"]["FOO"], "1");
+    assert_eq!(start["shell_environment_policy.set"]["RAW"], "r");
+    assert!(agent(&s, "worker").get("overlay").is_none());
     // Turns run on the thread's model, so they name none.
     assert_eq!(models("turn/start"), [Value::Null]);
 
     mock.release("gpt-6.10-sol");
+    // An edit applies when the cook is hired again; resumes send the hire's.
+    overlay("2").unwrap();
     resume();
-    let resumed = exclude("thread/resume");
-    assert!(!resumed.is_empty() && resumed.iter().all(|e| *e == exclude("thread/start")[0]));
+    let resumed = config("thread/resume");
+    assert_eq!(resumed[0]["shell_environment_policy.set"]["FOO"], "1");
+    assert_eq!(resumed[0]["mcp_servers.s"], start["mcp_servers.s"]);
+    assert!(
+        resumed
+            .iter()
+            .all(|c| c["shell_environment_policy.exclude"] == *exclude)
+    );
     report("after the release");
     assert_eq!(models("turn/start").len(), 2);
     // The thread's settings move to it, so turns typed in its window use it too.
@@ -2392,7 +2433,7 @@ fn a_failed_codex_rehire_keeps_the_old_cook_and_its_tickets() {
     // role turn for is archived.
     for (tier, rejected, error, archived) in [
         ("luna", "", "pass its ID to kitchen hire --model", 0),
-        ("sol", "thread/start", "rejected thread/start", 0),
+        ("sol", "thread/start", "\"message\":\"request refused", 0),
         ("sol", "thread/name/set", "rejected thread/name/set", 1),
         ("sol", "turn/start", "rejected turn/start", 1),
     ] {
@@ -2833,6 +2874,8 @@ fn failed_claude_resume_starts_fresh_and_reports_the_loss() {
 fn rejected_codex_resume_starts_fresh_and_reports_the_loss() {
     let k = Kitchen::new();
     let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    let foo = |v: &str| format!(r#"{{"cooks":{{"codex":{{"env":{{"FOO":"{v}"}}}}}}}}"#);
+    fs::write(k.cwd.join(".kitchen.json"), foo("1")).unwrap();
     k.open();
     k.call(&["hire", "worker", "--backend", "codex"]);
     let before = k.wait(|s| agent(s, "worker")["ready"] == true);
@@ -2852,6 +2895,7 @@ fn rejected_codex_resume_starts_fresh_and_reports_the_loss() {
     mock.complete_on_interrupt();
     kill_hosted_agents(&before, &["sous", "worker"]);
     mock.reject(&["thread/resume"]);
+    fs::write(k.cwd.join(".kitchen.json"), foo("2")).unwrap();
     fs::write(
         k.home.path().join("config.toml"),
         "permissions = \"yolo\"\n",
@@ -2869,6 +2913,11 @@ fn rejected_codex_resume_starts_fresh_and_reports_the_loss() {
         .find(|r| r["method"] == "thread/start")
         .unwrap();
     assert_eq!(thread["params"]["approvalPolicy"], "never");
+    // It keeps the hire's .kitchen.json settings, as a resume would.
+    assert_eq!(
+        thread["params"]["config"]["shell_environment_policy.set"]["FOO"],
+        "1"
+    );
     assert_ne!(
         agent(&after, "worker")["session"],
         agent(&before, "worker")["session"]
@@ -2878,7 +2927,7 @@ fn rejected_codex_resume_starts_fresh_and_reports_the_loss() {
         r["text"]
             .as_str()
             .unwrap()
-            .contains("rejected thread/resume")
+            .contains("\"message\":\"request refused\"")
     }));
     assert!(
         after["reports"]

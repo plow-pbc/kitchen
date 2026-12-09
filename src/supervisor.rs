@@ -153,6 +153,8 @@ pub fn load(home: &Path) -> Result<State> {
 impl Supervisor {
     pub fn new(home: PathBuf, host: Box<dyn Host>) -> Result<Self> {
         fs::create_dir_all(home.join("events"))?;
+        // Saved state can hold secrets from .kitchen.json.
+        fs::set_permissions(&home, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
 
         fs::create_dir_all(home.join("notes"))?;
         let state = load(&home)?;
@@ -226,7 +228,8 @@ impl Supervisor {
                 report
             })
             .collect();
-        let agents:Vec<_>=self.state.agents.values().map(|a|json!({"agent":a,"alive":a.handle.alive(&mut *self.host),"view":a.handle.view(&*self.host),"delivering_seconds":delivering_seconds(&self.home, &self.state, a)})).collect();
+        // A cook's saved overlay can hold secrets from .kitchen.json.
+        let agents:Vec<_>=self.state.agents.values().map(|a|json!({"agent":Agent{overlay:Value::Null,..a.clone()},"alive":a.handle.alive(&mut *self.host),"view":a.handle.view(&*self.host),"delivering_seconds":delivering_seconds(&self.home, &self.state, a)})).collect();
         let mut status = json!({"kitchen":crate::project::read(&self.home).ok(),"kitchen_id":self.home.file_name().map(|s|s.to_string_lossy()),"attach_command":attach,"wiki":crate::project::wiki(&self.home)?.0,"notes":self.home.join("notes"),"supervisor_pid":std::process::id(),"agents":agents,"tickets":tickets,"reports":reports,"schedules":self.schedules()});
         if cursor {
             status["cursor"] = json!(format!("{}.{}", self.changes.epoch, self.changes.seq));
@@ -472,6 +475,7 @@ impl Supervisor {
             model,
             effort,
             permissions,
+            overlay,
         } = profile;
         if role != "sous" && !claude::has_role(role)? {
             bail!("unknown role: {role}; choose eng, reviewer, qa or _default (kitchen roles)");
@@ -502,6 +506,7 @@ impl Supervisor {
             transcript: None,
             imported: false,
             reported_turns: None,
+            overlay,
         };
         let hired = adapter(&mut self.claude, &mut self.codex, &mut self.agy, backend).hire(
             &self.home,
@@ -632,6 +637,7 @@ impl Supervisor {
                 model: old.model.clone(),
                 effort: old.effort.clone(),
                 permissions: old.permissions,
+                overlay: old.overlay.clone(),
             },
         );
         match fresh {
@@ -794,6 +800,7 @@ impl Supervisor {
                         model: model.clone(),
                         effort: effort.clone(),
                         permissions,
+                        overlay: Value::Null,
                     },
                 )?;
                 self.opened(result)
@@ -822,6 +829,7 @@ impl Supervisor {
                         model: model.clone(),
                         effort: effort.clone(),
                         permissions: settings::for_kitchen(&self.home)?.permissions,
+                        overlay: Value::Null,
                     },
                 )
             }
@@ -2091,6 +2099,8 @@ struct Profile {
     model: Option<String>,
     effort: Option<String>,
     permissions: Permissions,
+    /// A replacement thread keeps the saved cook's `.kitchen.json` overlay; a hire reads the file.
+    overlay: Value,
 }
 /// The host `state` keeps its agents in: the one its first agent was saved with, tmux for a
 /// kitchen saved before that was kept, else the settings' choice.

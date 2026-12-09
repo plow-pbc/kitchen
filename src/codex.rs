@@ -36,13 +36,7 @@ pub struct Client {
 }
 impl Client {
     pub fn connect() -> Result<Self> {
-        let home = env::var_os("CODEX_HOME")
-            .map(std::path::PathBuf::from)
-            .unwrap_or(
-                std::path::PathBuf::from(env::var_os("HOME").context("HOME is not set")?)
-                    .join(".codex"),
-            );
-        let path = home.join("app-server-control/app-server-control.sock");
+        let path = codex_home()?.join("app-server-control/app-server-control.sock");
         #[cfg(feature = "test-host")]
         let path = env::var_os("KITCHEN_TEST_CODEX_SOCKET")
             .map(std::path::PathBuf::from)
@@ -118,9 +112,13 @@ impl Client {
                 };
                 if value["id"] == id && value.get("method").is_none() {
                     if let Some(error) = value.get("error") {
-                        return Err(
-                            Refusal(format!("Codex {method}: {error}"), error.clone()).into()
-                        );
+                        // Codex's message and data can quote config values, which may be secrets.
+                        let error = match method {
+                            "thread/start" | "thread/resume" => json!({"code": error["code"],
+                                "message": "request refused"}),
+                            _ => error.clone(),
+                        };
+                        return Err(Refusal(format!("Codex {method}: {error}"), error).into());
                     }
                     return Ok(value["result"].clone());
                 }
@@ -372,11 +370,64 @@ pub fn environment(home: &Path, agent: &Agent) -> Result<Value> {
         ),
     );
     // Commands take the shared daemon's environment, which may be that of the terminal that
-    // started it.
-    Ok(json!({
-        "shell_environment_policy.set": vars,
-        "shell_environment_policy.exclude": ["REX_*", "OSC7577_*", "TERM_PROGRAM*"],
-    }))
+    // started it. Kitchen's own settings go over the hire's `.kitchen.json` overlay.
+    let mut config = agent.overlay.clone();
+    crate::kitchen_json::merge(
+        &mut config,
+        json!({
+            "shell_environment_policy.set": vars,
+            "shell_environment_policy.exclude": ["REX_*", "OSC7577_*", "TERM_PROGRAM*"],
+        }),
+    );
+    Ok(config)
+}
+/// The cooks.codex block of `.kitchen.json` as thread config, read once at hire.
+fn overlay(home: &Path) -> Result<Value> {
+    let project = crate::project::read(home)?;
+    let overlay = crate::kitchen_json::read(project.config_folder())?
+        .cooks
+        .codex;
+    let user: toml::Table = std::fs::read_to_string(codex_home()?.join("config.toml"))
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or_default();
+    let mut config = Value::Object(overlay.config);
+    for (name, mut server) in overlay.mcp_servers {
+        // A dot would make the name a path into another of Codex's servers.
+        if name.contains('.') {
+            bail!(
+                "{}: cooks.codex.mcpServers.{name}: server names can't contain dots",
+                crate::kitchen_json::FILE
+            );
+        }
+        // Codex merges a same-name server with the user's, which would keep its credentials.
+        if user.get("mcp_servers").and_then(|s| s.get(&name)).is_some() {
+            bail!(
+                "{}: cooks.codex.mcpServers.{name} is also a server in your Codex config; rename it",
+                crate::kitchen_json::FILE
+            );
+        }
+        // Codex reads a server's headers from `http_headers` and ignores `headers`.
+        if let Some(server) = server.as_object_mut()
+            && let Some(headers) = server.remove("headers")
+        {
+            server.insert("http_headers".into(), headers);
+        }
+        config[format!("mcp_servers.{name}")] = server;
+    }
+    crate::kitchen_json::merge(
+        &mut config,
+        json!({"shell_environment_policy.set": overlay.env}),
+    );
+    Ok(config)
+}
+fn codex_home() -> Result<std::path::PathBuf> {
+    Ok(match env::var_os("CODEX_HOME") {
+        Some(home) => home.into(),
+        None => {
+            std::path::PathBuf::from(env::var_os("HOME").context("HOME is not set")?).join(".codex")
+        }
+    })
 }
 fn launch(home: &Path, agent: &Agent) -> Result<Launch> {
     std::fs::create_dir_all(home.join("agents").join(&agent.execution))?;
@@ -744,6 +795,9 @@ impl Adapter for Runtime {
             bail!("the sous must use Claude");
         }
         check_login()?;
+        if agent.overlay.is_null() {
+            agent.overlay = overlay(home)?;
+        }
         self.connect(home, state)?;
         let environment = environment(home, agent)?;
         agent.session = Some(self.client()?.start_thread(agent, environment)?);
