@@ -210,6 +210,8 @@ fn home() -> Result<PathBuf> {
         .map(PathBuf::from)
         .unwrap_or(PathBuf::from(env::var_os("HOME").context("HOME is not set")?).join(".kitchen"));
     fs::create_dir_all(&p)?;
+    // Owner-only at every start: agents' launch files under it can carry the overlay's credentials.
+    fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
     Ok(fs::canonicalize(p)?)
 }
 fn ensure_supervisor(home: &std::path::Path, exe: &std::path::Path) -> Result<()> {

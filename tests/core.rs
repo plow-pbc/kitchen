@@ -999,6 +999,16 @@ fn a_kitchen_json_that_isnt_json_of_its_shape_stops_a_launch_naming_it() {
 }
 
 #[test]
+fn the_kitchen_home_is_made_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let k = Kitchen::new();
+    fs::set_permissions(k.home.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    k.call(&["ls"]);
+    let mode = fs::metadata(k.home.path()).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+}
+
+#[test]
 fn hire_takes_no_mcp_grants_and_old_grants_still_load() {
     let k = Kitchen::new();
     k.open();
