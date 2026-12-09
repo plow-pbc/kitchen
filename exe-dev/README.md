@@ -23,9 +23,8 @@ session in `~/work`, receives each of the agent's chat messages as a `<plow-mess
 tells it to answer with plow's `send_message`.
 
 If `~/work/.kitchen.json` doesn't exist, `start.sh` copies the image's `kitchen.json` there; an existing file is
-never overwritten. This stages defaults for a kitchen release that reads `.kitchen.json`: they turn plow's MCP server
-and the plow, switchboard and you-should-know plugins off for Claude cooks, so only the sous receives chats. Today's
-kitchen ignores the file.
+never overwritten and takes precedence. Kitchen 28 and later apply it at each Claude launch: it turns plow's MCP
+server and the plow, switchboard and you-should-know plugins off for Claude cooks, so only the sous receives chats.
 
 `login-watch.py` checks every 15 s with no model call, so no tokens: `claude auth status`, and Anthropic's profile
 call with the saved token. On a logout or a 401 it runs `claude auth login`, finds the agent's home chat (its
@@ -54,7 +53,10 @@ When latch fails it texts nothing.
 ## Image
 
 `.github/workflows/exe-dev-image.yml` pushes `ghcr.io/plow-pbc/kitchen:latest` from main and `:pr-N` from this
-repo's PRs. Claude Code comes from its own installer and updates itself. `plow` is installed from the signed
-release pinned in `PLOW_TAG`, and the `latch` client (no host, no login) from the one pinned in `LATCH_TAG`.
+repo's PRs. Claude Code comes from its own installer and updates itself. `kitchen` (its latest release, not this
+commit's build), `plow` and the `latch` client (no host, no login) are each the latest release when the image is
+built, from their own installers; only the plow and latch installer scripts are pinned by checksum. A local build
+can reuse Docker's cached layer and keep old versions: `docker build --no-cache -f exe-dev/Dockerfile .` refreshes
+them.
 On the VM, latch's first command signs in as the agent with no `latch login`; there is no default host, so each
 call names one with `--host NAME`, and browser use prefers `--engine chrome` on the host.

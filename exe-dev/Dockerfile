@@ -1,9 +1,6 @@
 # Kitchen on exe.dev (see README.md). Build from the repo root: docker build -f exe-dev/Dockerfile .
-FROM rust:1-bookworm AS build
-WORKDIR /src
-COPY . .
-RUN cargo build --release --locked
-
+# To refresh the bundled kitchen, plow and latch to their latest releases, build with --no-cache:
+# docker build --no-cache -f exe-dev/Dockerfile .
 FROM node:22-bookworm-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl git procps python3 tmux \
@@ -12,24 +9,23 @@ RUN apt-get update \
     && install -d -o kitchen -g kitchen /home/kitchen/work
 COPY exe-dev/start.sh exe-dev/login-watch.py exe-dev/kitchen.json /opt/kitchen-exe/
 COPY --chown=kitchen:kitchen exe-dev/CLAUDE.md /home/kitchen/work/CLAUDE.md
-COPY --from=build --chown=kitchen:kitchen /src/target/release/kitchen /home/kitchen/.local/bin/kitchen
 USER kitchen
 ENV PATH=/home/kitchen/.local/bin:$PATH
-# Claude Code updates itself; plow and latch are pinned to signed releases, whose installers check their signatures
-# and checksums. latch is client-only and holds no login: on the VM its first command signs in as the agent by itself.
+# Claude Code updates itself; kitchen, plow and latch are their latest releases, from installers that check the
+# release's checksums. latch is client-only and holds no login: on the VM its first command signs in as the agent by itself.
 # Skipping Claude's first-run screens lets the sous start at once.
-# Each installer must match its release's SHA256SUMS entry before it runs.
-ARG PLOW_TAG=plow-v0.1.0-5
-ARG PLOW_INSTALL_SHA256=15da3260227de6bde086ead194359041c7809016d0bc4527c224530e4b146b85
-ARG LATCH_TAG=v0.1.0-185
+# The plow and latch installers must match these checksums before they run; each is the same for every release.
+ARG PLOW_INSTALL_SHA256=a1bbda59a79df3679632f53e75ebc8f80fa19afaa549eef734c4d925c66ecf42
 ARG LATCH_INSTALL_SHA256=09d55abeb4546342c560c46032c9b6b8329247a99f9ad23c25a7c8e6ac247f72
 RUN curl -fsSL https://claude.ai/install.sh | bash \
-    && curl -fsSL "https://releases.plow.co/latch-cli/releases/$PLOW_TAG/install.sh" -o /tmp/plow-install.sh \
+    && curl -fsSL https://github.com/plow-pbc/kitchen/releases/latest/download/install.sh | sh \
+    && test -x "$HOME/.local/bin/kitchen" \
+    && curl -fsSL https://releases.plow.co/latch-cli/plow/install.sh -o /tmp/plow-install.sh \
     && echo "$PLOW_INSTALL_SHA256  /tmp/plow-install.sh" | sha256sum -c - \
-    && sh /tmp/plow-install.sh "$PLOW_TAG" && rm /tmp/plow-install.sh && test -x "$HOME/.local/bin/plow" \
-    && curl -fsSL "https://releases.plow.co/latch-cli/releases/$LATCH_TAG/install.sh" -o /tmp/latch-install.sh \
+    && sh /tmp/plow-install.sh && rm /tmp/plow-install.sh && test -x "$HOME/.local/bin/plow" \
+    && curl -fsSL https://releases.plow.co/latch-cli/install.sh -o /tmp/latch-install.sh \
     && echo "$LATCH_INSTALL_SHA256  /tmp/latch-install.sh" | sha256sum -c - \
-    && sh /tmp/latch-install.sh "$LATCH_TAG" --client-only --no-login && rm /tmp/latch-install.sh \
+    && sh /tmp/latch-install.sh --client-only --no-login && rm /tmp/latch-install.sh \
     && test -x "$HOME/.local/bin/latch" \
     && python3 -c "import json, pathlib; p = pathlib.Path.home() / '.claude.json'; \
 d = json.loads(p.read_text()) if p.exists() else {}; d['hasCompletedOnboarding'] = True; \
