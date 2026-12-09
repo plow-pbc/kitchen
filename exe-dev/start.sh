@@ -5,6 +5,10 @@ if [ "$(id -u)" = 0 ]; then exec runuser -u kitchen -- "$0" "$@"; fi
 : "${PLOW_API_BASE:?missing: launch this image from Plow, which sets PLOW_API_BASE to the Plow proxy of the VM}"
 mkdir -p "$HOME/work" && cd "$HOME/work"
 
+# Stages cook defaults (plow's MCP server and three plugins off) for a kitchen release that reads .kitchen.json;
+# today's kitchen ignores the file. The owner's own file wins.
+[ -e .kitchen.json ] || cp /opt/kitchen-exe/kitchen.json .kitchen.json
+
 # plow's MCP server and plugin for ~/work only: the sous here is the session that receives the agent's chats.
 # Cooks work in other folders, where a user-wide install would have each of them receive every chat too.
 # Every boot, so Claude's cached copy of the plugin matches the plow this image installed.

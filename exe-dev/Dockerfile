@@ -10,7 +10,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -m -s /bin/bash kitchen \
     && install -d -o kitchen -g kitchen /home/kitchen/work
-COPY exe-dev/start.sh exe-dev/login-watch.py /opt/kitchen-exe/
+COPY exe-dev/start.sh exe-dev/login-watch.py exe-dev/kitchen.json /opt/kitchen-exe/
 COPY --chown=kitchen:kitchen exe-dev/CLAUDE.md /home/kitchen/work/CLAUDE.md
 COPY --from=build --chown=kitchen:kitchen /src/target/release/kitchen /home/kitchen/.local/bin/kitchen
 USER kitchen
@@ -19,7 +19,7 @@ ENV PATH=/home/kitchen/.local/bin:$PATH
 # and checksums. latch is client-only and holds no login: on the VM its first command signs in as the agent by itself.
 # Skipping Claude's first-run screens lets the sous start at once.
 # Each installer must match its release's SHA256SUMS entry before it runs.
-ARG PLOW_TAG=plow-v0.1.0-4
+ARG PLOW_TAG=plow-v0.1.0-5
 ARG PLOW_INSTALL_SHA256=15da3260227de6bde086ead194359041c7809016d0bc4527c224530e4b146b85
 ARG LATCH_TAG=v0.1.0-185
 ARG LATCH_INSTALL_SHA256=09d55abeb4546342c560c46032c9b6b8329247a99f9ad23c25a7c8e6ac247f72
