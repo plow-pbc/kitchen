@@ -60,11 +60,18 @@ pub fn for_kitchen(home: &Path) -> Result<File> {
 /// Reads and checks the file in `folder`, resolving plugin folders against it.
 fn read(folder: &Path) -> Result<File> {
     let path = folder.join(FILE);
-    // A pipe or device would block the supervisor reading it.
-    let text = match std::fs::metadata(&path) {
+    // A pipe or device would block the supervisor reading it, so the open doesn't wait and the
+    // opened file, not the path, is checked.
+    let opened = std::os::unix::fs::OpenOptionsExt::custom_flags(
+        std::fs::OpenOptions::new().read(true),
+        libc::O_NONBLOCK,
+    )
+    .open(&path);
+    let text = match opened.and_then(|f| Ok((f.metadata()?.is_file(), f))) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(File::default()),
-        Ok(meta) if !meta.is_file() => Err("it isn't a regular file".into()),
-        _ => std::fs::read_to_string(&path).map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
+        Ok((false, _)) => Err("it isn't a regular file".into()),
+        Ok((true, f)) => std::io::read_to_string(f).map_err(|e| e.to_string()),
     };
     text.and_then(|t| serde_json::from_str::<File>(&t).map_err(|e| e.to_string()))
         .and_then(|mut file| file.check(folder).map(|()| file))
