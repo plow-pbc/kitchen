@@ -371,12 +371,33 @@ pub fn environment(home: &Path, agent: &Agent) -> Result<Value> {
             String::from_utf8(path.stdout)?
         ),
     );
+    let project = crate::project::read(home)?;
+    let overlay = crate::kitchen_json::read(project.config_folder())?.codex();
+    let mut config = Value::Object(overlay.config);
+    for (name, mut server) in overlay.mcp_servers {
+        // Codex reads a server's headers from `http_headers` and ignores `headers`.
+        if let Some(server) = server.as_object_mut()
+            && let Some(headers) = server.remove("headers")
+        {
+            server.insert("http_headers".into(), headers);
+        }
+        // One key per server, so the user's own servers stay.
+        config[format!("mcp_servers.{name}")] = server;
+    }
+    crate::kitchen_json::merge(
+        &mut config,
+        json!({"shell_environment_policy.set": overlay.env}),
+    );
     // Commands take the shared daemon's environment, which may be that of the terminal that
-    // started it.
-    Ok(json!({
-        "shell_environment_policy.set": vars,
-        "shell_environment_policy.exclude": ["REX_*", "OSC7577_*", "TERM_PROGRAM*"],
-    }))
+    // started it. Kitchen's own settings go over the file's.
+    crate::kitchen_json::merge(
+        &mut config,
+        json!({
+            "shell_environment_policy.set": vars,
+            "shell_environment_policy.exclude": ["REX_*", "OSC7577_*", "TERM_PROGRAM*"],
+        }),
+    );
+    Ok(config)
 }
 fn launch(home: &Path, agent: &Agent) -> Result<Launch> {
     std::fs::create_dir_all(home.join("agents").join(&agent.execution))?;

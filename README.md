@@ -162,7 +162,7 @@ Each agent gets what its CLI gives the folder it works in: your settings, the fo
 installed plugins, `.mcp.json` servers and claude.ai connectors. To add or take away something for the sous or the
 cooks, put `.kitchen.json` in the kitchen's folder (for `kitchen open NAME`, the checkout you ran it in). Each role
 has a `claude` block, whose `settings` are Claude's own settings, passed for that launch only; your saved config is
-never written. Codex and agy cooks don't read the file yet:
+never written. `cooks.codex` is for Codex cooks; agy cooks don't read the file yet:
 
 ```json
 {
@@ -180,10 +180,19 @@ never written. Codex and agy cooks don't read the file yet:
         "disableClaudeAiConnectors": true,
         "env": { "LOG_LEVEL": "debug" }
       }
+    },
+    "codex": {
+      "config": { "features.apps": false },
+      "mcpServers": { "github": { "command": "gh-mcp" } },
+      "env": { "LOG_LEVEL": "debug" }
     }
   }
 }
 ```
+
+A Codex cook's `config` is Codex's own config, `mcpServers` and `env` its servers and its commands' environment. They
+go with each of the cook's threads when it starts or resumes, never into the shared Codex daemon or your
+`config.toml`.
 
 `pluginDirs` load plugin folders (relative to the kitchen folder) without installing them, `mcpServers` adds servers
 in the `.mcp.json` format, and environment variables go in Claude's own `settings.env`. Agents read the file each

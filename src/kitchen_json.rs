@@ -1,6 +1,6 @@
 //! `.kitchen.json` in the kitchen folder: extra Claude configuration for the sous and for the
-//! cooks, layered on what Claude already gives the folder for one launch. Without the file
-//! kitchen adds nothing about an agent's tools.
+//! cooks, and Codex configuration for Codex cooks, layered on what each CLI already gives the
+//! folder. Without the file kitchen adds nothing about an agent's tools.
 
 use anyhow::{Context, Result, anyhow};
 use serde::Deserialize;
@@ -20,6 +20,7 @@ pub struct File {
 #[serde(default)]
 struct Role {
     claude: Block,
+    codex: Codex,
 }
 
 /// A Claude block: `settings` is Claude's own settings format.
@@ -31,6 +32,17 @@ pub struct Block {
     pub plugin_dirs: Vec<PathBuf>,
     /// Servers in the `.mcp.json` server format.
     pub mcp_servers: Map<String, Value>,
+}
+
+/// A Codex block: `config` is Codex's own config, sent with each of a cook's threads.
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Codex {
+    pub config: Map<String, Value>,
+    /// Servers in the `.mcp.json` server format.
+    pub mcp_servers: Map<String, Value>,
+    /// Variables for the cook's commands.
+    pub env: Map<String, Value>,
 }
 
 /// The file in the kitchen's config folder, `Project::config_folder`.
@@ -60,6 +72,11 @@ impl File {
         } else {
             &self.cooks.claude
         }
+    }
+
+    /// The Codex block for cooks.
+    pub fn codex(self) -> Codex {
+        self.cooks.codex
     }
 }
 

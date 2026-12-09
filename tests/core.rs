@@ -2266,6 +2266,47 @@ fn codex_names_and_archives_threads_and_expands_model_shorthand() {
 }
 
 #[test]
+fn kitchen_json_reaches_each_codex_cook_thread_on_start_and_resume() {
+    let k = Kitchen::new();
+    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    let file = k.cwd.join(".kitchen.json");
+    let overlay = |apps: bool| {
+        json!({"cooks": {"codex": {
+            "config": {"features.apps": apps},
+            "mcpServers": {"docs": {"type": "http", "url": "http://localhost:1", "headers": {"A": "b"}}},
+            "env": {"FOO": "1", "KITCHEN_AGENT": "someone else"}}}})
+    };
+    fs::write(&file, overlay(false).to_string()).unwrap();
+    k.open();
+    k.call(&["hire", "worker", "--backend", "codex"]);
+    k.wait(|s| agent(s, "worker")["ready"] == true);
+    let config = |method: &str| {
+        let requests = mock.requests();
+        let sent = requests.iter().rev().find(|r| r["method"] == method);
+        sent.unwrap()["params"]["config"].clone()
+    };
+    let start = config("thread/start");
+    assert_eq!(start["features.apps"], false);
+    assert_eq!(
+        start["mcp_servers.docs"],
+        json!({"type": "http", "url": "http://localhost:1", "http_headers": {"A": "b"}})
+    );
+    let set = &start["shell_environment_policy.set"];
+    assert_eq!(set["FOO"], "1");
+    // Kitchen's own variables go over the file's.
+    assert_eq!(set["KITCHEN_AGENT"], "worker");
+    // An edit reaches the cook at its next resume.
+    fs::write(&file, overlay(true).to_string()).unwrap();
+    k.call(&["suspend"]);
+    k.wait_for_supervisor_exit();
+    k.call(&["open", "--resume", "--detach"]);
+    k.wait(|s| agent(s, "worker")["ready"] == true);
+    let resume = config("thread/resume");
+    assert_eq!(resume["features.apps"], true);
+    assert_eq!(resume["mcp_servers.docs"], start["mcp_servers.docs"]);
+    assert_eq!(resume["shell_environment_policy.set"]["FOO"], "1");
+}
+#[test]
 fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     let k = Kitchen::new();
     let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
