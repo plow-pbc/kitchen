@@ -1,5 +1,5 @@
-// A local release server and a signing key made for each test. Nothing here
-// reaches the real releases.
+// A local release server, a signing key made for each test, and a writer for
+// the programs tests run. Nothing here reaches the real releases.
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -148,4 +148,19 @@ impl Releases {
         self.put("latest", tag.clone().into_bytes());
         tag
     }
+}
+
+/// Writes a program for a test to run, through a child process. A file this process held open for
+/// writing could not be run: any child another test thread forks meanwhile inherits that open
+/// file until it execs, and Linux refuses to exec a file open for writing (ETXTBSY).
+pub fn write_executable(path: &std::path::Path, contents: &[u8], mode: &str) {
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", r#"cat > "$1" && chmod "$2" "$1""#, "sh"])
+        .arg(path)
+        .arg(mode)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(contents).unwrap();
+    assert!(child.wait().unwrap().success(), "cannot write {path:?}");
 }
