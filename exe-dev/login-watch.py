@@ -30,6 +30,12 @@ FRESH = "That link expired. Paste the code here instead: {secret_url}"
 GONE = object()  # a secret link that expired or was spent
 ANSI = re.compile(rb"\x1b\][^\x07]*\x07|\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][0-9A-Za-z]")
 OSC_LINK = re.compile(rb"\x1b\]8;[^;]*;(https://[^\x07\x1b]+)(?:\x07|\x1b\\)")
+LATCH_MARK = Path.home() / ".latch-offer"  # "offered" while waiting for a machine to connect, then "done"
+LATCH_EVERY = 3 * 60
+LATCH_WAIT = 24 * 3600
+LATCH_OFFER = ("Optional: want me to be able to use a browser on your Mac? Set up Latch at https://plow.co/latch. "
+               "I'll only act when it matches what you've asked me, and you can always say no.")
+LATCH_CONNECTED = "Connected to {host}. I can use it when you ask."
 
 
 def log(msg):
@@ -97,15 +103,20 @@ def home_chat():
     """The owner's 1:1 chat with this agent (never a stranger's or a group), once it exists; Plow lists oldest first."""
     while True:
         try:
-            ident = me()
-            line = (ident.get("line") or {}).get("uid")
-            for c in ident.get("chats") or []:
-                if is_home(c, line):
-                    return c["uid"]
+            chat = find_home()
+            if chat:
+                return chat
             log("waiting for the owner to text the line")
         except (OSError, ValueError) as e:
             log(f"chat list failed ({e})")
         time.sleep(10)
+
+
+def find_home():
+    """The home chat now, or None."""
+    ident = me()
+    line = (ident.get("line") or {}).get("uid")
+    return next((c["uid"] for c in ident.get("chats") or [] if is_home(c, line)), None)
 
 
 def messages(chat):
@@ -118,6 +129,50 @@ def messages(chat):
 
 def text(chat, body):
     plow("chat", "send", chat, body)
+
+
+def latch_hosts():
+    """The owner's machines `latch status` lists, or None if latch can't say."""
+    try:
+        ran = subprocess.run(["latch", "status"], capture_output=True, text=True, timeout=60)
+        return None if ran.returncode else json.loads(ran.stdout).get("hosts") or []
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return None
+
+
+def offer_latch(chat):
+    """Once ever: offer latch to an owner with no machine connected yet."""
+    if LATCH_MARK.exists():
+        return
+    hosts = latch_hosts()
+    try:
+        if hosts is None:
+            return
+        online = any(h.get("online") for h in hosts)
+        if not online:
+            text(chat, LATCH_OFFER)
+        LATCH_MARK.write_text("done" if online else "offered")
+    except OSError as e:
+        log(f"latch offer failed ({e})")
+
+
+def follow_latch():
+    """For LATCH_WAIT after the offer: texts once when one of the owner's machines answers latch (a host that
+    answered has its plugins listed). Never waits for the home chat, so login checks go on."""
+    try:
+        if not LATCH_MARK.exists() or LATCH_MARK.read_text() != "offered":
+            return
+        if time.time() - LATCH_MARK.stat().st_mtime > LATCH_WAIT:
+            LATCH_MARK.write_text("done")
+            return
+        host = next((h.get("name") or "your machine" for h in latch_hosts() or []
+                     if h.get("online") and h.get("plugins") is not None), None)
+        chat = host and find_home()
+        if chat:
+            text(chat, LATCH_CONNECTED.format(host=host))
+            LATCH_MARK.write_text("done")
+    except (OSError, ValueError) as e:
+        log(f"latch check failed ({e})")
 
 
 def read_until(fd, done, seconds):
@@ -231,6 +286,7 @@ def relogin(chat):
             stop(pid, fd)
         if b"loginsuccessful" in screen:
             text(chat, "Logged in. I'm ready.")
+            offer_latch(chat)
             return True
         log("that code did not log in")
     text(chat, "I couldn't log in after a few tries. Text me anything and I'll send a new link.")
@@ -270,6 +326,7 @@ def problem():
 
 
 def main():
+    latch_due = 0
     while True:
         why = problem()
         if why:
@@ -278,6 +335,9 @@ def main():
                 log("logged in" if relogin(home_chat()) else "not logged in yet; checking again")
             except (OSError, RuntimeError) as e:
                 log(f"login by text failed ({e}); checking again")
+        if time.time() >= latch_due:
+            follow_latch()
+            latch_due = time.time() + LATCH_EVERY
         time.sleep(EVERY)
 
 
