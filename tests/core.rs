@@ -1418,11 +1418,6 @@ fn role_catalog_is_installed_and_listed_for_the_sous() {
         assert!(entry.get("data").is_some() && entry.get("url").is_none());
     }
 
-    fs::write(
-        k.home.path().join("kitchen.json"),
-        r#"{"review":"knightwatch"}"#,
-    )
-    .unwrap();
     k.open();
     let plugin = k.instance().join("plugin");
     let installed: Value =
@@ -1432,7 +1427,6 @@ fn role_catalog_is_installed_and_listed_for_the_sous() {
     for (_, name, description) in expected {
         assert!(sous.contains(&format!("- `{name}`: {description}")));
     }
-    assert!(sous.contains("knightwatch review branch") && !sous.contains("{review}"));
     let qa = fs::read_to_string(plugin.join("roles/qa.md")).unwrap();
     assert!(qa.starts_with("You are a kitchen cook.") && !qa.contains("name: qa"));
 }
@@ -2986,6 +2980,9 @@ fn suspend_stops_agents_and_preserves_conversations_notes_and_queue() {
     let k = Kitchen::new();
     let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
     k.open();
+    let prompt = k.instance().join("plugin/roles/sous.md");
+    let before_review = fs::read_to_string(&prompt).unwrap();
+    assert!(before_review.contains("Review is one `reviewer` ticket"));
     k.call(&["hire", "claude"]);
     k.call(&["hire", "codex", "--backend", "codex"]);
     k.wait(|s| agent(s, "claude")["ready"] == true && agent(s, "codex")["ready"] == true);
@@ -3052,6 +3049,8 @@ fn suspend_stops_agents_and_preserves_conversations_notes_and_queue() {
             .iter()
             .any(|r| r["method"] == "thread/archive")
     );
+    let global = k.home.path().join("kitchen.json");
+    fs::write(global, r#"{"review":"knightwatch"}"#).unwrap();
     k.call(&["open", "--resume", "--detach"]);
     let after = k.wait(|s| {
         ["sous", "claude", "codex"]
@@ -3063,6 +3062,11 @@ fn suspend_stops_agents_and_preserves_conversations_notes_and_queue() {
                 .iter()
                 .any(|r| r["ticket"] == queued && r["outcome"] == "completed")
     });
+    let review = fs::read_to_string(prompt).unwrap();
+    assert!(review.contains("knightwatch review branch --head <sha>"));
+    assert!(!review.contains("Review is one `reviewer` ticket"));
+    assert!(!review.contains("{review}"));
+    assert!(review.contains("A `reviewer` ticket checks the spec first"));
     for name in ["sous", "claude", "codex"] {
         assert_eq!(
             agent(&after, name)["session"],

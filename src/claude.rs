@@ -400,8 +400,7 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
         env_home.as_deref(),
     )?);
     if role == "sous" {
-        let root = home.parent().and_then(Path::parent);
-        let text = sous_instructions(root.context("invalid kitchen home")?)?;
+        let text = sous_instructions(crate::project::root_for_instance(home)?)?;
         fs::write(home.join("plugin/roles/sous.md"), text)?;
     }
     let overlay = crate::kitchen_json::read(project.config_folder())?;
@@ -524,10 +523,7 @@ fn read_rules(
     account_home: Option<&Path>,
     env_home: Option<&Path>,
 ) -> Result<Vec<String>> {
-    let root = home
-        .parent()
-        .and_then(Path::parent)
-        .context("invalid kitchen home")?;
+    let root = crate::project::root_for_instance(home)?;
     let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
     let kitchens = root.join("kitchens").display().to_string();
     if !pattern_free(&kitchens) {
@@ -832,19 +828,14 @@ mod tests {
     fn the_global_kitchen_json_chooses_the_sous_review_guidance() {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("kitchen.json");
-        let cooks_text = "Review is one `reviewer` ticket";
-        let knightwatch_text = "knightwatch review branch --head <sha>";
         let missing = sous_instructions(root.path()).unwrap();
-        assert!(missing.contains(cooks_text) && !missing.contains(knightwatch_text));
+        assert!(
+            missing.contains("Review is one `reviewer` ticket") && !missing.contains("knightwatch")
+        );
         assert!(!missing.contains("{review}") && missing.contains("## Available cook roles"));
 
         fs::write(&file, r#"{"review": "cooks"}"#).unwrap();
         assert_eq!(sous_instructions(root.path()).unwrap(), missing);
-
-        fs::write(&file, r#"{"review": "knightwatch"}"#).unwrap();
-        let knightwatch = sous_instructions(root.path()).unwrap();
-        assert!(knightwatch.contains(knightwatch_text) && !knightwatch.contains(cooks_text));
-        assert!(knightwatch.contains("A `reviewer` ticket checks the spec first"));
 
         for (text, place) in [
             (r#"{"review": "SECRET"}"#, "line 1 column 19"),
