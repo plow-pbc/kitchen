@@ -813,6 +813,8 @@ impl Supervisor {
                 if !self.state.agents.contains_key("sous") {
                     bail!("open the kitchen first");
                 }
+                // Checked for every backend, so a file broken since the open stops the hire.
+                crate::kitchen_json::for_kitchen(&self.home)?;
                 self.add(
                     name,
                     role,

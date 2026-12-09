@@ -416,10 +416,16 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
             &["--dangerously-skip-permissions"]
         }
     };
-    merge(&mut settings, &overlay.settings, "")?;
-    fs::write(
-        dir.join("settings.json"),
-        serde_json::to_vec_pretty(&settings)?,
+    crate::kitchen_json::merge(&mut settings, &overlay.settings, "settings").map_err(|e| {
+        anyhow::anyhow!(
+            "{}: {e}. Fix that file, then try again.",
+            crate::kitchen_json::FILE
+        )
+    })?;
+    // The file's settings.env may carry secrets.
+    write_private(
+        &dir.join("settings.json"),
+        &serde_json::to_vec_pretty(&settings)?,
     )?;
     let mut vars = crate::session::environment(home, name, execution)?;
     if let Some(command) = crate::statusline::user_command() {
@@ -520,31 +526,6 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
         .open(path)?;
     file.set_permissions(fs::Permissions::from_mode(0o600))?;
     Ok(file.write_all(bytes)?)
-}
-
-/// Layers `.kitchen.json` settings onto kitchen's: objects merge key by key and lists gain the
-/// file's entries; any other value kitchen already set is its own and stops the launch.
-fn merge(base: &mut Value, overlay: &serde_json::Map<String, Value>, at: &str) -> Result<()> {
-    for (key, value) in overlay {
-        let path = format!("{at}{key}");
-        match (base.get_mut(key), value) {
-            (None, _) => base[key] = value.clone(),
-            (Some(Value::Object(_)), Value::Object(more)) => {
-                merge(&mut base[key], more, &format!("{path}."))?
-            }
-            (Some(Value::Array(list)), Value::Array(more)) => list.extend(
-                more.iter()
-                    .filter(|v| !list.contains(v))
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            ),
-            _ => bail!(
-                "{}: settings.{path} is set by kitchen; remove it, then try again.",
-                crate::kitchen_json::FILE
-            ),
-        }
-    }
-    Ok(())
 }
 
 /// Read and Edit allow rules for whole folders. Rule paths are gitignore-style patterns, so a

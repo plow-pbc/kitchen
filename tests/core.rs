@@ -852,7 +852,7 @@ fn kitchen_json_layers_each_role_its_own_claude_overlay() {
             "env": {"OVERLAY_SENTINEL": "sous"}}},
           "cooks": {"claude": {
             "settings": {"enabledPlugins": {"texts@market": false}, "deniedMcpServers": [{"serverName": "vault"}, {"serverName": "plugin:quickbooks:intuit-quickbooks"}],
-                         "permissions": {"allow": ["Bash(ls:*)"]}},
+                         "permissions": {"allow": ["Bash(ls:*)"]}, "env": {"SETTINGS_SECRET": "s"}},
             "pluginDirs": ["tools/cook-plugin"],
             "env": {"OVERLAY_SENTINEL": "cook's $HOME `secret`"}}}
         }"#,
@@ -888,6 +888,7 @@ fn kitchen_json_layers_each_role_its_own_claude_overlay() {
         [
             "deniedMcpServers",
             "enabledPlugins",
+            "env",
             "permissions",
             "statusLine"
         ]
@@ -898,12 +899,15 @@ fn kitchen_json_layers_each_role_its_own_claude_overlay() {
         [folder.join("tools/cook-plugin").display().to_string()]
     );
     assert!(!launch_args(&k, agent(&s, "cook")).contains(&"--mcp-config".into()));
-    // Values reach the process as written, from a file only the user can read.
+    // Values reach the process as written. Both ways in, env and settings.env, stay in files
+    // only the user can read.
     assert_eq!(env("cook"), "cook's $HOME `secret`");
     let execution = agent(&s, "cook")["execution"].as_str().unwrap();
-    let file = fs::metadata(k.instance().join(format!("agents/{execution}/env"))).unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::mode(&file.permissions());
-    assert_eq!(mode & 0o777, 0o600);
+    for file in ["env", "settings.json"] {
+        let file = fs::metadata(k.instance().join(format!("agents/{execution}/{file}"))).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::mode(&file.permissions());
+        assert_eq!(mode & 0o777, 0o600);
+    }
     // The sous gets its own overlay and none of the cooks'.
     let sous = launch_settings(&k, agent(&s, "sous"));
     assert_eq!(sous["enabledPlugins"], json!({"helper@market": true}));
@@ -1071,8 +1075,28 @@ fn a_broken_kitchen_json_stops_the_open_and_each_launch_naming_the_key() {
         &["open", "--detach"],
         "cooks.agy: kitchen doesn't support a .kitchen.json overlay for agy cooks yet",
     );
+    // Whatever would only fail at a cook's launch fails the open.
+    fs::write(
+        &file,
+        r#"{"cooks":{"claude":{"settings":{"permissions":{"allow":"Bash"}}}}}"#,
+    )
+    .unwrap();
+    refused(
+        &["open", "--detach"],
+        "cooks.claude.settings.permissions.allow can't replace what kitchen sets there",
+    );
+    fs::remove_file(&file).unwrap();
+    let status = Command::new("mkfifo").arg(&file).status().unwrap();
+    assert!(status.success());
+    refused(&["open", "--detach"], "it isn't a regular file");
     fs::remove_file(&file).unwrap();
     k.open();
+    // A block added after the open stops a hire for any backend.
+    fs::write(&file, r#"{"cooks":{"agy":{}}}"#).unwrap();
+    refused(
+        &["hire", "gem", "--backend", "agy"],
+        "cooks.agy: kitchen doesn't support",
+    );
     for (text, error) in [
         (
             r#"{"cooks":{"claude":{"bogus":1}}}"#,
@@ -1083,6 +1107,14 @@ fn a_broken_kitchen_json_stops_the_open_and_each_launch_naming_the_key() {
         (
             r#"{"cooks":{"codex":{}}}"#,
             "cooks.codex: kitchen doesn't support a .kitchen.json overlay for codex cooks yet",
+        ),
+        (
+            r#"{"cooks":{"claude":{"env":{"PATH":"/bin"}}}}"#,
+            "cooks.claude.env.PATH is set by kitchen",
+        ),
+        (
+            r#"{"sous":{"claude":{"settings":{"env":{"PATH":"/bin"}}}}}"#,
+            "sous.claude.settings.env.PATH is set by kitchen",
         ),
         (
             r#"{"cooks":{"claude":{"env":{"KITCHEN_AGENT":"x"}}}}"#,

@@ -60,14 +60,37 @@ pub fn for_kitchen(home: &Path) -> Result<File> {
 /// Reads and checks the file in `folder`, resolving plugin folders against it.
 fn read(folder: &Path) -> Result<File> {
     let path = folder.join(FILE);
-    let text = match std::fs::read_to_string(&path) {
+    // A pipe or device would block the supervisor reading it.
+    let text = match std::fs::metadata(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(File::default()),
-        text => text,
+        Ok(meta) if !meta.is_file() => Err("it isn't a regular file".into()),
+        _ => std::fs::read_to_string(&path).map_err(|e| e.to_string()),
     };
-    text.map_err(|e| e.to_string())
-        .and_then(|t| serde_json::from_str::<File>(&t).map_err(|e| e.to_string()))
+    text.and_then(|t| serde_json::from_str::<File>(&t).map_err(|e| e.to_string()))
         .and_then(|mut file| file.check(folder).map(|()| file))
         .map_err(|e| anyhow!("{}: {e}. Fix that file, then try again.", path.display()))
+}
+
+/// Layers settings from the file onto kitchen's own `base`: objects merge key by key and lists
+/// gain the file's entries, so kitchen's always stay; any other value kitchen set is refused.
+pub fn merge(base: &mut Value, overlay: &Map<String, Value>, at: &str) -> Result<(), String> {
+    for (key, value) in overlay {
+        let path = format!("{at}.{key}");
+        match (base.get_mut(key), value) {
+            (None, _) => base[key] = value.clone(),
+            (Some(Value::Object(_)), Value::Object(more)) => merge(&mut base[key], more, &path)?,
+            (Some(Value::Array(list)), Value::Array(more)) => {
+                let new: Vec<_> = more.iter().filter(|v| !list.contains(v)).cloned().collect();
+                list.extend(new)
+            }
+            _ => {
+                return Err(format!(
+                    "{path} can't replace what kitchen sets there; remove it"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 impl File {
@@ -131,6 +154,9 @@ impl File {
             if let Some(id) = keys("enabledPlugins").map(|p| p.0).find(|id| own(id)) {
                 return owned(&format!("{at}.settings.enabledPlugins.{id}"));
             }
+            // The parts of Claude settings kitchen writes that the file may add to.
+            let mut kitchen = serde_json::json!({"permissions": {"allow": []}});
+            merge(&mut kitchen, &block.settings, &format!("{at}.settings"))?;
             for dir in &mut block.plugin_dirs {
                 *dir = folder.join(&*dir);
                 if !dir.is_dir() {
@@ -163,6 +189,7 @@ impl File {
     }
 }
 
+/// Kitchen puts its own bin first on PATH, so agents run the kitchen binary they were started by.
 fn owned_env(key: &str) -> bool {
-    key.starts_with("KITCHEN_") || OWNED_ENV.contains(&key)
+    key.starts_with("KITCHEN_") || key == "PATH" || OWNED_ENV.contains(&key)
 }
