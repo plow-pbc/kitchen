@@ -13,14 +13,14 @@ pub const FILE: &str = ".kitchen.json";
 #[serde(default)]
 pub struct File {
     sous: Role,
-    cooks: Role,
+    pub cooks: Role,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct Role {
+pub struct Role {
     claude: Block,
-    codex: Codex,
+    pub codex: Codex,
 }
 
 /// A Claude block: `settings` is Claude's own settings format.
@@ -34,15 +34,13 @@ pub struct Block {
     pub mcp_servers: Map<String, Value>,
 }
 
-/// A Codex block: `config` is Codex's own config, sent with each of a cook's threads.
+/// A Codex block: Codex's own `config`, `.mcp.json`-format servers, and command variables.
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Codex {
     pub config: Map<String, Value>,
-    /// Servers in the `.mcp.json` server format.
     pub mcp_servers: Map<String, Value>,
-    /// Variables for the cook's commands.
-    pub env: Map<String, Value>,
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 /// The file in the kitchen's config folder, `Project::config_folder`.
@@ -72,11 +70,6 @@ impl File {
         } else {
             &self.cooks.claude
         }
-    }
-
-    /// The Codex block for cooks.
-    pub fn codex(self) -> Codex {
-        self.cooks.codex
     }
 }
 

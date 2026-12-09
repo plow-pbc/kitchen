@@ -180,21 +180,13 @@ never written. `cooks.codex` is for Codex cooks; agy cooks don't read the file y
         "disableClaudeAiConnectors": true,
         "env": { "LOG_LEVEL": "debug" }
       }
-    },
-    "codex": {
-      "config": { "features.apps": false },
-      "mcpServers": { "github": { "command": "gh-mcp" } },
-      "env": { "LOG_LEVEL": "debug" }
     }
   }
 }
 ```
 
-A Codex cook's `config` is Codex's own config, `mcpServers` and `env` its servers and its commands' environment. They
-go with each of the cook's threads when it starts or resumes, never into the shared Codex daemon or your
-`config.toml`. An edit reaches a Codex cook when Codex next loads its thread, such as at `kitchen open --resume` after
-`kitchen suspend`, or when it is hired again. Codex ignores the new config for a thread it still has open, for example
-while the cook's window or a turn holds it, so suspend and resume the kitchen, or hire the cook again, to apply it.
+`cooks.codex` takes Codex's own `config`, `mcpServers` and `env`, sent with each Codex cook thread. Codex applies an
+edit when it next loads the thread: after `kitchen suspend` and `kitchen open --resume`, or a re-hire.
 
 `pluginDirs` load plugin folders (relative to the kitchen folder) without installing them, `mcpServers` adds servers
 in the `.mcp.json` format, and environment variables go in Claude's own `settings.env`. Agents read the file each

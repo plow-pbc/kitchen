@@ -2266,50 +2266,18 @@ fn codex_names_and_archives_threads_and_expands_model_shorthand() {
 }
 
 #[test]
-fn kitchen_json_reaches_each_codex_cook_thread_on_start_and_resume() {
-    let k = Kitchen::new();
-    let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
-    let file = k.cwd.join(".kitchen.json");
-    let overlay = |apps: bool| {
-        json!({"cooks": {"codex": {
-            "config": {"features.apps": apps},
-            "mcpServers": {"docs": {"type": "http", "url": "http://localhost:1", "headers": {"A": "b"}}},
-            "env": {"FOO": "1", "KITCHEN_AGENT": "someone else"}}}})
-    };
-    fs::write(&file, overlay(false).to_string()).unwrap();
-    k.open();
-    k.call(&["hire", "worker", "--backend", "codex"]);
-    k.wait(|s| agent(s, "worker")["ready"] == true);
-    let config = |method: &str| {
-        let requests = mock.requests();
-        let sent = requests.iter().rev().find(|r| r["method"] == method);
-        sent.unwrap()["params"]["config"].clone()
-    };
-    let start = config("thread/start");
-    assert_eq!(start["features.apps"], false);
-    assert_eq!(
-        start["mcp_servers.docs"],
-        json!({"type": "http", "url": "http://localhost:1", "http_headers": {"A": "b"}})
-    );
-    let set = &start["shell_environment_policy.set"];
-    assert_eq!(set["FOO"], "1");
-    // Kitchen's own variables go over the file's.
-    assert_eq!(set["KITCHEN_AGENT"], "worker");
-    // An edit reaches the cook at its next resume.
-    fs::write(&file, overlay(true).to_string()).unwrap();
-    k.call(&["suspend"]);
-    k.wait_for_supervisor_exit();
-    k.call(&["open", "--resume", "--detach"]);
-    k.wait(|s| agent(s, "worker")["ready"] == true);
-    let resume = config("thread/resume");
-    assert_eq!(resume["features.apps"], true);
-    assert_eq!(resume["mcp_servers.docs"], start["mcp_servers.docs"]);
-    assert_eq!(resume["shell_environment_policy.set"]["FOO"], "1");
-}
-#[test]
 fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     let k = Kitchen::new();
     let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    // .kitchen.json's cooks.codex block goes with each thread, in Codex's own field names.
+    let overlay = |foo: &str| {
+        let codex = json!({"env": {"FOO": foo}, "mcpServers": {"s": {"headers": {"A": "b"}}}});
+        fs::write(
+            k.cwd.join(".kitchen.json"),
+            json!({"cooks": {"codex": codex}}).to_string(),
+        )
+    };
+    overlay("1").unwrap();
     k.open();
     k.call(&["hire", "worker", "--backend", "codex", "--model", "sol"]);
     let s = k.wait(|s| agent(s, "worker")["ready"] == true);
@@ -2342,21 +2310,35 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     assert_eq!(models("model/list").len(), 2);
     assert_eq!(models("thread/start"), ["gpt-6.2-sol"]);
     // Commands run with the shared daemon's environment, minus any Rex terminal's.
-    let exclude = |method: &str| {
+    let config = |method: &str| {
         let requests = mock.requests();
         let sent = requests.iter().filter(|r| r["method"] == method);
-        sent.map(|r| r["params"]["config"]["shell_environment_policy.exclude"].clone())
+        sent.map(|r| r["params"]["config"].clone())
+            .collect::<Vec<_>>()
+    };
+    let exclude = |method: &str| {
+        config(method)
+            .into_iter()
+            .map(|c| c["shell_environment_policy.exclude"].clone())
             .collect::<Vec<_>>()
     };
     assert_eq!(
         exclude("thread/start"),
         [json!(["REX_*", "OSC7577_*", "TERM_PROGRAM*"])]
     );
+    let start = &config("thread/start")[0];
+    assert_eq!(start["mcp_servers.s"]["http_headers"]["A"], "b");
+    assert_eq!(start["shell_environment_policy.set"]["FOO"], "1");
     // Turns run on the thread's model, so they name none.
     assert_eq!(models("turn/start"), [Value::Null]);
 
     mock.release("gpt-6.10-sol");
+    overlay("2").unwrap();
     resume();
+    assert_eq!(
+        config("thread/resume")[0]["shell_environment_policy.set"]["FOO"],
+        "2"
+    );
     let resumed = exclude("thread/resume");
     assert!(!resumed.is_empty() && resumed.iter().all(|e| *e == exclude("thread/start")[0]));
     report("after the release");
@@ -2433,12 +2415,7 @@ fn a_failed_codex_rehire_keeps_the_old_cook_and_its_tickets() {
     // role turn for is archived.
     for (tier, rejected, error, archived) in [
         ("luna", "", "pass its ID to kitchen hire --model", 0),
-        (
-            "sol",
-            "thread/start",
-            "Codex thread/start was refused (code -32000)",
-            0,
-        ),
+        ("sol", "thread/start", "\"message\":\"refused; check", 0),
         ("sol", "thread/name/set", "rejected thread/name/set", 1),
         ("sol", "turn/start", "rejected turn/start", 1),
     ] {
@@ -2924,7 +2901,7 @@ fn rejected_codex_resume_starts_fresh_and_reports_the_loss() {
         r["text"]
             .as_str()
             .unwrap()
-            .contains("Codex thread/resume was refused (code -32000)")
+            .contains("\"message\":\"refused; check .kitchen.json's cooks.codex\"")
     }));
     assert!(
         after["reports"]

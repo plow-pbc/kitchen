@@ -119,14 +119,11 @@ impl Client {
                 if value["id"] == id && value.get("method").is_none() {
                     if let Some(error) = value.get("error") {
                         // Codex quotes a rejected config value, which may be a secret.
-                        let text = match method {
-                            "thread/start" | "thread/resume" => format!(
-                                "Codex {method} was refused (code {}); check cooks.codex in .kitchen.json and your Codex config",
-                                error["code"]
-                            ),
-                            _ => format!("Codex {method}: {error}"),
-                        };
-                        return Err(Refusal(text, error.clone()).into());
+                        let mut error = error.clone();
+                        if matches!(method, "thread/start" | "thread/resume") {
+                            error["message"] = json!("refused; check .kitchen.json's cooks.codex");
+                        }
+                        return Err(Refusal(format!("Codex {method}: {error}"), error).into());
                     }
                     return Ok(value["result"].clone());
                 }
@@ -249,11 +246,11 @@ impl Client {
     }
     /// Resumes a thread and moves a tier cook to its tier's newest model. A failed lookup or
     /// settings update keeps the conversation; the cook's next ticket tries both again.
-    pub fn resume(&mut self, agent: &Agent, config: Value) -> Result<()> {
+    pub fn resume(&mut self, agent: &Agent, home: &Path) -> Result<()> {
         let mut params = json!({
             "threadId": agent.session,
             "excludeTurns": true,
-            "config": config,
+            "config": environment(home, agent)?,
         });
         // A thread the server reloads would otherwise take the user's defaults for turns typed
         // in its window.
@@ -378,7 +375,9 @@ pub fn environment(home: &Path, agent: &Agent) -> Result<Value> {
         ),
     );
     let project = crate::project::read(home)?;
-    let overlay = crate::kitchen_json::read(project.config_folder())?.codex();
+    let overlay = crate::kitchen_json::read(project.config_folder())?
+        .cooks
+        .codex;
     let mut config = Value::Object(overlay.config);
     for (name, mut server) in overlay.mcp_servers {
         // Codex reads a server's headers from `http_headers` and ignores `headers`.
@@ -393,10 +392,7 @@ pub fn environment(home: &Path, agent: &Agent) -> Result<Value> {
     // Commands take the shared daemon's environment, which may be that of the terminal that
     // started it. Kitchen's own variables go over the file's.
     let mut env = overlay.env;
-    env.extend(
-        vars.into_iter()
-            .map(|(key, value)| (key, Value::String(value))),
-    );
+    env.extend(vars);
     crate::kitchen_json::merge(
         &mut config,
         json!({
@@ -557,18 +553,17 @@ impl Runtime {
                 .as_deref()
                 .context("missing Codex thread id")?;
             // A file the user can fix is no reason to give up the thread or its turn.
-            let config = match environment(home, agent) {
-                Ok(config) => config,
-                Err(error) => {
-                    emit(Lifecycle::Notice {
-                        outcome: "warning",
-                        key: format!("{}:environment", agent.execution),
-                        text: format!("Codex thread not resumed: {error:#}"),
-                    });
-                    continue;
-                }
-            };
-            if let Err(error) = self.client()?.resume(agent, config) {
+            if let Err(error) = environment(home, agent) {
+                let text = format!("Codex thread not resumed: {error:#}");
+                let key = format!("{}:kitchen-json", agent.execution);
+                emit(Lifecycle::Notice {
+                    outcome: "warning",
+                    key,
+                    text,
+                });
+                continue;
+            }
+            if let Err(error) = self.client()?.resume(agent, home) {
                 emit(self.failed(agent, format!("cannot reconcile Codex thread: {error:#}")));
                 continue;
             }
@@ -802,8 +797,7 @@ impl Adapter for Runtime {
     }
     fn reopen(&mut self, home: &Path, state: &State, agent: &Agent) -> Result<()> {
         self.connect(home, state)?;
-        let config = environment(home, agent)?;
-        self.client()?.resume(agent, config)
+        self.client()?.resume(agent, home)
     }
     fn launch(&mut self, home: &Path, agent: &Agent, resume: bool) -> Result<Launch> {
         if resume {
