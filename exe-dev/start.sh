@@ -7,7 +7,8 @@ mkdir -p "$HOME/work" && cd "$HOME/work"
 
 # plow's MCP server and plugin for ~/work only: the sous here is the session that receives the agent's chats.
 # Cooks work in other folders, where a user-wide install would have each of them receive every chat too.
-grep -qs '"plow@plow"' .claude/settings.local.json || plow install claude --scope local >/dev/null
+# Every boot, so Claude's cached copy of the plugin matches the plow this image installed.
+plow install claude --scope local >/dev/null
 
 # Texts the owner a Claude login link in the agent's home chat now (once it exists) and whenever Claude is logged out.
 python3 /opt/kitchen-exe/login-watch.py >>"$HOME/login-watch.log" 2>&1 &
