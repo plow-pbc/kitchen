@@ -2279,6 +2279,18 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     };
     overlay("1").unwrap();
     k.open();
+    // A server named like one of the user's own would inherit its credentials.
+    let user = k.home.path().join(".codex");
+    fs::create_dir_all(&user).unwrap();
+    fs::write(
+        user.join("config.toml"),
+        "[mcp_servers.s]\ncommand = \"x\"\n",
+    )
+    .unwrap();
+    let hire = ["hire", "worker", "--backend", "codex", "--model", "sol"];
+    let out = k.command().args(hire).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("cooks.codex.mcpServers.s is also"));
+    fs::remove_dir_all(&user).unwrap();
     k.call(&["hire", "worker", "--backend", "codex", "--model", "sol"]);
     let s = k.wait(|s| agent(s, "worker")["ready"] == true);
     assert_eq!(agent(&s, "worker")["model"], "sol");
@@ -2333,12 +2345,12 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     assert_eq!(models("turn/start"), [Value::Null]);
 
     mock.release("gpt-6.10-sol");
+    // An edit applies when the cook is hired again; resumes send the hire's.
     overlay("2").unwrap();
     resume();
-    assert_eq!(
-        config("thread/resume")[0]["shell_environment_policy.set"]["FOO"],
-        "2"
-    );
+    let resumed = &config("thread/resume")[0];
+    assert_eq!(resumed["shell_environment_policy.set"]["FOO"], "1");
+    assert_eq!(resumed["mcp_servers.s"], start["mcp_servers.s"]);
     let resumed = exclude("thread/resume");
     assert!(!resumed.is_empty() && resumed.iter().all(|e| *e == exclude("thread/start")[0]));
     report("after the release");

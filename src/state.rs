@@ -49,6 +49,9 @@ pub struct Agent {
     /// was cut off, so the marker tells resume this conversation is already set up.
     #[serde(default)]
     pub imported: bool,
+    /// A Codex cook's `.kitchen.json` thread config from its hire, sent again on every resume.
+    #[serde(default)]
+    pub overlay: serde_json::Value,
 }
 impl Agent {
     /// The lifecycle label shown by `status` and `peek`; `alive` is the host's

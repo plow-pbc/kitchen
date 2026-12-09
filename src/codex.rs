@@ -25,14 +25,6 @@ impl std::fmt::Display for Refusal {
     }
 }
 impl std::error::Error for Refusal {}
-/// A thread config kitchen couldn't prepare; no thread was touched.
-#[derive(Debug)]
-pub struct Unprepared;
-impl std::fmt::Display for Unprepared {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("cannot prepare the Codex thread config")
-    }
-}
 
 pub struct Client {
     socket: platform::CodexSocket,
@@ -255,11 +247,11 @@ impl Client {
     }
     /// Resumes a thread and moves a tier cook to its tier's newest model. A failed lookup or
     /// settings update keeps the conversation; the cook's next ticket tries both again.
-    pub fn resume(&mut self, agent: &Agent, config: Value) -> Result<()> {
+    pub fn resume(&mut self, agent: &Agent, home: &Path) -> Result<()> {
         let mut params = json!({
             "threadId": agent.session,
             "excludeTurns": true,
-            "config": config,
+            "config": environment(home, agent)?,
         });
         // A thread the server reloads would otherwise take the user's defaults for turns typed
         // in its window.
@@ -383,32 +375,50 @@ pub fn environment(home: &Path, agent: &Agent) -> Result<Value> {
             String::from_utf8(path.stdout)?
         ),
     );
+    // Commands take the shared daemon's environment, which may be that of the terminal that
+    // started it. Kitchen's own settings go over the hire's `.kitchen.json` overlay.
+    let mut config = agent.overlay.clone();
+    crate::kitchen_json::merge(
+        &mut config,
+        json!({
+            "shell_environment_policy.set": vars,
+            "shell_environment_policy.exclude": ["REX_*", "OSC7577_*", "TERM_PROGRAM*"],
+        }),
+    );
+    Ok(config)
+}
+/// The cooks.codex block of `.kitchen.json` as thread config, read once at hire.
+fn overlay(home: &Path) -> Result<Value> {
     let project = crate::project::read(home)?;
     let overlay = crate::kitchen_json::read(project.config_folder())?
         .cooks
         .codex;
+    let path = env::var_os("CODEX_HOME").map_or_else(
+        || std::path::PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(".codex"),
+        std::path::PathBuf::from,
+    );
+    let user: toml::Table = std::fs::read_to_string(path.join("config.toml"))
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or_default();
     let mut config = Value::Object(overlay.config);
     for (name, mut server) in overlay.mcp_servers {
+        // Codex merges a same-name server with the user's, which would keep its credentials.
+        if user.get("mcp_servers").and_then(|s| s.get(&name)).is_some() {
+            bail!(
+                "{}: cooks.codex.mcpServers.{name} is also a server in your Codex config; rename it",
+                crate::kitchen_json::FILE
+            );
+        }
         // Codex reads a server's headers from `http_headers` and ignores `headers`.
         if let Some(server) = server.as_object_mut()
             && let Some(headers) = server.remove("headers")
         {
             server.insert("http_headers".into(), headers);
         }
-        // One key per server, so the user's own servers stay.
         config[format!("mcp_servers.{name}")] = server;
     }
-    // Commands take the shared daemon's environment, which may be that of the terminal that
-    // started it. Kitchen's own variables go over the file's.
-    let mut env = overlay.env;
-    env.extend(vars);
-    crate::kitchen_json::merge(
-        &mut config,
-        json!({
-            "shell_environment_policy.set": env,
-            "shell_environment_policy.exclude": ["REX_*", "OSC7577_*", "TERM_PROGRAM*"],
-        }),
-    );
+    config["shell_environment_policy.set"] = json!(overlay.env);
     Ok(config)
 }
 fn launch(home: &Path, agent: &Agent) -> Result<Launch> {
@@ -548,36 +558,12 @@ impl Runtime {
     }
     /// Checks each saved Codex conversation against the server after a (re)connect.
     fn reconcile(&mut self, home: &Path, state: &State) -> Result<()> {
-        let mut resumed = Vec::new();
-        let codex = state
+        let mut events = Vec::new();
+        for agent in state
             .agents
             .values()
-            .filter(|a| a.backend == session::Backend::Codex);
-        for agent in codex {
-            let fact = match environment(home, agent) {
-                // A file the user can fix is no reason to give up the thread or its turn.
-                Err(error) => Lifecycle::Notice {
-                    outcome: "warning",
-                    key: format!("{}:kitchen-json", agent.execution),
-                    text: format!("Codex thread not resumed: {error:#}"),
-                },
-                Ok(config) => match self.client()?.resume(agent, config) {
-                    Err(e) => self.failed(agent, format!("cannot reconcile Codex thread: {e:#}")),
-                    Ok(()) => {
-                        resumed.push(agent);
-                        Lifecycle::Ready(true)
-                    }
-                },
-            };
-            let fact = (agent.execution.clone(), (agent.name.clone(), fact));
-            self.pending.push(fact);
-        }
-        self.catch_up(resumed)
-    }
-    /// Reports what each resumed thread's turns did while kitchen wasn't watching.
-    fn catch_up(&mut self, agents: Vec<&Agent>) -> Result<()> {
-        let mut events = Vec::new();
-        for agent in agents {
+            .filter(|a| a.backend == session::Backend::Codex)
+        {
             let mut emit = |fact| {
                 events.push((agent.execution.clone(), (agent.name.clone(), fact)));
             };
@@ -585,6 +571,11 @@ impl Runtime {
                 .session
                 .as_deref()
                 .context("missing Codex thread id")?;
+            if let Err(error) = self.client()?.resume(agent, home) {
+                emit(self.failed(agent, format!("cannot reconcile Codex thread: {error:#}")));
+                continue;
+            }
+            emit(Lifecycle::Ready(true));
             if let Some(id) = &agent.prompt {
                 match self.client()?.turn(thread, id) {
                     Ok(turn) if turn["status"] != "inProgress" => {
@@ -796,6 +787,7 @@ impl Adapter for Runtime {
             bail!("the sous must use Claude");
         }
         check_login()?;
+        agent.overlay = overlay(home)?;
         self.connect(home, state)?;
         let environment = environment(home, agent)?;
         agent.session = Some(self.client()?.start_thread(agent, environment)?);
@@ -813,16 +805,8 @@ impl Adapter for Runtime {
         started
     }
     fn reopen(&mut self, home: &Path, state: &State, agent: &Agent) -> Result<()> {
-        let config = environment(home, agent).context(Unprepared)?;
-        let connected = self.client.is_some();
         self.connect(home, state)?;
-        self.client()?.resume(agent, config)?;
-        // A new connection's reconcile has caught up every cook already. The thread is resumed
-        // either way, so a failed catch-up is no reason to replace it.
-        if connected {
-            let _ = self.catch_up(vec![agent]);
-        }
-        Ok(())
+        self.client()?.resume(agent, home)
     }
     fn launch(&mut self, home: &Path, agent: &Agent, resume: bool) -> Result<Launch> {
         if resume {

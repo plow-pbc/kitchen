@@ -502,6 +502,7 @@ impl Supervisor {
             transcript: None,
             imported: false,
             reported_turns: None,
+            overlay: serde_json::Value::Null,
         };
         let hired = adapter(&mut self.claude, &mut self.codex, &mut self.agy, backend).hire(
             &self.home,
@@ -564,10 +565,6 @@ impl Supervisor {
             saved,
         );
         if let Err(error) = reopened {
-            // The saved thread is untouched, so it stays for a retry.
-            if error.downcast_ref::<codex::Unprepared>().is_some() {
-                return Err(error);
-            }
             return self.fresh_after_resume_failure(name, terminal, &format!("{error:#}"));
         }
         // Reconnecting may have reconciled the saved turn.
