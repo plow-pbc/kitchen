@@ -319,24 +319,6 @@ impl Adapter for Agy {
                 "statusLine": {"command": format!("tr -d ' \\n' | grep -o '\"conversation_id\":\"[^\"]*\"' > {conversation}; true"), "stack_with_default": true},
             }),
         );
-        // agy refuses a setting it doesn't know only once it starts, in a pane no one may be
-        // watching, so the file's settings are checked first.
-        if !overlay.settings.is_empty() {
-            let check = Command::new("agy")
-                .args(["--settings", &settings.to_string(), "help"])
-                .output()
-                .context("agy could not be run to check the settings from .kitchen.json")?;
-            if !check.status.success() {
-                bail!(
-                    "agy refused the agy settings in {}: {}",
-                    project
-                        .config_folder()
-                        .join(crate::kitchen_json::FILE)
-                        .display(),
-                    String::from_utf8_lossy(&check.stderr).trim()
-                );
-            }
-        }
         let mut args = vec![
             "-c".into(),
             // The token reaches agy through its environment, read from a private file.
@@ -586,9 +568,9 @@ mod tests {
         assert_eq!(servers, json!({"mcpServers": {}}));
     }
 
-    /// Runs the real agy, signed in with the user's own HOME: a setting it doesn't know fails the
-    /// launch, and in print mode on the launch kitchen builds it loads the plugin and the server.
-    /// Only with KITCHEN_LIVE_AGY=1.
+    /// Runs the real agy, signed in with the user's own HOME, in print mode on the launch kitchen
+    /// builds: it takes the file's setting and loads the plugin and the server. Only with
+    /// KITCHEN_LIVE_AGY=1.
     #[test]
     fn live_agy_loads_the_copied_plugin_and_the_workspace_server() {
         if std::env::var("KITCHEN_LIVE_AGY").as_deref() != Ok("1") {
@@ -608,18 +590,6 @@ mod tests {
         fs::write(home.join("server.py"), server).unwrap();
         let file = json!({"cooks": {"agy": {"settings": {"showThinking": false}, "pluginDirs": ["tools/kjplug"],
             "mcpServers": {"kjsrv": {"command": "python3", "args": [home.join("server.py"), &log]}}}}});
-        fs::write(home.join(".kitchen.json"), file.to_string()).unwrap();
-        let mut refused = file.clone();
-        refused["cooks"]["agy"]["settings"] = json!({"bogusKey": 1});
-        fs::write(home.join(".kitchen.json"), refused.to_string()).unwrap();
-        let error = Agy::default()
-            .launch(&home, &agent, false)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains(".kitchen.json") && error.contains("bogusKey"),
-            "{error}"
-        );
         fs::write(home.join(".kitchen.json"), file.to_string()).unwrap();
         let launch = Agy::default().launch(&home, &agent, false).unwrap();
         let mut args = launch.args.clone();

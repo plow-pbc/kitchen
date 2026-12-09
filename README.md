@@ -191,8 +191,9 @@ in the `.mcp.json` format, and environment variables go in Claude's own `setting
 time they launch, and one that isn't valid JSON of this shape stops the launch. Kitchen's own settings, such as its
 `statusLine` and permission rules, go over the file's.
 
-For agy cooks, `settings` are agy's own `--settings` keys (agy refuses any other key, and so does the hire), plugin
-folders are copied into the cook's workspace, and `mcpServers` become that workspace's `.agents/mcp_config.json`.
+For agy cooks, `settings` are agy's own `--settings` keys (with any other key agy won't start and the cook shows as
+exited), plugin folders are copied into the cook's workspace, and `mcpServers` become that workspace's
+`.agents/mcp_config.json`.
 
 If the folder has a `.mcp.json`, set `"enableAllProjectMcpServers": true` in both roles' `settings`. Without it, a cook
 in a folder with unapproved `.mcp.json` servers stops at Claude's approval prompt and its hire times out (`kitchen peek`
