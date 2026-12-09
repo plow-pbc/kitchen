@@ -208,9 +208,8 @@ class LoginWatch(unittest.TestCase):
         self.assertEqual([("home", w.LATCH_OFFER), ("home", "Connected to studio. I can use it when you ask.")], sent)
 
     def test_no_latch_text_when_latch_fails(self):
-        run, text, home, sent = self.latch(3, 1, [])
+        run, text, home, sent = self.latch(3, [])
         with run, text, home:
-            w.offer_latch("home")
             w.offer_latch("home")
             w.offer_latch("home")
         self.assertEqual([("home", w.LATCH_OFFER)], sent)  # failures sent nothing and left the offer for later
