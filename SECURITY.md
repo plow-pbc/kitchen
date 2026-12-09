@@ -33,4 +33,6 @@ Security fixes ship in the latest release; older releases are not patched.
   repository's other worktrees.
 - **Release verification.** `kitchen update` verifies a minisign signature
   over `SHA256SUMS` before replacing the binary. The `curl | sh` installer
-  only checks `SHA256SUMS` downloaded from the same release server.
+  checks the minisign signatures of `latest.json` and `SHA256SUMS` against
+  the same key before checking the binary against `SHA256SUMS`; the
+  installer itself is trusted as served.

@@ -224,6 +224,12 @@ fn the_compiled_in_release_key_is_a_minisign_public_key() {
     PublicKey::from_base64(RELEASE_KEY).expect("RELEASE_KEY parses");
 }
 
+#[test]
+fn the_installer_checks_signatures_with_the_compiled_in_release_key() {
+    let installer = include_str!("../../web/install.sh");
+    assert!(installer.contains(&format!("\nrelease_key={RELEASE_KEY}\n")));
+}
+
 /// Two updates started from the same old build: the second waits for the
 /// first, then finds the installed kitchen already newer than the release it
 /// read, and leaves it in place.
@@ -317,18 +323,31 @@ fn an_update_names_a_kitchen_whose_status_stays_unavailable() {
     );
 }
 
+/// Runs web/install.sh into `dest`, from `world`'s release server and trusting its key.
+fn run_installer(world: &World, dest: &Path) -> std::process::Output {
+    let installer = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/install.sh"))
+        .unwrap()
+        .replace(
+            &format!("\nrelease_key={RELEASE_KEY}\n"),
+            &format!("\nrelease_key={}\n", world.releases.key.public()),
+        );
+    let path = world.dir.path().join("install.sh");
+    fs::write(&path, installer).unwrap();
+    Command::new("sh")
+        .arg(&path)
+        .env("KITCHEN_UPDATE_URL", &world.releases.url)
+        .env("KITCHEN_INSTALL_DIR", dest)
+        .output()
+        .unwrap()
+}
+
 /// The installer finds the latest release and its files the way GitHub serves them.
 #[test]
 fn the_installer_installs_the_latest_release() {
     let world = World::new();
     let tag = world.releases.release(42, NEW);
     let dest = world.dir.path().join("bin");
-    let out = Command::new("sh")
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/web/install.sh"))
-        .env("KITCHEN_UPDATE_URL", &world.releases.url)
-        .env("KITCHEN_INSTALL_DIR", &dest)
-        .output()
-        .unwrap();
+    let out = run_installer(&world, &dest);
     assert!(
         out.status.success(),
         "{}",
@@ -339,6 +358,33 @@ fn the_installer_installs_the_latest_release() {
         format!(r#"{{"installed":true,"tag":"{tag}"}}"#)
     );
     assert_eq!(fs::read(dest.join("kitchen")).unwrap(), NEW);
+}
+
+/// A SHA256SUMS changed after it was signed, here to list another binary, installs nothing.
+#[test]
+fn the_installer_refuses_a_changed_sha256sums() {
+    use sha2::Digest;
+    let world = World::new();
+    let tag = world.releases.release(42, NEW);
+    let evil = b"not a kitchen release";
+    let sums = format!("{:x}  {}\n", sha2::Sha256::digest(evil), release::asset());
+    let folder = format!("download/{tag}");
+    world
+        .releases
+        .put(&format!("{folder}/SHA256SUMS"), sums.into_bytes());
+    world
+        .releases
+        .put(&format!("{folder}/{}", release::asset()), evil.to_vec());
+    let dest = world.dir.path().join("bin");
+    let out = run_installer(&world, &dest);
+    assert!(!out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim(),
+        format!(
+            "kitchen: SHA256SUMS is not signed with kitchen's release key for {tag}. Installation stopped."
+        )
+    );
+    assert!(!dest.join("kitchen").exists());
 }
 
 /// A kitchens folder, or a kitchen in it, that can't be read is an error, not a root with no

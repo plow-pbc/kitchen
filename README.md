@@ -11,8 +11,9 @@ reads their **reports** when they finish.
 curl -fsSL https://github.com/plow-pbc/kitchen/releases/latest/download/install.sh | sh
 ```
 
-The installer downloads the right build for your machine, checks its checksum, and puts `kitchen` in
-`~/.local/bin`. It tells you if that folder isn't on your PATH. Or download the binary for your platform from the
+The installer downloads the right build for your machine, checks the release's signatures and the build's
+checksum, and puts `kitchen` in `~/.local/bin`. Checking signatures needs minisign or OpenSSL 3 or later; on a Mac
+without either, `brew install minisign` first. It tells you if that folder isn't on your PATH. Or download the binary for your platform from the
 [latest release](https://github.com/plow-pbc/kitchen/releases/latest).
 
 You need macOS or Linux and Claude Code, installed and logged in, plus tmux for agents run the default way, or a
