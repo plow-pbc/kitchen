@@ -406,20 +406,8 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
         env_home.as_deref(),
     )?);
     let mut settings = json!({"permissions":{"allow":allow}, "statusLine":{"type":"command","command":format!("{} statusline",platform::quote(&home.join("bin/kitchen").to_string_lossy()))}});
-    // A project's MCP servers act as the sous (its accounts and credentials); cooks keep every
-    // other MCP source. --strict-mcp-config would drop those too.
-    if name != "sous" {
-        settings["disabledMcpjsonServers"] = json!(project_mcp_servers(&agent.cwd)?);
-        // Its notes wait under the last reply for a keypress no ticket gives; the sous keeps them.
-        // plow and switchboard each let one session per folder receive the head chef's texts,
-        // and that session is the sous; a cook started first in its folder would take it.
-        settings["enabledPlugins"] = json!({
-            "cc-plugin-you-should-know@builtin": false,
-            "plow@plow": false,
-            "switchboard@switchboard": false,
-        });
-    }
-    let servers = crate::mcp::read(&project.cwd)?.apply(name == "sous", &agent.mcp, &mut settings);
+    let overlay = crate::kitchen_json::read(&project.cwd)?;
+    let overlay = overlay.claude(name == "sous");
     let permissions: &[&str] = match agent.permissions {
         Permissions::Auto => &["--permission-mode", "auto"],
         Permissions::Yolo => {
@@ -428,6 +416,7 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
             &["--dangerously-skip-permissions"]
         }
     };
+    merge(&mut settings, &overlay.settings, "")?;
     fs::write(
         dir.join("settings.json"),
         serde_json::to_vec_pretty(&settings)?,
@@ -438,11 +427,10 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     } else {
         vars.remove("KITCHEN_USER_STATUSLINE");
     }
-    vars.insert("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into());
-    vars.insert(
-        "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION".into(),
-        "false".into(),
-    );
+    let [memory, suggestions] = crate::kitchen_json::OWNED_ENV;
+    vars.insert(memory.into(), "1".into());
+    vars.insert(suggestions.into(), "false".into());
+    vars.extend(overlay.env.clone());
     let program = String::from("claude");
     #[cfg(feature = "test-host")]
     let program = env::var("KITCHEN_TEST_AGENT").unwrap_or(program);
@@ -478,6 +466,12 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     launch
         .args
         .extend(permissions.iter().map(|arg| arg.to_string()));
+    for plugin in &overlay.plugin_dirs {
+        launch
+            .args
+            .extend(["--plugin-dir".into(), plugin.display().to_string()]);
+    }
+    let servers = &overlay.mcp_servers;
     if !servers.is_empty() {
         let path = dir.join("mcp.json");
         // Entries may carry inline credentials; one left by an earlier launch is narrowed too.
@@ -505,75 +499,29 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
 
 /// The route line of a notice; kitchen-view (plugin-view/hooks/view.tsx) matches it exactly.
 const NOTICE: &str = "Notice: information only. This is not a new work ticket; do not answer it.";
-const MCP_CONFIG_LIMIT: u64 = 1024 * 1024;
-
-/// Names of the servers in every `.mcp.json` Claude loads for `cwd`: the folder's own and each
-/// one above it. Settings name these servers exactly, with no pattern that would cover them all.
-/// A file that cannot be read or parsed with certainty is an error, so a cook never starts with
-/// servers it was meant to skip.
-fn project_mcp_servers(cwd: &Path) -> Result<Vec<String>> {
-    let mut names = Vec::new();
-    for dir in cwd.ancestors() {
-        let path = dir.join(".mcp.json");
-        if fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
-            continue;
+/// Layers `.kitchen.json` settings onto kitchen's: objects merge key by key and lists gain the
+/// file's entries; any other value kitchen already set is its own and stops the launch.
+fn merge(base: &mut Value, overlay: &serde_json::Map<String, Value>, at: &str) -> Result<()> {
+    for (key, value) in overlay {
+        let path = format!("{at}{key}");
+        match (base.get_mut(key), value) {
+            (None, _) => base[key] = value.clone(),
+            (Some(Value::Object(_)), Value::Object(more)) => {
+                merge(&mut base[key], more, &format!("{path}."))?
+            }
+            (Some(Value::Array(list)), Value::Array(more)) => list.extend(
+                more.iter()
+                    .filter(|v| !list.contains(v))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            ),
+            _ => bail!(
+                "{}: settings.{path} is set by kitchen; remove it, then try again.",
+                crate::kitchen_json::FILE
+            ),
         }
-        let servers = mcp_config_servers(&path).map_err(|reason| {
-            anyhow::anyhow!(
-                "Can't start the cook: {} {reason}. Kitchen reads every .mcp.json from the cook's folder upward to keep the project's MCP servers away from cooks. Fix or remove that file, then try again.",
-                path.display()
-            )
-        })?;
-        names.extend(servers);
     }
-    names.sort();
-    names.dedup();
-    Ok(names)
-}
-
-/// The server names in one `.mcp.json`, or why the file can't be trusted to list them.
-fn mcp_config_servers(path: &Path) -> std::result::Result<Vec<String>, String> {
-    let bytes = read_mcp_config(path)?;
-    let config: Value = std::str::from_utf8(&bytes)
-        .map_err(|e| e.to_string())
-        .and_then(|text| {
-            let json = text.strip_prefix('\u{feff}').unwrap_or(text);
-            serde_json::from_str(json).map_err(|e| e.to_string())
-        })
-        .map_err(|e| format!("isn't valid JSON ({e})"))?;
-    match &config["mcpServers"] {
-        Value::Null => Ok(vec![]),
-        Value::Object(servers) => Ok(servers.keys().cloned().collect()),
-        _ => Err("has an mcpServers entry that isn't a list of named servers".into()),
-    }
-}
-
-/// Reads a regular file (through symlinks) of bounded size. A FIFO or device is refused before
-/// it is opened, and opening without blocking covers one swapped in after that check.
-fn read_mcp_config(path: &Path) -> std::result::Result<Vec<u8>, String> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let unreadable = |e: std::io::Error| format!("can't be read ({e})");
-    let not_file = || "isn't a regular file".to_string();
-    if !fs::metadata(path).map_err(unreadable)?.is_file() {
-        return Err(not_file());
-    }
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-        .map_err(unreadable)?;
-    let meta = file.metadata().map_err(unreadable)?;
-    if !meta.is_file() {
-        return Err(not_file());
-    }
-    let mut bytes = Vec::new();
-    file.take(MCP_CONFIG_LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(unreadable)?;
-    if meta.len() > MCP_CONFIG_LIMIT || bytes.len() as u64 > MCP_CONFIG_LIMIT {
-        return Err("is larger than 1 MiB".into());
-    }
-    Ok(bytes)
+    Ok(())
 }
 
 /// Read and Edit allow rules for whole folders. Rule paths are gitignore-style patterns, so a
@@ -1165,65 +1113,6 @@ mod tests {
         assert!(!grantable(Path::new("/Users"), &me));
         assert!(!grantable(Path::new("/Users/me"), &me));
         assert!(grantable(Path::new("/Users/me/repo"), &me));
-    }
-
-    #[test]
-    fn project_mcp_servers_read_bom_and_symlinks_and_refuse_unreliable_files() {
-        let root = tempfile::tempdir().unwrap();
-        let cwd = root.path().join("project");
-        fs::create_dir(&cwd).unwrap();
-        fs::write(
-            root.path().join("real.json"),
-            "\u{feff}{\"mcpServers\":{\"account\":{\"command\":\"true\"}}}",
-        )
-        .unwrap();
-        std::os::unix::fs::symlink(root.path().join("real.json"), cwd.join(".mcp.json")).unwrap();
-        assert_eq!(project_mcp_servers(&cwd).unwrap(), ["account"]);
-
-        let refused = |setup: &dyn Fn(&Path), expected: &str| {
-            let dir = tempfile::tempdir().unwrap();
-            setup(&dir.path().join(".mcp.json"));
-            let (tx, rx) = std::sync::mpsc::channel();
-            let cwd = dir.path().to_owned();
-            std::thread::spawn(move || {
-                tx.send(project_mcp_servers(&cwd).map_err(|e| format!("{e:#}")))
-            });
-            let error = rx
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .expect("reading .mcp.json blocked")
-                .unwrap_err();
-            let path = dir.path().join(".mcp.json").display().to_string();
-            assert!(
-                error.starts_with(&format!("Can't start the cook: {path} {expected}"))
-                    && error.ends_with(
-                        "Kitchen reads every .mcp.json from the cook's folder upward to keep the project's MCP servers away from cooks. Fix or remove that file, then try again."
-                    ),
-                "{error}"
-            );
-        };
-        refused(
-            &|path| {
-                let status = Command::new("mkfifo").arg(path).status().unwrap();
-                assert!(status.success());
-            },
-            "isn't a regular file",
-        );
-        refused(
-            &|path| fs::write(path, " ".repeat(MCP_CONFIG_LIMIT as usize + 1)).unwrap(),
-            "is larger than 1 MiB",
-        );
-        refused(
-            &|path| fs::write(path, "{not json").unwrap(),
-            "isn't valid JSON (",
-        );
-        refused(
-            &|path| fs::write(path, r#"{"mcpServers":["account"]}"#).unwrap(),
-            "has an mcpServers entry that isn't a list of named servers",
-        );
-        refused(
-            &|path| std::os::unix::fs::symlink("/nonexistent/kitchen-mcp", path).unwrap(),
-            "can't be read (",
-        );
     }
 
     #[test]

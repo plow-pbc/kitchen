@@ -822,213 +822,230 @@ fn launch_preserves_remote_name_model_and_effort() {
     }
 }
 
-/// An agent's `--mcp-config` server names, its denied server names, and whether connectors load.
-fn kitchen_mcp(k: &Kitchen, a: &Value) -> Value {
+/// The settings file an agent was launched with.
+fn launch_settings(k: &Kitchen, a: &Value) -> Value {
     let args = launch_args(k, a);
-    let file = |flag: &str| -> Value {
-        let i = args.iter().position(|x| x == flag);
-        i.map_or(json!({}), |i| {
-            serde_json::from_slice(&fs::read(&args[i + 1]).unwrap()).unwrap()
-        })
-    };
-    let settings = file("--settings");
-    let servers = file("--mcp-config")["mcpServers"]
-        .as_object()
-        .map(|m| m.keys().cloned().collect::<Vec<_>>());
-    let denied = settings["deniedMcpServers"].as_array().map(|d| {
-        d.iter()
-            .map(|d| d["serverName"].clone())
-            .collect::<Vec<_>>()
-    });
-    json!([
-        servers,
-        denied,
-        settings.get("disableClaudeAiConnectors").is_none()
-    ])
+    let path = &args[args.iter().position(|x| x == "--settings").unwrap() + 1];
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+/// The folders an agent loads plugins from, past kitchen's own two.
+fn extra_plugin_dirs(k: &Kitchen, a: &Value) -> Vec<String> {
+    let args = launch_args(k, a);
+    let dirs = args.windows(2).filter(|w| w[0] == "--plugin-dir");
+    dirs.skip(2).map(|w| w[1].clone()).collect()
 }
 
 #[test]
-fn mcp_kitchen_json_gives_each_claude_agent_its_servers() {
+fn kitchen_json_layers_each_role_its_own_claude_overlay() {
     let k = Kitchen::new();
-    let catalog = |finance: &str| {
-        let file = format!(
-            r#"{{"mcpServers":{{"docs":{{"command":"docs","args":["${{TOKEN}}"]}},
-            "retired":{{"command":"true","kitchen":"off"}},"own":{{"command":"true","kitchen":"sous"}}{finance}}},"kitchen":{{"connectors":"sous"}}}}"#
-        );
-        fs::write(k.cwd.join(".mcp.kitchen.json"), file).unwrap();
-    };
-    catalog(r#","finance":{"type":"http","url":"http://localhost:1","kitchen":"request"}"#);
-    k.open();
-    k.call(&["hire", "plain"]);
-    k.call(&["hire", "granted", "--mcp", "finance"]);
-    let s = k.wait(|s| agent(s, "plain")["ready"] == true && agent(s, "granted")["ready"] == true);
-    // A cook's denied list keeps a same-named local or user copy of a server it doesn't get off.
-    for (name, expected) in [
-        (
-            "sous",
-            json!([["docs", "finance", "own"], ["retired"], true]),
-        ),
-        (
-            "plain",
-            json!([["docs"], ["finance", "own", "retired"], false]),
-        ),
-        (
-            "granted",
-            json!([["docs", "finance"], ["own", "retired"], false]),
-        ),
-    ] {
-        assert_eq!(kitchen_mcp(&k, agent(&s, name)), expected, "{name}");
+    for dir in ["tools/sous-plugin", "tools/cook-plugin"] {
+        fs::create_dir_all(k.cwd.join(dir)).unwrap();
     }
-    // Claude gets standard entries: no kitchen key, ${VAR} left for it to expand.
-    let args = launch_args(&k, agent(&s, "granted"));
+    fs::write(
+        k.cwd.join(".kitchen.json"),
+        r#"{
+          "sous": {"claude": {
+            "settings": {"enabledPlugins": {"helper@market": true}},
+            "pluginDirs": ["tools/sous-plugin"],
+            "mcpServers": {"ledger": {"type": "http", "url": "http://localhost:1", "headers": {"A": "${TOKEN}"}}},
+            "env": {"OVERLAY_SENTINEL": "sous"}}},
+          "cooks": {"claude": {
+            "settings": {"enabledPlugins": {"texts@market": false}, "deniedMcpServers": [{"serverName": "vault"}],
+                         "permissions": {"allow": ["Bash(ls:*)"]}},
+            "pluginDirs": ["tools/cook-plugin"],
+            "env": {"OVERLAY_SENTINEL": "cook"}}}
+        }"#,
+    )
+    .unwrap();
+    k.open();
+    k.call(&["hire", "cook"]);
+    let s = k.wait(|s| agent(s, "cook")["ready"] == true);
+    let env = |name: &str| -> Value {
+        let execution = agent(&s, name)["execution"].as_str().unwrap().to_owned();
+        let path = k
+            .instance()
+            .join(format!("agents/{execution}/launch-env.json"));
+        serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap()["OVERLAY_SENTINEL"]
+            .clone()
+    };
+    // A cook loses only the plugin and server the file names; every other plugin, server and
+    // connector stays as Claude gives the folder, and its permissions gain the file's rule.
+    let cook = launch_settings(&k, agent(&s, "cook"));
+    assert_eq!(cook["enabledPlugins"], json!({"texts@market": false}));
+    assert_eq!(cook["deniedMcpServers"], json!([{"serverName": "vault"}]));
+    let allow = cook["permissions"]["allow"].as_array().unwrap();
+    assert!(
+        allow.len() > 1 && allow.last() == Some(&json!("Bash(ls:*)")),
+        "{allow:?}"
+    );
+    let keys: Vec<_> = cook.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(
+        keys,
+        [
+            "deniedMcpServers",
+            "enabledPlugins",
+            "permissions",
+            "statusLine"
+        ]
+    );
+    let folder = fs::canonicalize(&k.cwd).unwrap();
+    assert_eq!(
+        extra_plugin_dirs(&k, agent(&s, "cook")),
+        [folder.join("tools/cook-plugin").display().to_string()]
+    );
+    assert!(!launch_args(&k, agent(&s, "cook")).contains(&"--mcp-config".into()));
+    assert_eq!(env("cook"), "cook");
+    // The sous gets its own overlay and none of the cooks'.
+    let sous = launch_settings(&k, agent(&s, "sous"));
+    assert_eq!(sous["enabledPlugins"], json!({"helper@market": true}));
+    assert!(sous.get("deniedMcpServers").is_none(), "{sous}");
+    assert_eq!(
+        extra_plugin_dirs(&k, agent(&s, "sous")),
+        [folder.join("tools/sous-plugin").display().to_string()]
+    );
+    assert_eq!(env("sous"), "sous");
+    let args = launch_args(&k, agent(&s, "sous"));
     let config = &args[args.iter().position(|a| a == "--mcp-config").unwrap() + 1];
     let mode =
         std::os::unix::fs::PermissionsExt::mode(&fs::metadata(config).unwrap().permissions());
     assert_eq!(mode & 0o777, 0o600, "inline credentials stay private");
     let config: Value = serde_json::from_slice(&fs::read(config).unwrap()).unwrap();
     assert_eq!(
-        config["mcpServers"]["finance"],
-        json!({"type":"http","url":"http://localhost:1"})
+        config,
+        json!({"mcpServers": {"ledger": {"type": "http", "url": "http://localhost:1", "headers": {"A": "${TOKEN}"}}}})
     );
-    assert_eq!(config["mcpServers"]["docs"]["args"], json!(["${TOKEN}"]));
-    for (args, error) in [
-        (&["--mcp", "nosuch"][..], "has no server nosuch"),
-        (&["--mcp", "retired"], "server retired is off"),
-        (&["--mcp", "own"], "server own is for the sous only"),
-        (&["--mcp", "docs"], "already gets server docs"),
-        (&["--mcp", "connectors"], "at level \"sous\""),
-        (&["--backend", "codex", "--mcp", "docs"], "only; Codex"),
-        (&["--backend", "agy", "--mcp", "docs"], "only; Agy"),
-    ] {
-        let out = k
-            .command()
-            .args(["hire", "other"])
-            .args(args)
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(!out.status.success() && stderr.contains(error), "{stderr}");
-    }
-    // Each launch reads the file again: a grant whose server is now off, sous only or gone is dropped.
-    let level = |l| format!(r#","finance":{{"command":"x","kitchen":"{l}"}}"#);
-    for (finance, denied) in [
-        (level("off"), json!(["finance", "own", "retired"])),
-        (level("sous"), json!(["finance", "own", "retired"])),
-        (String::new(), json!(["own", "retired"])),
-    ] {
-        catalog(&finance);
-        let before = k.call(&["status", "--full"]);
-        kill_hosted_agents(&before, &["granted"]);
-        k.call(&["open", "--resume", "--detach"]);
-        let after = k.wait(|s| {
-            agent(s, "granted")["ready"] == true
-                && agent(s, "granted")["execution"] != agent(&before, "granted")["execution"]
-        });
-        assert_eq!(
-            kitchen_mcp(&k, agent(&after, "granted")),
-            json!([["docs"], denied, false])
-        );
-        let status = k.call(&["status"]);
-        let row = status["agents"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|a| a["name"] == "granted");
-        assert_eq!(row.unwrap()["mcp_dropped"], json!(["finance"]));
-    }
 }
 
 #[test]
-fn claude_cooks_skip_project_mcp_servers_the_sous_keeps() {
+fn without_kitchen_json_agents_get_what_claude_gives_the_folder() {
     let k = Kitchen::new();
-    // Claude reads .mcp.json from the working folder and every folder above it, with or
-    // without a byte order mark. The project's own settings approve its servers, as a user's
-    // approval does, which a cook's disabled list must outrank.
     fs::write(
         k.cwd.join(".mcp.json"),
-        "\u{feff}{\"mcpServers\":{\"account\":{\"command\":\"true\"},\"tracker\":{\"type\":\"http\",\"url\":\"http://localhost:1\"}}}",
-    )
-    .unwrap();
-    fs::create_dir(k.cwd.join(".claude")).unwrap();
-    fs::write(
-        k.cwd.join(".claude/settings.local.json"),
-        r#"{"enableAllProjectMcpServers":true,"enabledMcpjsonServers":["account","tracker"]}"#,
-    )
-    .unwrap();
-    fs::write(
-        k.home.path().join(".mcp.json"),
-        "\u{feff}{\"mcpServers\":{\"outer\":{\"command\":\"true\"}}}",
+        r#"{"mcpServers":{"account":{"command":"true"}}}"#,
     )
     .unwrap();
     k.open();
     k.call(&["hire", "cook"]);
-    let state = k.wait(|s| agent(s, "cook")["ready"] == true);
-    let settings = |name: &str| -> Value {
-        let args: Vec<String> = serde_json::from_slice(
-            &fs::read(
-                k.instance()
-                    .join("agents")
-                    .join(agent(&state, name)["execution"].as_str().unwrap())
-                    .join("launch-args.json"),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        assert!(!args.iter().any(|a| a == "--strict-mcp-config"), "{args:?}");
-        let path = &args[args.iter().position(|a| a == "--settings").unwrap() + 1];
-        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
-    };
-    let disabled = settings("cook")["disabledMcpjsonServers"].clone();
-    for server in ["account", "tracker", "outer"] {
-        assert!(
-            disabled.as_array().unwrap().contains(&json!(server)),
-            "{disabled}"
-        );
-    }
-    assert_eq!(
-        settings("cook")["enabledPlugins"],
-        json!({"cc-plugin-you-should-know@builtin": false, "plow@plow": false, "switchboard@switchboard": false})
-    );
-    assert!(settings("sous").get("enabledPlugins").is_none());
-    // Without .mcp.kitchen.json nothing else changes, but claude.ai connectors are off for all.
+    let s = k.wait(|s| agent(s, "cook")["ready"] == true);
+    // Nothing about plugins, servers or connectors: Claude loads the folder's .mcp.json as it
+    // would for anyone working there.
     for name in ["sous", "cook"] {
-        assert_eq!(settings(name)["disableClaudeAiConnectors"], true);
-        assert!(settings(name).get("deniedMcpServers").is_none());
-        assert!(!launch_args(&k, agent(&state, name)).contains(&"--mcp-config".into()));
+        let settings = launch_settings(&k, agent(&s, name));
+        let keys: Vec<_> = settings.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, ["permissions", "statusLine"], "{name}");
+        assert_eq!(settings["permissions"].as_object().unwrap().len(), 1);
+        let args = launch_args(&k, agent(&s, name));
+        for flag in ["--mcp-config", "--strict-mcp-config"] {
+            assert!(!args.contains(&flag.into()), "{name}: {args:?}");
+        }
+        assert!(extra_plugin_dirs(&k, agent(&s, name)).is_empty());
     }
-    assert!(
-        settings("sous").get("disabledMcpjsonServers").is_none(),
-        "{}",
-        settings("sous")
+}
+
+#[test]
+fn a_broken_kitchen_json_stops_the_open_and_each_launch_naming_the_key() {
+    let k = Kitchen::new();
+    let file = k.cwd.join(".kitchen.json");
+    let refused = |args: &[&str], error: &str| {
+        let out = k.command().args(args).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains(".kitchen.json: ") && stderr.contains(error),
+            "{args:?}: {stderr}"
+        );
+    };
+    fs::write(
+        &file,
+        r#"{"cooks":{"claude":{"settings":{"statusLine":{}}}}}"#,
+    )
+    .unwrap();
+    refused(
+        &["open", "--detach"],
+        "cooks.claude.settings.statusLine is set by kitchen",
     );
-    // A file kitchen cannot read reliably stops the cook's launch rather than letting it load
-    // the sous's servers.
-    let broken = k.cwd.join("broken");
-    fs::create_dir(&broken).unwrap();
-    fs::write(broken.join(".mcp.json"), "{not json").unwrap();
+    fs::remove_file(&file).unwrap();
+    k.open();
+    for (text, error) in [
+        (
+            r#"{"cooks":{"claude":{"bogus":1}}}"#,
+            "unknown field `bogus`",
+        ),
+        (r#"{"chefs":{}}"#, "unknown field `chefs`"),
+        (r#"{"sous":{"codex":{}}}"#, "unknown field `codex`"),
+        (
+            r#"{"cooks":{"codex":{"pluginDirs":[]}}}"#,
+            "unknown field `pluginDirs`",
+        ),
+        (
+            r#"{"cooks":{"claude":{"env":{"KITCHEN_AGENT":"x"}}}}"#,
+            "cooks.claude.env.KITCHEN_AGENT is set by kitchen",
+        ),
+        (
+            r#"{"sous":{"claude":{"settings":{"env":{"CLAUDE_CODE_DISABLE_AUTO_MEMORY":"0"}}}}}"#,
+            "sous.claude.settings.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY is set by kitchen",
+        ),
+        (
+            r#"{"cooks":{"claude":{"settings":{"enabledPlugins":{"kitchen@inline":false}}}}}"#,
+            "cooks.claude.settings.enabledPlugins.kitchen@inline is set by kitchen",
+        ),
+        (
+            r#"{"cooks":{"agy":{"settings":{"trustedWorkspaces":[]}}}}"#,
+            "cooks.agy.settings.trustedWorkspaces",
+        ),
+        (
+            r#"{"cooks":{"codex":{"config":{"shell_environment_policy.exclude":[]}}}}"#,
+            "cooks.codex.config.shell_environment_policy.exclude",
+        ),
+        (
+            r#"{"cooks":{"claude":{"pluginDirs":["missing"]}}}"#,
+            "missing, which isn't a folder",
+        ),
+        (
+            r#"{"cooks":{"claude":{"mcpServers":{"x":"y"}}}}"#,
+            "cooks.claude.mcpServers.x isn't a server entry",
+        ),
+        ("{not json", "key must be a string"),
+    ] {
+        fs::write(&file, text).unwrap();
+        refused(&["hire", "cook"], error);
+    }
+    let status = k.call(&["status", "--full"]);
+    assert_eq!(status["agents"].as_array().unwrap().len(), 1, "{status}");
+}
+
+#[test]
+fn hire_takes_no_mcp_grants_and_old_grants_still_load() {
+    let k = Kitchen::new();
+    k.open();
     let out = k
         .command()
-        .args(["hire", "other", "--cwd"])
-        .arg(&broken)
+        .args(["hire", "cook", "--mcp", "finance"])
         .output()
         .unwrap();
-    let error = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "{error}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        error.contains("Can't start the cook: ")
-            && error.contains("broken/.mcp.json isn't valid JSON (")
-            && error.contains("Fix or remove that file, then try again."),
-        "{error}"
+        !out.status.success() && stderr.contains("unexpected argument '--mcp'"),
+        "{stderr}"
     );
-    let status = k.call(&["status", "--full"]);
-    assert!(
-        status["agents"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|a| a["agent"]["name"] != "other"),
-        "{status}"
-    );
+    k.call(&["hire", "cook"]);
+    k.wait(|s| agent(s, "cook")["ready"] == true);
+    // A kitchen saved by an older build carries the cook's grants.
+    k.call(&["suspend"]);
+    let path = k.instance().join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    saved["agents"]["cook"]["mcp"] = json!(["finance"]);
+    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    k.call(&["open", "--resume", "--detach"]);
+    let s = k.wait(|s| agent(s, "cook")["ready"] == true);
+    assert!(agent(&s, "cook").get("mcp").is_none(), "{s}");
+    let status = k.call(&["status"]);
+    let row = status["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == "cook");
+    assert!(row.unwrap().get("mcp").is_none(), "{status}");
 }
 
 #[test]
@@ -4291,8 +4308,8 @@ fn a_relaunch_that_fails_after_the_stop_says_how_to_recover() {
     wait_for_exit(pid);
     let execution = agent(&state, "worker")["execution"].as_str().unwrap();
     fs::remove_dir_all(k.instance().join("agents").join(execution).join("mailbox")).unwrap();
-    // Nothing checked before the stop catches a broken .mcp.json; the cook's launch refuses it.
-    fs::write(k.cwd.join(".mcp.json"), "{").unwrap();
+    // Nothing checked before the stop catches a broken .kitchen.json; the cook's launch refuses it.
+    fs::write(k.cwd.join(".kitchen.json"), "{").unwrap();
     k.command().args(["open", "--detach"]).output().unwrap();
     let state = k.wait(|s| agent(s, "worker")["blocked"].is_object());
     let reason = agent(&state, "worker")["blocked"]["reason"]
@@ -4300,7 +4317,7 @@ fn a_relaunch_that_fails_after_the_stop_says_how_to_recover() {
         .unwrap()
         .to_owned();
     assert!(
-        reason.contains("but the restart failed: Can't start the cook"),
+        reason.contains("but the restart failed: ") && reason.contains(".kitchen.json: "),
         "{reason}"
     );
     assert!(reason.ends_with("Run kitchen open --resume to start it again with its conversation."));

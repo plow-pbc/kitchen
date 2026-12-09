@@ -59,8 +59,6 @@ pub enum Request {
         model: Option<String>,
         #[serde(default)]
         effort: Option<String>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        mcp: Vec<String>,
     },
     ClockOut {
         name: String,
@@ -311,7 +309,6 @@ mod tests {
                 cwd: "/w".into(),
                 model: None,
                 effort: None,
-                mcp: vec![],
             }
         );
         for request in [
@@ -340,21 +337,6 @@ mod tests {
             let line = stamp(&request).unwrap().to_string();
             assert_eq!(decode_request(&line, KITCHEN).unwrap(), request);
         }
-    }
-
-    #[test]
-    fn a_version_6_supervisor_refuses_a_hire_with_grants() {
-        let hire = Request::Hire {
-            backend: Backend::Claude,
-            name: "eng".into(),
-            role: "qa".into(),
-            cwd: "/w".into(),
-            model: None,
-            effort: None,
-            mcp: vec!["finance".into()],
-        };
-        let error = read_up_to::<Request>(stamp(&hire).unwrap(), "request", 6).unwrap_err();
-        assert!(format!("{error:#}").contains("UNSUPPORTED"), "{error:#}");
     }
 
     #[test]
