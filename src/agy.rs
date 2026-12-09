@@ -304,17 +304,13 @@ impl Adapter for Agy {
             let name = from.file_name().context("plugin folder has no name")?;
             copy_dir(&from, &plugins.join(name)).with_context(|| from.display().to_string())?;
         }
-        if !overlay.mcp_servers.is_empty() {
-            fs::write(
-                d.join("agy/.agents/mcp_config.json"),
-                serde_json::to_vec_pretty(&json!({"mcpServers": overlay.mcp_servers}))?,
-            )?;
-        }
-        // Kitchen's own settings replace the file's.
+        overlay.write_mcp_config(d.join("agy/.agents/mcp_config.json"))?;
+        // Kitchen's own settings replace the file's. They go in a file, out of the command line.
         let mut settings = Value::Object(overlay.settings.clone());
         settings["trustedWorkspaces"] = json!([&agent.cwd, &dirs[0], &dirs[1], &dirs[2]]);
         // agy pipes its state to this command; kitchen keeps only the conversation id.
         settings["statusLine"] = json!({"command": format!("tr -d ' \\n' | grep -o '\"conversation_id\":\"[^\"]*\"' > {conversation}; true"), "stack_with_default": true});
+        fs::write(d.join("settings.json"), settings.to_string())?;
         let mut args = vec![
             "-c".into(),
             // The token reaches agy through its environment, read from a private file.
@@ -323,7 +319,7 @@ impl Adapter for Agy {
             "--log-file".into(),
             d.join("agy.log").display().to_string(),
             "--settings".into(),
-            settings.to_string(),
+            d.join("settings.json").display().to_string(),
         ];
         for dir in &dirs {
             args.extend(["--add-dir".into(), dir.display().to_string()]);
@@ -549,7 +545,8 @@ mod tests {
         fs::write(home.join(".kitchen.json"), file.to_string()).unwrap();
         agent.execution = "e2".into();
         let args = Agy::default().launch(&home, &agent, false).unwrap().args;
-        assert!(!args.join(" ").contains(r#""/""#));
+        let settings = fs::read_to_string(dir(&home, &agent).join("settings.json")).unwrap();
+        assert!(!settings.contains(r#""/""#) && !args.join(" ").contains("trustedWorkspaces"));
         let agents = dir(&home, &agent).join("agy/.agents");
         assert_eq!(
             fs::read_to_string(agents.join("plugins/p/skills/s.md")).unwrap(),

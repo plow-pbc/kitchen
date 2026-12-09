@@ -53,6 +53,18 @@ pub fn read(folder: &std::path::Path) -> Result<File> {
     }
 }
 
+impl Block {
+    /// Writes the block's servers to `path` as an `.mcp.json`-shaped file, if it has any.
+    pub fn write_mcp_config(&self, path: PathBuf) -> Result<Option<PathBuf>> {
+        if self.mcp_servers.is_empty() {
+            return Ok(None);
+        }
+        let config = serde_json::json!({"mcpServers": self.mcp_servers});
+        std::fs::write(&path, serde_json::to_vec_pretty(&config)?)?;
+        Ok(Some(path))
+    }
+}
+
 impl File {
     /// The Claude block for the sous or for a cook.
     pub fn claude(&self, sous: bool) -> &Block {
