@@ -1,4 +1,6 @@
 # Kitchen on exe.dev (see README.md). Build from the repo root: docker build -f exe-dev/Dockerfile .
+# To refresh the bundled kitchen, plow and latch to their latest releases, build with --no-cache:
+# docker build --no-cache -f exe-dev/Dockerfile .
 FROM node:22-bookworm-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl git procps python3 tmux \
