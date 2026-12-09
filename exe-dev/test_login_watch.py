@@ -191,7 +191,9 @@ class LoginWatch(unittest.TestCase):
         with run, text, home:
             w.offer_latch("home")
             w.offer_latch("home")  # a later login, or a restart
-        self.assertEqual([("home", w.LATCH_OFFER)], sent)
+        self.assertEqual([("home", "Optional: want me to be able to use a browser on your Mac? Set up Latch at "
+                          "https://plow.co/latch. I'll only act when it matches what you've asked me, and you can "
+                          "always say no.")], sent)
 
     def test_a_machine_that_connects_after_the_offer_is_confirmed_once(self):
         run, text, home, sent = self.latch(None, [], [{"name": "studio", "online": True}])

@@ -33,9 +33,8 @@ OSC_LINK = re.compile(rb"\x1b\]8;[^;]*;(https://[^\x07\x1b]+)(?:\x07|\x1b\\)")
 LATCH_MARK = Path.home() / ".latch-offer"  # "offered" while waiting for a machine to connect, then "done"
 LATCH_EVERY = 3 * 60
 LATCH_WAIT = 24 * 3600
-LATCH_OFFER = ("Optional: want me to be able to use your Mac's browser and apps for you? Set up Latch at "
-               "https://plow.co/latch. I'll only act there when it matches what you've asked me, and you can "
-               "always say no.")
+LATCH_OFFER = ("Optional: want me to be able to use a browser on your Mac? Set up Latch at https://plow.co/latch. "
+               "I'll only act when it matches what you've asked me, and you can always say no.")
 LATCH_CONNECTED = "Connected to {host}. I can use it when you ask."
 
 
