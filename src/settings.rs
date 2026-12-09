@@ -1,5 +1,6 @@
 //! Kitchen settings: `config.toml` in the kitchen root (global) and in the project's `.kitchen`
-//! folder. Each key resolves on its own: project over global over the built-in default.
+//! folder. Each key resolves on its own: project over global over the built-in default. `review`
+//! is read from the global file only.
 //!
 //! The supervisor resolves settings when it starts an agent (opening a kitchen, hiring a cook, or
 //! restarting one with `open --resume`) and saves the result on the agent, so editing a file later
@@ -30,11 +31,21 @@ pub enum Host {
     Rex,
 }
 
+/// Who reviews each chunk: `reviewer` cooks, or the knightwatch CLI run by the sous.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Review {
+    #[default]
+    Cooks,
+    Knightwatch,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
     permissions: Option<Permissions>,
     host: Option<Host>,
+    review: Option<Review>,
 }
 
 /// The settings in effect for one kitchen, with the file each value came from.
@@ -78,11 +89,15 @@ pub fn resolve(root: &Path, project: &Path) -> Result<Effective> {
 /// Settings for the kitchen at `home`. A worktree kitchen reads its source checkout's project
 /// file, as it does the open and close scripts.
 pub fn for_kitchen(home: &Path) -> Result<Effective> {
-    let root = home
-        .parent()
-        .and_then(Path::parent)
+    let root = crate::project::kitchen_root(home)
         .context("invariant: a kitchen lives in <root>/kitchens/<id>")?;
     resolve(root, crate::project::read(home)?.config_folder())
+}
+
+/// The review mode in the global file only; the sous reads it each time it launches.
+pub fn review(root: &Path) -> Result<Review> {
+    let file = read(&root.join("config.toml"))?;
+    Ok(file.and_then(|file| file.review).unwrap_or_default())
 }
 
 fn read(path: &Path) -> Result<Option<File>> {

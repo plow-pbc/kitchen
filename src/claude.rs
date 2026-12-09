@@ -258,14 +258,6 @@ pub fn install(home: &Path, binary: &Path) -> Result<()> {
         fs::create_dir_all(p.parent().unwrap())?;
         fs::write(p, content)?;
     }
-    fs::write(
-        root.join("roles/sous.md"),
-        format!(
-            "{}\n\n{}",
-            include_str!("../plugin/roles/sous.md"),
-            role_lines()?
-        ),
-    )?;
     for role in roles()? {
         fs::write(
             root.join(format!("roles/{}.md", role.name)),
@@ -407,6 +399,10 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
         platform::account_home().as_deref(),
         env_home.as_deref(),
     )?);
+    if role == "sous" {
+        let root = crate::project::kitchen_root(home).context("invalid kitchen home")?;
+        fs::write(home.join("plugin/roles/sous.md"), sous_instructions(root)?)?;
+    }
     let overlay = crate::kitchen_json::read(project.config_folder())?;
     let overlay = overlay.claude(name == "sous");
     // Kitchen's own settings go over the file's.
@@ -527,10 +523,7 @@ fn read_rules(
     account_home: Option<&Path>,
     env_home: Option<&Path>,
 ) -> Result<Vec<String>> {
-    let root = home
-        .parent()
-        .and_then(Path::parent)
-        .context("invalid kitchen home")?;
+    let root = crate::project::kitchen_root(home).context("invalid kitchen home")?;
     let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
     let kitchens = root.join("kitchens").display().to_string();
     if !pattern_free(&kitchens) {
@@ -795,6 +788,18 @@ fn role_lines() -> Result<String> {
     ))
 }
 
+/// The sous's instructions, with the review guidance the global settings in `root` choose.
+fn sous_instructions(root: &Path) -> Result<String> {
+    let review = match crate::settings::review(root)? {
+        crate::settings::Review::Cooks => include_str!("../plugin/roles/review-cooks.md"),
+        crate::settings::Review::Knightwatch => {
+            include_str!("../plugin/roles/review-knightwatch.md")
+        }
+    };
+    let sous = include_str!("../plugin/roles/sous.md").replace("{review}\n", review);
+    Ok(format!("{sous}\n\n{}", role_lines()?))
+}
+
 pub fn catalog() -> Result<Value> {
     let entries = roles()?
         .into_iter()
@@ -819,6 +824,27 @@ pub fn can_resume(agent: &crate::state::Agent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_global_review_setting_chooses_the_sous_review_guidance() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("config.toml");
+        let missing = sous_instructions(root.path()).unwrap();
+        assert!(
+            missing.contains("Review is one `reviewer` ticket") && !missing.contains("knightwatch")
+        );
+        assert!(!missing.contains("{review}") && missing.contains("## Available cook roles"));
+
+        fs::write(&file, "review = \"cooks\"\n").unwrap();
+        assert_eq!(sous_instructions(root.path()).unwrap(), missing);
+
+        fs::write(&file, "review = \"reviewers\"\n").unwrap();
+        let error = format!("{:#}", sous_instructions(root.path()).unwrap_err());
+        assert!(
+            error.contains(&file.display().to_string()) && error.contains("review"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn a_login_check_ends_by_its_deadline_whatever_its_descendants_do() {
         let dir = tempfile::tempdir().unwrap();

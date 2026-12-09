@@ -25,6 +25,11 @@ impl Project {
     }
 }
 
+/// The kitchen root holding the kitchen at `instance`, `<root>/kitchens/<id>`.
+pub fn kitchen_root(instance: &Path) -> Option<&Path> {
+    instance.parent().and_then(Path::parent)
+}
+
 pub fn read(home: &Path) -> Result<Project> {
     Ok(serde_json::from_slice(&fs::read(
         home.join("project.json"),
@@ -464,9 +469,7 @@ fn wiki_path(home: &Path, id: &str) -> Result<PathBuf> {
     if !one_name {
         bail!("its wiki id {id:?} isn't a single folder name");
     }
-    let wikis = home
-        .parent()
-        .and_then(Path::parent)
+    let wikis = kitchen_root(home)
         .context("invalid kitchen home")?
         .join("wiki");
     let path = wikis.join(id);
@@ -657,10 +660,7 @@ pub fn check_deletable(root: &Path, home: &Path) -> Result<PathBuf> {
 /// older kitchen's folder is moved out first, and a kitchen whose inside wiki can't be moved is
 /// kept.
 pub fn forget(home: &Path) -> Result<usize> {
-    let root = home
-        .parent()
-        .and_then(Path::parent)
-        .context("invalid kitchen home")?;
+    let root = kitchen_root(home).context("invalid kitchen home")?;
     let home = check_deletable(root, home)?;
     let inside = home.join("wiki");
     if fs::symlink_metadata(&inside).is_ok_and(|meta| meta.is_dir()) {

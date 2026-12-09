@@ -204,6 +204,13 @@ kitchen while an agent sits at that prompt can make Claude write `disabledMcpjso
 A kitchen that kept claude.ai connectors to the sous with the old `.mcp.kitchen.json` setting `"connectors": "sous"`
 should now set `"disableClaudeAiConnectors": true` in `cooks.claude.settings`.
 
+## Code review
+
+By default the sous reviews each chunk with a `reviewer` cook. To have it run the knightwatch CLI
+instead, put `review = "knightwatch"` in `~/.kitchen/config.toml` (`$KITCHEN_HOME/config.toml`); `"cooks"` is the
+default. It is read from that global file only, for every kitchen, when the sous launches. Reviewer cooks still review
+specs. Kitchen doesn't install knightwatch: without it the sous says so and stops reviewing.
+
 ## Build from source
 
 ```sh

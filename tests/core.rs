@@ -2980,6 +2980,9 @@ fn suspend_stops_agents_and_preserves_conversations_notes_and_queue() {
     let k = Kitchen::new();
     let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
     k.open();
+    let prompt = k.instance().join("plugin/roles/sous.md");
+    let before_review = fs::read_to_string(&prompt).unwrap();
+    assert!(before_review.contains("Review is one `reviewer` ticket"));
     k.call(&["hire", "claude"]);
     k.call(&["hire", "codex", "--backend", "codex"]);
     k.wait(|s| agent(s, "claude")["ready"] == true && agent(s, "codex")["ready"] == true);
@@ -3046,6 +3049,20 @@ fn suspend_stops_agents_and_preserves_conversations_notes_and_queue() {
             .iter()
             .any(|r| r["method"] == "thread/archive")
     );
+    // A malformed review setting refuses the open before any cook restarts.
+    let global = k.home.path().join("config.toml");
+    fs::write(&global, "review = \"reviewers\"\n").unwrap();
+    let refused = k
+        .command()
+        .args(["open", "--resume", "--detach"])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    let status = k.call(&["status"]);
+    for a in status["agents"].as_array().unwrap() {
+        assert_eq!(a["state"], "exited", "{a}");
+    }
+    fs::write(&global, "review = \"knightwatch\"\n").unwrap();
     k.call(&["open", "--resume", "--detach"]);
     let after = k.wait(|s| {
         ["sous", "claude", "codex"]
@@ -3057,6 +3074,11 @@ fn suspend_stops_agents_and_preserves_conversations_notes_and_queue() {
                 .iter()
                 .any(|r| r["ticket"] == queued && r["outcome"] == "completed")
     });
+    let review = fs::read_to_string(prompt).unwrap();
+    assert!(review.contains("knightwatch review branch --head <sha>"));
+    assert!(!review.contains("Review is one `reviewer` ticket"));
+    assert!(!review.contains("{review}"));
+    assert!(review.contains("A `reviewer` ticket checks the spec first"));
     for name in ["sous", "claude", "codex"] {
         assert_eq!(
             agent(&after, name)["session"],
