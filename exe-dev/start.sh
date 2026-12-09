@@ -5,7 +5,8 @@ if [ "$(id -u)" = 0 ]; then exec runuser -u kitchen -- "$0" "$@"; fi
 : "${PLOW_API_BASE:?missing: launch this image from Plow, which sets PLOW_API_BASE to the Plow proxy of the VM}"
 mkdir -p "$HOME/work" && cd "$HOME/work"
 
-# Turns plow's MCP server and three plugins off for Claude cooks. The owner's own file wins.
+# Stages cook defaults (plow's MCP server and three plugins off) for a kitchen release that reads .kitchen.json;
+# today's kitchen ignores the file. The owner's own file wins.
 [ -e .kitchen.json ] || cp /opt/kitchen-exe/kitchen.json .kitchen.json
 
 # plow's MCP server and plugin for ~/work only: the sous here is the session that receives the agent's chats.

@@ -7,9 +7,7 @@
           "switchboard@switchboard": false,
           "cc-plugin-you-should-know@builtin": false
         },
-        "permissions": {
-          "deny": ["mcp__plow"]
-        }
+        "deniedMcpServers": [{"serverName": "plow"}]
       }
     }
   }
