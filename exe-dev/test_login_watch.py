@@ -18,6 +18,7 @@ class LoginWatch(unittest.TestCase):
         self.td = tempfile.TemporaryDirectory()
         self.addCleanup(self.td.cleanup)
         w.CREDS = Path(self.td.name) / ".credentials.json"
+        w.LATCH_MARK = Path(self.td.name) / ".latch-offer"
 
     def status(self, out):
         return mock.patch.object(w.subprocess, "run", return_value=mock.Mock(stdout=out))
@@ -163,6 +164,57 @@ class LoginWatch(unittest.TestCase):
         out = (b"Browser didn't open? Use the url below:\r\n\x1b]8;;" + url.encode() + b"\x07" + url[:40].encode()
                + b"\r\n" + url[40:].encode() + b"\x1b]8;;\x07\r\nPaste code here if prompted >")
         self.assertEqual(url, w.link_of(out))
+
+    def latch(self, *answers):
+        """A fake `latch status` giving each answer in turn: hosts to list, or an exit code; plus the texts sent."""
+        answers, sent = list(answers), []
+
+        def run(args, **kw):
+            self.assertEqual(["latch", "status"], args)
+            a = answers.pop(0)
+            if isinstance(a, int):
+                return mock.Mock(returncode=a, stdout='{"error":"unreachable"}')
+            return mock.Mock(returncode=0, stdout=json.dumps({"hosts": a}))
+        return (mock.patch.object(w.subprocess, "run", side_effect=run),
+                mock.patch.object(w, "text", side_effect=lambda chat, body: sent.append((chat, body))),
+                mock.patch.object(w, "home_chat", return_value="home"), sent)
+
+    def test_an_owner_with_a_machine_connected_gets_no_latch_text(self):
+        run, text, home, sent = self.latch([{"name": "cloud", "online": True}, {"name": "mac", "online": True}])
+        with run, text, home:
+            w.offer_latch("home")
+            w.follow_latch()
+        self.assertEqual([], sent)
+
+    def test_the_latch_offer_is_sent_once_ever(self):
+        run, text, home, sent = self.latch([{"name": "cloud", "online": True}, {"name": "mac", "online": False}])
+        with run, text, home:
+            w.offer_latch("home")
+            w.offer_latch("home")  # a later login, or a restart
+        self.assertEqual([("home", w.LATCH_OFFER)], sent)
+
+    def test_a_machine_that_connects_after_the_offer_is_confirmed_once(self):
+        run, text, home, sent = self.latch(None, [], [{"name": "studio", "online": True}])
+        with run, text, home:
+            w.offer_latch("home")
+            w.follow_latch()
+            w.follow_latch()
+            w.follow_latch()  # done: latch isn't asked again
+        self.assertEqual([("home", w.LATCH_OFFER), ("home", "Connected to studio. I can use it when you ask.")], sent)
+
+    def test_no_latch_text_when_latch_fails(self):
+        run, text, home, sent = self.latch(3, 1, [])
+        with run, text, home:
+            w.offer_latch("home")
+            w.offer_latch("home")
+            w.offer_latch("home")
+        self.assertEqual([("home", w.LATCH_OFFER)], sent)  # failures sent nothing and left the offer for later
+        run, text, home, sent = self.latch(4)
+        with run, text, home:
+            w.follow_latch()
+        self.assertEqual([], sent)
+        with mock.patch.object(w.subprocess, "run", side_effect=w.subprocess.TimeoutExpired("latch", 60)):
+            self.assertIsNone(w.latch_host())
 
 
 if __name__ == "__main__":

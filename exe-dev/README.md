@@ -36,6 +36,11 @@ pastes there is typed into Claude, never texted or logged. After 10 minutes with
 waits for their next text before polling again. When Plow answers that the link expired or was used, it texts a
 fresh one.
 
+After the "Logged in." text it runs `latch status`. If no machine but `cloud` is online, it texts the owner one
+optional offer to set up Latch, then checks every 3 minutes for 24 hours and texts "Connected to NAME." once when a
+machine comes online. `~/.latch-offer` records this, so neither text repeats after a restart. When latch fails it
+texts nothing.
+
 ## Test
 
 1. Text "Let's cook" to Plow's main number. Text the new agent's line, approve the link, paste the code into the

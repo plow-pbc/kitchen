@@ -30,6 +30,13 @@ FRESH = "That link expired. Paste the code here instead: {secret_url}"
 GONE = object()  # a secret link that expired or was spent
 ANSI = re.compile(rb"\x1b\][^\x07]*\x07|\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][0-9A-Za-z]")
 OSC_LINK = re.compile(rb"\x1b\]8;[^;]*;(https://[^\x07\x1b]+)(?:\x07|\x1b\\)")
+LATCH_MARK = Path.home() / ".latch-offer"  # "offered" while waiting for a machine to connect, then "done"
+LATCH_EVERY = 3 * 60
+LATCH_WAIT = 24 * 3600
+LATCH_OFFER = ("Optional: want me to be able to use your Mac's browser and apps for you? Set up Latch at "
+               "https://plow.co/latch. I'll only act there when it matches what you've asked me, and you can "
+               "always say no.")
+LATCH_CONNECTED = "Connected to {host}. I can use it when you ask."
 
 
 def log(msg):
@@ -118,6 +125,51 @@ def messages(chat):
 
 def text(chat, body):
     plow("chat", "send", chat, body)
+
+
+def latch_host():
+    """The name of an online machine the owner connected through latch, "" if none, None if latch can't say."""
+    env = {**os.environ, "LATCH_STATE_DIR": os.environ.get("LATCH_STATE_DIR") or str(Path.home() / ".latch")}
+    try:
+        ran = subprocess.run(["latch", "status"], capture_output=True, text=True, timeout=60, env=env)
+        if ran.returncode:
+            return None
+        hosts = json.loads(ran.stdout).get("hosts") or []
+        online = [h.get("name") or "your machine" for h in (hosts.values() if isinstance(hosts, dict) else hosts)
+                  if h.get("online") and h.get("name") != "cloud"]
+        return online[0] if online else ""
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return None
+
+
+def offer_latch(chat):
+    """Once ever: offer latch to an owner with no machine connected yet."""
+    if LATCH_MARK.exists():
+        return
+    host = latch_host()
+    try:
+        if host == "":
+            text(chat, LATCH_OFFER)
+        if host is not None:
+            LATCH_MARK.write_text("offered" if host == "" else "done")
+    except OSError as e:
+        log(f"latch offer failed ({e})")
+
+
+def follow_latch():
+    """For LATCH_WAIT after the offer: texts once when the owner's first machine connects."""
+    try:
+        if LATCH_MARK.read_text() != "offered":
+            return
+        if time.time() - LATCH_MARK.stat().st_mtime > LATCH_WAIT:
+            LATCH_MARK.write_text("done")
+            return
+        host = latch_host()
+        if host:
+            text(home_chat(), LATCH_CONNECTED.format(host=host))
+            LATCH_MARK.write_text("done")
+    except OSError as e:
+        log(f"latch check failed ({e})")
 
 
 def read_until(fd, done, seconds):
@@ -231,6 +283,7 @@ def relogin(chat):
             stop(pid, fd)
         if b"loginsuccessful" in screen:
             text(chat, "Logged in. I'm ready.")
+            offer_latch(chat)
             return True
         log("that code did not log in")
     text(chat, "I couldn't log in after a few tries. Text me anything and I'll send a new link.")
@@ -270,6 +323,7 @@ def problem():
 
 
 def main():
+    latch_due = 0
     while True:
         why = problem()
         if why:
@@ -278,6 +332,9 @@ def main():
                 log("logged in" if relogin(home_chat()) else "not logged in yet; checking again")
             except (OSError, RuntimeError) as e:
                 log(f"login by text failed ({e}); checking again")
+        if time.time() >= latch_due:
+            follow_latch()
+            latch_due = time.time() + LATCH_EVERY
         time.sleep(EVERY)
 
 
