@@ -78,12 +78,11 @@ pub fn resolve(root: &Path, project: &Path) -> Result<Effective> {
 /// Settings for the kitchen at `home`. A worktree kitchen reads its source checkout's project
 /// file, as it does the open and close scripts.
 pub fn for_kitchen(home: &Path) -> Result<Effective> {
-    let project = crate::project::read(home)?;
     let root = home
         .parent()
         .and_then(Path::parent)
         .context("invariant: a kitchen lives in <root>/kitchens/<id>")?;
-    resolve(root, &project.source.unwrap_or(project.cwd))
+    resolve(root, crate::project::read(home)?.config_folder())
 }
 
 fn read(path: &Path) -> Result<Option<File>> {

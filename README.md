@@ -156,29 +156,48 @@ A change applies to agents that start after it: a new kitchen's sous, newly hire
 `kitchen suspend`, then `kitchen open --resume`. `kitchen config` shows which file set it, and `kitchen status` shows
 any agent set to `yolo`.
 
-## MCP servers
+## What agents get
 
-A folder's `.mcp.json` is for the sous only. To give Claude cooks servers too, put `.mcp.kitchen.json` beside it in
-the kitchen's folder, in the same format plus an optional `kitchen` level per server: absent gives it to every cook,
-`"request"` only to cooks hired with `kitchen hire NAME --mcp a,b`, `"sous"` to the sous alone, and `"off"` to nobody.
-The sous gets every server that isn't `off`, so a folder can keep all its servers in `.mcp.kitchen.json` and need no
-`.mcp.json`. claude.ai connectors are off for every agent, the sous included, unless `kitchen.connectors` is
-`"sous"`, `"everyone"` or `"request"` (granted as `--mcp connectors`).
+Each agent gets what its CLI gives the folder it works in: your settings, the folder's project and local settings,
+installed plugins, `.mcp.json` servers and claude.ai connectors. To add or take away something for the sous or the
+cooks, put `.kitchen.json` in the kitchen's folder (for `kitchen open NAME`, the checkout you ran it in). Each role
+has a `claude` block, whose `settings` are Claude's own settings, passed for that launch only; your saved config is
+never written. Codex and agy cooks don't read the file yet:
 
 ```json
 {
-  "mcpServers": {
-    "docs-search": { "command": "docs-search", "args": ["--stdio"] },
-    "finances": { "type": "http", "url": "https://example.com/mcp", "kitchen": "request" }
+  "sous": {
+    "claude": {
+      "pluginDirs": ["tools/sous-plugin"],
+      "mcpServers": { "finances": { "type": "http", "url": "https://example.com/mcp" } }
+    }
   },
-  "kitchen": { "connectors": "sous" }
+  "cooks": {
+    "claude": {
+      "settings": {
+        "enabledPlugins": { "texts@example-marketplace": false },
+        "deniedMcpServers": [{ "serverName": "mail-archive" }],
+        "disableClaudeAiConnectors": true,
+        "env": { "LOG_LEVEL": "debug" }
+      }
+    }
+  }
 }
 ```
 
-A server the file names stays off for an agent that doesn't get it, even if Claude also has it at user or local
-scope; servers the file doesn't name still load from there. So move a sensitive server, such as a mail archive, into
-one of the two files and out of Claude's own registrations. To take a server away, set it to `off`: deleting it makes
-its name unmanaged again. Agents read the file when they launch.
+`pluginDirs` load plugin folders (relative to the kitchen folder) without installing them, `mcpServers` adds servers
+in the `.mcp.json` format, and environment variables go in Claude's own `settings.env`. Agents read the file each
+time they launch, and one that isn't valid JSON of this shape stops the launch. Kitchen's own settings, such as its
+`statusLine` and permission rules, go over the file's.
+
+If the folder has a `.mcp.json`, set `"enableAllProjectMcpServers": true` in both roles' `settings`. Without it, a cook
+in a folder with unapproved `.mcp.json` servers stops at Claude's approval prompt and its hire times out (`kitchen peek`
+shows the prompt). To keep a server from a role, also list it in that role's `"disabledMcpjsonServers"`. Closing a
+kitchen while an agent sits at that prompt can make Claude write `disabledMcpjsonServers` to the folder's
+`.claude/settings.local.json`, which then applies to the sous too.
+
+A kitchen that kept claude.ai connectors to the sous with the old `.mcp.kitchen.json` setting `"connectors": "sous"`
+should now set `"disableClaudeAiConnectors": true` in `cooks.claude.settings`.
 
 ## Build from source
 

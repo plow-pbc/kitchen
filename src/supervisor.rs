@@ -472,7 +472,6 @@ impl Supervisor {
             model,
             effort,
             permissions,
-            mcp,
         } = profile;
         if role != "sous" && !claude::has_role(role)? {
             bail!("unknown role: {role}; choose eng, reviewer, qa or _default (kitchen roles)");
@@ -503,7 +502,6 @@ impl Supervisor {
             transcript: None,
             imported: false,
             reported_turns: None,
-            mcp,
         };
         let hired = adapter(&mut self.claude, &mut self.codex, &mut self.agy, backend).hire(
             &self.home,
@@ -634,7 +632,6 @@ impl Supervisor {
                 model: old.model.clone(),
                 effort: old.effort.clone(),
                 permissions: old.permissions,
-                mcp: old.mcp.clone(),
             },
         );
         match fresh {
@@ -797,7 +794,6 @@ impl Supervisor {
                         model: model.clone(),
                         effort: effort.clone(),
                         permissions,
-                        mcp: vec![],
                     },
                 )?;
                 self.opened(result)
@@ -809,24 +805,12 @@ impl Supervisor {
                 cwd,
                 model,
                 effort,
-                mcp,
             } => {
                 if name == "sous" {
                     bail!("sous is reserved");
                 }
                 if !self.state.agents.contains_key("sous") {
                     bail!("open the kitchen first");
-                }
-                if !mcp.is_empty() {
-                    if *backend != Backend::Claude {
-                        bail!(
-                            "--mcp is for Claude cooks only; {backend:?} cooks don't get .mcp.kitchen.json"
-                        );
-                    }
-                    let catalog = crate::mcp::read(&crate::project::read(&self.home)?.cwd)?;
-                    if let Some(reason) = mcp.iter().find_map(|n| catalog.refuse_grant(n)) {
-                        bail!("can't grant that: {reason}");
-                    }
                 }
                 self.add(
                     name,
@@ -838,7 +822,6 @@ impl Supervisor {
                         model: model.clone(),
                         effort: effort.clone(),
                         permissions: settings::for_kitchen(&self.home)?.permissions,
-                        mcp: mcp.clone(),
                     },
                 )
             }
@@ -970,14 +953,6 @@ impl Supervisor {
                         }
                         if a.permissions != Permissions::Auto {
                             row["permissions"] = json!(a.permissions);
-                        }
-                        if !a.mcp.is_empty() {
-                            row["mcp"] = json!(a.mcp);
-                            let catalog = crate::project::read(&self.home).and_then(|p| crate::mcp::read(&p.cwd));
-                            let dropped: Vec<_> = a.mcp.iter().filter(|n| catalog.as_ref().is_ok_and(|c| c.refuse_grant(n).is_some())).collect();
-                            if !dropped.is_empty() {
-                                row["mcp_dropped"] = json!(dropped);
-                            }
                         }
                         row
                     }).collect();
@@ -2116,7 +2091,6 @@ struct Profile {
     model: Option<String>,
     effort: Option<String>,
     permissions: Permissions,
-    mcp: Vec<String>,
 }
 /// The host `state` keeps its agents in: the one its first agent was saved with, tmux for a
 /// kitchen saved before that was kept, else the settings' choice.
