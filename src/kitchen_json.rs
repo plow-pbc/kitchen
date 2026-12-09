@@ -2,7 +2,7 @@
 //! cooks, layered on what Claude already gives the folder for one launch. Without the file
 //! kitchen adds nothing about an agent's tools.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::path::PathBuf;
@@ -39,7 +39,16 @@ pub fn read(folder: &std::path::Path) -> Result<File> {
     match std::fs::read_to_string(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(File::default()),
         Err(e) => Err(e).with_context(|| path.display().to_string()),
-        Ok(text) => serde_json::from_str(&text).with_context(|| path.display().to_string()),
+        // A type error quotes the rejected value, which may be a secret, so only its place is given.
+        Ok(text) => serde_json::from_str(&text).map_err(|e| match e.classify() {
+            serde_json::error::Category::Data => anyhow!(
+                "{}: invalid type or shape at line {} column {}",
+                path.display(),
+                e.line(),
+                e.column()
+            ),
+            _ => anyhow!("{}: {e}", path.display()),
+        }),
     }
 }
 

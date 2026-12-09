@@ -982,9 +982,10 @@ fn a_kitchen_json_that_isnt_json_of_its_shape_stops_a_launch_naming_it() {
     k.open();
     for (text, error) in [
         (&b"{not json"[..], "key must be a string"),
+        // The rejected value, here a misplaced secret, stays out of the error.
         (
-            br#"{"cooks":{"claude":{"settings":[]}}}"#,
-            "invalid type: sequence",
+            br#"{"cooks":{"claude":{"settings":"sk-SECRET"}}}"#,
+            "invalid type or shape at line 1 column 42",
         ),
         (b"\xff", "valid UTF-8"),
     ] {
@@ -992,20 +993,30 @@ fn a_kitchen_json_that_isnt_json_of_its_shape_stops_a_launch_naming_it() {
         let out = k.command().args(["hire", "cook"]).output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            !out.status.success() && stderr.contains(".kitchen.json: ") && stderr.contains(error),
+            !out.status.success()
+                && stderr.contains(".kitchen.json: ")
+                && stderr.contains(error)
+                && !stderr.contains("SECRET"),
             "{stderr}"
         );
     }
 }
 
 #[test]
-fn the_kitchen_home_is_made_owner_only() {
+fn launch_files_sit_in_an_owner_only_folder() {
     use std::os::unix::fs::PermissionsExt;
     let k = Kitchen::new();
-    fs::set_permissions(k.home.path(), fs::Permissions::from_mode(0o755)).unwrap();
-    k.call(&["ls"]);
-    let mode = fs::metadata(k.home.path()).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o700);
+    fs::set_permissions(k.home.path(), fs::Permissions::from_mode(0o750)).unwrap();
+    k.open();
+    let s = k.wait(|s| agent(s, "sous")["ready"] == true);
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let settings = launch_args(&k, agent(&s, "sous"))
+        .windows(2)
+        .find(|w| w[0] == "--settings")
+        .map(|w| PathBuf::from(&w[1]))
+        .unwrap();
+    assert_eq!(mode(settings.parent().unwrap()), 0o700);
+    assert_eq!(mode(k.home.path()), 0o750);
 }
 
 #[test]

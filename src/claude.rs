@@ -391,6 +391,8 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     let project = crate::project::read(home)?;
     let dir = home.join("agents").join(execution);
     fs::create_dir_all(&dir)?;
+    // Its settings and MCP config can carry credentials from .kitchen.json.
+    fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
     let env_home = env::var_os("HOME").map(PathBuf::from);
     if let Some(user) = &env_home {
         link_company_skills(home, user)?;
