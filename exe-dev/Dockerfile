@@ -9,20 +9,18 @@ COPY exe-dev/start.sh exe-dev/login-watch.py exe-dev/kitchen.json /opt/kitchen-e
 COPY --chown=kitchen:kitchen exe-dev/CLAUDE.md /home/kitchen/work/CLAUDE.md
 USER kitchen
 ENV PATH=/home/kitchen/.local/bin:$PATH
-# Claude Code updates itself; kitchen and latch are their latest releases, from installers that check the release's
-# checksums. latch is client-only and holds no login: on the VM its first command signs in as the agent by itself.
+# Claude Code updates itself; kitchen, plow and latch are their latest releases, from installers that check the
+# release's checksums. latch is client-only and holds no login: on the VM its first command signs in as the agent by itself.
 # Skipping Claude's first-run screens lets the sous start at once.
-# The plow and latch installers must match these checksums before they run; latch's is the same for every release.
-# TODO: install the latest plow once its installer takes no tag.
-ARG PLOW_TAG=plow-v0.1.0-5
-ARG PLOW_INSTALL_SHA256=15da3260227de6bde086ead194359041c7809016d0bc4527c224530e4b146b85
+# The plow and latch installers must match these checksums before they run; each is the same for every release.
+ARG PLOW_INSTALL_SHA256=a1bbda59a79df3679632f53e75ebc8f80fa19afaa549eef734c4d925c66ecf42
 ARG LATCH_INSTALL_SHA256=09d55abeb4546342c560c46032c9b6b8329247a99f9ad23c25a7c8e6ac247f72
 RUN curl -fsSL https://claude.ai/install.sh | bash \
     && curl -fsSL https://github.com/plow-pbc/kitchen/releases/latest/download/install.sh | sh \
     && test -x "$HOME/.local/bin/kitchen" \
-    && curl -fsSL "https://releases.plow.co/latch-cli/releases/$PLOW_TAG/install.sh" -o /tmp/plow-install.sh \
+    && curl -fsSL https://releases.plow.co/latch-cli/plow/install.sh -o /tmp/plow-install.sh \
     && echo "$PLOW_INSTALL_SHA256  /tmp/plow-install.sh" | sha256sum -c - \
-    && sh /tmp/plow-install.sh "$PLOW_TAG" && rm /tmp/plow-install.sh && test -x "$HOME/.local/bin/plow" \
+    && sh /tmp/plow-install.sh && rm /tmp/plow-install.sh && test -x "$HOME/.local/bin/plow" \
     && curl -fsSL https://releases.plow.co/latch-cli/install.sh -o /tmp/latch-install.sh \
     && echo "$LATCH_INSTALL_SHA256  /tmp/latch-install.sh" | sha256sum -c - \
     && sh /tmp/latch-install.sh --client-only --no-login && rm /tmp/latch-install.sh \
