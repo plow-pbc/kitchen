@@ -17,6 +17,7 @@ terminal unless detached; `attach` takes over the terminal without printing JSON
 - `kitchen hire eng`: start a cook. Use `kitchen hire --help` for options.
 - A cook gets the plugins, MCP servers and connectors its CLI gives its folder; `.kitchen.json` in the kitchen folder adds or removes them per role for Claude agents at each launch (see the kitchen README).
 - `kitchen ticket eng "Implement the assigned change and report the result."`: queue a ticket, even before the cook is ready.
+- For agy cooks, the `cooks.agy` block of `.kitchen.json` adds agy settings, plugin folders and MCP servers at each launch.
 - `kitchen roles`: list roles; the default is `_default`.
 - `kitchen ls`: list known kitchens and running supervisors; a kitchen's `attach_command` attaches it from any folder, and is null while it is stopped or before any agent runs in the background.
 - `kitchen status`: agent state, active tickets and how long they have been open, unread reports, and context use. `kitchen status --full` includes history.

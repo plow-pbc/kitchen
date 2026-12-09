@@ -479,13 +479,7 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
             .args
             .extend(["--plugin-dir".into(), plugin.display().to_string()]);
     }
-    let servers = &overlay.mcp_servers;
-    if !servers.is_empty() {
-        let path = dir.join("mcp.json");
-        fs::write(
-            &path,
-            serde_json::to_vec_pretty(&json!({"mcpServers": servers}))?,
-        )?;
+    if let Some(path) = overlay.write_mcp_config(dir.join("mcp.json"))? {
         launch
             .args
             .extend(["--mcp-config".into(), path.display().to_string()]);
