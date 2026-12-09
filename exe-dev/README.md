@@ -59,4 +59,5 @@ built, from their own installers; only the plow and latch installer scripts are 
 can reuse Docker's cached layer and keep old versions: `docker build --no-cache -f exe-dev/Dockerfile .` refreshes
 them.
 On the VM, latch's first command signs in as the agent with no `latch login`; there is no default host, so each
-call names one with `--host NAME`, and browser use prefers `--engine chrome` on the host.
+command that runs on a host (such as `browser` or `exec`) names one with `--host NAME`, and browser use prefers
+`--engine chrome` on the host. Account-wide commands such as `latch status`, which `login-watch.py` runs, need no host.
