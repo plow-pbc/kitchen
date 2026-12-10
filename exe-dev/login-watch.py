@@ -233,21 +233,24 @@ def stop(pid, fd):
     os.close(fd)
 
 
-def wait_for_code(chat, link):
-    """The code the owner pastes into a secret link, polled every POLL seconds. After NUDGE_AFTER with nothing,
-    one nudge, then no polling until the owner texts again. A link Plow calls expired or spent is replaced and
-    texted; texts that fail to send are sent again, from the first unsent one, before anything else."""
+def wait_for_code(chat, link, opening=()):
+    """Texts `opening`, then returns the code the owner pastes into a secret link, polled every POLL seconds.
+    After NUDGE_AFTER with nothing, one nudge, then no polling until the owner texts again. A link Plow calls
+    expired or spent is replaced and texted; texts that fail to send are sent again, from the first unsent one,
+    before anything else."""
     end = time.time() + CODE_WAIT
     minted, nudged, seen = time.time(), False, None  # seen: the chat at the nudge, until the owner texts
-    pending = []  # texts not sent yet, in order
+    pending = list(opening)  # texts not sent yet, in order
 
     def flush():
         while pending:
             text(chat, pending[0])
             pending.pop(0)
 
+    pause = 0  # the opening texts go out at once
     while time.time() < end:
-        time.sleep(POLL)
+        time.sleep(pause)
+        pause = POLL
         try:
             flush()
             if seen is not None:
@@ -276,10 +279,8 @@ def relogin(chat):
         pid, fd, url = start()
         try:
             link = secret_link()
-            for body in AGAIN if attempt else LOGGED_OUT:
-                text(chat, body.format(url=url, secret_url=link["url"]))
-            log(f"links texted (attempt {attempt + 1})")
-            code = wait_for_code(chat, link)
+            opening = [body.format(url=url, secret_url=link["url"]) for body in (AGAIN if attempt else LOGGED_OUT)]
+            code = wait_for_code(chat, link, opening)
             if not code:
                 return False
             # The code, then Enter on its own: in one write the Enter lands inside the pasted text.
