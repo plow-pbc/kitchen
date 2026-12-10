@@ -44,14 +44,25 @@ def log(msg):
     print(time.strftime("%H:%M:%S"), "login-watch:", msg, file=sys.stderr, flush=True)
 
 
+class PlowFailed(OSError):
+    """A failed `plow` command, with plow's error code when it printed one (such as repeat or outcome_unknown)."""
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
+
+
 def plow(*args):
     """A `plow` command's JSON answer; any failure is an OSError, as a network error would be."""
     try:
         ran = subprocess.run(["plow", *args], capture_output=True, text=True, timeout=90)
     except subprocess.TimeoutExpired as e:
-        raise OSError(f"plow {args[0]} {args[1]} timed out") from e
+        raise PlowFailed(f"plow {args[0]} {args[1]} timed out", "outcome_unknown") from e
     if ran.returncode:
-        raise OSError(f"plow {args[0]} {args[1]} failed: {ran.stdout.strip() or ran.stderr.strip()}")
+        try:  # plow reports a failure as one JSON line on stderr: {"error": {"code": ...}}
+            code = json.loads(ran.stderr.strip().splitlines()[-1])["error"]["code"]
+        except (ValueError, IndexError, KeyError, TypeError):
+            code = None
+        raise PlowFailed(f"plow {args[0]} {args[1]} failed: {ran.stdout.strip() or ran.stderr.strip()}", code)
     try:
         return json.loads(ran.stdout)
     except ValueError as e:
@@ -125,12 +136,20 @@ def messages(chat):
     return [{"id": m["uid"],
              "from_owner": m.get("direction") == "inbound" and (m.get("sender") or {}).get("type") == "member"
              and (m.get("sender") or {}).get("role") == "owner",
-             "body": m.get("body") or "", "at": m.get("created_at") or ""}
+             "outbound": m.get("direction") == "outbound", "body": m.get("body") or "", "at": m.get("created_at") or ""}
             for m in plow("chat", "read", chat).get("messages") or []]
 
 
 def text(chat, body):
-    plow("chat", "send", chat, body)
+    """Sends `body`. It counts as sent when Plow holds it as a repeat of the agent's last message, or when a send
+    whose outcome is unknown shows up as the agent's newest message; otherwise a failure raises."""
+    try:
+        plow("chat", "send", chat, body)
+    except PlowFailed as e:
+        mine = [m for m in messages(chat) if m["outbound"]] if e.code == "outcome_unknown" else []
+        if e.code != "repeat" and not (mine and max(mine, key=lambda m: m["at"])["body"] == body):
+            raise
+        log(f"plow chat send: {e.code}, already sent")
 
 
 def latch_hosts():

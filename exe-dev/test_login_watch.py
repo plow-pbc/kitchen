@@ -74,6 +74,26 @@ class LoginWatch(unittest.TestCase):
             with self.assertRaises(OSError):
                 w.text("cht_1", "hello")
 
+    def test_a_send_plow_held_as_a_repeat_or_recorded_counts_as_sent(self):
+        def failing(code):
+            return mock.Mock(returncode=1, stdout="", stderr=json.dumps({"error": {"code": code, "message": "m"}}))
+
+        def page(body):
+            return mock.Mock(returncode=0, stdout=json.dumps({"messages": [
+                {"uid": "m2", "direction": "outbound", "body": body, "created_at": "2026-12-10T18:00:02Z"},
+                {"uid": "m1", "direction": "outbound", "body": "older", "created_at": "2026-12-10T18:00:01Z"}]}))
+
+        for case, answers, sent in (("repeat", [failing("repeat")], True),
+                                    ("recorded", [failing("outcome_unknown"), page("hello")], True),
+                                    ("not recorded", [failing("outcome_unknown"), page("other")], False),
+                                    ("failed", [failing("failed")], False)):
+            with self.subTest(case=case), \
+                    mock.patch.object(w.subprocess, "run", side_effect=answers):
+                if sent:
+                    w.text("cht_1", "hello")
+                else:
+                    self.assertRaises(OSError, w.text, "cht_1", "hello")
+
     def answer(self, status, body=b""):
         r = mock.MagicMock(status=status)
         r.__enter__.return_value.status = status
@@ -155,13 +175,14 @@ class LoginWatch(unittest.TestCase):
             if len(sent) == 2:  # the Claude link: the rest follow from it, once it goes out
                 raise OSError("plow chat send failed")
 
-        with mock.patch.object(w, "start", return_value=(123, 45, "https://claude.ai/oauth")), \
+        with mock.patch.object(w, "start", return_value=(123, 45, "https://claude.ai/oauth")) as start, \
                 mock.patch.object(w, "stop"), mock.patch.object(w.os, "write"), mock.patch.object(w.time, "sleep"), \
                 mock.patch.object(w, "secret_link", side_effect=links), \
                 mock.patch.object(w, "fetch_secret", return_value="code"), mock.patch.object(w, "offer_latch"), \
                 mock.patch.object(w, "read_until", side_effect=lambda *a: next(screens)), \
                 mock.patch.object(w, "text", side_effect=send):
             self.assertTrue(w.relogin("chat"))
+        self.assertEqual(2, start.call_count)  # one Claude per code tried: the failed send kept its Claude and links
         self.assertEqual([
             "To get started, I'll need you to connect your Claude subscription using the link below.",
             "https://claude.ai/oauth",
