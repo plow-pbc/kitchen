@@ -60,7 +60,7 @@ enum Action {
         /// Start the sous in the kitchen's host, tmux or Rex, instead of this terminal; view it with kitchen attach sous.
         #[arg(long)]
         detach: bool,
-        /// With --detach, return once the sous starts instead of waiting for it to take tickets, so someone can finish Claude's first-run screens with kitchen attach sous; kitchen status shows whether it is ready. Run both in the opened folder (with kitchen open NAME, that worktree) or with --kitchen-id for that kitchen.
+        /// With --detach, return once the sous starts instead of waiting for it to take tickets, so someone can finish Claude's first-run screens with kitchen attach sous; kitchen status shows whether it is ready. Run both in the opened folder (with kitchen open NAME, that worktree) or with --kitchen-id for that kitchen; inside a kitchen agent, whose own kitchen comes first, use --kitchen-id.
         #[arg(long, requires = "detach")]
         no_wait: bool,
         /// Restore saved conversations and restart stopped agents.
