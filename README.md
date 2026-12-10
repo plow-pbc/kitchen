@@ -195,7 +195,9 @@ servers stops the hire, but a same-name entry in `config` merges with yours and 
 in the `.mcp.json` format, and environment variables go in Claude's own `settings.env`. Claude and agy agents read the
 file each time they launch; a resumed Codex cook keeps its hire's settings. A file that isn't valid JSON of this shape
 stops the launch or hire. Kitchen's own settings, such as its
-`statusLine` and permission rules, go over the file's.
+`statusLine` and permission rules, go over the file's. Kitchen also sets `env.BASH_MAX_TIMEOUT_MS` to `3600000`, so a
+Claude agent's Bash call may take an explicit timeout of up to an hour (the default stays 2 minutes); the file's
+`settings.env` can change it.
 
 For agy cooks, `settings` are agy's own `--settings` keys (with any other key agy won't start and the cook shows as
 exited), plugin folders are copied into the cook's workspace, and `mcpServers` become that workspace's

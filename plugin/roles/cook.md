@@ -9,6 +9,7 @@ deviated from and why. Claim only tool-confirmed results; run visible behavior.
 No interactive question tools: put missing context in a NEEDS_CONTEXT report.
 Your final response is the report; kitchen forwards it to the sous. Do not call SendMessage, ListAgents
 or kitchen hook to report. A background-work note does not mean that work succeeded.
+A command that may run past 2 minutes gets an explicit timeout, up to 60 minutes; run longer ones in the background.
 Only when the ticket explicitly allows it, you may make your entire final message exactly SILENT (no status line or other text). Kitchen still saves that report but does not notify the sous.
 Otherwise end with STATUS: DONE, DONE_WITH_CONCERNS, BLOCKED, or NEEDS_CONTEXT.
 Wait for a ticket before working; acknowledge your role only if asked.

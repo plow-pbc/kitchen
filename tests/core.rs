@@ -863,7 +863,7 @@ fn kitchen_json_layers_each_role_its_own_claude_overlay() {
         k.cwd.join(".kitchen.json"),
         r#"{
           "sous": {"claude": {
-            "settings": {"enabledPlugins": {"helper@market": true}},
+            "settings": {"enabledPlugins": {"helper@market": true}, "env": {"BASH_MAX_TIMEOUT_MS": "600000"}},
             "pluginDirs": ["tools/sous-plugin"],
             "mcpServers": {"ledger": {"type": "http", "url": "http://localhost:1", "headers": {"A": "${TOKEN}"}}}}},
           "cooks": {"claude": {
@@ -909,12 +909,18 @@ fn kitchen_json_layers_each_role_its_own_claude_overlay() {
         [folder.join("tools/cook-plugin").display().to_string()]
     );
     assert!(!launch_args(&k, agent(&s, "cook")).contains(&"--mcp-config".into()));
+    // Bash calls may run up to an hour unless the file says otherwise, as it does for the sous.
+    assert_eq!(
+        cook["env"],
+        json!({"BASH_MAX_TIMEOUT_MS": "3600000", "SETTINGS_SECRET": "s"})
+    );
     // Kitchen's own settings go over the file's.
     let status = cook["statusLine"]["command"].as_str().unwrap();
     assert!(status.ends_with(" statusline"), "{status}");
     // The sous gets its own overlay and none of the cooks'.
     let sous = launch_settings(&k, agent(&s, "sous"));
     assert_eq!(sous["enabledPlugins"], json!({"helper@market": true}));
+    assert_eq!(sous["env"], json!({"BASH_MAX_TIMEOUT_MS": "600000"}));
     assert!(sous.get("deniedMcpServers").is_none(), "{sous}");
     assert_eq!(
         extra_plugin_dirs(&k, agent(&s, "sous")),
@@ -989,7 +995,8 @@ fn without_kitchen_json_agents_get_what_claude_gives_the_folder() {
     for name in ["sous", "cook"] {
         let settings = launch_settings(&k, agent(&s, name));
         let keys: Vec<_> = settings.as_object().unwrap().keys().cloned().collect();
-        assert_eq!(keys, ["permissions", "statusLine"], "{name}");
+        assert_eq!(keys, ["env", "permissions", "statusLine"], "{name}");
+        assert_eq!(settings["env"], json!({"BASH_MAX_TIMEOUT_MS": "3600000"}));
         assert_eq!(settings["permissions"].as_object().unwrap().len(), 1);
         let args = launch_args(&k, agent(&s, name));
         for flag in ["--mcp-config", "--strict-mcp-config"] {

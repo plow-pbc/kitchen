@@ -405,8 +405,10 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     }
     let overlay = crate::kitchen_json::read(project.config_folder())?;
     let overlay = overlay.claude(name == "sous");
-    // Kitchen's own settings go over the file's.
-    let mut settings = Value::Object(overlay.settings.clone());
+    // A long command such as a review may take its Bash call up to an hour, as an explicit timeout;
+    // the file can change that. Kitchen's own settings go over the file's.
+    let mut settings = json!({"env":{"BASH_MAX_TIMEOUT_MS":"3600000"}});
+    crate::kitchen_json::merge(&mut settings, Value::Object(overlay.settings.clone()));
     crate::kitchen_json::merge(
         &mut settings,
         json!({"permissions":{"allow":allow}, "statusLine":{"type":"command","command":format!("{} statusline",platform::quote(&home.join("bin/kitchen").to_string_lossy()))}}),
