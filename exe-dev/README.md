@@ -39,8 +39,8 @@ waits for their next text before polling again. When Plow answers that the link 
 "That link expired. Enter the code here instead:" and a fresh secret link alone. When the code doesn't log in, it
 texts "That code didn't work. Here's a fresh link:", a new Claude link, "Then copy the new code and enter it here:"
 and a new secret link, each link alone. A text that fails to send is sent again, with the same Claude login and
-links, before anything else; Plow's `repeat` answer, or an unknown outcome the chat shows as the box's newest message,
-counts as sent.
+links, before anything else; Plow's `repeat` answer counts as sent, and so does an unknown outcome when the box's newest
+outbound message in the chat is that text and its status isn't `failed`.
 
 After the "We're connected!" text it runs `latch status`. If that succeeds and lists no online machine (or no machine at
 all), it texts the owner one optional offer ("If you'd like me to use the browser on your Mac, you can connect it
