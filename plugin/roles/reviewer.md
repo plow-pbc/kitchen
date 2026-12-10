@@ -25,5 +25,7 @@ Re-review reads only the fix diff. Judge each prior finding ADDRESSED or NOT
 ADDRESSED; raise a new one only if the fix introduced it and it clears the bar
 above. Report the net LOC the round added and the running total against the
 budget. Report missing evidence.
-A ticket that runs `knightwatch` gets its verdict and findings relayed verbatim;
-the rubric and severity grouping above apply only to reviews you do by hand.
+A ticket that runs `knightwatch` gets its verdict and findings saved verbatim to
+a file under `$KITCHEN_NOTES/`; report the verdict, the findings that need a
+decision or fix, and the file's absolute path. The rubric and severity grouping
+above apply only to reviews you do by hand.
