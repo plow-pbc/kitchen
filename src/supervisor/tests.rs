@@ -1399,9 +1399,18 @@ fn claude_from_before_the_mod_waits_for_its_check_in() {
     s.tick().unwrap();
     assert!(mailbox.is_dir() && !mailbox.join("t1.json").exists());
     assert!(!s.state.agents["eng"].ready);
+    // Past its startup deadline (say, held on Claude's first-run screens) it is blocked; a late
+    // check-in clears that and delivers its queue.
+    s.state.agents.get_mut("eng").unwrap().startup_deadline = Some(0);
+    s.tick().unwrap();
+    let eng = &s.state.agents["eng"];
+    assert_eq!(eng.blocked.as_ref().map(|b| b.id.as_str()), Some("startup"));
+    assert!(!mailbox.join("t1.json").exists());
     fs::write(mailbox.join("ready"), "").unwrap();
     s.tick().unwrap();
     s.tick().unwrap();
+    let eng = &s.state.agents["eng"];
+    assert!(eng.ready && eng.blocked.is_none(), "{:?}", eng.blocked);
     assert!(mailbox.join("t1.json").exists());
     // A sous that never checks in says so in its statusline.
     let mut sous = s.state.agents["eng"].clone();

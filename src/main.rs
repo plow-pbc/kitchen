@@ -60,6 +60,9 @@ enum Action {
         /// Start the sous in the kitchen's host, tmux or Rex, instead of this terminal; view it with kitchen attach sous.
         #[arg(long)]
         detach: bool,
+        /// With --detach, return once the sous starts instead of waiting for it to take tickets, so someone can finish Claude's first-run screens with kitchen attach sous; kitchen status shows whether it is ready. Run both in the opened folder (with kitchen open NAME, that worktree) or with --kitchen-id for that kitchen.
+        #[arg(long, requires = "detach")]
+        no_wait: bool,
         /// Restore saved conversations and restart stopped agents.
         #[arg(long)]
         resume: bool,
@@ -309,10 +312,15 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
     let mut warnings = Vec::new();
     let mut extra = serde_json::Map::new();
     let mut stopped = None;
+    let wait_for_check_in = matches!(
+        cli.command,
+        Action::Hire { .. } | Action::Open { no_wait: false, .. }
+    );
     let request = match cli.command {
         Action::Open {
             name: _,
             detach,
+            no_wait: _,
             resume,
             model,
             effort,
@@ -515,7 +523,7 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
     if request == Request::ScheduleLs {
         return output(&response["schedules"]);
     }
-    if matches!(request, Request::Hire { .. } | Request::Open { .. })
+    if wait_for_check_in
         && response["launch"].is_null()
         && response.get("attach").is_none()
         && response["already_running"] != true

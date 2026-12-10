@@ -402,6 +402,23 @@ fn plain_process_roundtrip_queue_replay_and_nested_hooks() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("UNSUPPORTED"));
 }
+/// open --detach --no-wait returns while the sous still sits on Claude's first-run screens; it
+/// becomes ready once it gets past them. --no-wait is refused without --detach.
+#[test]
+fn open_detach_no_wait_returns_before_the_sous_checks_in() {
+    let k = Kitchen::new();
+    let out = k.command().args(["open", "--no-wait"]).output().unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("--detach"), "{err}");
+    let first_run = k.home.path().join("first-run");
+    fs::write(&first_run, "").unwrap();
+    k.call(&["open", "--detach", "--no-wait"]);
+    let state = k.call(&["status", "--full"]);
+    assert_eq!(agent(&state, "sous")["ready"], false, "{state}");
+    fs::remove_file(&first_run).unwrap();
+    k.wait(|s| agent(s, "sous")["ready"] == true);
+}
 #[test]
 fn hooks_are_silent_even_when_unmarked_or_broken() {
     let k = Kitchen::new();
