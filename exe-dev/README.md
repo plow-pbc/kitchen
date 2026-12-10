@@ -17,14 +17,16 @@ I'm ready." From then on, the sous answers the owner's texts.
 ## What runs on the box
 
 At every boot `start.sh` (as the `kitchen` user) runs `plow install claude --scope local` in `~/work`, so plow's
-MCP server and plugin load only for sessions there, and starts `login-watch.py` (log: `~/login-watch.log`). Once
-Claude is logged in, it opens the kitchen in `~/work` (`kitchen open --resume` after a reboot). The sous, the first
-session in `~/work`, receives each of the agent's chat messages as a `<plow-message>` prompt; `~/work/CLAUDE.md`
-tells it to answer with plow's `send_message`.
+plugin, which declares plow's MCP server (`plugin:plow:plow`), loads only for sessions there; the install also
+removes a `plow` server an older plow registered separately. It then starts `login-watch.py` (log:
+`~/login-watch.log`). Once Claude is logged in, it opens the kitchen in `~/work` (`kitchen open --resume` after a
+reboot). The sous, the first session in `~/work`, receives each of the agent's chat messages as a `<plow-message>`
+prompt; `~/work/CLAUDE.md` tells it to answer with plow's `send_message`.
 
 If `~/work/.kitchen.json` doesn't exist, `start.sh` copies the image's `kitchen.json` there; an existing file is
-never overwritten and takes precedence. Kitchen 28 and later apply it at each Claude launch: it turns plow's MCP
-server and the plow, switchboard and you-should-know plugins off for Claude cooks, so only the sous receives chats.
+never overwritten and takes precedence. Kitchen 28 and later apply it at each Claude launch: it turns the plow,
+switchboard and you-should-know plugins off for Claude cooks and denies plow's MCP server by both its plugin name
+and the name `plow` an older plow registered it under, so only the sous receives chats.
 
 `login-watch.py` checks every 15 s with no model call, so no tokens: `claude auth status`, and Anthropic's profile
 call with the saved token. On a logout or a 401 it runs `claude auth login`, finds the agent's home chat (its

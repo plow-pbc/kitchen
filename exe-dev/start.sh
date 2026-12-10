@@ -9,7 +9,8 @@ mkdir -p "$HOME/work" && cd "$HOME/work"
 # Copied only when absent, so the owner's own file wins.
 [ -e .kitchen.json ] || cp /opt/kitchen-exe/kitchen.json .kitchen.json
 
-# plow's MCP server and plugin for ~/work only: the sous here is the session that receives the agent's chats.
+# plow's plugin, which brings plow's MCP server, for ~/work only: the sous here is the session that receives the
+# agent's chats. The install also removes a separate plow server an older plow registered, so the sous has one.
 # Cooks work in other folders, where a user-wide install would have each of them receive every chat too.
 # Every boot, so Claude's cached copy of the plugin matches the plow this image installed.
 plow install claude --scope local >/dev/null
