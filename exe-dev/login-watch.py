@@ -136,18 +136,18 @@ def messages(chat):
     return [{"id": m["uid"],
              "from_owner": m.get("direction") == "inbound" and (m.get("sender") or {}).get("type") == "member"
              and (m.get("sender") or {}).get("role") == "owner",
-             "outbound": m.get("direction") == "outbound", "body": m.get("body") or "", "at": m.get("created_at") or ""}
+             "outbound": m.get("direction") == "outbound", "body": m.get("body") or "", "status": m.get("status")}
             for m in plow("chat", "read", chat).get("messages") or []]
 
 
 def text(chat, body):
     """Sends `body`. It counts as sent when Plow holds it as a repeat of the agent's last message, or when a send
-    whose outcome is unknown shows up as the agent's newest message; otherwise a failure raises."""
+    whose outcome is unknown shows up, not failed, as the agent's newest message; otherwise a failure raises."""
     try:
         plow("chat", "send", chat, body)
     except PlowFailed as e:
-        mine = [m for m in messages(chat) if m["outbound"]] if e.code == "outcome_unknown" else []
-        if e.code != "repeat" and not (mine and max(mine, key=lambda m: m["at"])["body"] == body):
+        mine = next((m for m in messages(chat) if m["outbound"]), None) if e.code == "outcome_unknown" else None
+        if e.code != "repeat" and not (mine and mine["body"] == body and mine["status"] != "failed"):
             raise
         log(f"plow chat send: {e.code}, already sent")
 

@@ -69,22 +69,19 @@ class LoginWatch(unittest.TestCase):
             self.assertEqual([False, True], [m["from_owner"] for m in w.messages("cht_1")])
         self.assertEqual(["plow", "chat", "read", "cht_1"], run.call_args.args[0])
 
-    def test_a_failed_plow_command_is_an_os_error(self):
-        with mock.patch.object(w.subprocess, "run", return_value=mock.Mock(returncode=1, stdout='{"error":"x"}')):
-            with self.assertRaises(OSError):
-                w.text("cht_1", "hello")
-
     def test_a_send_plow_held_as_a_repeat_or_recorded_counts_as_sent(self):
         def failing(code):
             return mock.Mock(returncode=1, stdout="", stderr=json.dumps({"error": {"code": code, "message": "m"}}))
 
-        def page(body):
+        def page(body, status="sent"):
             return mock.Mock(returncode=0, stdout=json.dumps({"messages": [
-                {"uid": "m2", "direction": "outbound", "body": body, "created_at": "2026-12-10T18:00:02Z"},
-                {"uid": "m1", "direction": "outbound", "body": "older", "created_at": "2026-12-10T18:00:01Z"}]}))
+                {"uid": "m2", "direction": "outbound", "body": body, "status": status},
+                {"uid": "m1", "direction": "outbound", "body": "older", "status": "delivered"}]}))
 
-        for case, answers, sent in (("repeat", [failing("repeat")], True),
+        for case, answers, sent in (("unrecognized error", [mock.Mock(returncode=1, stdout='{"error":"x"}')], False),
+                                    ("repeat", [failing("repeat")], True),
                                     ("recorded", [failing("outcome_unknown"), page("hello")], True),
+                                    ("recorded as failed", [failing("outcome_unknown"), page("hello", "failed")], False),
                                     ("not recorded", [failing("outcome_unknown"), page("other")], False),
                                     ("failed", [failing("failed")], False)):
             with self.subTest(case=case), \
