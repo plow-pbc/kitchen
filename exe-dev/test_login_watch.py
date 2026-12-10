@@ -69,10 +69,27 @@ class LoginWatch(unittest.TestCase):
             self.assertEqual([False, True], [m["from_owner"] for m in w.messages("cht_1")])
         self.assertEqual(["plow", "chat", "read", "cht_1"], run.call_args.args[0])
 
-    def test_a_failed_plow_command_is_an_os_error(self):
-        with mock.patch.object(w.subprocess, "run", return_value=mock.Mock(returncode=1, stdout='{"error":"x"}')):
-            with self.assertRaises(OSError):
-                w.text("cht_1", "hello")
+    def test_a_send_plow_held_as_a_repeat_or_recorded_counts_as_sent(self):
+        def failing(code):
+            return mock.Mock(returncode=1, stdout="", stderr=json.dumps({"error": {"code": code, "message": "m"}}))
+
+        def page(body, status="sent"):
+            return mock.Mock(returncode=0, stdout=json.dumps({"messages": [
+                {"uid": "m2", "direction": "outbound", "body": body, "status": status},
+                {"uid": "m1", "direction": "outbound", "body": "older", "status": "delivered"}]}))
+
+        for case, answers, sent in (("unrecognized error", [mock.Mock(returncode=1, stdout='{"error":"x"}')], False),
+                                    ("repeat", [failing("repeat")], True),
+                                    ("recorded", [failing("outcome_unknown"), page("hello")], True),
+                                    ("recorded as failed", [failing("outcome_unknown"), page("hello", "failed")], False),
+                                    ("not recorded", [failing("outcome_unknown"), page("other")], False),
+                                    ("failed", [failing("failed")], False)):
+            with self.subTest(case=case), \
+                    mock.patch.object(w.subprocess, "run", side_effect=answers):
+                if sent:
+                    w.text("cht_1", "hello")
+                else:
+                    self.assertRaises(OSError, w.text, "cht_1", "hello")
 
     def answer(self, status, body=b""):
         r = mock.MagicMock(status=status)
@@ -92,8 +109,9 @@ class LoginWatch(unittest.TestCase):
         self.assertEqual(("POST", "http://plow/v1/connectors/secret/connect-code/abc/fetch", "Bearer proxied"),
                          (req.get_method(), req.full_url, req.get_header("Authorization")))
 
-    def waiting(self, fetches, chats=(), links=()):
-        """wait_for_code on a fake clock: each sleep moves it on. Returns (code, fetched link codes, texts)."""
+    def waiting(self, fetches, chats=(), links=(), opening=(), fail_send_at=None):
+        """wait_for_code on a fake clock: each sleep moves it on. The send numbered `fail_send_at` (from 1) fails
+        once. Returns (code, fetched link codes, texts attempted)."""
         clock = [0.0]
         texts, fetched = [], []
         fetches, chats = iter(fetches), iter(chats)
@@ -102,13 +120,18 @@ class LoginWatch(unittest.TestCase):
             fetched.append(code)
             return next(fetches)
 
+        def send(chat, body):
+            texts.append(body)
+            if len(texts) == fail_send_at:
+                raise OSError("plow chat send failed")
+
         with mock.patch.object(w.time, "time", side_effect=lambda: clock[0]), \
                 mock.patch.object(w.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)), \
                 mock.patch.object(w, "fetch_secret", side_effect=fetch), \
                 mock.patch.object(w, "secret_link", side_effect=list(links)), \
                 mock.patch.object(w, "messages", side_effect=lambda chat: next(chats)), \
-                mock.patch.object(w, "text", side_effect=lambda chat, body: texts.append(body)):
-            code = w.wait_for_code("chat", {"code": "c1", "url": "https://plow/connect/secret/c1"})
+                mock.patch.object(w, "text", side_effect=send):
+            code = w.wait_for_code("chat", {"code": "c1", "url": "https://plow/connect/secret/c1"}, opening)
         return code, fetched, texts
 
     def test_the_code_is_the_pasted_secret_polled_until_it_arrives(self):
@@ -117,12 +140,14 @@ class LoginWatch(unittest.TestCase):
 
     def test_an_expired_or_spent_link_is_replaced_and_texted(self):
         fresh = {"code": "c2", "url": "https://plow/connect/secret/c2"}
-        code, fetched, texts = self.waiting([w.GONE, "a#b"], links=[fresh])
-        self.assertEqual(("a#b", ["c1", "c2"]), (code, fetched))
-        self.assertEqual([w.FRESH.format(secret_url=fresh["url"])], texts)
+        sentence, url = "That link expired. Enter the code here instead:", fresh["url"]
+        for fail_at, expected in ((None, [sentence, url]), (1, [sentence, sentence, url]), (2, [sentence, url, url])):
+            with self.subTest(fail_at=fail_at):
+                code, fetched, texts = self.waiting([w.GONE, "a#b"], links=[fresh], fail_send_at=fail_at)
+                self.assertEqual(("a#b", ["c1", "c2"], expected), (code, fetched, texts))
 
     def test_after_ten_minutes_one_nudge_then_no_polling_until_the_owner_texts(self):
-        polls = w.NUDGE_AFTER // w.POLL
+        polls = w.NUDGE_AFTER // w.POLL + 1  # the first poll is at once
         before = [{"id": "m1", "from_owner": True}]
         after = before + [{"id": "m2", "from_owner": False}]  # the nudge itself
         texted = after + [{"id": "m3", "from_owner": True}]
@@ -130,52 +155,42 @@ class LoginWatch(unittest.TestCase):
         self.assertEqual(("a#b", polls + 1), (code, len(fetched)))  # none while waiting for the owner's text
         self.assertEqual([w.NUDGE], texts)
 
-    def test_a_fresh_link_whose_text_fails_is_sent_again_before_polling(self):
-        fresh = {"code": "c2", "url": "https://plow/connect/secret/c2"}
-        sends = []
-
-        def send(chat, body):
-            sends.append(body)
-            if len(sends) == 1:
-                raise OSError("plow chat send failed")
-
-        clock = [0.0]
-        fetched = []
-        answers = iter([w.GONE, "a#b"])
-        with mock.patch.object(w.time, "time", side_effect=lambda: clock[0]), \
-                mock.patch.object(w.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)), \
-                mock.patch.object(w, "fetch_secret", side_effect=lambda c: fetched.append(c) or next(answers)), \
-                mock.patch.object(w, "secret_link", side_effect=[fresh]), \
-                mock.patch.object(w, "text", side_effect=send):
-            code = w.wait_for_code("chat", {"code": "c1", "url": "https://plow/connect/secret/c1"})
-        self.assertEqual([w.FRESH.format(secret_url=fresh["url"])] * 2, sends)
-        self.assertEqual(("a#b", ["c1", "c2"]), (code, fetched))
-
     def test_every_login_attempt_ends_its_claude_even_when_plow_fails(self):
         with mock.patch.object(w, "start", return_value=(123, 45, "url")), mock.patch.object(w, "stop") as stop, \
-                mock.patch.object(w, "secret_link", return_value={"code": "c", "url": "u"}), \
-                mock.patch.object(w, "text", side_effect=OSError):
+                mock.patch.object(w, "secret_link", side_effect=OSError):
             with self.assertRaises(OSError):
                 w.relogin("chat")
         stop.assert_called_once_with(123, 45)
 
-    def test_the_claude_link_and_the_secret_link_are_two_texts_in_order(self):
+    def test_each_link_is_a_text_of_its_own_after_its_sentence(self):
         sent = []
         links = [{"code": "c1", "url": "s1"}, {"code": "c2", "url": "s2"}]
         screens = iter([b"Error: bad code", b"Login successful"])
-        with mock.patch.object(w, "start", return_value=(123, 45, "https://claude.ai/oauth")), \
+
+        def send(chat, body):
+            sent.append(body)
+            if len(sent) == 2:  # the Claude link: the rest follow from it, once it goes out
+                raise OSError("plow chat send failed")
+
+        with mock.patch.object(w, "start", return_value=(123, 45, "https://claude.ai/oauth")) as start, \
                 mock.patch.object(w, "stop"), mock.patch.object(w.os, "write"), mock.patch.object(w.time, "sleep"), \
                 mock.patch.object(w, "secret_link", side_effect=links), \
-                mock.patch.object(w, "wait_for_code", return_value="code"), mock.patch.object(w, "offer_latch"), \
+                mock.patch.object(w, "fetch_secret", return_value="code"), mock.patch.object(w, "offer_latch"), \
                 mock.patch.object(w, "read_until", side_effect=lambda *a: next(screens)), \
-                mock.patch.object(w, "text", side_effect=lambda chat, body: sent.append(body)):
+                mock.patch.object(w, "text", side_effect=send):
             self.assertTrue(w.relogin("chat"))
+        self.assertEqual(2, start.call_count)  # one Claude per code tried: the failed send kept its Claude and links
         self.assertEqual([
-            "A subscription is needed to run Claude Code. Connect your Claude here: https://claude.ai/oauth",
-            "Then paste the code it shows here: s1",
-            "That code didn't work. Here's a fresh link: https://claude.ai/oauth",
-            "Then paste the new code here: s2",
-            "Logged in. I'm ready."], sent)
+            "To get started, I'll need you to connect your Claude subscription using the link below.",
+            "https://claude.ai/oauth",
+            "https://claude.ai/oauth",
+            "Then copy the code Claude gives you and enter it here:",
+            "s1",
+            "That code didn't work. Here's a fresh link:",
+            "https://claude.ai/oauth",
+            "Then copy the new code and enter it here:",
+            "s2",
+            "We're connected! I'm ready whenever you are."], sent)
 
     def test_the_link_comes_whole_from_the_terminal_hyperlink(self):
         url = "https://claude.com/cai/oauth/authorize?code=true&client_id=x&state=abc"
@@ -209,9 +224,9 @@ class LoginWatch(unittest.TestCase):
         with run, text, home:
             w.offer_latch("home")
             w.offer_latch("home")  # a later login, or a restart
-        self.assertEqual([("home", "Optional: want me to be able to use a browser on your Mac? Set up Latch at "
-                          "https://plow.co/latch. I'll only act when it matches what you've asked me, and you can "
-                          "always say no.")], sent)
+        self.assertEqual([("home", "If you'd like me to use the browser on your Mac, you can connect it with Latch. "
+                          "I'll only take actions that align with what you've asked me to do, and you can always say "
+                          "no.\nSet it up anytime at plow.co/latch.")], sent)
 
     def test_a_machine_that_connects_after_the_offer_is_confirmed_once(self):
         reachable = {"name": "studio", "online": True, "plugins": [], "plugins_reason": None}

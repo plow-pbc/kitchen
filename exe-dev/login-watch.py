@@ -22,20 +22,21 @@ ATTEMPTS = 5
 CODE_WAIT = 24 * 3600
 POLL = 5
 NUDGE_AFTER = 10 * 60
-# Each login sends the Claude link and the secret link as two texts, in this order.
-LOGGED_OUT = ("A subscription is needed to run Claude Code. Connect your Claude here: {url}",
-              "Then paste the code it shows here: {secret_url}")
-AGAIN = ("That code didn't work. Here's a fresh link: {url}", "Then paste the new code here: {secret_url}")
+# Each login sends these texts in this order; each link is a text of its own, so it shows as a preview.
+LOGGED_OUT = ("To get started, I'll need you to connect your Claude subscription using the link below.", "{url}",
+              "Then copy the code Claude gives you and enter it here:", "{secret_url}")
+AGAIN = ("That code didn't work. Here's a fresh link:", "{url}", "Then copy the new code and enter it here:",
+         "{secret_url}")
 NUDGE = "Haven't gotten it yet. Text me when you've pasted it"
-FRESH = "That link expired. Paste the code here instead: {secret_url}"
+FRESH = ("That link expired. Enter the code here instead:", "{secret_url}")
 GONE = object()  # a secret link that expired or was spent
 ANSI = re.compile(rb"\x1b\][^\x07]*\x07|\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][0-9A-Za-z]")
 OSC_LINK = re.compile(rb"\x1b\]8;[^;]*;(https://[^\x07\x1b]+)(?:\x07|\x1b\\)")
 LATCH_MARK = Path.home() / ".latch-offer"  # "offered" while waiting for a machine to connect, then "done"
 LATCH_EVERY = 3 * 60
 LATCH_WAIT = 24 * 3600
-LATCH_OFFER = ("Optional: want me to be able to use a browser on your Mac? Set up Latch at https://plow.co/latch. "
-               "I'll only act when it matches what you've asked me, and you can always say no.")
+LATCH_OFFER = ("If you'd like me to use the browser on your Mac, you can connect it with Latch. I'll only take actions "
+               "that align with what you've asked me to do, and you can always say no.\nSet it up anytime at plow.co/latch.")
 LATCH_CONNECTED = "Connected to {host}. I can use it when you ask."
 
 
@@ -43,14 +44,25 @@ def log(msg):
     print(time.strftime("%H:%M:%S"), "login-watch:", msg, file=sys.stderr, flush=True)
 
 
+class PlowFailed(OSError):
+    """A failed `plow` command, with plow's error code when it printed one (such as repeat or outcome_unknown)."""
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
+
+
 def plow(*args):
     """A `plow` command's JSON answer; any failure is an OSError, as a network error would be."""
     try:
         ran = subprocess.run(["plow", *args], capture_output=True, text=True, timeout=90)
     except subprocess.TimeoutExpired as e:
-        raise OSError(f"plow {args[0]} {args[1]} timed out") from e
+        raise PlowFailed(f"plow {args[0]} {args[1]} timed out", "outcome_unknown") from e
     if ran.returncode:
-        raise OSError(f"plow {args[0]} {args[1]} failed: {ran.stdout.strip() or ran.stderr.strip()}")
+        try:  # plow reports a failure as one JSON line on stderr: {"error": {"code": ...}}
+            code = json.loads(ran.stderr.strip().splitlines()[-1])["error"]["code"]
+        except (ValueError, IndexError, KeyError, TypeError):
+            code = None
+        raise PlowFailed(f"plow {args[0]} {args[1]} failed: {ran.stdout.strip() or ran.stderr.strip()}", code)
     try:
         return json.loads(ran.stdout)
     except ValueError as e:
@@ -124,12 +136,20 @@ def messages(chat):
     return [{"id": m["uid"],
              "from_owner": m.get("direction") == "inbound" and (m.get("sender") or {}).get("type") == "member"
              and (m.get("sender") or {}).get("role") == "owner",
-             "body": m.get("body") or "", "at": m.get("created_at") or ""}
+             "outbound": m.get("direction") == "outbound", "body": m.get("body") or "", "status": m.get("status")}
             for m in plow("chat", "read", chat).get("messages") or []]
 
 
 def text(chat, body):
-    plow("chat", "send", chat, body)
+    """Sends `body`. It counts as sent when Plow holds it as a repeat of the agent's last message, or when a send
+    whose outcome is unknown shows up, not failed, as the agent's newest message; otherwise a failure raises."""
+    try:
+        plow("chat", "send", chat, body)
+    except PlowFailed as e:
+        mine = next((m for m in messages(chat) if m["outbound"]), None) if e.code == "outcome_unknown" else None
+        if e.code != "repeat" and not (mine and mine["body"] == body and mine["status"] != "failed"):
+            raise
+        log(f"plow chat send: {e.code}, already sent")
 
 
 def latch_hosts():
@@ -232,19 +252,26 @@ def stop(pid, fd):
     os.close(fd)
 
 
-def wait_for_code(chat, link):
-    """The code the owner pastes into a secret link, polled every POLL seconds. After NUDGE_AFTER with nothing,
-    one nudge, then no polling until the owner texts again. A link Plow calls expired or spent is replaced and
-    texted; a text that fails to send is sent again before anything else."""
+def wait_for_code(chat, link, opening=()):
+    """Texts `opening`, then returns the code the owner pastes into a secret link, polled every POLL seconds.
+    After NUDGE_AFTER with nothing, one nudge, then no polling until the owner texts again. A link Plow calls
+    expired or spent is replaced and texted; texts that fail to send are sent again, from the first unsent one,
+    before anything else."""
     end = time.time() + CODE_WAIT
     minted, nudged, seen = time.time(), False, None  # seen: the chat at the nudge, until the owner texts
-    pending = None
+    pending = list(opening)  # texts not sent yet, in order
+
+    def flush():
+        while pending:
+            text(chat, pending[0])
+            pending.pop(0)
+
+    pause = 0  # the opening texts go out at once
     while time.time() < end:
-        time.sleep(POLL)
+        time.sleep(pause)
+        pause = POLL
         try:
-            if pending:
-                text(chat, pending)
-                pending = None
+            flush()
             if seen is not None:
                 if not [m for m in messages(chat) if m["from_owner"] and m["id"] not in seen]:
                     continue
@@ -252,16 +279,14 @@ def wait_for_code(chat, link):
             got = fetch_secret(link["code"])
             if got is GONE:
                 link, minted, nudged = secret_link(), time.time(), False
-                pending = FRESH.format(secret_url=link["url"])
-                text(chat, pending)
-                pending = None
+                pending[:] = [body.format(secret_url=link["url"]) for body in FRESH]
+                flush()
                 log("secret link expired: texted a fresh one")
             elif got is not None:
                 return got.strip()
             elif not nudged and time.time() - minted >= NUDGE_AFTER:
-                nudged, seen, pending = True, {m["id"] for m in messages(chat)}, NUDGE
-                text(chat, pending)
-                pending = None
+                nudged, seen, pending[:] = True, {m["id"] for m in messages(chat)}, [NUDGE]
+                flush()
                 log("no code yet: nudged the owner")
         except OSError as e:
             log(f"waiting for the code failed ({e})")
@@ -273,10 +298,8 @@ def relogin(chat):
         pid, fd, url = start()
         try:
             link = secret_link()
-            for body in AGAIN if attempt else LOGGED_OUT:
-                text(chat, body.format(url=url, secret_url=link["url"]))
-            log(f"links texted (attempt {attempt + 1})")
-            code = wait_for_code(chat, link)
+            opening = [body.format(url=url, secret_url=link["url"]) for body in (AGAIN if attempt else LOGGED_OUT)]
+            code = wait_for_code(chat, link, opening)
             if not code:
                 return False
             # The code, then Enter on its own: in one write the Enter lands inside the pasted text.
@@ -287,7 +310,7 @@ def relogin(chat):
         finally:
             stop(pid, fd)
         if b"loginsuccessful" in screen:
-            text(chat, "Logged in. I'm ready.")
+            text(chat, "We're connected! I'm ready whenever you are.")
             offer_latch(chat)
             return True
         log("that code did not log in")
