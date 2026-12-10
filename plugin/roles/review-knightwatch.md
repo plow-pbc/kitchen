@@ -6,4 +6,4 @@ Unresolved blocking findings block completion, and three review rounds is the ca
 
 ### Closing a spec
 
-After the last chunk, run the same command over the branch: `--head` at its tip, `--base` the default branch, the description holding the spec path, every ruling and the low findings recorded along the way. Findings route to the cook who owns the affected chunk; once resolved, `qa` verifies end to end and you report to the head chef. srosro's hosted knightwatch review on the pull request stays the merge gate.
+After the last chunk, run the same command over the branch: `--head` at its tip, `--base` the default branch, the description holding the spec path, every ruling and the low findings recorded along the way. Findings route to the cook who owns the affected chunk; once resolved, `qa` verifies end to end and you report to the head chef.
