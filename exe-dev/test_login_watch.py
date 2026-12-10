@@ -159,7 +159,7 @@ class LoginWatch(unittest.TestCase):
                 w.relogin("chat")
         stop.assert_called_once_with(123, 45)
 
-    def test_the_claude_link_and_the_secret_link_are_two_texts_in_order(self):
+    def test_each_link_is_a_text_of_its_own_after_its_sentence(self):
         sent = []
         links = [{"code": "c1", "url": "s1"}, {"code": "c2", "url": "s2"}]
         screens = iter([b"Error: bad code", b"Login successful"])
@@ -171,11 +171,13 @@ class LoginWatch(unittest.TestCase):
                 mock.patch.object(w, "text", side_effect=lambda chat, body: sent.append(body)):
             self.assertTrue(w.relogin("chat"))
         self.assertEqual([
-            "A subscription is needed to run Claude Code. Connect your Claude here: https://claude.ai/oauth",
-            "Then paste the code it shows here: s1",
+            "To get started, I'll need you to connect your Claude subscription using the link below.",
+            "https://claude.ai/oauth",
+            "Then copy the code Claude gives you and enter it here:",
+            "s1",
             "That code didn't work. Here's a fresh link: https://claude.ai/oauth",
             "Then paste the new code here: s2",
-            "Logged in. I'm ready."], sent)
+            "We're connected! I'm ready whenever you are."], sent)
 
     def test_the_link_comes_whole_from_the_terminal_hyperlink(self):
         url = "https://claude.com/cai/oauth/authorize?code=true&client_id=x&state=abc"
@@ -209,9 +211,9 @@ class LoginWatch(unittest.TestCase):
         with run, text, home:
             w.offer_latch("home")
             w.offer_latch("home")  # a later login, or a restart
-        self.assertEqual([("home", "Optional: want me to be able to use a browser on your Mac? Set up Latch at "
-                          "https://plow.co/latch. I'll only act when it matches what you've asked me, and you can "
-                          "always say no.")], sent)
+        self.assertEqual([("home", "If you'd like me to use the browser on your Mac, you can connect it with Latch. "
+                          "I'll only take actions that align with what you've asked me to do, and you can always say "
+                          "no.\nSet it up anytime at plow.co/latch.")], sent)
 
     def test_a_machine_that_connects_after_the_offer_is_confirmed_once(self):
         reachable = {"name": "studio", "online": True, "plugins": [], "plugins_reason": None}

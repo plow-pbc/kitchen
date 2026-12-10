@@ -11,8 +11,8 @@ does the same. Plow makes the VM with `PLOW_API_BASE`, the VM's Plow proxy, whic
 agent's credential on every call: no token or phone number is ever on the box.
 
 Once the owner has a chat with the agent, the box texts them a Claude login link and a one-time Plow secret link
-there. The owner taps the first, approves, and pastes the code it shows into the second. The box texts "Logged in.
-I'm ready." From then on, the sous answers the owner's texts.
+there. The owner taps the first, approves, and pastes the code it shows into the second. The box texts "We're
+connected! I'm ready whenever you are." From then on, the sous answers the owner's texts.
 
 ## What runs on the box
 
@@ -31,15 +31,16 @@ and the name `plow` an older plow registered it under, so only the sous receives
 `login-watch.py` checks every 15 s with no model call, so no tokens: `claude auth status`, and Anthropic's profile
 call with the saved token. On a logout or a 401 it runs `claude auth login`, finds the agent's home chat (its
 owner alone with it, from `GET $PLOW_API_BASE/v1/agents/me`), mints a one-time secret link
-(`POST $PLOW_API_BASE/v1/connectors/secret/connect-code`), sends "A subscription is needed to
-run Claude Code. Connect your Claude here: ..." and then the secret link as a second text by `plow chat send`, and polls the link's `fetch` every 5 s. The code the owner
+(`POST $PLOW_API_BASE/v1/connectors/secret/connect-code`), sends four texts by `plow chat send`
+("To get started, I'll need you to connect your Claude subscription using the link below.", the Claude link, "Then
+copy the code Claude gives you and enter it here:", the secret link; each link alone, so it shows as a preview), and polls the link's `fetch` every 5 s. The code the owner
 pastes there is typed into Claude, never texted or logged. After 10 minutes with no code it nudges the owner once and
 waits for their next text before polling again. When Plow answers that the link expired or was used, it texts a
 fresh one.
 
-After the "Logged in." text it runs `latch status`. If that succeeds and lists no online machine (or no machine at
-all), it texts the owner one optional offer ("Optional: want me to be able to use a browser on your Mac? Set up
-Latch at https://plow.co/latch. ..."), then checks every 3 minutes for 24 hours and texts "Connected to NAME." once
+After the "We're connected!" text it runs `latch status`. If that succeeds and lists no online machine (or no machine at
+all), it texts the owner one optional offer ("If you'd like me to use the browser on your Mac, you can connect it
+with Latch. ... Set it up anytime at plow.co/latch."), then checks every 3 minutes for 24 hours and texts "Connected to NAME." once
 when a machine is online and answers latch. `~/.latch-offer` records this, so neither text repeats after a restart.
 When latch fails it texts nothing.
 

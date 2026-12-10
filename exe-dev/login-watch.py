@@ -22,9 +22,9 @@ ATTEMPTS = 5
 CODE_WAIT = 24 * 3600
 POLL = 5
 NUDGE_AFTER = 10 * 60
-# Each login sends the Claude link and the secret link as two texts, in this order.
-LOGGED_OUT = ("A subscription is needed to run Claude Code. Connect your Claude here: {url}",
-              "Then paste the code it shows here: {secret_url}")
+# Each login sends these texts in this order; each link is a text of its own, so it shows as a preview.
+LOGGED_OUT = ("To get started, I'll need you to connect your Claude subscription using the link below.", "{url}",
+              "Then copy the code Claude gives you and enter it here:", "{secret_url}")
 AGAIN = ("That code didn't work. Here's a fresh link: {url}", "Then paste the new code here: {secret_url}")
 NUDGE = "Haven't gotten it yet. Text me when you've pasted it"
 FRESH = "That link expired. Paste the code here instead: {secret_url}"
@@ -34,8 +34,8 @@ OSC_LINK = re.compile(rb"\x1b\]8;[^;]*;(https://[^\x07\x1b]+)(?:\x07|\x1b\\)")
 LATCH_MARK = Path.home() / ".latch-offer"  # "offered" while waiting for a machine to connect, then "done"
 LATCH_EVERY = 3 * 60
 LATCH_WAIT = 24 * 3600
-LATCH_OFFER = ("Optional: want me to be able to use a browser on your Mac? Set up Latch at https://plow.co/latch. "
-               "I'll only act when it matches what you've asked me, and you can always say no.")
+LATCH_OFFER = ("If you'd like me to use the browser on your Mac, you can connect it with Latch. I'll only take actions "
+               "that align with what you've asked me to do, and you can always say no.\nSet it up anytime at plow.co/latch.")
 LATCH_CONNECTED = "Connected to {host}. I can use it when you ask."
 
 
@@ -287,7 +287,7 @@ def relogin(chat):
         finally:
             stop(pid, fd)
         if b"loginsuccessful" in screen:
-            text(chat, "Logged in. I'm ready.")
+            text(chat, "We're connected! I'm ready whenever you are.")
             offer_latch(chat)
             return True
         log("that code did not log in")
