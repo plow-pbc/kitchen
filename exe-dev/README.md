@@ -35,8 +35,10 @@ owner alone with it, from `GET $PLOW_API_BASE/v1/agents/me`), mints a one-time s
 ("To get started, I'll need you to connect your Claude subscription using the link below.", the Claude link, "Then
 copy the code Claude gives you and enter it here:", the secret link; each link alone, so it shows as a preview), and polls the link's `fetch` every 5 s. The code the owner
 pastes there is typed into Claude, never texted or logged. After 10 minutes with no code it nudges the owner once and
-waits for their next text before polling again. When Plow answers that the link expired or was used, it texts a
-fresh one.
+waits for their next text before polling again. When Plow answers that the link expired or was used, it texts
+"That link expired. Enter the code here instead:" and a fresh secret link alone. When the code doesn't log in, it
+texts "That code didn't work. Here's a fresh link:", a new Claude link, "Then copy the new code and enter it here:"
+and a new secret link, each link alone.
 
 After the "We're connected!" text it runs `latch status`. If that succeeds and lists no online machine (or no machine at
 all), it texts the owner one optional offer ("If you'd like me to use the browser on your Mac, you can connect it

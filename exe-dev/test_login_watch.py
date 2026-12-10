@@ -119,7 +119,7 @@ class LoginWatch(unittest.TestCase):
         fresh = {"code": "c2", "url": "https://plow/connect/secret/c2"}
         code, fetched, texts = self.waiting([w.GONE, "a#b"], links=[fresh])
         self.assertEqual(("a#b", ["c1", "c2"]), (code, fetched))
-        self.assertEqual([w.FRESH.format(secret_url=fresh["url"])], texts)
+        self.assertEqual(["That link expired. Enter the code here instead:", fresh["url"]], texts)
 
     def test_after_ten_minutes_one_nudge_then_no_polling_until_the_owner_texts(self):
         polls = w.NUDGE_AFTER // w.POLL
@@ -130,13 +130,19 @@ class LoginWatch(unittest.TestCase):
         self.assertEqual(("a#b", polls + 1), (code, len(fetched)))  # none while waiting for the owner's text
         self.assertEqual([w.NUDGE], texts)
 
-    def test_a_fresh_link_whose_text_fails_is_sent_again_before_polling(self):
+    def test_a_fresh_link_text_that_fails_is_sent_again_from_where_it_stopped(self):
+        sentence, url = "That link expired. Enter the code here instead:", "https://plow/connect/secret/c2"
+        for failing, expected in ((1, [sentence, sentence, url]), (2, [sentence, url, url])):
+            with self.subTest(failing=failing):
+                self.check_fresh_link_resend(failing, expected)
+
+    def check_fresh_link_resend(self, failing, expected):
         fresh = {"code": "c2", "url": "https://plow/connect/secret/c2"}
         sends = []
 
         def send(chat, body):
             sends.append(body)
-            if len(sends) == 1:
+            if len(sends) == failing:
                 raise OSError("plow chat send failed")
 
         clock = [0.0]
@@ -148,7 +154,7 @@ class LoginWatch(unittest.TestCase):
                 mock.patch.object(w, "secret_link", side_effect=[fresh]), \
                 mock.patch.object(w, "text", side_effect=send):
             code = w.wait_for_code("chat", {"code": "c1", "url": "https://plow/connect/secret/c1"})
-        self.assertEqual([w.FRESH.format(secret_url=fresh["url"])] * 2, sends)
+        self.assertEqual(expected, sends)
         self.assertEqual(("a#b", ["c1", "c2"]), (code, fetched))
 
     def test_every_login_attempt_ends_its_claude_even_when_plow_fails(self):
@@ -175,8 +181,10 @@ class LoginWatch(unittest.TestCase):
             "https://claude.ai/oauth",
             "Then copy the code Claude gives you and enter it here:",
             "s1",
-            "That code didn't work. Here's a fresh link: https://claude.ai/oauth",
-            "Then paste the new code here: s2",
+            "That code didn't work. Here's a fresh link:",
+            "https://claude.ai/oauth",
+            "Then copy the new code and enter it here:",
+            "s2",
             "We're connected! I'm ready whenever you are."], sent)
 
     def test_the_link_comes_whole_from_the_terminal_hyperlink(self):

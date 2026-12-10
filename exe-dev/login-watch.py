@@ -25,9 +25,10 @@ NUDGE_AFTER = 10 * 60
 # Each login sends these texts in this order; each link is a text of its own, so it shows as a preview.
 LOGGED_OUT = ("To get started, I'll need you to connect your Claude subscription using the link below.", "{url}",
               "Then copy the code Claude gives you and enter it here:", "{secret_url}")
-AGAIN = ("That code didn't work. Here's a fresh link: {url}", "Then paste the new code here: {secret_url}")
+AGAIN = ("That code didn't work. Here's a fresh link:", "{url}", "Then copy the new code and enter it here:",
+         "{secret_url}")
 NUDGE = "Haven't gotten it yet. Text me when you've pasted it"
-FRESH = "That link expired. Paste the code here instead: {secret_url}"
+FRESH = ("That link expired. Enter the code here instead:", "{secret_url}")
 GONE = object()  # a secret link that expired or was spent
 ANSI = re.compile(rb"\x1b\][^\x07]*\x07|\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][0-9A-Za-z]")
 OSC_LINK = re.compile(rb"\x1b\]8;[^;]*;(https://[^\x07\x1b]+)(?:\x07|\x1b\\)")
@@ -235,16 +236,20 @@ def stop(pid, fd):
 def wait_for_code(chat, link):
     """The code the owner pastes into a secret link, polled every POLL seconds. After NUDGE_AFTER with nothing,
     one nudge, then no polling until the owner texts again. A link Plow calls expired or spent is replaced and
-    texted; a text that fails to send is sent again before anything else."""
+    texted; texts that fail to send are sent again, from the first unsent one, before anything else."""
     end = time.time() + CODE_WAIT
     minted, nudged, seen = time.time(), False, None  # seen: the chat at the nudge, until the owner texts
-    pending = None
+    pending = []  # texts not sent yet, in order
+
+    def flush():
+        while pending:
+            text(chat, pending[0])
+            pending.pop(0)
+
     while time.time() < end:
         time.sleep(POLL)
         try:
-            if pending:
-                text(chat, pending)
-                pending = None
+            flush()
             if seen is not None:
                 if not [m for m in messages(chat) if m["from_owner"] and m["id"] not in seen]:
                     continue
@@ -252,16 +257,14 @@ def wait_for_code(chat, link):
             got = fetch_secret(link["code"])
             if got is GONE:
                 link, minted, nudged = secret_link(), time.time(), False
-                pending = FRESH.format(secret_url=link["url"])
-                text(chat, pending)
-                pending = None
+                pending[:] = [body.format(secret_url=link["url"]) for body in FRESH]
+                flush()
                 log("secret link expired: texted a fresh one")
             elif got is not None:
                 return got.strip()
             elif not nudged and time.time() - minted >= NUDGE_AFTER:
-                nudged, seen, pending = True, {m["id"] for m in messages(chat)}, NUDGE
-                text(chat, pending)
-                pending = None
+                nudged, seen, pending[:] = True, {m["id"] for m in messages(chat)}, [NUDGE]
+                flush()
                 log("no code yet: nudged the owner")
         except OSError as e:
             log(f"waiting for the code failed ({e})")
