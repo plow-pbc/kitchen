@@ -60,6 +60,9 @@ enum Action {
         /// Start the sous in the kitchen's host, tmux or Rex, instead of this terminal; view it with kitchen attach sous.
         #[arg(long)]
         detach: bool,
+        /// With --detach, return once the sous starts instead of waiting for it to take tickets, so someone can finish Claude's first-run screens with kitchen attach sous; kitchen status shows whether it is ready.
+        #[arg(long, requires = "detach")]
+        no_wait: bool,
         /// Restore saved conversations and restart stopped agents.
         #[arg(long)]
         resume: bool,
@@ -309,10 +312,12 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
     let mut warnings = Vec::new();
     let mut extra = serde_json::Map::new();
     let mut stopped = None;
+    let mut wait = true;
     let request = match cli.command {
         Action::Open {
             name: _,
             detach,
+            no_wait,
             resume,
             model,
             effort,
@@ -336,6 +341,7 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
                 extra.insert("wiki_created".into(), json!(wiki));
             }
             drop(lock);
+            wait = !no_wait;
             ensure_supervisor(&home, &fs::canonicalize(env::current_exe()?)?)?;
             // From a terminal, a kitchen that is already running shows its sous instead of an answer.
             let attach = !detach && std::io::stdin().is_terminal();
@@ -519,6 +525,7 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
         && response["launch"].is_null()
         && response.get("attach").is_none()
         && response["already_running"] != true
+        && wait
         && let Some(name) = response["agent"].as_str()
     {
         wait_for_delivery(&home, name)?;

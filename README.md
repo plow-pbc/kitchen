@@ -36,6 +36,7 @@ cook, sends the ticket and reads the report.
 | --- | --- |
 | `kitchen open` | Starts this folder's kitchen and puts you in a conversation with the sous. |
 | `kitchen open --detach` | Starts the kitchen in the background. Run `kitchen open` again in the same folder to talk to the sous. |
+| `kitchen open --detach --no-wait` | Same, but returns as soon as the sous starts, without waiting for it to take tickets, so you can click through Claude's first-run screens with `kitchen attach sous`. `kitchen status` shows when it is ready. |
 | `kitchen attach` | Shows every cook, and lets you switch between them. Press Ctrl-b, then d, to leave. |
 | `kitchen suspend` | Stops the kitchen and saves every conversation and queued ticket. `kitchen open --resume` brings it back. |
 | `kitchen close` | Stops the kitchen and deletes its cooks, notes, tickets and reports; it can't be resumed. Your project files and the wiki are kept. Works on a stopped kitchen too. |
