@@ -10,6 +10,7 @@ import struct
 import subprocess
 import sys
 import termios
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -34,7 +35,7 @@ class PlowRefused(Exception):
     """Plow refused a setup report or notice in a way trying again can't fix: the watcher stops, loudly."""
 
 
-def api(path, method, body=None):
+def api(path, method, body):
     """(status, JSON answer or None) from Plow for a JSON `body`, or none; the VM's proxy at PLOW_API_BASE adds the
     agent's credential. A 4xx or 5xx raises urllib.error.HTTPError, an OSError."""
     req = urllib.request.Request(os.environ["PLOW_API_BASE"].rstrip("/") + path, method=method,
@@ -57,7 +58,7 @@ def fetch_secret(code):
     return body["secret"] if status == 200 else None
 
 
-def status_of(path, method, body=None):
+def status_of(path, method, body):
     """Plow's HTTP status for a call; an OSError when it can't reach Plow."""
     try:
         return api(path, method, body)[0]
@@ -100,7 +101,7 @@ def notify():
     """Asks Plow once to text the owner the setup page's link from its main number. True once it did, now or lately
     (429); False when it should be asked again (a 502, the text did not go out, or Plow unreachable)."""
     try:
-        status = status_of("/v1/agents/me/setup/notify", "POST")
+        status = status_of("/v1/agents/me/setup/notify", "POST", None)
     except OSError as e:
         log(f"POST /v1/agents/me/setup/notify: {e}, asking again")
         return False
@@ -112,6 +113,32 @@ def notify():
     elif status != 204:
         raise PlowRefused(f"POST /v1/agents/me/setup/notify: HTTP {status}")
     return True
+
+
+class Notice:
+    """Asks Plow to text the owner the setup page's link, beside the code poll: one request at a time, again POLL
+    seconds after each retryable answer, until Plow has sent it or the sign-in ends. A refusal is kept for check()."""
+    def __init__(self):
+        self.over, self.refusal = threading.Event(), None
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def run(self):
+        try:
+            while not notify() and not self.over.wait(POLL):
+                pass
+        except PlowRefused as e:
+            self.refusal = e
+
+    def check(self):
+        if self.refusal:
+            raise self.refusal
+
+    def end(self):
+        """Stops asking once the request in flight, if any, is answered."""
+        self.over.set()
+        self.thread.join()
+        self.check()
 
 
 def read_until(fd, done, seconds):
@@ -170,15 +197,14 @@ def stop(pid, fd):
     os.close(fd)
 
 
-def wait_for_code(secret_code, url, notice=False):
+def wait_for_code(secret_code, url, *, notice):
     """The code the owner pastes on the setup page into secret link `secret_code`, polled every POLL seconds for up
     to CODE_WAIT; None after that. A link Plow calls expired or spent is replaced and reported with the same `url`.
-    With `notice`, Plow is also asked at each poll to text the owner the page's link, until it has."""
+    A refusal of the `notice` stops it."""
     end = time.time() + CODE_WAIT
     while time.time() < end:
+        notice.check()
         try:
-            if notice:
-                notice = not notify()
             got = fetch_secret(secret_code)
             if got is GONE:
                 secret_code = offer(url)
@@ -196,27 +222,33 @@ def relogin():
     """One sign-in: up to ATTEMPTS codes, each with a fresh `claude auth login` and secret link, every step reported
     to the setup page. True once Claude is logged in."""
     report("signed_out")
-    for attempt in range(ATTEMPTS):
-        pid, fd, url = start()
-        try:
-            # The notice follows the first report, so the page shows the link when the owner opens it.
-            code = wait_for_code(offer(url), url, notice=not attempt)
-            if not code:
-                return False
-            # The code, then Enter on its own: in one write the Enter lands inside the pasted text.
-            os.write(fd, code.encode())
-            time.sleep(1)
-            os.write(fd, b"\r")
-            report("checking")
-            screen = flat(read_until(fd, lambda b: any(w in flat(b) for w in (b"loginsuccessful", b"error")), 90))
-        finally:
-            stop(pid, fd)
-        if b"loginsuccessful" in screen:
-            report("connected")
-            return True
-        log("that code did not log in")
-    report("failed")
-    return False
+    notice = None
+    try:
+        for _ in range(ATTEMPTS):
+            pid, fd, url = start()
+            try:
+                secret_code = offer(url)
+                notice = notice or Notice()  # after the first report, so the page shows the link when it's opened
+                code = wait_for_code(secret_code, url, notice=notice)
+                if not code:
+                    return False
+                # The code, then Enter on its own: in one write the Enter lands inside the pasted text.
+                os.write(fd, code.encode())
+                time.sleep(1)
+                os.write(fd, b"\r")
+                report("checking")
+                screen = flat(read_until(fd, lambda b: any(w in flat(b) for w in (b"loginsuccessful", b"error")), 90))
+            finally:
+                stop(pid, fd)
+            if b"loginsuccessful" in screen:
+                report("connected")
+                return True
+            log("that code did not log in")
+        report("failed")
+        return False
+    finally:
+        if notice:
+            notice.end()
 
 
 def logged_in():
@@ -245,8 +277,9 @@ def refused():
         return False
 
 
-def problem():
-    if logged_in() is False:  # never ask for a sign-in on a guess
+def problem(said):
+    """Why Claude needs a sign-in, given what `claude auth status` `said`; None when it doesn't."""
+    if said is False:  # never ask for a sign-in on a guess
         return "Claude is logged out"
     if refused():
         return "Anthropic refused Claude's login"
@@ -254,16 +287,21 @@ def problem():
 
 
 def main():
-    if logged_in() and not refused():
-        report("connected")  # a sign-in whose last report was lost, such as to a reboot, still shows as done
+    connected = False  # reported since this watcher started, or since its last sign-in began
     while True:
-        why = problem()
+        said = logged_in()
+        why = problem(said)
         if why:
             log(f"{why}: asking the owner to sign in on the setup page")
+            connected = False
             try:
-                log("logged in" if relogin() else "not logged in yet; checking again")
+                connected = relogin()
+                log("logged in" if connected else "not logged in yet; checking again")
             except (OSError, RuntimeError) as e:
                 log(f"sign-in failed ({e}); checking again")
+        elif said and not connected:
+            report("connected")  # a sign-in whose last report was lost, such as to a reboot, still shows as done
+            connected = True
         time.sleep(EVERY)
 
 
