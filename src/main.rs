@@ -331,6 +331,8 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
             if !home.join("project.json").exists() {
                 bail!("kitchen close just deleted this kitchen; run kitchen open again");
             }
+            // A broken kitchen.json refuses the open before the supervisor or any agent starts.
+            kitchen_json::read(&home)?;
             if created {
                 let project = project::read(&home)?;
                 extra.insert(
@@ -376,6 +378,7 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
             model,
             effort,
         } => {
+            kitchen_json::read(&home)?;
             if backend != session::Backend::Claude {
                 let capabilities = platform::request(&home, &Request::Wake)?;
                 if !capabilities["backends"]

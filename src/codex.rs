@@ -370,7 +370,7 @@ pub fn environment(home: &Path, agent: &Agent) -> Result<Value> {
         ),
     );
     // Commands take the shared daemon's environment, which may be that of the terminal that
-    // started it. Kitchen's own settings go over the hire's `.kitchen.json` overlay.
+    // started it. Kitchen's own settings go over the hire's kitchen.json overlay.
     let mut config = agent.overlay.clone();
     crate::kitchen_json::merge(
         &mut config,
@@ -381,12 +381,12 @@ pub fn environment(home: &Path, agent: &Agent) -> Result<Value> {
     );
     Ok(config)
 }
-/// The cooks.codex block of `.kitchen.json` as thread config, read once at hire.
+/// The cooks.codex block of the kitchen.json files as thread config, read once at hire.
 fn overlay(home: &Path) -> Result<Value> {
-    let project = crate::project::read(home)?;
-    let overlay = crate::kitchen_json::read(project.config_folder())?
-        .cooks
-        .codex;
+    let overlay = crate::kitchen_json::read(home)?.cooks.codex;
+    // A server may come from either file.
+    let (global, folder) = crate::kitchen_json::paths(home)?;
+    let files = format!("{} or {}", folder.display(), global.display());
     let user: toml::Table = std::fs::read_to_string(codex_home()?.join("config.toml"))
         .ok()
         .and_then(|text| text.parse().ok())
@@ -395,16 +395,12 @@ fn overlay(home: &Path) -> Result<Value> {
     for (name, mut server) in overlay.mcp_servers {
         // A dot would make the name a path into another of Codex's servers.
         if name.contains('.') {
-            bail!(
-                "{}: cooks.codex.mcpServers.{name}: server names can't contain dots",
-                crate::kitchen_json::FILE
-            );
+            bail!("{files}: cooks.codex.mcpServers.{name}: server names can't contain dots");
         }
         // Codex merges a same-name server with the user's, which would keep its credentials.
         if user.get("mcp_servers").and_then(|s| s.get(&name)).is_some() {
             bail!(
-                "{}: cooks.codex.mcpServers.{name} is also a server in your Codex config; rename it",
-                crate::kitchen_json::FILE
+                "{files}: cooks.codex.mcpServers.{name} is also a server in your Codex config; rename it"
             );
         }
         // Codex reads a server's headers from `http_headers` and ignores `headers`.

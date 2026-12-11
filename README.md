@@ -194,10 +194,18 @@ servers stops the hire, but a same-name entry in `config` merges with yours and 
 `pluginDirs` load plugin folders (relative to the kitchen folder) without installing them, `mcpServers` adds servers
 in the `.mcp.json` format, and environment variables go in Claude's own `settings.env`. Claude and agy agents read the
 file each time they launch; a resumed Codex cook keeps its hire's settings. A file that isn't valid JSON of this shape
-stops the launch or hire. Kitchen's own settings, such as its
+stops `kitchen open` and `kitchen hire` before any agent starts, and stops a launch. Kitchen's own settings, such as its
 `statusLine` and permission rules, go over the file's. Kitchen also sets `env.BASH_MAX_TIMEOUT_MS` to `3600000`, so a
 Claude agent's Bash call may take an explicit timeout of up to an hour (the default stays 2 minutes); the file's
 `settings.env` can change it.
+
+For something every kitchen's agents get, such as a plugin for every sous, put a file of the same format at
+`kitchen.json` in the kitchen root (`~/.kitchen/kitchen.json`, or `$KITCHEN_HOME/kitchen.json`). Each agent gets the
+folder's `.kitchen.json` laid over it: settings and Codex `config` merge key by key with the folder's value winning
+(lists keep the entries of both), `env` variables and plugin folders add up, and an `mcpServers` name in both files
+is the folder's server alone, so none of the global server's fields, such as its headers, carry over. The global
+file's `pluginDirs` are relative to the kitchen root; absolute paths work in either file. Edits reach Claude and agy
+agents at their next launch and Codex cooks when they are hired again.
 
 For agy cooks, `settings` are agy's own `--settings` keys (with any other key agy won't start and the cook shows as
 exited), plugin folders are copied into the cook's workspace, and `mcpServers` become that workspace's

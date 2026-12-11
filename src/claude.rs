@@ -403,7 +403,7 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
         let root = crate::project::kitchen_root(home).context("invalid kitchen home")?;
         fs::write(home.join("plugin/roles/sous.md"), sous_instructions(root)?)?;
     }
-    let overlay = crate::kitchen_json::read(project.config_folder())?;
+    let overlay = crate::kitchen_json::read(home)?;
     let overlay = overlay.claude(name == "sous");
     // A long command such as a review may take its Bash call up to an hour, as an explicit timeout;
     // the file can change that. Kitchen's own settings go over the file's.
@@ -472,7 +472,6 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
         .args
         .extend(permissions.iter().map(|arg| arg.to_string()));
     for plugin in &overlay.plugin_dirs {
-        let plugin = project.config_folder().join(plugin);
         launch
             .args
             .extend(["--plugin-dir".into(), plugin.display().to_string()]);

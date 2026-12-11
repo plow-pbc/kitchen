@@ -26,7 +26,8 @@ Security fixes ship in the latest release; older releases are not patched.
   config, MCP servers, and plugins and act with your accounts. Codex cooks
   share your `~/.codex` app-server. Cooks get the same project `.mcp.json`
   servers, plugins and claude.ai connectors as the sous unless the kitchen
-  folder's `.kitchen.json` takes them away.
+  folder's `.kitchen.json` or the kitchen root's `kitchen.json` takes them
+  away. What the root's `kitchen.json` adds, every kitchen's agents get.
 - **Cross-process and cross-kitchen reach.** Any process running as the local
   user can ticket a sous, and agents can ticket another kitchen's sous under
   the same `KITCHEN_HOME`. Cooks can read every kitchen's notes and their
