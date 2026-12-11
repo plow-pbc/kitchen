@@ -141,16 +141,15 @@ fn load(path: &Path, private: bool) -> Result<File> {
     {
         set.extend(nested);
     }
+    codex.config.retain(|key, value| {
+        let Some(name) = key.strip_prefix("shell_environment_policy.set.") else {
+            return true;
+        };
+        set.insert(name.to_owned(), std::mem::take(value));
+        false
+    });
     if let Some(Value::Object(flat)) = codex.config.remove(SET) {
         set.extend(flat);
-    }
-    let dotted: Vec<_> = (codex.config.keys())
-        .filter(|key| key.starts_with("shell_environment_policy.set."))
-        .cloned()
-        .collect();
-    for key in dotted {
-        let value = codex.config.remove(&key).unwrap_or_default();
-        set.insert(key[SET.len() + 1..].to_owned(), value);
     }
     set.extend(
         std::mem::take(&mut codex.env)
