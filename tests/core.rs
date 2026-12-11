@@ -1156,7 +1156,7 @@ fn a_kitchen_json_that_isnt_json_of_its_shape_stops_a_launch_naming_it() {
     fs::write(&target, "{}").unwrap();
     fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
     std::os::unix::fs::symlink(&target, &global).unwrap();
-    refused(&global, "");
+    refused(&global, "use a regular file for kitchen.json");
     fs::remove_file(&global).unwrap();
     // No refused hire added a cook.
     let agents = k.call(&["status", "--full"])["agents"].clone();

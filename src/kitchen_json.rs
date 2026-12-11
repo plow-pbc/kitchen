@@ -85,6 +85,10 @@ fn load(path: &Path, private: bool) -> Result<File> {
         .open(path)
     {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(File::default()),
+        Err(e) if private && e.raw_os_error() == Some(libc::ELOOP) => bail!(
+            "{}: use a regular file for kitchen.json. Check this path for symbolic links.",
+            path.display()
+        ),
         opened => opened.with_context(|| path.display().to_string())?,
     };
     let meta = opened.metadata()?;
