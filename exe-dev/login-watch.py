@@ -46,11 +46,6 @@ def api(path, method, body=None):
         return r.status, json.loads(body) if body else None
 
 
-def secret_link():
-    """A fresh one-time secret link for the code, which the owner pastes on the setup page: {"code", "url", ...}."""
-    return api("/v1/connectors/secret/connect-code", "POST", {})[1]
-
-
 def fetch_secret(code):
     """The owner's pasted secret, once; None until they paste it; GONE after."""
     try:
@@ -63,15 +58,18 @@ def fetch_secret(code):
 
 
 def setup_call(method, path, body, again):
-    """The HTTP status of a setup call, tried again every POLL seconds while Plow answers `again`, its one status that
-    asks for a retry. Plow may echo what was sent in an error, so only the status is ever logged."""
+    """The HTTP status of a setup call, tried again every POLL seconds while it can't reach Plow or Plow answers
+    `again`, its one status that asks for a retry. Plow may echo what was sent in an error, so only the status is
+    ever logged."""
     while True:
         try:
             return api(path, method, body)[0]
         except urllib.error.HTTPError as e:
             if e.code != again:
                 return e.code
-        log(f"{method} {path}: HTTP {again}, trying again")
+            log(f"{method} {path}: HTTP {again}, trying again")
+        except OSError as e:
+            log(f"{method} {path}: {e}, trying again")
         time.sleep(POLL)
 
 
@@ -88,12 +86,12 @@ def report(state, login_url=None, secret_code=None):
 
 
 def offer(url):
-    """A fresh secret link, reported with Claude's login `url` as awaiting_code; minted again while Plow calls the
-    new one gone."""
+    """The code of a fresh one-time secret link, which the owner's code is pasted into on the setup page, reported
+    with Claude's login `url` as awaiting_code; minted again while Plow calls the new one gone."""
     while True:
-        link = secret_link()
-        if report("awaiting_code", url, link["code"]) is not GONE:
-            return link
+        code = api("/v1/connectors/secret/connect-code", "POST", {})[1]["code"]
+        if report("awaiting_code", url, code) is not GONE:
+            return code
         log("the new secret link was already gone: minting another")
 
 
@@ -163,15 +161,15 @@ def stop(pid, fd):
     os.close(fd)
 
 
-def wait_for_code(link, url):
-    """The code the owner pastes on the setup page into secret `link`, polled every POLL seconds for up to
-    CODE_WAIT; None after that. A link Plow calls expired or spent is replaced and reported with the same `url`."""
+def wait_for_code(secret_code, url):
+    """The code the owner pastes on the setup page into secret link `secret_code`, polled every POLL seconds for up
+    to CODE_WAIT; None after that. A link Plow calls expired or spent is replaced and reported with the same `url`."""
     end = time.time() + CODE_WAIT
     while time.time() < end:
         try:
-            got = fetch_secret(link["code"])
+            got = fetch_secret(secret_code)
             if got is GONE:
-                link = offer(url)
+                secret_code = offer(url)
                 log("secret link expired: reported a fresh one")
                 continue
             if got is not None:
@@ -189,10 +187,10 @@ def relogin():
     for attempt in range(ATTEMPTS):
         pid, fd, url = start()
         try:
-            link = offer(url)
+            secret_code = offer(url)
             if not attempt:
                 notify()  # after the first report, so the page shows the link when the owner opens it
-            code = wait_for_code(link, url)
+            code = wait_for_code(secret_code, url)
             if not code:
                 return False
             # The code, then Enter on its own: in one write the Enter lands inside the pasted text.

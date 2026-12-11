@@ -70,13 +70,14 @@ class LoginWatch(unittest.TestCase):
 
     def test_every_login_attempt_ends_its_claude_even_when_plow_fails(self):
         with mock.patch.object(w, "report"), mock.patch.object(w, "start", return_value=(123, 45, "url")), \
-                mock.patch.object(w, "stop") as stop, mock.patch.object(w, "secret_link", side_effect=OSError):
+                mock.patch.object(w, "stop") as stop, mock.patch.object(w, "offer", side_effect=OSError):
             with self.assertRaises(OSError):
                 w.relogin()
         stop.assert_called_once_with(123, 45)
 
     def plow(self, **answers):
-        """A fake Plow at PLOW_API_BASE. `answers` maps "METHOD /path" to the statuses it gives in turn (then 204); `fetches` lists the fetch answers: None (not pasted yet), a secret, or 410.
+        """A fake Plow at PLOW_API_BASE. `answers` maps "METHOD /path" to the statuses it gives in turn (then 204);
+        `fetches` lists the fetch answers: None (not pasted yet), a secret, or 410.
         Returns the requests it got, as (method, path, body)."""
         calls, codes = [], iter(f"c{n}" for n in range(1, 100))
         fetches = answers.pop("fetches", [])
@@ -162,20 +163,18 @@ class LoginWatch(unittest.TestCase):
                           ("checking", None, None), ("awaiting_code", "https://claude.ai/oauth/2", "c2"),
                           ("checking", None, None), ("connected", None, None)], self.setup(calls))
 
-    def test_a_secret_link_that_expires_is_minted_again_and_reported_with_the_same_login(self):
-        calls = self.plow(fetches=[None, 410, "a#b"])
-        patches, _, _ = self.signing_in([b"Login successful"])
-        self.assertTrue(self.run_with(patches, w.relogin))
-        self.assertEqual([("awaiting_code", "https://claude.ai/oauth/1", "c1"),
-                          ("awaiting_code", "https://claude.ai/oauth/1", "c2")],
-                         [r for r in self.setup(calls) if r[0] == "awaiting_code"])
-
-    def test_a_report_plow_calls_gone_is_minted_again_and_reported_again(self):
-        calls = self.plow(**{"PUT /v1/agents/me/setup": [204, 410]}, fetches=["a#b"])
-        patches, _, _ = self.signing_in([b"Login successful"])
-        self.assertTrue(self.run_with(patches, w.relogin))
-        self.assertEqual([("signed_out", None, None), ("awaiting_code", "https://claude.ai/oauth/1", "c1"),
-                          ("awaiting_code", "https://claude.ai/oauth/1", "c2"), "notify"], self.setup(calls)[:4])
+    def test_a_gone_secret_link_is_replaced_for_the_same_claude_login(self):
+        url = "https://claude.ai/oauth/1"
+        first, fresh = ("awaiting_code", url, "c1"), ("awaiting_code", url, "c2")
+        for case, answers, fetches, after_first in (
+                ("expired while waiting", {}, [None, 410, "a#b"], ["notify", fresh]),
+                ("gone when reported", {"PUT /v1/agents/me/setup": [204, 410]}, ["a#b"], [fresh, "notify"])):
+            with self.subTest(case=case):
+                calls = self.plow(**answers, fetches=fetches)
+                patches, _, _ = self.signing_in([b"Login successful"])
+                self.assertTrue(self.run_with(patches, w.relogin))
+                self.assertEqual([("signed_out", None, None), first, *after_first, ("checking", None, None),
+                                  ("connected", None, None)], self.setup(calls))
 
     def test_a_503_is_tried_again_until_plow_takes_the_report(self):
         calls = self.plow(**{"PUT /v1/agents/me/setup": [503, 503]})
@@ -184,24 +183,26 @@ class LoginWatch(unittest.TestCase):
         self.assertEqual([("signed_out", None, None)] * 3, self.setup(calls))
         self.assertEqual([mock.call(w.POLL)] * 2, sleep.call_args_list)
 
-    def test_any_other_refusal_stops_the_watcher(self):
-        for status in (401, 403, 404, 410, 422, 500):
-            with self.subTest(status=status):
-                self.plow(**{"PUT /v1/agents/me/setup": [status]})
-                with mock.patch.object(w, "problem", return_value="Claude is logged out"):
-                    self.assertRaises(w.PlowRefused, w.main)  # not caught and tried again like a network error
+    def test_a_report_that_never_reached_plow_is_sent_again(self):
+        answers = [urllib.error.URLError("connection reset"), (204, None)]
+        with mock.patch.object(w, "api", side_effect=answers) as api, mock.patch.object(w.time, "sleep"), \
+                mock.patch.object(w, "log"):
+            self.assertIsNone(w.report("connected"))
+        self.assertEqual(2, api.call_count)
 
-    def test_a_refusal_exits_nonzero_and_logs_only_the_status(self):
-        self.plow(**{"PUT /v1/agents/me/setup": [422]})
+    def test_any_other_refusal_stops_the_watcher_with_a_nonzero_exit_logging_only_the_status(self):
         bin_dir = Path(self.td.name) / "bin"
         bin_dir.mkdir()
         (bin_dir / "claude").write_text('#!/bin/sh\necho \'{"loggedIn": false}\'\n')
         (bin_dir / "claude").chmod(0o755)
-        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": self.td.name}
-        ran = subprocess.run([sys.executable, str(Path(__file__).with_name("login-watch.py"))], env=env,
-                             capture_output=True, text=True, timeout=30)
-        self.assertEqual(1, ran.returncode)
-        self.assertIn("stopped: Plow refused PUT /v1/agents/me/setup (signed_out): HTTP 422", ran.stderr)
+        for status in (401, 403, 404, 410, 422, 500):
+            with self.subTest(status=status):
+                self.plow(**{"PUT /v1/agents/me/setup": [status]})
+                env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": self.td.name}
+                ran = subprocess.run([sys.executable, str(Path(__file__).with_name("login-watch.py"))], env=env,
+                                     capture_output=True, text=True, timeout=30)
+                self.assertEqual(1, ran.returncode)
+                self.assertIn(f"stopped: Plow refused PUT /v1/agents/me/setup (signed_out): HTTP {status}", ran.stderr)
 
     def test_five_bad_codes_report_failed_and_the_next_check_starts_over_signed_out(self):
         calls = self.plow(fetches=[f"bad{n}" for n in range(w.ATTEMPTS * 2)])
