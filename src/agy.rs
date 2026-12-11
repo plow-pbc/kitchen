@@ -541,11 +541,14 @@ mod tests {
         let file = json!({"cooks": {"agy": {"settings": {"trustedWorkspaces": ["/"]},
             "pluginDirs": ["tools/p"], "mcpServers": {"x": {"command": "x-mcp"}}}}});
         fs::write(home.join(".kitchen.json"), file.to_string()).unwrap();
-        // The global file's plugin folders are relative to the kitchen root.
+        // The global file's plugin folders are relative to the kitchen root, and the folder's
+        // plugin replaces the global one of its folder name.
         let root = crate::project::kitchen_root(&home).unwrap();
         fs::create_dir_all(root.join("shared/q")).unwrap();
-        let global = json!({"cooks": {"agy": {"pluginDirs": ["shared/q"]}}});
+        fs::create_dir_all(root.join("shared/p")).unwrap();
+        let global = json!({"cooks": {"agy": {"pluginDirs": ["shared/q", "shared/p"]}}});
         fs::write(root.join("kitchen.json"), global.to_string()).unwrap();
+        fs::set_permissions(root.join("kitchen.json"), fs::Permissions::from_mode(0o600)).unwrap();
         agent.execution = "e2".into();
         let args = Agy::default().launch(&home, &agent, false).unwrap().args;
         let settings = fs::read_to_string(dir(&home, &agent).join("settings.json")).unwrap();

@@ -853,6 +853,17 @@ fn extra_plugin_dirs(k: &Kitchen, a: &Value) -> Vec<String> {
     dirs.skip(2).map(|w| w[1].clone()).collect()
 }
 
+/// Writes the global kitchen.json, private to the user as kitchen requires.
+fn write_global(k: &Kitchen, text: impl AsRef<[u8]>) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = fs::canonicalize(k.home.path())
+        .unwrap()
+        .join("kitchen.json");
+    fs::write(&path, text).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    path
+}
+
 #[test]
 fn kitchen_json_layers_each_role_its_own_claude_overlay() {
     let k = Kitchen::new();
@@ -862,7 +873,7 @@ fn kitchen_json_layers_each_role_its_own_claude_overlay() {
         fs::create_dir_all(root.join(dir)).unwrap();
     }
     // The global file is under the folder's: its plugin folders are relative to the kitchen root,
-    // and a folder server or plugin folder of the same name replaces its own whole.
+    // and a folder server of the same name replaces its own whole.
     let global = json!({
         "sous": {"claude": {
             "settings": {"enabledPlugins": {"kept@market": true}},
@@ -872,7 +883,7 @@ fn kitchen_json_layers_each_role_its_own_claude_overlay() {
         "cooks": {"claude": {"settings": {"enabledPlugins": {"texts@market": true, "kept@market": true},
                                           "env": {"GLOBAL_VAR": "g"}}}}
     });
-    fs::write(root.join("kitchen.json"), global.to_string()).unwrap();
+    write_global(&k, global.to_string());
     fs::write(
         k.cwd.join(".kitchen.json"),
         r#"{
@@ -946,6 +957,7 @@ fn kitchen_json_layers_each_role_its_own_claude_overlay() {
         extra_plugin_dirs(&k, agent(&s, "sous")),
         [
             root.join("tools/cook-plugin").display().to_string(),
+            root.join("tools/sous-plugin").display().to_string(),
             folder.join("tools/sous-plugin").display().to_string()
         ]
     );
@@ -1009,6 +1021,8 @@ fn open_refuses_a_broken_kitchen_json_before_any_agent_starts() {
     };
     for path in [&global, &folder] {
         fs::write(path, "{").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
         refused(&["open", "--resume", "--detach"], path);
         assert_eq!(resumes(), 0);
         fs::remove_file(path).unwrap();
@@ -1072,47 +1086,44 @@ fn without_kitchen_json_agents_get_what_claude_gives_the_folder() {
 
 #[test]
 fn a_kitchen_json_that_isnt_json_of_its_shape_stops_a_launch_naming_it() {
+    use std::os::unix::fs::PermissionsExt;
     let k = Kitchen::new();
     k.open();
-    for (text, error) in [
-        (&b"{not json"[..], "key must be a string"),
+    let folder = fs::canonicalize(&k.cwd).unwrap().join(".kitchen.json");
+    let global = fs::canonicalize(k.home.path())
+        .unwrap()
+        .join("kitchen.json");
+    let shape = br#"{"cooks":{"claude":{"pluginDirs":"tools"}}}"#;
+    for (path, text, mode, error) in [
+        (&folder, &b"{not json"[..], 0o644, "key must be a string"),
         // The rejected value, here a misplaced secret, stays out of the error.
         (
+            &folder,
             br#"{"cooks":{"claude":{"settings":"sk-SECRET"}}}"#,
+            0o644,
             "invalid type or shape at line 1 column 42",
         ),
-        (b"\xff", "valid UTF-8"),
+        (&folder, b"\xff", 0o644, "valid UTF-8"),
+        (&global, shape, 0o600, "invalid type or shape"),
+        // Every kitchen's agents get the global file's servers, so it must be the user's alone.
+        (&global, b"{}", 0o640, "chmod 600"),
     ] {
-        fs::write(k.cwd.join(".kitchen.json"), text).unwrap();
+        fs::write(path, text).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
         let out = k.command().args(["hire", "cook"]).output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
             !out.status.success()
-                && stderr.contains(".kitchen.json: ")
+                && stderr.contains(&format!("{}: ", path.display()))
                 && stderr.contains(error)
                 && !stderr.contains("SECRET"),
             "{stderr}"
         );
+        fs::remove_file(path).unwrap();
     }
-    // The global file is checked too, by its own path, and the hire adds no cook.
-    fs::remove_file(k.cwd.join(".kitchen.json")).unwrap();
-    let global = fs::canonicalize(k.home.path())
-        .unwrap()
-        .join("kitchen.json");
-    fs::write(&global, r#"{"cooks":{"claude":{"pluginDirs":"tools"}}}"#).unwrap();
-    let out = k.command().args(["hire", "cook"]).output().unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains(&format!("{}: ", global.display())),
-        "{stderr}"
-    );
-    assert_eq!(
-        k.call(&["status", "--full"])["agents"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    // No refused hire added a cook.
+    let agents = k.call(&["status", "--full"])["agents"].clone();
+    assert_eq!(agents.as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -2389,7 +2400,7 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     // The global file's block goes with it, under the folder's.
     let global = json!({"cooks": {"codex": {"env": {"FOO": "global", "WIDE": "w"},
         "config": {"mcp_servers.r.url": "http://g", "mcp_servers.r.http_headers": {"A": "G"}}}}});
-    fs::write(k.home.path().join("kitchen.json"), global.to_string()).unwrap();
+    write_global(&k, global.to_string());
     k.open();
     // A server named like one of the user's own would inherit its credentials.
     let user = k.home.path().join(".codex");
@@ -3937,8 +3948,7 @@ fn worktree_kitchens_open_resume_and_close() {
 
     // The main kitchen, then gui on a new branch beside it. A broken kitchen.json refuses the
     // first open after its one-time setup, which the corrected retry doesn't repeat.
-    let global = k.home.path().join("kitchen.json");
-    fs::write(&global, "{").unwrap();
+    let global = write_global(&k, "{");
     assert!(!run(&main, &["open", "--detach"]).status.success());
     fs::remove_file(&global).unwrap();
     let opened = call(&main, &["open", "--detach"]);

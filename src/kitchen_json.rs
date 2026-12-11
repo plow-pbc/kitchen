@@ -3,7 +3,7 @@
 //! layered on what each CLI already gives the folder. Without either file kitchen adds nothing
 //! about an agent's tools.
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -59,30 +59,46 @@ pub fn paths(home: &Path) -> Result<(PathBuf, PathBuf)> {
 /// folders add up, and a server named in both files is the folder's alone.
 pub fn read(home: &Path) -> Result<File> {
     let (global, folder) = paths(home)?;
-    let mut file = load(&global)?;
-    file.layer(load(&folder)?);
+    let mut file = load(&global, true)?;
+    file.layer(load(&folder, false)?);
     Ok(file)
 }
 
-fn load(path: &Path) -> Result<File> {
-    let mut file: File = match std::fs::read_to_string(path) {
+/// Reads one file, with its plugin folders made absolute. Every kitchen's agents get the global
+/// file's servers, so it must be the user's own and private to them.
+fn load(path: &Path, private: bool) -> Result<File> {
+    use std::{io::Read, os::unix::fs::MetadataExt};
+    let mut text = String::new();
+    match std::fs::File::open(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(File::default()),
         Err(e) => return Err(e).with_context(|| path.display().to_string()),
-        // A type error quotes the rejected value, which may be a secret, so only its place is given.
-        Ok(text) => serde_json::from_str(&text).map_err(|e| match e.classify() {
-            serde_json::error::Category::Data => anyhow!(
-                "{}: invalid type or shape at line {} column {}",
-                path.display(),
-                e.line(),
-                e.column()
-            ),
-            _ => anyhow!("{}: {e}", path.display()),
-        })?,
-    };
+        Ok(mut opened) => {
+            let meta = opened.metadata()?;
+            // SAFETY: geteuid takes no arguments, touches no memory we own, and cannot fail.
+            if private && (meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0) {
+                bail!(
+                    "{}: other users can read or change it; make it yours alone with chmod 600",
+                    path.display()
+                );
+            }
+            opened
+                .read_to_string(&mut text)
+                .with_context(|| path.display().to_string())?;
+        }
+    }
+    // A type error quotes the rejected value, which may be a secret, so only its place is given.
+    let mut file: File = serde_json::from_str(&text).map_err(|e| match e.classify() {
+        serde_json::error::Category::Data => anyhow!(
+            "{}: invalid type or shape at line {} column {}",
+            path.display(),
+            e.line(),
+            e.column()
+        ),
+        _ => anyhow!("{}: {e}", path.display()),
+    })?;
     let folder = path.parent().context("kitchen.json has no folder")?;
     for block in [
         &mut file.sous.claude,
-        &mut file.sous.agy,
         &mut file.cooks.claude,
         &mut file.cooks.agy,
     ] {
@@ -100,58 +116,53 @@ fn merge_map(base: &mut Map<String, Value>, top: Map<String, Value>) {
     }
 }
 
-impl File {
-    fn layer(&mut self, top: File) {
-        for (base, top) in [(&mut self.sous, top.sous), (&mut self.cooks, top.cooks)] {
-            base.claude.layer(top.claude);
-            base.agy.layer(top.agy);
-            let (codex, top) = (&mut base.codex, top.codex);
-            // A server the folder defines, in `mcpServers` or in raw `config` under either of
-            // Codex's spellings, replaces the global one whole: none of its fields, such as
-            // credential headers, carry over.
-            let mut ours = servers(&top.config);
-            ours.extend(top.mcp_servers.keys().cloned());
-            codex.mcp_servers.retain(|name, _| !ours.contains(name));
-            codex.config.retain(|key, _| {
-                let name = key
-                    .strip_prefix("mcp_servers.")
-                    .and_then(|k| k.split('.').next());
-                !name.is_some_and(|name| ours.contains(name))
-            });
-            if let Some(Value::Object(nested)) = codex.config.get_mut("mcp_servers") {
-                nested.retain(|name, _| !ours.contains(name));
-            }
-            merge_map(&mut codex.config, top.config);
-            codex.mcp_servers.extend(top.mcp_servers);
-            codex.env.extend(top.env);
-        }
-    }
+/// The server a dotted Codex config key such as `mcp_servers.NAME.url` sets.
+fn dotted_server(key: &str) -> Option<&str> {
+    key.strip_prefix("mcp_servers.")?.split('.').next()
 }
 
-/// The Codex MCP servers raw `config` names, as `mcp_servers.NAME...` keys or under `mcp_servers`.
-fn servers(config: &Map<String, Value>) -> std::collections::BTreeSet<String> {
-    let mut names = std::collections::BTreeSet::new();
-    for (key, value) in config {
-        if let Some(name) = key.strip_prefix("mcp_servers.") {
-            names.insert(name.split('.').next().unwrap_or(name).to_owned());
-        } else if let ("mcp_servers", Value::Object(nested)) = (key.as_str(), value) {
-            names.extend(nested.keys().cloned());
+impl File {
+    /// Lays the blocks agents use, the sous's Claude block and the cooks' three, over this one's.
+    fn layer(&mut self, top: File) {
+        self.sous.claude.layer(top.sous.claude);
+        self.cooks.claude.layer(top.cooks.claude);
+        // agy copies plugins into one workspace by folder name, so a folder plugin replaces a
+        // global one of its folder name.
+        let agy = &top.cooks.agy.plugin_dirs;
+        (self.cooks.agy.plugin_dirs)
+            .retain(|dir| !agy.iter().any(|d| d.file_name() == dir.file_name()));
+        self.cooks.agy.layer(top.cooks.agy);
+        let (codex, top) = (&mut self.cooks.codex, top.cooks.codex);
+        // A server the folder defines, in `mcpServers` or in raw `config` under either of
+        // Codex's spellings, replaces the global one whole: none of its fields, such as
+        // credential headers, carry over.
+        let mut ours: std::collections::BTreeSet<_> = top.mcp_servers.keys().cloned().collect();
+        for (key, value) in &top.config {
+            if let Some(name) = dotted_server(key) {
+                ours.insert(name.to_owned());
+            } else if let ("mcp_servers", Value::Object(nested)) = (key.as_str(), value) {
+                ours.extend(nested.keys().cloned());
+            }
         }
+        codex.mcp_servers.retain(|name, _| !ours.contains(name));
+        (codex.config).retain(|key, _| !dotted_server(key).is_some_and(|name| ours.contains(name)));
+        if let Some(Value::Object(nested)) = codex.config.get_mut("mcp_servers") {
+            nested.retain(|name, _| !ours.contains(name));
+        }
+        merge_map(&mut codex.config, top.config);
+        codex.mcp_servers.extend(top.mcp_servers);
+        codex.env.extend(top.env);
     }
-    names
 }
 
 impl Block {
     fn layer(&mut self, top: Block) {
         merge_map(&mut self.settings, top.settings);
-        // A folder plugin replaces a global one of its folder name, which agy couldn't copy
-        // into one workspace beside it.
-        self.plugin_dirs.retain(|dir| {
-            !top.plugin_dirs
-                .iter()
-                .any(|d| d.file_name() == dir.file_name())
-        });
-        self.plugin_dirs.extend(top.plugin_dirs);
+        for dir in top.plugin_dirs {
+            if !self.plugin_dirs.contains(&dir) {
+                self.plugin_dirs.push(dir);
+            }
+        }
         self.mcp_servers.extend(top.mcp_servers);
     }
 

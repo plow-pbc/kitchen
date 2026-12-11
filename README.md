@@ -204,10 +204,10 @@ For something every kitchen's agents get, such as a plugin for every sous, put a
 folder's `.kitchen.json` laid over it: settings and Codex `config` merge key by key with the folder's value winning
 (lists keep the entries of both), and `env` variables and plugin folders add up. A server the folder names, in
 `mcpServers` or in Codex's `config`, is the folder's server alone, so none of the global server's fields, such as its
-headers, carry over; a folder plugin replaces a global plugin of the same folder name. The global file's
-`pluginDirs` are relative to the kitchen root; absolute paths work in either file. Kitchen reads both files as they
-are, so keep one that holds credentials private (`chmod 600`). Edits reach Claude and agy agents at their next
-launch and Codex cooks when they are hired again.
+headers, carry over; for agy cooks a folder plugin replaces a global plugin of the same folder name. The global file's
+`pluginDirs` are relative to the kitchen root; absolute paths work in either file. Every kitchen's agents get the
+global file's servers, so it must be yours and private (`chmod 600`), or kitchen refuses it. Edits reach Claude and
+agy agents at their next launch and Codex cooks when they are hired again.
 
 For agy cooks, `settings` are agy's own `--settings` keys (with any other key agy won't start and the cook shows as
 exited), plugin folders are copied into the cook's workspace, and `mcpServers` become that workspace's
