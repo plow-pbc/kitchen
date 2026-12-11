@@ -77,7 +77,7 @@ fn load(path: &Path, private: bool) -> Result<File> {
             // SAFETY: geteuid takes no arguments, touches no memory we own, and cannot fail.
             if private && (meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0) {
                 bail!(
-                    "{}: other users can read or change it; make it yours alone with chmod 600",
+                    "{}: you must own this file and block group and other access (chmod 600 fixes permissions)",
                     path.display()
                 );
             }
@@ -158,11 +158,7 @@ impl File {
 impl Block {
     fn layer(&mut self, top: Block) {
         merge_map(&mut self.settings, top.settings);
-        for dir in top.plugin_dirs {
-            if !self.plugin_dirs.contains(&dir) {
-                self.plugin_dirs.push(dir);
-            }
-        }
+        self.plugin_dirs.extend(top.plugin_dirs);
         self.mcp_servers.extend(top.mcp_servers);
     }
 
