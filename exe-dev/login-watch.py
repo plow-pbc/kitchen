@@ -1,6 +1,7 @@
 """Keeps Claude Code logged in on a Kitchen box through the owner's Plow setup page: see README.md.
 The owner pastes the login code on that page, never in a text; it is typed into `claude` only, never logged."""
 import fcntl
+import http.client
 import json
 import os
 import pty
@@ -47,9 +48,12 @@ def call(path, method, body):
 
 
 def api(path, method, body):
-    """(status, JSON answer or None) from Plow."""
+    """(status, JSON answer or None) from Plow. An answer cut off mid-body is an OSError, as a dropped call is."""
     with call(path, method, body) as r:
-        body = r.read()
+        try:
+            body = r.read()
+        except http.client.IncompleteRead:
+            raise OSError("Plow's answer was cut off") from None  # its path may carry a secret link's code
         return r.status, json.loads(body) if body else None
 
 

@@ -55,7 +55,8 @@ class LoginWatch(unittest.TestCase):
         """A fake Plow at PLOW_API_BASE. `answers` maps "METHOD /path" to the statuses it gives in turn, None for a
         dropped connection, (status, raw body), or a function of the requests so far that the request waits on for
         its status (then 204);
-        `fetches` lists the fetch answers: None (not pasted yet), a secret, 410, or a function of the requests so far
+        `fetches` lists the fetch answers: None (not pasted yet), a secret, 410, "cut" (a 200 cut off mid-body), or a
+        function of the requests so far
         giving one of those, asked until it isn't None.
         Returns the requests it got, as (method, path, body, Authorization header)."""
         calls, codes = [], iter(f"c{n}" for n in range(1, 100))
@@ -92,6 +93,11 @@ class LoginWatch(unittest.TestCase):
                         got, waiting = got(calls), got
                         if got is None:
                             fetches.insert(0, waiting)
+                    if got == "cut":
+                        self.send_response(200)
+                        self.send_header("Content-Length", "100")
+                        self.end_headers()
+                        return self.wfile.write(b'{"secr')
                     return self.answer(410) if got == 410 else self.answer(202) if got is None else \
                         self.answer(200, {"secret": got})
                 return self.answer(204)
@@ -147,7 +153,7 @@ class LoginWatch(unittest.TestCase):
 
     def test_sign_in_reports_progress_while_notices_are_retried_or_stalled(self):
         fetch = ("POST", "/v1/connectors/secret/connect-code/c1/fetch", {}, "Bearer proxied")
-        for notices, fetches, asked in (([204], [None, None, " a#b\n"], 1), ([502], [" a#b\n"], 1),
+        for notices, fetches, asked in (([204], [None, "cut", " a#b\n"], 1), ([502], [" a#b\n"], 1),
                                         ([502, 204], [self.after_notices(2)], 2),
                                         ([self.once_reported("connected", 204)], [" a#b\n"], 1)):
             with self.subTest(notices=notices), self.signing_in([b"Login successful"]) as (logged, typed, _):
