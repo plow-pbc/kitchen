@@ -206,9 +206,10 @@ folder's `.kitchen.json` laid over it: settings and Codex `config` merge key by 
 `mcpServers` or in Codex's `config`, is the folder's server alone, so none of the global server's fields, such as its
 headers, carry over; for agy cooks a folder plugin replaces a global plugin of the same folder name. The global file's
 `pluginDirs` are relative to the kitchen root; absolute paths work in either file. Every kitchen's agents get the
-global file's servers, so it must be yours and private, or kitchen refuses it: create it owner-only (`touch` it, then
-`chmod 600` it) before you put credentials in it. Edits reach Claude and agy agents at their next launch and Codex
-cooks when they are hired again.
+global file's servers, so kitchen refuses it unless you own it and its mode gives group and others no access: create
+it owner-only (`touch` it, then `chmod 600` it) before you put credentials in it. Kitchen doesn't read macOS ACLs, so
+on a shared kitchen root check that `ls -le` shows none on it. Edits reach Claude and agy agents at their next launch
+and Codex cooks when they are hired again.
 
 For agy cooks, `settings` are agy's own `--settings` keys (with any other key agy won't start and the cook shows as
 exited), plugin folders are copied into the cook's workspace, and `mcpServers` become that workspace's
