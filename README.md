@@ -202,14 +202,18 @@ Claude agent's Bash call may take an explicit timeout of up to an hour (the defa
 For something every kitchen's agents get, such as a plugin for every sous, put a file of the same format at
 `kitchen.json` in the kitchen root (`~/.kitchen/kitchen.json`, or `$KITCHEN_HOME/kitchen.json`). Each agent gets the
 folder's `.kitchen.json` laid over it: settings and Codex `config` merge key by key with the folder's value winning
-(lists keep the entries of both), and `env` variables and plugin folders add up. A server the folder names, in
-`mcpServers` or in Codex's `config`, is the folder's server alone, so none of the global server's fields, such as its
-headers, carry over; for agy cooks a folder plugin replaces a global plugin of the same folder name. The global file's
-`pluginDirs` are relative to the kitchen root; absolute paths work in either file. Every kitchen's agents get the
-global file's servers, so kitchen refuses it unless you own it and its mode gives group and others no access: create
-it owner-only (`touch` it, then `chmod 600` it) before you put credentials in it. Kitchen doesn't read macOS ACLs, so
-on a shared kitchen root check that `ls -le` shows none on it. Edits reach Claude and agy agents at their next launch
-and Codex cooks when they are hired again.
+(lists keep the entries of both), and plugin folders add up. A Codex `env` variable goes in its own file's
+`shell_environment_policy.set`, so the folder's value wins whichever way each file sets it. A server the folder names,
+in `mcpServers` or in Codex's `config`, is the folder's server alone, so none of the global server's fields, such as
+its headers, carry over; for agy cooks a folder plugin replaces a global plugin of the same folder name. Edits reach
+Claude and agy agents at their next launch and Codex cooks when they are hired again.
+
+Every kitchen's agents get the global file's servers and plugins, so kitchen refuses it unless it is a regular file
+you own whose mode gives group and others no access: create it owner-only (`touch` it, then `chmod 600` it) before you
+put credentials in it. Kitchen doesn't read macOS ACLs. On macOS, check the global file for ACL entries with
+`ls -le "${KITCHEN_HOME:-$HOME/.kitchen}/kitchen.json"`. The global file's `pluginDirs` are relative to the kitchen
+root, which must then be yours and not group- or other-writable; on a root others can write, give absolute paths to
+plugin folders in storage no other account can write.
 
 For agy cooks, `settings` are agy's own `--settings` keys (with any other key agy won't start and the cook shows as
 exited), plugin folders are copied into the cook's workspace, and `mcpServers` become that workspace's

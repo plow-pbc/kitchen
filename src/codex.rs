@@ -411,10 +411,6 @@ fn overlay(home: &Path) -> Result<Value> {
         }
         config[format!("mcp_servers.{name}")] = server;
     }
-    crate::kitchen_json::merge(
-        &mut config,
-        json!({"shell_environment_policy.set": overlay.env}),
-    );
     Ok(config)
 }
 fn codex_home() -> Result<std::path::PathBuf> {

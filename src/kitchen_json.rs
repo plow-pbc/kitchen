@@ -64,18 +64,33 @@ pub fn read(home: &Path) -> Result<File> {
     Ok(file)
 }
 
-/// Reads one file, with its plugin folders made absolute. Every kitchen's agents get the global
-/// file's servers, so it must be the user's own and private to them.
+/// Whether the user owns what `meta` describes and no one else has the `others` mode bits on it.
+fn yours(meta: &std::fs::Metadata, others: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid takes no arguments, touches no memory we own, and cannot fail.
+    meta.uid() == unsafe { libc::geteuid() } && meta.mode() & others == 0
+}
+
+/// Reads one file, with its plugin folders made absolute and its Codex `env` in its `config`.
+/// Every kitchen's agents get the global file's servers and plugins, so it must be the user's own
+/// and private to them, and its plugin folders must be ones no one else can change.
 fn load(path: &Path, private: bool) -> Result<File> {
-    use std::{io::Read, os::unix::fs::MetadataExt};
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
     let mut text = String::new();
-    match std::fs::File::open(path) {
+    // Without blocking, so a FIFO at the path can't hold the command up before it is refused.
+    match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+    {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(File::default()),
         Err(e) => return Err(e).with_context(|| path.display().to_string()),
         Ok(mut opened) => {
             let meta = opened.metadata()?;
-            // SAFETY: geteuid takes no arguments, touches no memory we own, and cannot fail.
-            if private && (meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0) {
+            if !meta.is_file() {
+                bail!("{}: not a regular file", path.display());
+            }
+            if private && !yours(&meta, 0o077) {
                 bail!(
                     "{}: you must own this file and block group and other access (chmod 600 fixes permissions)",
                     path.display()
@@ -97,14 +112,35 @@ fn load(path: &Path, private: bool) -> Result<File> {
         _ => anyhow!("{}: {e}", path.display()),
     })?;
     let folder = path.parent().context("kitchen.json has no folder")?;
-    for block in [
+    let mut blocks = [
         &mut file.sous.claude,
         &mut file.cooks.claude,
         &mut file.cooks.agy,
-    ] {
+    ];
+    let relative = blocks
+        .iter()
+        .any(|b| b.plugin_dirs.iter().any(|d| d.is_relative()));
+    if private && relative && !yours(&std::fs::metadata(folder)?, 0o022) {
+        bail!(
+            "{}: other users can change this folder, so {GLOBAL} can't load plugin folders relative to it; make it yours and not group- or other-writable, or give absolute paths",
+            folder.display()
+        );
+    }
+    for block in &mut blocks {
         for dir in &mut block.plugin_dirs {
             *dir = folder.join(&*dir);
         }
+    }
+    // The file's `env` goes over its own `shell_environment_policy.set`, so the folder's file wins
+    // over the global one for a variable whichever way each file sets it.
+    let codex = &mut file.cooks.codex;
+    let env = std::mem::take(&mut codex.env);
+    if !env.is_empty() {
+        let key = "shell_environment_policy.set".to_owned();
+        merge(
+            codex.config.entry(key).or_insert(Value::Null),
+            serde_json::json!(env),
+        );
     }
     Ok(file)
 }
@@ -151,7 +187,6 @@ impl File {
         }
         merge_map(&mut codex.config, top.config);
         codex.mcp_servers.extend(top.mcp_servers);
-        codex.env.extend(top.env);
     }
 }
 

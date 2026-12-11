@@ -997,14 +997,6 @@ fn open_refuses_a_broken_kitchen_json_before_any_agent_starts() {
         .unwrap()
         .join("kitchen.json");
     let folder = fs::canonicalize(&k.cwd).unwrap().join(".kitchen.json");
-    let refused = |args: &[&str], path: &Path| {
-        let out = k.command().args(args).output().unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            !out.status.success() && stderr.contains(&format!("{}: ", path.display())),
-            "{stderr}"
-        );
-    };
     k.open();
     k.call(&["hire", "worker", "--backend", "codex"]);
     k.wait(|s| agent(s, "worker")["ready"] == true);
@@ -1023,7 +1015,16 @@ fn open_refuses_a_broken_kitchen_json_before_any_agent_starts() {
         fs::write(path, "{").unwrap();
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
-        refused(&["open", "--resume", "--detach"], path);
+        let out = k
+            .command()
+            .args(["open", "--resume", "--detach"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains(&format!("{}: ", path.display())),
+            "{stderr}"
+        );
         assert_eq!(resumes(), 0);
         fs::remove_file(path).unwrap();
     }
@@ -1121,6 +1122,27 @@ fn a_kitchen_json_that_isnt_json_of_its_shape_stops_a_launch_naming_it() {
         );
         fs::remove_file(path).unwrap();
     }
+    let refused = |error: &str| {
+        let out = k.command().args(["hire", "cook"]).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && stderr.contains(error), "{stderr}");
+    };
+    // Plugin folders relative to a kitchen root other users can change could be swapped for theirs.
+    let root = global.parent().unwrap();
+    fs::set_permissions(root, fs::Permissions::from_mode(0o770)).unwrap();
+    fs::write(&global, r#"{"sous":{"claude":{"pluginDirs":["tools"]}}}"#).unwrap();
+    fs::set_permissions(&global, fs::Permissions::from_mode(0o600)).unwrap();
+    refused(&format!(
+        "{}: other users can change this folder",
+        root.display()
+    ));
+    fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_file(&global).unwrap();
+    // A FIFO is refused without waiting for a writer.
+    let fifo = std::ffi::CString::new(global.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    refused(&format!("{}: not a regular file", global.display()));
+    fs::remove_file(&global).unwrap();
     // No refused hire added a cook.
     let agents = k.call(&["status", "--full"])["agents"].clone();
     assert_eq!(agents.as_array().unwrap().len(), 1);
@@ -2398,7 +2420,7 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     };
     overlay("1").unwrap();
     // The global file's block goes with it, under the folder's.
-    let global = json!({"cooks": {"codex": {"env": {"FOO": "global", "WIDE": "w"},
+    let global = json!({"cooks": {"codex": {"env": {"FOO": "global", "RAW": "global", "WIDE": "w"},
         "config": {"mcp_servers.r.url": "http://g", "mcp_servers.r.http_headers": {"A": "G"}}}}});
     write_global(&k, global.to_string());
     k.open();
