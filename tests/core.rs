@@ -1119,6 +1119,19 @@ fn a_kitchen_json_that_isnt_json_of_its_shape_stops_a_launch_naming_it() {
         (&global, shape, 0o600, "invalid type or shape"),
         // Every kitchen's agents get the global file's servers, so it must be the user's alone.
         (&global, b"{}", 0o640, "chmod 600"),
+        // A Codex variable table that isn't one is refused, without its value.
+        (
+            &folder,
+            br#"{"cooks":{"codex":{"config":{"shell_environment_policy":{"set":"SECRET"}}}}}"#,
+            0o644,
+            "cooks.codex.config.shell_environment_policy.set must be an object",
+        ),
+        (
+            &global,
+            br#"{"cooks":{"codex":{"config":{"shell_environment_policy.set":false}}}}"#,
+            0o600,
+            "must be an object",
+        ),
     ] {
         fs::write(path, text).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
@@ -1137,6 +1150,13 @@ fn a_kitchen_json_that_isnt_json_of_its_shape_stops_a_launch_naming_it() {
     let fifo = std::ffi::CString::new(global.to_str().unwrap()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
     refused(&global, "not a regular file");
+    fs::remove_file(&global).unwrap();
+    // A symlink at the global path is refused, even to a private file of the user's.
+    let target = root.join("elsewhere.json");
+    fs::write(&target, "{}").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&target, &global).unwrap();
+    refused(&global, "");
     fs::remove_file(&global).unwrap();
     // No refused hire added a cook.
     let agents = k.call(&["status", "--full"])["agents"].clone();

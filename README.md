@@ -206,10 +206,12 @@ folder's `.kitchen.json` laid over it: settings and Codex `config` merge key by 
 `shell_environment_policy.set` under any spelling, takes the folder's value when both files set it. A server the folder names,
 in `mcpServers` or in Codex's `config`, is the folder's server alone, so none of the global server's fields, such as
 its headers, carry over; for agy cooks a folder plugin replaces a global plugin of the same folder name. Edits reach
-Claude and agy agents at their next launch and Codex cooks when they are hired again.
+Claude and agy agents at their next launch and Codex cooks when they are hired again. Installing a kitchen that reads
+the global file leaves running supervisors on the old build, which doesn't read it: run `kitchen suspend`, then
+`kitchen open --resume`, in each kitchen to restart it on the new one with its conversations.
 
 Every kitchen's agents get the global file's servers and plugins, so kitchen refuses it unless it is a regular file
-you own whose mode gives group and others no access: create it owner-only (`touch` it, then `chmod 600` it) before you
+at that path, not a symlink, that you own and whose mode gives group and others no access: create it owner-only (`touch` it, then `chmod 600` it) before you
 put credentials in it. Kitchen doesn't read macOS ACLs. On macOS, check the global file for ACL entries with
 `ls -le "${KITCHEN_HOME:-$HOME/.kitchen}/kitchen.json"`. Keep every global plugin folder, relative or absolute, its
 contents and any symlink targets where no other account can write. The global file's `pluginDirs` are relative to the

@@ -75,32 +75,29 @@ fn yours(meta: &std::fs::Metadata, others: u32) -> bool {
 /// Every kitchen's agents get the global file's servers and plugins, so it must be the user's own
 /// and private to them, and its plugin folders must be ones no one else can change.
 fn load(path: &Path, private: bool) -> Result<File> {
-    use std::{io::Read, os::unix::fs::OpenOptionsExt};
-    let mut text = String::new();
-    // Without blocking, so a FIFO at the path can't hold the command up before it is refused.
-    match std::fs::OpenOptions::new()
+    use std::os::unix::fs::OpenOptionsExt;
+    // Without blocking, so a FIFO at the path can't hold the command up before it is refused, and
+    // for the global file without following a symlink to some other file.
+    let flags = libc::O_NONBLOCK | if private { libc::O_NOFOLLOW } else { 0 };
+    let opened = match std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
+        .custom_flags(flags)
         .open(path)
     {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(File::default()),
-        Err(e) => return Err(e).with_context(|| path.display().to_string()),
-        Ok(mut opened) => {
-            let meta = opened.metadata()?;
-            if !meta.is_file() {
-                bail!("{}: not a regular file", path.display());
-            }
-            if private && !yours(&meta, 0o077) {
-                bail!(
-                    "{}: you must own this file and block group and other access (chmod 600 fixes permissions)",
-                    path.display()
-                );
-            }
-            opened
-                .read_to_string(&mut text)
-                .with_context(|| path.display().to_string())?;
-        }
+        opened => opened.with_context(|| path.display().to_string())?,
+    };
+    let meta = opened.metadata()?;
+    if !meta.is_file() {
+        bail!("{}: not a regular file", path.display());
     }
+    if private && !yours(&meta, 0o077) {
+        bail!(
+            "{}: you must own this file and block group and other access (chmod 600 fixes permissions)",
+            path.display()
+        );
+    }
+    let text = std::io::read_to_string(opened).with_context(|| path.display().to_string())?;
     // A type error quotes the rejected value, which may be a secret, so only its place is given.
     let mut file: File = serde_json::from_str(&text).map_err(|e| match e.classify() {
         serde_json::error::Category::Data => anyhow!(
@@ -136,10 +133,18 @@ fn load(path: &Path, private: bool) -> Result<File> {
     let codex = &mut file.cooks.codex;
     const SET: &str = "shell_environment_policy.set";
     let mut set = Map::new();
+    // A whole table that isn't one is refused by its place, without its value.
+    let table = |value: Value, key: &str| match value {
+        Value::Object(table) => Ok(table),
+        _ => Err(anyhow!(
+            "{}: cooks.codex.config.{key} must be an object",
+            path.display()
+        )),
+    };
     if let Some(Value::Object(policy)) = codex.config.get_mut("shell_environment_policy")
-        && let Some(Value::Object(nested)) = policy.remove("set")
+        && let Some(nested) = policy.remove("set")
     {
-        set.extend(nested);
+        set.extend(table(nested, "shell_environment_policy.set")?);
     }
     codex.config.retain(|key, value| {
         let Some(name) = key.strip_prefix("shell_environment_policy.set.") else {
@@ -148,8 +153,8 @@ fn load(path: &Path, private: bool) -> Result<File> {
         set.insert(name.to_owned(), std::mem::take(value));
         false
     });
-    if let Some(Value::Object(flat)) = codex.config.remove(SET) {
-        set.extend(flat);
+    if let Some(flat) = codex.config.remove(SET) {
+        set.extend(table(flat, "\"shell_environment_policy.set\"")?);
     }
     set.extend(
         std::mem::take(&mut codex.env)
