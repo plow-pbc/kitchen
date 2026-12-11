@@ -112,35 +112,53 @@ fn load(path: &Path, private: bool) -> Result<File> {
         _ => anyhow!("{}: {e}", path.display()),
     })?;
     let folder = path.parent().context("kitchen.json has no folder")?;
-    let mut blocks = [
-        &mut file.sous.claude,
-        &mut file.cooks.claude,
-        &mut file.cooks.agy,
+    let dirs = [
+        &mut file.sous.claude.plugin_dirs,
+        &mut file.cooks.claude.plugin_dirs,
+        &mut file.cooks.agy.plugin_dirs,
     ];
-    let relative = blocks
-        .iter()
-        .any(|b| b.plugin_dirs.iter().any(|d| d.is_relative()));
+    let mut relative = false;
+    for dir in dirs.into_iter().flatten() {
+        relative |= dir.is_relative();
+        *dir = folder.join(&*dir);
+    }
+    // This covers the root's ownership and mode bits; the plugin folders themselves are the
+    // user's to keep where no other account can write.
     if private && relative && !yours(&std::fs::metadata(folder)?, 0o022) {
         bail!(
             "{}: other users can change this folder, so {GLOBAL} can't load plugin folders relative to it; make it yours and not group- or other-writable, or give absolute paths",
             folder.display()
         );
     }
-    for block in &mut blocks {
-        for dir in &mut block.plugin_dirs {
-            *dir = folder.join(&*dir);
-        }
-    }
-    // The file's `env` goes over its own `shell_environment_policy.set`, so the folder's file wins
-    // over the global one for a variable whichever way each file sets it.
+    // Every spelling of Codex's variable table, and then the file's `env`, goes into one
+    // `shell_environment_policy.set`, so the folder's file wins over the global one for a variable
+    // whichever way each file sets it.
     let codex = &mut file.cooks.codex;
-    let env = std::mem::take(&mut codex.env);
-    if !env.is_empty() {
-        let key = "shell_environment_policy.set".to_owned();
-        merge(
-            codex.config.entry(key).or_insert(Value::Null),
-            serde_json::json!(env),
-        );
+    const SET: &str = "shell_environment_policy.set";
+    let mut set = Map::new();
+    if let Some(Value::Object(policy)) = codex.config.get_mut("shell_environment_policy")
+        && let Some(Value::Object(nested)) = policy.remove("set")
+    {
+        set.extend(nested);
+    }
+    if let Some(Value::Object(flat)) = codex.config.remove(SET) {
+        set.extend(flat);
+    }
+    let dotted: Vec<_> = (codex.config.keys())
+        .filter(|key| key.starts_with("shell_environment_policy.set."))
+        .cloned()
+        .collect();
+    for key in dotted {
+        let value = codex.config.remove(&key).unwrap_or_default();
+        set.insert(key[SET.len() + 1..].to_owned(), value);
+    }
+    set.extend(
+        std::mem::take(&mut codex.env)
+            .into_iter()
+            .map(|(k, v)| (k, Value::String(v))),
+    );
+    if !set.is_empty() {
+        codex.config.insert(SET.into(), Value::Object(set));
     }
     Ok(file)
 }

@@ -1095,6 +1095,17 @@ fn a_kitchen_json_that_isnt_json_of_its_shape_stops_a_launch_naming_it() {
         .unwrap()
         .join("kitchen.json");
     let shape = br#"{"cooks":{"claude":{"pluginDirs":"tools"}}}"#;
+    let refused = |path: &Path, reason: &str| {
+        let out = k.command().args(["hire", "cook"]).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success()
+                && stderr.contains(&format!("{}: ", path.display()))
+                && stderr.contains(reason)
+                && !stderr.contains("SECRET"),
+            "{stderr}"
+        );
+    };
     for (path, text, mode, error) in [
         (&folder, &b"{not json"[..], 0o644, "key must be a string"),
         // The rejected value, here a misplaced secret, stays out of the error.
@@ -1111,37 +1122,21 @@ fn a_kitchen_json_that_isnt_json_of_its_shape_stops_a_launch_naming_it() {
     ] {
         fs::write(path, text).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-        let out = k.command().args(["hire", "cook"]).output().unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            !out.status.success()
-                && stderr.contains(&format!("{}: ", path.display()))
-                && stderr.contains(error)
-                && !stderr.contains("SECRET"),
-            "{stderr}"
-        );
+        refused(path, error);
         fs::remove_file(path).unwrap();
     }
-    let refused = |error: &str| {
-        let out = k.command().args(["hire", "cook"]).output().unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(!out.status.success() && stderr.contains(error), "{stderr}");
-    };
     // Plugin folders relative to a kitchen root other users can change could be swapped for theirs.
     let root = global.parent().unwrap();
     fs::set_permissions(root, fs::Permissions::from_mode(0o770)).unwrap();
     fs::write(&global, r#"{"sous":{"claude":{"pluginDirs":["tools"]}}}"#).unwrap();
     fs::set_permissions(&global, fs::Permissions::from_mode(0o600)).unwrap();
-    refused(&format!(
-        "{}: other users can change this folder",
-        root.display()
-    ));
+    refused(root, "other users can change this folder");
     fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
     fs::remove_file(&global).unwrap();
     // A FIFO is refused without waiting for a writer.
     let fifo = std::ffi::CString::new(global.to_str().unwrap()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-    refused(&format!("{}: not a regular file", global.display()));
+    refused(&global, "not a regular file");
     fs::remove_file(&global).unwrap();
     // No refused hire added a cook.
     let agents = k.call(&["status", "--full"])["agents"].clone();
@@ -2412,7 +2407,8 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     // .kitchen.json's cooks.codex block goes with each thread, in Codex's own field names.
     let overlay = |foo: &str| {
         let codex = json!({"env": {"FOO": foo}, "mcpServers": {"s": {"headers": {"A": "b"}}},
-            "config": {"shell_environment_policy.set": {"RAW": "r"}, "mcp_servers": {"r": {"url": "http://f"}}}});
+            "config": {"shell_environment_policy.set": {"RAW": "r"}, "mcp_servers": {"r": {"url": "http://f"}},
+                "shell_environment_policy": {"set": {"NEST": "f"}}, "shell_environment_policy.set.DOT": "f"}});
         fs::write(
             k.cwd.join(".kitchen.json"),
             json!({"cooks": {"codex": codex}}).to_string(),
@@ -2420,7 +2416,7 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     };
     overlay("1").unwrap();
     // The global file's block goes with it, under the folder's.
-    let global = json!({"cooks": {"codex": {"env": {"FOO": "global", "RAW": "global", "WIDE": "w"},
+    let global = json!({"cooks": {"codex": {"env": {"FOO": "global", "RAW": "global", "NEST": "global", "DOT": "global", "WIDE": "w"},
         "config": {"mcp_servers.r.url": "http://g", "mcp_servers.r.http_headers": {"A": "G"}}}}});
     write_global(&k, global.to_string());
     k.open();
@@ -2494,6 +2490,10 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
             && start.get("mcp_servers.r.http_headers").is_none()
     );
     assert_eq!(start["shell_environment_policy.set"]["RAW"], "r");
+    // The folder's value wins over the global file's for a variable under any spelling.
+    for name in ["NEST", "DOT"] {
+        assert_eq!(start["shell_environment_policy.set"][name], "f");
+    }
     assert!(agent(&s, "worker").get("overlay").is_none());
     // Turns run on the thread's model, so they name none.
     assert_eq!(models("turn/start"), [Value::Null]);

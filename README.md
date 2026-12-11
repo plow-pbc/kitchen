@@ -202,8 +202,8 @@ Claude agent's Bash call may take an explicit timeout of up to an hour (the defa
 For something every kitchen's agents get, such as a plugin for every sous, put a file of the same format at
 `kitchen.json` in the kitchen root (`~/.kitchen/kitchen.json`, or `$KITCHEN_HOME/kitchen.json`). Each agent gets the
 folder's `.kitchen.json` laid over it: settings and Codex `config` merge key by key with the folder's value winning
-(lists keep the entries of both), and plugin folders add up. A Codex `env` variable goes in its own file's
-`shell_environment_policy.set`, so the folder's value wins whichever way each file sets it. A server the folder names,
+(lists keep the entries of both), and plugin folders add up. A Codex variable, whether set in `env` or in `config`'s
+`shell_environment_policy.set` under any spelling, takes the folder's value when both files set it. A server the folder names,
 in `mcpServers` or in Codex's `config`, is the folder's server alone, so none of the global server's fields, such as
 its headers, carry over; for agy cooks a folder plugin replaces a global plugin of the same folder name. Edits reach
 Claude and agy agents at their next launch and Codex cooks when they are hired again.
@@ -211,9 +211,10 @@ Claude and agy agents at their next launch and Codex cooks when they are hired a
 Every kitchen's agents get the global file's servers and plugins, so kitchen refuses it unless it is a regular file
 you own whose mode gives group and others no access: create it owner-only (`touch` it, then `chmod 600` it) before you
 put credentials in it. Kitchen doesn't read macOS ACLs. On macOS, check the global file for ACL entries with
-`ls -le "${KITCHEN_HOME:-$HOME/.kitchen}/kitchen.json"`. The global file's `pluginDirs` are relative to the kitchen
-root, which must then be yours and not group- or other-writable; on a root others can write, give absolute paths to
-plugin folders in storage no other account can write.
+`ls -le "${KITCHEN_HOME:-$HOME/.kitchen}/kitchen.json"`. Keep every global plugin folder, relative or absolute, its
+contents and any symlink targets where no other account can write. The global file's `pluginDirs` are relative to the
+kitchen root, so kitchen refuses relative ones unless you own the root and its mode gives group and others no write
+access; on a root others can write, give absolute paths.
 
 For agy cooks, `settings` are agy's own `--settings` keys (with any other key agy won't start and the cook shows as
 exited), plugin folders are copied into the cook's workspace, and `mcpServers` become that workspace's
