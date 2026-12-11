@@ -2,7 +2,7 @@ Review is one `reviewer` ticket, opposite backend by the same convention, naming
 
 Findings route back to the same implementer, which has context. Minor and accepted-risk findings never enter the fix loop — record them for the closing whole-spec review. An over-budget result, or an Important whose fix would grow the change past its budget, goes to the head chef as a ship-or-fix call before the implementer sees it. Fix tickets say that a known limit, noted in one line, is an acceptable answer. Re-review is scoped to the fix: judge each finding `ADDRESSED` or `NOT ADDRESSED` against the fix diff alone, not a fresh read of the chunk; an attempt that leaves the defect in place is not addressed. Ask only for new findings the fix itself introduced, not for any new Critical or Important.
 
-Unresolved Criticals block completion, and three review rounds is the cap. A finding that survives the third round is not yours to adjudicate away: stop and escalate it to the head chef with the reviewer's case, the implementer's counter and a ship-or-fix recommendation. Three rounds is evidence you cannot settle it, and the ship/fix call at that point is theirs.
+Unresolved Criticals block completion. Keep fixing and re-reviewing until the review approves; there is no round limit. A finding is not yours to adjudicate away when the implementer and reviewer genuinely disagree on it, or when it keeps coming back after real fixes: stop and escalate it to the head chef with the reviewer's case, the implementer's counter and a ship-or-fix recommendation, and the ship/fix call is theirs. Never escalate because of how many rounds have run.
 
 ### Closing a spec
 
