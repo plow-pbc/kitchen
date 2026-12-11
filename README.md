@@ -206,9 +206,8 @@ folder's `.kitchen.json` laid over it: settings and Codex `config` merge key by 
 `shell_environment_policy.set` under any spelling, takes the folder's value when both files set it. A server the folder names,
 in `mcpServers` or in Codex's `config`, is the folder's server alone, so none of the global server's fields, such as
 its headers, carry over; for agy cooks a folder plugin replaces a global plugin of the same folder name. Edits reach
-Claude and agy agents at their next launch and Codex cooks when they are hired again. Installing a kitchen that reads
-the global file leaves running supervisors on the old build, which doesn't read it: run `kitchen suspend`, then
-`kitchen open --resume`, in each kitchen to restart it on the new one with its conversations.
+Claude and agy agents at their next launch and Codex cooks when they are hired again. `kitchen update` restarts running
+kitchens on the new build; after installing another way, `kitchen update --restart-supervisors` does the same.
 
 Every kitchen's agents get the global file's servers and plugins, so kitchen refuses it unless it is a regular file
 at that path, not a symlink, that you own and whose mode gives group and others no access: create it owner-only (`touch` it, then `chmod 600` it) before you
