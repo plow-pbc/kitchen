@@ -339,6 +339,12 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
                 );
                 warnings.extend(project::script(&home, "on-open"));
             }
+            // A broken kitchen.json refuses the open before the supervisor or any agent starts,
+            // after the setup script's warning, which a retry won't repeat.
+            if let Err(e) = kitchen_json::read(&home) {
+                warnings.iter().for_each(|w| eprintln!("{w}"));
+                return Err(e);
+            }
             let (wiki, new) = project::wiki(&home)?;
             if new {
                 extra.insert("wiki_created".into(), json!(wiki));
@@ -376,6 +382,7 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
             model,
             effort,
         } => {
+            kitchen_json::read(&home)?;
             if backend != session::Backend::Claude {
                 let capabilities = platform::request(&home, &Request::Wake)?;
                 if !capabilities["backends"]

@@ -292,17 +292,15 @@ impl Adapter for Agy {
         let [notes, wiki] = crate::session::shared_dirs(home)?;
         let dirs = [d.join("agy"), notes, wiki];
         let conversation = quote(&d.join("conversation").to_string_lossy());
-        let project = crate::project::read(home)?;
-        let overlay = crate::kitchen_json::read(project.config_folder())?;
+        let overlay = crate::kitchen_json::read(home)?;
         let overlay = overlay.agy();
         // agy skips symlinked plugins, so each is copied into the cook's workspace, which every
         // launch makes anew. Two plugin folders with one name fail on the second.
         let plugins = d.join("agy/.agents/plugins");
-        for plugin in &overlay.plugin_dirs {
-            let from = project.config_folder().join(plugin);
+        for from in &overlay.plugin_dirs {
             fs::create_dir_all(&plugins)?;
             let name = from.file_name().context("plugin folder has no name")?;
-            copy_dir(&from, &plugins.join(name)).with_context(|| from.display().to_string())?;
+            copy_dir(from, &plugins.join(name)).with_context(|| from.display().to_string())?;
         }
         overlay.write_mcp_config(d.join("agy/.agents/mcp_config.json"))?;
         // Kitchen's own settings replace the file's. They go in a file, out of the command line.
@@ -543,6 +541,14 @@ mod tests {
         let file = json!({"cooks": {"agy": {"settings": {"trustedWorkspaces": ["/"]},
             "pluginDirs": ["tools/p"], "mcpServers": {"x": {"command": "x-mcp"}}}}});
         fs::write(home.join(".kitchen.json"), file.to_string()).unwrap();
+        // The global file's plugin folders are relative to the kitchen root, and the folder's
+        // plugin replaces the global one of its folder name.
+        let root = crate::project::kitchen_root(&home).unwrap();
+        fs::create_dir_all(root.join("shared/q")).unwrap();
+        fs::create_dir_all(root.join("shared/p")).unwrap();
+        let global = json!({"cooks": {"agy": {"pluginDirs": ["shared/q", "shared/p"]}}});
+        fs::write(root.join("kitchen.json"), global.to_string()).unwrap();
+        fs::set_permissions(root.join("kitchen.json"), fs::Permissions::from_mode(0o600)).unwrap();
         agent.execution = "e2".into();
         let args = Agy::default().launch(&home, &agent, false).unwrap().args;
         let settings = fs::read_to_string(dir(&home, &agent).join("settings.json")).unwrap();
@@ -555,6 +561,8 @@ mod tests {
         let servers: Value =
             serde_json::from_slice(&fs::read(agents.join("mcp_config.json")).unwrap()).unwrap();
         assert_eq!(servers, json!({"mcpServers": {"x": {"command": "x-mcp"}}}));
+        assert!(agents.join("plugins/q").is_dir());
+        fs::remove_file(root.join("kitchen.json")).unwrap();
         fs::create_dir_all(home.join("other/p")).unwrap();
         let file = json!({"cooks": {"agy": {"pluginDirs": ["tools/p", "other/p"]}}});
         fs::write(home.join(".kitchen.json"), file.to_string()).unwrap();

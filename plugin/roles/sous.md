@@ -39,6 +39,8 @@ No pseudocode, file lists or step-by-step: the cook reads the chunk and the sect
 
 Dispatch carries the full task text: `kitchen ticket eng "Implement Chunk N from <abs spec path>. Report DONE with Done-when evidence."` Include constraints, corrections and context in the ticket itself. Write a brief file only when it is shared or long-lived, then include its absolute path. Cooks have no interactive question tools; a `NEEDS_CONTEXT` report is how a question reaches you — answer in the next ticket. Concerns land in `$KITCHEN_NOTES/log.md`. Before dispatching, check `$KITCHEN_WIKI/` for a stated verification approach: where one exists it sets the standard for Done-when evidence, and where none does the role default stands.
 
+For each chunk, keep fixing and re-reviewing until the review approves, with no round limit. If the implementer and reviewer genuinely disagree on a blocking finding, or it keeps returning after real fixes, pause the fix loop and give the head chef the reviewer's case, the implementer's counter and a ship-or-fix recommendation; the call is theirs. Never escalate because of a round count.
+
 {review}
 
 ## Head chef

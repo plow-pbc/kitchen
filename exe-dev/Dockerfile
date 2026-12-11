@@ -15,7 +15,7 @@ ENV PATH=/home/kitchen/.local/bin:$PATH
 # release's checksums. latch is client-only and holds no login: on the VM its first command signs in as the agent by itself.
 # Skipping Claude's first-run screens lets the sous start at once.
 # The plow and latch installers must match these checksums before they run; each changes only when its installer does.
-ARG PLOW_INSTALL_SHA256=a4fc286a73b4c928e51fedc2c21729a579338943b74a1e031c7b457ee50c6161
+ARG PLOW_INSTALL_SHA256=a2407c4dd89364a261c3dd063b903028a43dbbaef53a48106a8e7c3b78706720
 ARG LATCH_INSTALL_SHA256=09d55abeb4546342c560c46032c9b6b8329247a99f9ad23c25a7c8e6ac247f72
 RUN curl -fsSL https://claude.ai/install.sh | bash \
     && curl -fsSL https://github.com/plow-pbc/kitchen/releases/latest/download/install.sh | sh \
