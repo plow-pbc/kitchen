@@ -29,22 +29,19 @@ switchboard and you-should-know plugins off for Claude cooks and denies plow's M
 and the name `plow` an older plow registered it under, so only the sous receives chats.
 
 `login-watch.py` checks every 15 s with no model call, so no tokens: `claude auth status`, and Anthropic's profile
-call with the saved token. On a logout or a 401 it reports each step of the sign-in to the setup page with
-`PUT $PLOW_API_BASE/v1/agents/me/setup` (`{"claude": {"state", "login_url", "secret_code"}}`; each report replaces the
-last): `signed_out`; then it runs `claude auth login`, mints a one-time secret link
-(`POST $PLOW_API_BASE/v1/connectors/secret/connect-code`) and reports `awaiting_code` with the Claude link and the
-secret link's code. It polls the secret link's `fetch` every 5 s. Beside that poll, from the first `awaiting_code`
-report until the sign-in ends, it asks Plow to text the owner the page's link from Plow's main number
-(`POST $PLOW_API_BASE/v1/agents/me/setup/notify`), one request at a time: a 204 or a 429 (Plow did lately) ends it,
-and a 502 or no answer means ask again 5 s later. The code the owner pastes on the page is typed into Claude,
-never texted or logged, and the box reports `checking`, then `connected`. When a secret link expires or is used, or
-Plow answers its `awaiting_code` report with 410, it mints a new one and reports `awaiting_code` again. When the code
-doesn't log in, it starts a new `claude auth login` and secret link and reports them. After 5 codes that don't log in
-it reports `failed`; after 24 hours with no code it gives up that sign-in too, and 15 s later the next check starts
-over with `signed_out`. The first time a check finds Claude logged in without a sign-in reporting it, it reports
-`connected`, so a sign-in whose last report was lost to a reboot still shows as done. A report that can't reach Plow
-or gets 503 is sent again every 5 s. Any other refusal of a report or the notice is logged by its status alone and
-stops the watcher with a nonzero exit, and `start.sh` ends with that status: the box needs Plow's setup routes.
+call with the saved token. On a logout or a 401 it reports each sign-in step to the setup page by
+`PUT $PLOW_API_BASE/v1/agents/me/setup` (`{"claude": {"state", "login_url", "secret_code"}}`, each replacing the last):
+`signed_out`; `awaiting_code` with the Claude link from `claude auth login` and the code of a one-time secret link
+(`POST $PLOW_API_BASE/v1/connectors/secret/connect-code`), whose `fetch` it polls every 5 s; `checking` once the
+pasted code is typed into Claude (never texted or logged); then `connected`. Beside the poll, from the first
+`awaiting_code` until the sign-in ends, it asks Plow to text the owner the page's link
+(`POST $PLOW_API_BASE/v1/agents/me/setup/notify`), one request at a time, until a 204 or 429; a 502 or no answer is
+asked again 5 s later. An expired or spent secret link, or a 410 to its report, gets a new link; a code that doesn't
+log in gets a new Claude link too. After 5 such codes it reports `failed`, and after 24 hours with no code it gives up;
+the next check starts over with `signed_out`. The first check that finds Claude logged in with no sign-in reporting it
+reports `connected`, which covers a last report lost to a reboot. A report that can't reach Plow or gets 503 is sent
+again every 5 s. Any other refusal is logged by its status alone and stops the watcher with a nonzero exit, and
+`start.sh` ends with that status: the box needs Plow's setup routes.
 
 ## Test
 

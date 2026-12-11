@@ -14,6 +14,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 CREDS = Path.home() / ".claude" / ".credentials.json"
@@ -35,14 +36,19 @@ class PlowRefused(Exception):
     """Plow refused a setup report or notice in a way trying again can't fix: the watcher stops, loudly."""
 
 
+def call(path, method, body):
+    """Plow's open answer to a JSON `body`, or none; the VM's proxy at PLOW_API_BASE adds the agent's credential.
+    A 4xx or 5xx raises urllib.error.HTTPError, an OSError."""
+    return urllib.request.urlopen(urllib.request.Request(
+        os.environ["PLOW_API_BASE"].rstrip("/") + path, method=method,
+        data=None if body is None else json.dumps(body).encode(),
+        headers={"Authorization": "Bearer proxied", "Accept": "application/json", "Content-Type": "application/json"}),
+        timeout=30)
+
+
 def api(path, method, body):
-    """(status, JSON answer or None) from Plow for a JSON `body`, or none; the VM's proxy at PLOW_API_BASE adds the
-    agent's credential. A 4xx or 5xx raises urllib.error.HTTPError, an OSError."""
-    req = urllib.request.Request(os.environ["PLOW_API_BASE"].rstrip("/") + path, method=method,
-                                 data=None if body is None else json.dumps(body).encode(),
-                                 headers={"Authorization": "Bearer proxied", "Accept": "application/json",
-                                          "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=30) as r:
+    """(status, JSON answer or None) from Plow."""
+    with call(path, method, body) as r:
         body = r.read()
         return r.status, json.loads(body) if body else None
 
@@ -59,9 +65,10 @@ def fetch_secret(code):
 
 
 def status_of(path, method, body):
-    """Plow's HTTP status for a call; an OSError when it can't reach Plow."""
+    """Plow's HTTP status for a call, its answer unread; an OSError when it can't reach Plow."""
     try:
-        return api(path, method, body)[0]
+        with call(path, method, body) as r:
+            return r.status
     except urllib.error.HTTPError as e:
         return e.code
 
@@ -79,12 +86,12 @@ def report(state, login_url=None, secret_code=None):
             log(f"PUT /v1/agents/me/setup ({state}): HTTP 503, trying again")
         except OSError as e:
             log(f"PUT /v1/agents/me/setup ({state}): {e}, trying again")
+        notice_refused()
         time.sleep(POLL)
     if status == 410 and secret_code:
         return GONE
     if status != 204:
         raise PlowRefused(f"PUT /v1/agents/me/setup ({state}): HTTP {status}")
-    return None
 
 
 def offer(url):
@@ -115,30 +122,22 @@ def notify():
     return True
 
 
-class Notice:
-    """Asks Plow to text the owner the setup page's link, beside the code poll: one request at a time, again POLL
-    seconds after each retryable answer, until Plow has sent it or the sign-in ends. A refusal is kept for check()."""
-    def __init__(self):
-        self.over, self.refusal = threading.Event(), None
-        self.thread = threading.Thread(target=self.run, daemon=True)
-        self.thread.start()
+NOTICES = ThreadPoolExecutor(max_workers=1)
+notice_over = threading.Event()  # set when the sign-in ends
+notice = None  # the sign-in's request for the setup text, a Future, once its first awaiting_code report is in
 
-    def run(self):
-        try:
-            while not notify() and not self.over.wait(POLL):
-                pass
-        except PlowRefused as e:
-            self.refusal = e
 
-    def check(self):
-        if self.refusal:
-            raise self.refusal
+def keep_notifying():
+    """Asks Plow to text the owner the setup page's link, one request at a time, again POLL seconds after each
+    retryable answer, until Plow has sent it or the sign-in ends."""
+    while not notify() and not notice_over.wait(POLL):
+        pass
 
-    def end(self):
-        """Stops asking once the request in flight, if any, is answered."""
-        self.over.set()
-        self.thread.join()
-        self.check()
+
+def notice_refused():
+    """Raises the notice's PlowRefused, once it has stopped with one."""
+    if notice and notice.done():
+        notice.result()
 
 
 def read_until(fd, done, seconds):
@@ -197,13 +196,12 @@ def stop(pid, fd):
     os.close(fd)
 
 
-def wait_for_code(secret_code, url, *, notice):
+def wait_for_code(secret_code, url):
     """The code the owner pastes on the setup page into secret link `secret_code`, polled every POLL seconds for up
-    to CODE_WAIT; None after that. A link Plow calls expired or spent is replaced and reported with the same `url`.
-    A refusal of the `notice` stops it."""
+    to CODE_WAIT; None after that. A link Plow calls expired or spent is replaced and reported with the same `url`."""
     end = time.time() + CODE_WAIT
     while time.time() < end:
-        notice.check()
+        notice_refused()
         try:
             got = fetch_secret(secret_code)
             if got is GONE:
@@ -221,15 +219,16 @@ def wait_for_code(secret_code, url, *, notice):
 def relogin():
     """One sign-in: up to ATTEMPTS codes, each with a fresh `claude auth login` and secret link, every step reported
     to the setup page. True once Claude is logged in."""
+    global notice
     report("signed_out")
-    notice = None
+    notice_over.clear()
     try:
         for _ in range(ATTEMPTS):
             pid, fd, url = start()
             try:
                 secret_code = offer(url)
-                notice = notice or Notice()  # after the first report, so the page shows the link when it's opened
-                code = wait_for_code(secret_code, url, notice=notice)
+                notice = notice or NOTICES.submit(keep_notifying)  # after the first report, so the page has the link
+                code = wait_for_code(secret_code, url)
                 if not code:
                     return False
                 # The code, then Enter on its own: in one write the Enter lands inside the pasted text.
@@ -247,8 +246,10 @@ def relogin():
         report("failed")
         return False
     finally:
-        if notice:
-            notice.end()
+        notice_over.set()
+        ended, notice = notice, None
+        if ended:
+            ended.result()
 
 
 def logged_in():

@@ -51,16 +51,10 @@ class LoginWatch(unittest.TestCase):
         with self.status("not json"):
             self.assertIsNone(w.problem(w.logged_in()))  # cannot tell: no sign-in on a guess
 
-    def test_every_login_attempt_ends_its_claude_even_when_plow_fails(self):
-        with mock.patch.object(w, "report"), mock.patch.object(w, "start", return_value=(123, 45, "url")), \
-                mock.patch.object(w, "stop") as stop, mock.patch.object(w, "offer", side_effect=OSError):
-            with self.assertRaises(OSError):
-                w.relogin()
-        stop.assert_called_once_with(123, 45)
-
     def plow(self, **answers):
         """A fake Plow at PLOW_API_BASE. `answers` maps "METHOD /path" to the statuses it gives in turn, None for a
-        dropped connection, or a function of the requests so far that the request waits on for its status (then 204);
+        dropped connection, (status, raw body), or a function of the requests so far that the request waits on for
+        its status (then 204);
         `fetches` lists the fetch answers: None (not pasted yet), a secret, 410, or a function of the requests so far
         giving one of those, asked until it isn't None.
         Returns the requests it got, as (method, path, body, Authorization header)."""
@@ -72,7 +66,8 @@ class LoginWatch(unittest.TestCase):
                 pass
 
             def answer(self, status, body=None):
-                data = json.dumps(body).encode() if body is not None else b""
+                status, data = status if isinstance(status, tuple) else (status, b"" if body is None else
+                                                                          json.dumps(body).encode())
                 self.send_response(status)
                 if status == 429:
                     self.send_header("Retry-After", "600")
@@ -115,41 +110,55 @@ class LoginWatch(unittest.TestCase):
     @contextmanager
     def signing_in(self, screens, sleep=None):
         """Everything but Plow for relogin(): each `claude auth login` gives the next Claude link, and each typed
-        code the next of `screens`. Yields (what was logged, what was typed into claude)."""
+        code the next of `screens`. Yields (what was logged, what was typed into claude, the mock stop())."""
         urls = (f"https://claude.ai/oauth/{n}" for n in range(1, 100))
         screens, logged, typed = iter(screens), [], []
-        with mock.patch.object(w, "start", side_effect=lambda: (123, 45, next(urls))), mock.patch.object(w, "stop"), \
-                mock.patch.object(w.time, "sleep", side_effect=sleep), mock.patch.object(w, "POLL", 0.5), \
+        with mock.patch.object(w, "start", side_effect=lambda: (123, 45, next(urls))), \
+                mock.patch.object(w, "stop") as stop, mock.patch.object(w, "POLL", 0.5), \
+                mock.patch.object(w.time, "sleep", side_effect=sleep), \
                 mock.patch.object(w.os, "write", side_effect=lambda fd, b: typed.append(b)), \
                 mock.patch.object(w, "read_until", side_effect=lambda *a: next(screens)), \
                 mock.patch.object(w, "log", side_effect=logged.append):
-            yield logged, typed
+            yield logged, typed, stop
 
     @staticmethod
     def setup(calls):
-        """The setup reports Plow got: (state, login_url, secret_code), with "notify" where it was asked to text."""
-        return [(b["claude"]["state"], b["claude"]["login_url"], b["claude"]["secret_code"]) if m == "PUT" else "notify"
-                for m, path, b, _ in calls if "/v1/agents/me/setup" in path]
+        """The setup reports Plow got, as (state, login_url, secret_code), and for each time it was asked to text the
+        owner, how many reports came before."""
+        puts = [(i, (b["claude"]["state"], b["claude"]["login_url"], b["claude"]["secret_code"]))
+                for i, (m, _, b, _) in enumerate(calls) if m == "PUT"]
+        return [p for _, p in puts], [sum(j < i for j, _ in puts) for i, c in enumerate(calls) if "/notify" in c[1]]
+
+    def once_reported(self, state, status):
+        """An answer that waits until the sign-in reports `state`, or 5 s, then gives `status`."""
+        def answer(calls):
+            end = time.monotonic() + 5
+            while time.monotonic() < end and state not in [p[0] for p in self.setup(calls)[0]]:
+                time.sleep(0.01)
+            return status
+        return answer
 
     @staticmethod
     def after_notices(n):
-        """A fetch answer: the code, once Plow was asked `n` times to text the owner (or after 3 s, so a watcher that
-        stops asking fails the test instead of hanging it)."""
+        """A fetch answer: the code, once Plow was asked `n` times to text the owner, or after 3 s."""
         end = time.monotonic() + 3
         return lambda calls: " a#b\n" if sum(c[1].endswith("/notify") for c in calls) >= n or \
             time.monotonic() > end else None
 
-    def test_sign_in_reports_progress_while_notices_are_retried(self):
+    def test_sign_in_reports_progress_while_notices_are_retried_or_stalled(self):
         fetch = ("POST", "/v1/connectors/secret/connect-code/c1/fetch", {}, "Bearer proxied")
         for notices, fetches, asked in (([204], [None, None, " a#b\n"], 1), ([502], [" a#b\n"], 1),
-                                        ([502, 204], [self.after_notices(2)], 2)):
-            with self.subTest(notices=notices), self.signing_in([b"Login successful"]) as (logged, typed):
+                                        ([502, 204], [self.after_notices(2)], 2),
+                                        ([self.once_reported("connected", 204)], [" a#b\n"], 1)):
+            with self.subTest(notices=notices), self.signing_in([b"Login successful"]) as (logged, typed, _):
                 calls = self.plow(**{"POST /v1/agents/me/setup/notify": list(notices)}, fetches=list(fetches))
+                started = time.monotonic()
                 self.assertTrue(w.relogin())
+                self.assertLess(time.monotonic() - started, 4)  # a notice still out never held up the code
+                puts, notices = self.setup(calls)
                 self.assertEqual([("signed_out", None, None), ("awaiting_code", "https://claude.ai/oauth/1", "c1"),
-                                  ("checking", None, None), ("connected", None, None)],
-                                 [r for r in self.setup(calls) if r != "notify"])
-                self.assertEqual(asked, self.setup(calls).count("notify"))
+                                  ("checking", None, None), ("connected", None, None)], puts)
+                self.assertEqual([True] * asked, [n >= 2 for n in notices])
                 fetched = [c for c in calls if c[1].endswith("/fetch")]
                 self.assertEqual([fetch] * len(fetched), fetched)
                 if not callable(fetches[0]):
@@ -157,43 +166,46 @@ class LoginWatch(unittest.TestCase):
                 self.assertEqual([b"a#b", b"\r"], typed)
                 self.assertFalse([line for line in logged if "a#b" in line or "c1" in line or "oauth" in line])
 
-    def test_a_bad_code_reports_a_fresh_login_and_secret_link(self):
-        calls = self.plow(fetches=["bad", "good"])
-        with self.signing_in([b"Error: bad code", b"Login successful"]):
-            self.assertTrue(w.relogin())
-        self.assertEqual([("signed_out", None, None), ("awaiting_code", "https://claude.ai/oauth/1", "c1"), "notify",
-                          ("checking", None, None), ("awaiting_code", "https://claude.ai/oauth/2", "c2"),
-                          ("checking", None, None), ("connected", None, None)], self.setup(calls))
+    def test_a_bad_code_reports_a_fresh_login_and_secret_link_and_a_notice_still_due_goes_on(self):
+        for statuses, good in (([204], "good"), ([502, 204], self.after_notices(2))):
+            with self.subTest(statuses=statuses), self.signing_in([b"Error: bad code", b"Login successful"]):
+                calls = self.plow(**{"POST /v1/agents/me/setup/notify": list(statuses)}, fetches=["bad", good])
+                self.assertTrue(w.relogin())
+                puts, notices = self.setup(calls)
+                self.assertEqual([("signed_out", None, None), ("awaiting_code", "https://claude.ai/oauth/1", "c1"),
+                                  ("checking", None, None), ("awaiting_code", "https://claude.ai/oauth/2", "c2"),
+                                  ("checking", None, None), ("connected", None, None)], puts)
+                self.assertEqual([True] * len(statuses), [n >= 2 for n in notices])
 
     def test_a_gone_secret_link_is_replaced_for_the_same_claude_login(self):
         url = "https://claude.ai/oauth/1"
         first, fresh = ("awaiting_code", url, "c1"), ("awaiting_code", url, "c2")
-        for case, answers, fetches, after_first in (
-                ("expired while waiting", {}, [None, 410, "a#b"], ["notify", fresh]),
-                ("gone when reported", {"PUT /v1/agents/me/setup": [204, 410]}, ["a#b"], [fresh, "notify"])):
+        for case, answers, fetches, accepted in (
+                ("expired while waiting", {}, [None, 410, "a#b"], 2),
+                ("gone when reported", {"PUT /v1/agents/me/setup": [204, 410]}, ["a#b"], 3)):
             with self.subTest(case=case), self.signing_in([b"Login successful"]):
                 calls = self.plow(**answers, fetches=fetches)
                 self.assertTrue(w.relogin())
-                self.assertEqual([("signed_out", None, None), first, *after_first, ("checking", None, None),
-                                  ("connected", None, None)], self.setup(calls))
+                puts, notices = self.setup(calls)
+                self.assertEqual([("signed_out", None, None), first, fresh, ("checking", None, None),
+                                  ("connected", None, None)], puts)
+                self.assertEqual([True], [n >= accepted for n in notices])  # after the first report Plow took
 
     def test_a_report_plow_couldnt_take_is_sent_again(self):
         for case, failures in (("503", [503, 503]), ("dropped connection", [None])):
             with self.subTest(case=case), mock.patch.object(w.time, "sleep") as sleep, mock.patch.object(w, "log"):
                 calls = self.plow(**{"PUT /v1/agents/me/setup": list(failures)})
                 self.assertIsNone(w.report("connected"))
-                self.assertEqual([("connected", None, None)] * (len(failures) + 1), self.setup(calls))
+                self.assertEqual([("connected", None, None)] * (len(failures) + 1), self.setup(calls)[0])
                 self.assertEqual([mock.call(w.POLL)] * len(failures), sleep.call_args_list)
 
     def test_any_other_refusal_stops_the_watcher_with_a_nonzero_exit_logging_only_the_status(self):
-        bin_dir = Path(self.td.name) / "bin"
-        bin_dir.mkdir()
-        (bin_dir / "claude").write_text('#!/bin/sh\necho \'{"loggedIn": false}\'\n')
-        (bin_dir / "claude").chmod(0o755)
+        claude = Path(self.td.name) / "claude"  # logged out
+        claude.write_text('#!/bin/sh\necho \'{"loggedIn": false}\'\n'), claude.chmod(0o755)
         for status in (401, 403, 404, 410, 422, 500):
             with self.subTest(status=status):
                 self.plow(**{"PUT /v1/agents/me/setup": [status]})
-                env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": self.td.name}
+                env = {**os.environ, "PATH": f"{self.td.name}:{os.environ['PATH']}", "HOME": self.td.name}
                 ran = subprocess.run([sys.executable, str(Path(__file__).with_name("login-watch.py"))], env=env,
                                      capture_output=True, text=True, timeout=30)
                 self.assertEqual(1, ran.returncode)
@@ -201,15 +213,12 @@ class LoginWatch(unittest.TestCase):
 
     def test_five_bad_codes_report_failed_and_the_next_check_starts_over_signed_out(self):
         calls = self.plow(fetches=[f"bad{n}" for n in range(w.ATTEMPTS * 2)])
-        checks = iter([None])  # main's first pause leads to a second sign-in; its second pause ends the test
-
-        def sleep(s):
-            if s == w.EVERY and next(checks, "done") == "done":
-                raise KeyboardInterrupt
+        # A pause after each typed code, and main's after the first sign-in; its pause after the second ends the test.
+        sleep = [None] * (2 * w.ATTEMPTS + 1) + [KeyboardInterrupt]
         with self.signing_in([b"Error: bad code"] * w.ATTEMPTS * 2, sleep), \
                 mock.patch.object(w, "logged_in", return_value=False), self.assertRaises(KeyboardInterrupt):
             w.main()
-        states = [r[0] for r in self.setup(calls) if r != "notify"]
+        states = [r[0] for r in self.setup(calls)[0]]
         one = ["signed_out"] + ["awaiting_code", "checking"] * w.ATTEMPTS + ["failed"]
         self.assertEqual(one + one, states)
 
@@ -220,45 +229,26 @@ class LoginWatch(unittest.TestCase):
                     mock.patch.object(w.time, "sleep", side_effect=[None] * (len(said) - 1) + [KeyboardInterrupt]):
                 calls = self.plow()
                 self.assertRaises(KeyboardInterrupt, w.main)
-                self.assertEqual([("connected", None, None)] * reported, self.setup(calls))
+                self.assertEqual([("connected", None, None)] * reported, self.setup(calls)[0])
 
     def test_the_notice_is_asked_once_and_again_only_on_502_or_no_answer(self):
-        for status, sent in ((204, True), (429, True), (502, False), (None, False)):
+        refused = w.PlowRefused
+        for status, sent in ((204, True), (429, True), (502, False), (None, False), (404, refused), (409, refused),
+                             (503, refused), ((200, b"<html>"), refused)):
             with self.subTest(status=status), mock.patch.object(w, "log"):
                 calls = self.plow(**{"POST /v1/agents/me/setup/notify": [status]})
-                self.assertEqual(sent, w.notify())
+                self.assertRaises(refused, w.notify) if sent is refused else self.assertEqual(sent, w.notify())
                 self.assertEqual([("POST", "/v1/agents/me/setup/notify", None, "Bearer proxied")], calls)
-        for status in (404, 409, 503):
-            with self.subTest(status=status):
-                self.plow(**{"POST /v1/agents/me/setup/notify": [status]})
-                self.assertRaises(w.PlowRefused, w.notify)
 
-    def test_a_stalled_notice_never_holds_up_the_code(self):
-        connected = ("PUT", "/v1/agents/me/setup", {"claude": {"state": "connected", "login_url": None,
-                                                               "secret_code": None}}, "Bearer proxied")
-
-        def stalled(calls):  # answers only once the sign-in is over, or after 5 s
-            end = time.monotonic() + 5
-            while time.monotonic() < end and connected not in calls:
-                time.sleep(0.01)
-            return 204
-        calls = self.plow(**{"POST /v1/agents/me/setup/notify": [stalled]}, fetches=[" a#b\n"])
-        started = time.monotonic()
-        with self.signing_in([b"Login successful"]):
-            self.assertTrue(w.relogin())
-        self.assertLess(time.monotonic() - started, 4)
-        self.assertEqual(1, self.setup(calls).count("notify"))
-
-    def test_a_notice_still_due_is_retried_through_the_next_code(self):
-        calls = self.plow(**{"POST /v1/agents/me/setup/notify": [502, 204]}, fetches=["bad", self.after_notices(2)])
-        with self.signing_in([b"Error: bad code", b"Login successful"]):
-            self.assertTrue(w.relogin())
-        self.assertEqual(2, self.setup(calls).count("notify"))
-
-    def test_a_refused_notice_stops_the_sign_in(self):
-        self.plow(**{"POST /v1/agents/me/setup/notify": [409]})
-        with self.signing_in([]), self.assertRaises(w.PlowRefused):
-            w.relogin()
+    def test_a_refused_notice_stops_the_sign_in_even_while_a_report_waits_out_a_503(self):
+        for notice, reports, fetches in ((409, [], []),
+                                         (self.once_reported("checking", 503), [204, 204] + [503] * 100, ["a#b"])):
+            with self.subTest(notice=notice), self.signing_in([b"Login successful"]) as (_, _, stop):
+                calls = self.plow(**{"POST /v1/agents/me/setup/notify": [notice], "PUT /v1/agents/me/setup": reports},
+                                  fetches=fetches)
+                self.assertRaises(w.PlowRefused, w.relogin)
+                stop.assert_called_once_with(123, 45)  # the sign-in's claude ends however it stops
+                self.assertNotIn(("connected", None, None), self.setup(calls)[0])
 
     def test_the_link_comes_whole_from_the_terminal_hyperlink(self):
         url = "https://claude.com/cai/oauth/authorize?code=true&client_id=x&state=abc"
