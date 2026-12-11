@@ -57,27 +57,28 @@ def fetch_secret(code):
     return body["secret"] if status == 200 else None
 
 
-def setup_call(method, path, body, again):
-    """The HTTP status of a setup call, tried again every POLL seconds while it can't reach Plow or Plow answers
-    `again`, its one status that asks for a retry. Plow may echo what was sent in an error, so only the status is
-    ever logged."""
-    while True:
-        try:
-            return api(path, method, body)[0]
-        except urllib.error.HTTPError as e:
-            if e.code != again:
-                return e.code
-            log(f"{method} {path}: HTTP {again}, trying again")
-        except OSError as e:
-            log(f"{method} {path}: {e}, trying again")
-        time.sleep(POLL)
+def status_of(path, method, body=None):
+    """Plow's HTTP status for a call; an OSError when it can't reach Plow."""
+    try:
+        return api(path, method, body)[0]
+    except urllib.error.HTTPError as e:
+        return e.code
 
 
 def report(state, login_url=None, secret_code=None):
-    """Puts the box's Claude sign-in state on the owner's setup page; each report replaces the last. GONE when Plow
-    says the reported secret link is gone; any refusal but that raises PlowRefused."""
-    status = setup_call("PUT", "/v1/agents/me/setup",
-                        {"claude": {"state": state, "login_url": login_url, "secret_code": secret_code}}, 503)
+    """Puts the box's Claude sign-in state on the owner's setup page; each report replaces the last. Sent again every
+    POLL seconds while it can't reach Plow or Plow answers 503. GONE when Plow says the reported secret link is gone;
+    any other refusal raises PlowRefused. Plow may echo what was sent in an error, so only the status is logged."""
+    body = {"claude": {"state": state, "login_url": login_url, "secret_code": secret_code}}
+    while True:
+        try:
+            status = status_of("/v1/agents/me/setup", "PUT", body)
+            if status != 503:
+                break
+            log(f"PUT /v1/agents/me/setup ({state}): HTTP 503, trying again")
+        except OSError as e:
+            log(f"PUT /v1/agents/me/setup ({state}): {e}, trying again")
+        time.sleep(POLL)
     if status == 410 and secret_code:
         return GONE
     if status != 204:
@@ -96,13 +97,21 @@ def offer(url):
 
 
 def notify():
-    """Asks Plow to text the owner the setup page's link from its main number; a 502 means the text did not go out.
-    A 429 means it already did lately."""
-    status = setup_call("POST", "/v1/agents/me/setup/notify", None, 502)
+    """Asks Plow once to text the owner the setup page's link from its main number. True once it did, now or lately
+    (429); False when it should be asked again (a 502, the text did not go out, or Plow unreachable)."""
+    try:
+        status = status_of("/v1/agents/me/setup/notify", "POST")
+    except OSError as e:
+        log(f"POST /v1/agents/me/setup/notify: {e}, asking again")
+        return False
+    if status == 502:
+        log("POST /v1/agents/me/setup/notify: HTTP 502, asking again")
+        return False
     if status == 429:
         log("Plow texted the owner the setup link lately: not again")
     elif status != 204:
         raise PlowRefused(f"POST /v1/agents/me/setup/notify: HTTP {status}")
+    return True
 
 
 def read_until(fd, done, seconds):
@@ -161,12 +170,15 @@ def stop(pid, fd):
     os.close(fd)
 
 
-def wait_for_code(secret_code, url):
+def wait_for_code(secret_code, url, notice=False):
     """The code the owner pastes on the setup page into secret link `secret_code`, polled every POLL seconds for up
-    to CODE_WAIT; None after that. A link Plow calls expired or spent is replaced and reported with the same `url`."""
+    to CODE_WAIT; None after that. A link Plow calls expired or spent is replaced and reported with the same `url`.
+    With `notice`, Plow is also asked at each poll to text the owner the page's link, until it has."""
     end = time.time() + CODE_WAIT
     while time.time() < end:
         try:
+            if notice:
+                notice = not notify()
             got = fetch_secret(secret_code)
             if got is GONE:
                 secret_code = offer(url)
@@ -187,10 +199,8 @@ def relogin():
     for attempt in range(ATTEMPTS):
         pid, fd, url = start()
         try:
-            secret_code = offer(url)
-            if not attempt:
-                notify()  # after the first report, so the page shows the link when the owner opens it
-            code = wait_for_code(secret_code, url)
+            # The notice follows the first report, so the page shows the link when the owner opens it.
+            code = wait_for_code(offer(url), url, notice=not attempt)
             if not code:
                 return False
             # The code, then Enter on its own: in one write the Enter lands inside the pasted text.
@@ -210,11 +220,13 @@ def relogin():
 
 
 def logged_in():
+    """True or False as `claude auth status` says; None when it can't tell."""
     try:
         out = subprocess.run(["claude", "auth", "status"], capture_output=True, text=True, timeout=60).stdout
-        return json.loads(out).get("loggedIn") is not False
+        said = json.loads(out).get("loggedIn")
+        return said if isinstance(said, bool) else None
     except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
-        return True  # cannot tell: never ask for a sign-in on a guess
+        return None
 
 
 def refused():
@@ -234,7 +246,7 @@ def refused():
 
 
 def problem():
-    if not logged_in():
+    if logged_in() is False:  # never ask for a sign-in on a guess
         return "Claude is logged out"
     if refused():
         return "Anthropic refused Claude's login"
@@ -242,6 +254,8 @@ def problem():
 
 
 def main():
+    if logged_in() and not refused():
+        report("connected")  # a sign-in whose last report was lost, such as to a reboot, still shows as done
     while True:
         why = problem()
         if why:

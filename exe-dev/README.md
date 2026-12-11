@@ -33,16 +33,17 @@ call with the saved token. On a logout or a 401 it reports each step of the sign
 `PUT $PLOW_API_BASE/v1/agents/me/setup` (`{"claude": {"state", "login_url", "secret_code"}}`; each report replaces the
 last): `signed_out`; then it runs `claude auth login`, mints a one-time secret link
 (`POST $PLOW_API_BASE/v1/connectors/secret/connect-code`) and reports `awaiting_code` with the Claude link and the
-secret link's code. After that first report it asks Plow to text the owner the page's link from Plow's main number
-(`POST $PLOW_API_BASE/v1/agents/me/setup/notify`; a 429 means Plow did lately). It polls the secret link's `fetch`
-every 5 s. The code the owner pastes on the page is typed into Claude, never texted or logged, and the box reports
-`checking`, then `connected`. When a secret link expires or is used, or Plow answers a report with 410, it mints a new
-one and reports `awaiting_code` again. When the code doesn't log in, it starts a new `claude auth login` and secret
-link and reports them. After 5 codes that don't log in it reports `failed`; after 24 hours with no code it gives up
-that sign-in too, and 15 s later the next check starts over with `signed_out`. A setup report or notice that can't reach Plow,
-a report that gets 503 and a notice that gets 502 are sent again every 5 s. Any other refusal is logged by its status
-alone and stops the watcher with a nonzero exit, and `start.sh` ends with that status: the box needs Plow's setup
-routes.
+secret link's code. It polls the secret link's `fetch` every 5 s, and at each poll until Plow has done it, asks Plow to
+text the owner the page's link from Plow's main number (`POST $PLOW_API_BASE/v1/agents/me/setup/notify`; a 429 means
+Plow did lately, a 502 or no answer means ask again). The code the owner pastes on the page is typed into Claude,
+never texted or logged, and the box reports `checking`, then `connected`. When a secret link expires or is used, or
+Plow answers its `awaiting_code` report with 410, it mints a new one and reports `awaiting_code` again. When the code
+doesn't log in, it starts a new `claude auth login` and secret link and reports them. After 5 codes that don't log in
+it reports `failed`; after 24 hours with no code it gives up that sign-in too, and 15 s later the next check starts
+over with `signed_out`. When it starts and Claude is already logged in, it reports `connected`, so a sign-in whose last
+report was lost to a reboot still shows as done. A report that can't reach Plow or gets 503 is sent again every 5 s.
+Any other refusal of a report or the notice is logged by its status alone and stops the watcher with a nonzero exit,
+and `start.sh` ends with that status: the box needs Plow's setup routes.
 
 ## Test
 
