@@ -15,7 +15,7 @@ mkdir -p "$HOME/work" && cd "$HOME/work"
 # Every boot, so Claude's cached copy of the plugin matches the plow this image installed.
 plow install claude --scope local >/dev/null
 
-# Texts the owner a Claude login link in the agent's home chat now (once it exists) and whenever Claude is logged out.
+# Reports Claude's sign-in to the owner's Plow setup page now and whenever Claude is logged out.
 python3 /opt/kitchen-exe/login-watch.py >>"$HOME/login-watch.log" 2>&1 &
 
 # Once Claude is logged in, open the kitchen. A reboot resumes the saved sous and cooks; only the first boot
