@@ -106,23 +106,52 @@ impl File {
             base.claude.layer(top.claude);
             base.agy.layer(top.agy);
             let (codex, top) = (&mut base.codex, top.codex);
+            // A server the folder defines, in `mcpServers` or in raw `config` under either of
+            // Codex's spellings, replaces the global one whole: none of its fields, such as
+            // credential headers, carry over.
+            let mut ours = servers(&top.config);
+            ours.extend(top.mcp_servers.keys().cloned());
+            codex.mcp_servers.retain(|name, _| !ours.contains(name));
+            codex.config.retain(|key, _| {
+                let name = key
+                    .strip_prefix("mcp_servers.")
+                    .and_then(|k| k.split('.').next());
+                !name.is_some_and(|name| ours.contains(name))
+            });
+            if let Some(Value::Object(nested)) = codex.config.get_mut("mcp_servers") {
+                nested.retain(|name, _| !ours.contains(name));
+            }
             merge_map(&mut codex.config, top.config);
-            // Whole servers replace, so none of a global server's fields, such as credential
-            // headers, carry over to the folder's server of that name.
             codex.mcp_servers.extend(top.mcp_servers);
             codex.env.extend(top.env);
         }
     }
 }
 
+/// The Codex MCP servers raw `config` names, as `mcp_servers.NAME...` keys or under `mcp_servers`.
+fn servers(config: &Map<String, Value>) -> std::collections::BTreeSet<String> {
+    let mut names = std::collections::BTreeSet::new();
+    for (key, value) in config {
+        if let Some(name) = key.strip_prefix("mcp_servers.") {
+            names.insert(name.split('.').next().unwrap_or(name).to_owned());
+        } else if let ("mcp_servers", Value::Object(nested)) = (key.as_str(), value) {
+            names.extend(nested.keys().cloned());
+        }
+    }
+    names
+}
+
 impl Block {
     fn layer(&mut self, top: Block) {
         merge_map(&mut self.settings, top.settings);
-        for dir in top.plugin_dirs {
-            if !self.plugin_dirs.contains(&dir) {
-                self.plugin_dirs.push(dir);
-            }
-        }
+        // A folder plugin replaces a global one of its folder name, which agy couldn't copy
+        // into one workspace beside it.
+        self.plugin_dirs.retain(|dir| {
+            !top.plugin_dirs
+                .iter()
+                .any(|d| d.file_name() == dir.file_name())
+        });
+        self.plugin_dirs.extend(top.plugin_dirs);
         self.mcp_servers.extend(top.mcp_servers);
     }
 
@@ -157,11 +186,7 @@ impl File {
 /// other value in `top` wins.
 pub fn merge(base: &mut Value, top: Value) {
     match (base, top) {
-        (Value::Object(base), Value::Object(top)) => {
-            for (key, value) in top {
-                merge(base.entry(key).or_insert(Value::Null), value);
-            }
-        }
+        (Value::Object(base), Value::Object(top)) => merge_map(base, top),
         (Value::Array(base), Value::Array(top)) => {
             for value in top {
                 if !base.contains(&value) {

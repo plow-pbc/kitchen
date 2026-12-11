@@ -856,9 +856,23 @@ fn extra_plugin_dirs(k: &Kitchen, a: &Value) -> Vec<String> {
 #[test]
 fn kitchen_json_layers_each_role_its_own_claude_overlay() {
     let k = Kitchen::new();
+    let root = fs::canonicalize(k.home.path()).unwrap();
     for dir in ["tools/sous-plugin", "tools/cook-plugin"] {
         fs::create_dir_all(k.cwd.join(dir)).unwrap();
+        fs::create_dir_all(root.join(dir)).unwrap();
     }
+    // The global file is under the folder's: its plugin folders are relative to the kitchen root,
+    // and a folder server or plugin folder of the same name replaces its own whole.
+    let global = json!({
+        "sous": {"claude": {
+            "settings": {"enabledPlugins": {"kept@market": true}},
+            "pluginDirs": ["tools/cook-plugin", "tools/sous-plugin"],
+            "mcpServers": {"ledger": {"type": "http", "url": "http://global", "headers": {"G": "GLOBAL"}},
+                           "shared": {"command": "shared-mcp"}}}},
+        "cooks": {"claude": {"settings": {"enabledPlugins": {"texts@market": true, "kept@market": true},
+                                          "env": {"GLOBAL_VAR": "g"}}}}
+    });
+    fs::write(root.join("kitchen.json"), global.to_string()).unwrap();
     fs::write(
         k.cwd.join(".kitchen.json"),
         r#"{
@@ -882,7 +896,10 @@ fn kitchen_json_layers_each_role_its_own_claude_overlay() {
     // A cook loses only the plugin and server the file names; every other plugin, server and
     // connector stays as Claude gives the folder, and its permissions gain the file's rule.
     let cook = launch_settings(&k, agent(&s, "cook"));
-    assert_eq!(cook["enabledPlugins"], json!({"texts@market": false}));
+    assert_eq!(
+        cook["enabledPlugins"],
+        json!({"kept@market": true, "texts@market": false})
+    );
     assert_eq!(
         cook["deniedMcpServers"],
         json!([{"serverName": "vault"}, {"serverName": "plugin:quickbooks:intuit-quickbooks"}])
@@ -912,19 +929,25 @@ fn kitchen_json_layers_each_role_its_own_claude_overlay() {
     // Bash calls may run up to an hour unless the file says otherwise, as it does for the sous.
     assert_eq!(
         cook["env"],
-        json!({"BASH_MAX_TIMEOUT_MS": "3600000", "SETTINGS_SECRET": "s"})
+        json!({"BASH_MAX_TIMEOUT_MS": "3600000", "GLOBAL_VAR": "g", "SETTINGS_SECRET": "s"})
     );
     // Kitchen's own settings go over the file's.
     let status = cook["statusLine"]["command"].as_str().unwrap();
     assert!(status.ends_with(" statusline"), "{status}");
     // The sous gets its own overlay and none of the cooks'.
     let sous = launch_settings(&k, agent(&s, "sous"));
-    assert_eq!(sous["enabledPlugins"], json!({"helper@market": true}));
+    assert_eq!(
+        sous["enabledPlugins"],
+        json!({"helper@market": true, "kept@market": true})
+    );
     assert_eq!(sous["env"], json!({"BASH_MAX_TIMEOUT_MS": "600000"}));
     assert!(sous.get("deniedMcpServers").is_none(), "{sous}");
     assert_eq!(
         extra_plugin_dirs(&k, agent(&s, "sous")),
-        [folder.join("tools/sous-plugin").display().to_string()]
+        [
+            root.join("tools/cook-plugin").display().to_string(),
+            folder.join("tools/sous-plugin").display().to_string()
+        ]
     );
     let args = launch_args(&k, agent(&s, "sous"));
     let config = &args[args.iter().position(|a| a == "--mcp-config").unwrap() + 1];
@@ -935,7 +958,8 @@ fn kitchen_json_layers_each_role_its_own_claude_overlay() {
     let config: Value = serde_json::from_slice(&fs::read(config).unwrap()).unwrap();
     assert_eq!(
         config,
-        json!({"mcpServers": {"ledger": {"type": "http", "url": "http://localhost:1", "headers": {"A": "${TOKEN}"}}}})
+        json!({"mcpServers": {"ledger": {"type": "http", "url": "http://localhost:1", "headers": {"A": "${TOKEN}"}},
+                              "shared": {"command": "shared-mcp"}}})
     );
     // The overlay leaves kitchen's own delivery and reporting working.
     let id = k.call(&["ticket", "cook", "report through the overlay"])["ticket"]
@@ -954,65 +978,7 @@ fn kitchen_json_layers_each_role_its_own_claude_overlay() {
 }
 
 #[test]
-fn the_global_kitchen_json_reaches_every_agent_under_the_folders_own() {
-    let k = Kitchen::new();
-    let root = fs::canonicalize(k.home.path()).unwrap();
-    let folder = fs::canonicalize(&k.cwd).unwrap();
-    fs::create_dir_all(root.join("tools/everywhere")).unwrap();
-    fs::create_dir_all(folder.join("tools/here")).unwrap();
-    let server = |url: &str| json!({"type": "http", "url": url});
-    let mut shared = server("http://global");
-    shared["headers"] = json!({"Authorization": "GLOBAL-SECRET"});
-    let global = json!({
-        "sous": {"claude": {
-            "settings": {"enabledPlugins": {"kept@market": true, "dropped@market": true}},
-            "pluginDirs": ["tools/everywhere"],
-            "mcpServers": {"shared": shared, "global-only": server("http://only")}}},
-        "cooks": {"claude": {"settings": {"env": {"GLOBAL_VAR": "g"}}}}
-    });
-    fs::write(root.join("kitchen.json"), global.to_string()).unwrap();
-    let local = json!({"sous": {"claude": {
-        "settings": {"enabledPlugins": {"dropped@market": false}},
-        "pluginDirs": ["tools/here"],
-        "mcpServers": {"shared": server("http://folder")}}}});
-    fs::write(k.cwd.join(".kitchen.json"), local.to_string()).unwrap();
-    k.open();
-    k.call(&["hire", "cook"]);
-    let s = k.wait(|s| agent(s, "cook")["ready"] == true);
-    let sous = agent(&s, "sous");
-    // The folder turns off a plugin the global file turns on, and keeps the rest of its settings.
-    assert_eq!(
-        launch_settings(&k, sous)["enabledPlugins"],
-        json!({"kept@market": true, "dropped@market": false})
-    );
-    // Each file's plugin folders are relative to that file's folder.
-    assert_eq!(
-        extra_plugin_dirs(&k, sous),
-        [
-            root.join("tools/everywhere").display().to_string(),
-            folder.join("tools/here").display().to_string()
-        ]
-    );
-    // The folder's server replaces the global one of its name whole, credentials and all.
-    let args = launch_args(&k, sous);
-    let config = &args[args.iter().position(|a| a == "--mcp-config").unwrap() + 1];
-    let config: Value = serde_json::from_slice(&fs::read(config).unwrap()).unwrap();
-    assert_eq!(
-        config,
-        json!({"mcpServers": {"shared": server("http://folder"), "global-only": server("http://only")}})
-    );
-    let cook = launch_settings(&k, agent(&s, "cook"));
-    assert_eq!(
-        cook["env"],
-        json!({"BASH_MAX_TIMEOUT_MS": "3600000", "GLOBAL_VAR": "g"})
-    );
-    assert!(
-        cook.get("enabledPlugins").is_none() && extra_plugin_dirs(&k, agent(&s, "cook")).is_empty()
-    );
-}
-
-#[test]
-fn open_and_hire_refuse_a_broken_kitchen_json_before_any_agent_starts() {
+fn open_refuses_a_broken_kitchen_json_before_any_agent_starts() {
     let k = Kitchen::new();
     let mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
     let global = fs::canonicalize(k.home.path())
@@ -1049,16 +1015,6 @@ fn open_and_hire_refuse_a_broken_kitchen_json_before_any_agent_starts() {
     }
     k.call(&["open", "--resume", "--detach"]);
     k.wait(|s| agent(s, "worker")["ready"] == true);
-    fs::write(&global, r#"{"cooks":{"claude":{"pluginDirs":"tools"}}}"#).unwrap();
-    refused(&["hire", "cook"], &global);
-    let s = k.call(&["status", "--full"]);
-    let names: Vec<_> = s["agents"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| &a["agent"]["name"])
-        .collect();
-    assert_eq!(names, ["sous", "worker"]);
 }
 
 #[test]
@@ -1138,6 +1094,25 @@ fn a_kitchen_json_that_isnt_json_of_its_shape_stops_a_launch_naming_it() {
             "{stderr}"
         );
     }
+    // The global file is checked too, by its own path, and the hire adds no cook.
+    fs::remove_file(k.cwd.join(".kitchen.json")).unwrap();
+    let global = fs::canonicalize(k.home.path())
+        .unwrap()
+        .join("kitchen.json");
+    fs::write(&global, r#"{"cooks":{"claude":{"pluginDirs":"tools"}}}"#).unwrap();
+    let out = k.command().args(["hire", "cook"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(&format!("{}: ", global.display())),
+        "{stderr}"
+    );
+    assert_eq!(
+        k.call(&["status", "--full"])["agents"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -2404,7 +2379,7 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     // .kitchen.json's cooks.codex block goes with each thread, in Codex's own field names.
     let overlay = |foo: &str| {
         let codex = json!({"env": {"FOO": foo}, "mcpServers": {"s": {"headers": {"A": "b"}}},
-            "config": {"shell_environment_policy.set": {"RAW": "r"}}});
+            "config": {"shell_environment_policy.set": {"RAW": "r"}, "mcp_servers": {"r": {"url": "http://f"}}}});
         fs::write(
             k.cwd.join(".kitchen.json"),
             json!({"cooks": {"codex": codex}}).to_string(),
@@ -2412,7 +2387,8 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     };
     overlay("1").unwrap();
     // The global file's block goes with it, under the folder's.
-    let global = json!({"cooks": {"codex": {"env": {"FOO": "global", "WIDE": "w"}}}});
+    let global = json!({"cooks": {"codex": {"env": {"FOO": "global", "WIDE": "w"},
+        "config": {"mcp_servers.r.url": "http://g", "mcp_servers.r.http_headers": {"A": "G"}}}}});
     fs::write(k.home.path().join("kitchen.json"), global.to_string()).unwrap();
     k.open();
     // A server named like one of the user's own would inherit its credentials.
@@ -2478,6 +2454,12 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     assert_eq!(start["mcp_servers.s"]["http_headers"]["A"], "b");
     assert_eq!(start["shell_environment_policy.set"]["FOO"], "1");
     assert_eq!(start["shell_environment_policy.set"]["WIDE"], "w");
+    // The folder's raw server replaces the global one under either spelling, headers and all.
+    assert_eq!(start["mcp_servers"]["r"], json!({"url": "http://f"}));
+    assert!(
+        start.get("mcp_servers.r.url").is_none()
+            && start.get("mcp_servers.r.http_headers").is_none()
+    );
     assert_eq!(start["shell_environment_policy.set"]["RAW"], "r");
     assert!(agent(&s, "worker").get("overlay").is_none());
     // Turns run on the thread's model, so they name none.
@@ -3953,7 +3935,12 @@ fn worktree_kitchens_open_resume_and_close() {
     );
     let id = "repo";
 
-    // The main kitchen, then gui on a new branch beside it.
+    // The main kitchen, then gui on a new branch beside it. A broken kitchen.json refuses the
+    // first open after its one-time setup, which the corrected retry doesn't repeat.
+    let global = k.home.path().join("kitchen.json");
+    fs::write(&global, "{").unwrap();
+    assert!(!run(&main, &["open", "--detach"]).status.success());
+    fs::remove_file(&global).unwrap();
     let opened = call(&main, &["open", "--detach"]);
     assert!(
         opened["wiki_created"]
