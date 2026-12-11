@@ -39,9 +39,10 @@ every 5 s. The code the owner pastes on the page is typed into Claude, never tex
 `checking`, then `connected`. When a secret link expires or is used, or Plow answers a report with 410, it mints a new
 one and reports `awaiting_code` again. When the code doesn't log in, it starts a new `claude auth login` and secret
 link and reports them. After 5 codes that don't log in it reports `failed`; after 24 hours with no code it gives up
-that sign-in too, and 15 s later the next check starts over with `signed_out`. A setup report that gets 503, or a
-notice that gets 502, is sent again every 5 s. Any other refusal is logged by its status alone and stops the watcher
-with a nonzero exit: the box needs Plow's setup routes.
+that sign-in too, and 15 s later the next check starts over with `signed_out`. A setup report or notice that can't reach Plow,
+a report that gets 503 and a notice that gets 502 are sent again every 5 s. Any other refusal is logged by its status
+alone and stops the watcher with a nonzero exit, and `start.sh` ends with that status: the box needs Plow's setup
+routes.
 
 ## Test
 
