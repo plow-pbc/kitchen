@@ -1555,7 +1555,7 @@ fn role_catalog_is_installed_and_listed_for_the_sous() {
         (
             "urn:air:plow.co:kitchen.reviewer:role",
             "reviewer",
-            "Use when code or specs need read-only compliance and quality review; not for editing or implementing fixes.",
+            "Use for read-only review of specs, and of code as the kitchen's review guidance directs; not for editing or implementing fixes.",
         ),
         (
             "urn:air:plow.co:kitchen.qa:role",
