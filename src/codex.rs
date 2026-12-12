@@ -33,8 +33,6 @@ pub struct Client {
     /// The cooks hired with a tier shorthand whose threads are on the tier's newest model, as
     /// looked up when the thread started, resumed or last took a ticket on this connection.
     current: HashSet<String>,
-    /// Set once a read or write fails: the server is gone, so the next connect replaces this one.
-    broken: bool,
 }
 impl Client {
     pub fn connect() -> Result<Self> {
@@ -86,7 +84,6 @@ impl Client {
             sequence: 0,
             events: VecDeque::new(),
             current: HashSet::new(),
-            broken: false,
         };
         client.request("initialize", json!({"clientInfo":{"name":"kitchen","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))?;
         client.socket.send(Message::Text(
@@ -101,14 +98,11 @@ impl Client {
         let result = (|| {
             self.sequence += 1;
             let id = self.sequence;
-            if let Err(error) = self.socket.send(Message::Text(
+            self.socket.send(Message::Text(
                 json!({"id":id,"method":method,"params":params})
                     .to_string()
                     .into(),
-            )) {
-                self.broken = true;
-                return Err(error.into());
-            }
+            ))?;
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
                 if Instant::now() >= deadline {
@@ -136,33 +130,21 @@ impl Client {
         result
     }
     fn receive(&mut self) -> Result<Option<Value>> {
-        let message = match self.socket.read() {
-            Ok(message) => message,
+        match self.socket.read() {
+            Ok(Message::Text(text)) => Ok(Some(serde_json::from_str(&text)?)),
+            Ok(Message::Close(_)) => bail!("Codex control socket closed"),
+            Ok(_) => Ok(None),
             Err(Error::Io(e))
                 if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
             {
-                return Ok(None);
+                Ok(None)
             }
-            Err(e) => {
-                self.broken = true;
-                return Err(e.into());
-            }
-        };
-        match message {
-            Message::Text(text) => Ok(Some(serde_json::from_str(&text)?)),
-            Message::Close(_) => {
-                self.broken = true;
-                bail!("Codex control socket closed")
-            }
-            _ => Ok(None),
+            Err(e) => Err(e.into()),
         }
     }
     pub fn poll(&mut self) -> Result<Option<Value>> {
         if let Some(event) = self.events.pop_front() {
             return Ok(Some(event));
-        }
-        if self.broken {
-            bail!("Codex control socket lost");
         }
         self.receive()
     }
@@ -563,10 +545,9 @@ impl Runtime {
         warnings
     }
     fn connect(&mut self, home: &Path, state: &State) -> Result<()> {
-        if self.client.as_ref().is_some_and(|c| !c.broken) {
+        if self.client.is_some() {
             return Ok(());
         }
-        self.client = None;
         self.last_connect = Some(Instant::now());
         self.client = Some(Client::connect()?);
         self.reconcile(home, state)
@@ -686,13 +667,16 @@ impl Runtime {
             .collect()
     }
     fn tick(&mut self, home: &Path, state: &State) -> Result<Events<'static>> {
-        // With no Codex cook there is nothing to reconnect for, but an open connection is still
-        // polled so that a server restart drops it before the next hire uses it.
-        if state
+        if !state
             .agents
             .values()
             .any(|a| a.backend == session::Backend::Codex)
-            && self.client.is_none()
+        {
+            // An idle connection could outlive a daemon restart, so the next hire connects anew.
+            self.client = None;
+            return Ok(self.take_pending(state));
+        }
+        if self.client.is_none()
             && self
                 .last_connect
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(3))
