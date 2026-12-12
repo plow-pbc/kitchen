@@ -1700,6 +1700,8 @@ fn custom_roles_are_the_core_plus_their_file_and_a_bad_file_refuses_only_its_rol
     fs::write(&kitchen, "not a folder").unwrap();
     k.call(&["hire", "plain", "--role", "eng"]);
     k.call(&["hire", "global", "--role", "shared"]);
+    let not_folder = json!({"file": kitchen, "error": "not a folder"});
+    assert_eq!(k.call(&["roles"])["errors"], json!([not_folder, errors[0]]));
 }
 
 #[test]
