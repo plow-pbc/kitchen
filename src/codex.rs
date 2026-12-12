@@ -33,6 +33,8 @@ pub struct Client {
     /// The cooks hired with a tier shorthand whose threads are on the tier's newest model, as
     /// looked up when the thread started, resumed or last took a ticket on this connection.
     current: HashSet<String>,
+    /// Set once a read or write fails: the server is gone, so the next connect replaces this one.
+    broken: bool,
 }
 impl Client {
     pub fn connect() -> Result<Self> {
@@ -59,7 +61,12 @@ impl Client {
                 );
             }
         }
-        Self::connect_at(&path)
+        Self::connect_at(&path).with_context(|| {
+            format!(
+                "cannot reach Codex's shared app-server daemon at {}; start it with `codex app-server daemon start`",
+                path.display()
+            )
+        })
     }
     fn connect_at(path: &Path) -> Result<Self> {
         loop {
@@ -83,6 +90,7 @@ impl Client {
             sequence: 0,
             events: VecDeque::new(),
             current: HashSet::new(),
+            broken: false,
         };
         client.request("initialize", json!({"clientInfo":{"name":"kitchen","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))?;
         client.socket.send(Message::Text(
@@ -97,11 +105,14 @@ impl Client {
         let result = (|| {
             self.sequence += 1;
             let id = self.sequence;
-            self.socket.send(Message::Text(
+            if let Err(error) = self.socket.send(Message::Text(
                 json!({"id":id,"method":method,"params":params})
                     .to_string()
                     .into(),
-            ))?;
+            )) {
+                self.broken = true;
+                return Err(error.into());
+            }
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
                 if Instant::now() >= deadline {
@@ -129,21 +140,33 @@ impl Client {
         result
     }
     fn receive(&mut self) -> Result<Option<Value>> {
-        match self.socket.read() {
-            Ok(Message::Text(text)) => Ok(Some(serde_json::from_str(&text)?)),
-            Ok(Message::Close(_)) => bail!("Codex control socket closed"),
-            Ok(_) => Ok(None),
+        let message = match self.socket.read() {
+            Ok(message) => message,
             Err(Error::Io(e))
                 if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
             {
-                Ok(None)
+                return Ok(None);
             }
-            Err(e) => Err(e.into()),
+            Err(e) => {
+                self.broken = true;
+                return Err(e.into());
+            }
+        };
+        match message {
+            Message::Text(text) => Ok(Some(serde_json::from_str(&text)?)),
+            Message::Close(_) => {
+                self.broken = true;
+                bail!("Codex control socket closed")
+            }
+            _ => Ok(None),
         }
     }
     pub fn poll(&mut self) -> Result<Option<Value>> {
         if let Some(event) = self.events.pop_front() {
             return Ok(Some(event));
+        }
+        if self.broken {
+            bail!("Codex control socket lost");
         }
         self.receive()
     }
@@ -544,9 +567,10 @@ impl Runtime {
         warnings
     }
     fn connect(&mut self, home: &Path, state: &State) -> Result<()> {
-        if self.client.is_some() {
+        if self.client.as_ref().is_some_and(|c| !c.broken) {
             return Ok(());
         }
+        self.client = None;
         self.last_connect = Some(Instant::now());
         self.client = Some(Client::connect()?);
         self.reconcile(home, state)
@@ -666,14 +690,13 @@ impl Runtime {
             .collect()
     }
     fn tick(&mut self, home: &Path, state: &State) -> Result<Events<'static>> {
-        if !state
+        // With no Codex cook there is nothing to reconnect for, but an open connection is still
+        // polled so that a server restart drops it before the next hire uses it.
+        if state
             .agents
             .values()
             .any(|a| a.backend == session::Backend::Codex)
-        {
-            return Ok(self.take_pending(state));
-        }
-        if self.client.is_none()
+            && self.client.is_none()
             && self
                 .last_connect
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(3))

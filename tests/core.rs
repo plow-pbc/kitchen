@@ -2253,6 +2253,29 @@ fn codex_threads_queue_and_report_through_control_socket() {
 }
 
 #[test]
+fn codex_hire_reconnects_after_the_daemon_restarts_with_no_codex_cooks() {
+    let k = Kitchen::new();
+    let socket = k.home.path().join("codex.sock");
+    let mock = codex_mock::Server::start(&socket);
+    k.open();
+    k.call(&["hire", "first", "--backend", "codex"]);
+    k.call(&["clock-out", "first"]);
+    drop(mock);
+    fs::remove_file(&socket).unwrap();
+    let mock = codex_mock::Server::start(&socket);
+    // Let the supervisor tick while the kitchen has no Codex cook.
+    thread::sleep(Duration::from_millis(300));
+    k.call(&["status"]);
+    k.call(&["hire", "second", "--backend", "codex"]);
+    k.wait(|s| agent(s, "second")["ready"] == true);
+    assert!(
+        mock.requests()
+            .iter()
+            .any(|r| r["method"] == "thread/start")
+    );
+}
+
+#[test]
 fn codex_recovery_cases() {
     for missing in [false, true] {
         let k = Kitchen::new();
