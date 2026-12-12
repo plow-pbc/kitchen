@@ -60,6 +60,7 @@ impl Client {
             }
         }
         Self::connect_at(&path)
+            .with_context(|| format!("could not connect to Codex at {}", path.display()))
     }
     fn connect_at(path: &Path) -> Result<Self> {
         loop {
@@ -671,9 +672,9 @@ impl Runtime {
             .values()
             .any(|a| a.backend == session::Backend::Codex)
         {
-            return Ok(self.take_pending(state));
-        }
-        if self.client.is_none()
+            // An idle connection could outlive a daemon restart, so the next hire connects anew.
+            self.client = None;
+        } else if self.client.is_none()
             && self
                 .last_connect
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(3))
