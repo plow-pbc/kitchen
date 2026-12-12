@@ -248,7 +248,7 @@ pub fn install(home: &Path, binary: &Path) -> Result<()> {
             "hooks/delivery.ts",
             include_str!("../plugin/hooks/delivery.ts"),
         ),
-        ("roles/cook.md", include_str!("../plugin/roles/cook.md")),
+        ("roles/cook.md", CORE),
         (
             "skills/using-kitchen/SKILL.md",
             include_str!("../plugin/skills/using-kitchen/SKILL.md"),
@@ -258,15 +258,15 @@ pub fn install(home: &Path, binary: &Path) -> Result<()> {
         fs::create_dir_all(p.parent().unwrap())?;
         fs::write(p, content)?;
     }
-    for role in roles()? {
+    for role in roles(None)? {
         fs::write(
             root.join(format!("roles/{}.md", role.name)),
-            format!("{}\n{}", include_str!("../plugin/roles/cook.md"), role.body),
+            format!("{CORE}\n{}", role.body),
         )?;
     }
     fs::write(
         root.join("ai-catalog.json"),
-        serde_json::to_vec_pretty(&catalog()?)?,
+        serde_json::to_vec_pretty(&catalog(None)?)?,
     )?;
     for (path, content) in [
         (
@@ -401,7 +401,10 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     )?);
     if role == "sous" {
         let root = crate::project::kitchen_root(home).context("invalid kitchen home")?;
-        fs::write(home.join("plugin/roles/sous.md"), sous_instructions(root)?)?;
+        fs::write(
+            home.join("plugin/roles/sous.md"),
+            sous_instructions(root, Some(home))?,
+        )?;
     }
     let overlay = crate::kitchen_json::read(home)?;
     let overlay = overlay.claude(name == "sous");
@@ -732,65 +735,147 @@ const ROLE_SOURCES: &[&str] = &[
     include_str!("../plugin/roles/reviewer.md"),
     include_str!("../plugin/roles/qa.md"),
     include_str!("../plugin/roles/_default.md"),
+    include_str!("../plugin/roles/bare.md"),
 ];
 
+/// What every cook's prompt starts with: how to work with the sous and report.
+const CORE: &str = include_str!("../plugin/roles/cook.md");
+
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RoleMetadata {
-    name: String,
+    name: Option<String>,
     description: String,
     #[serde(default)]
     tags: Vec<String>,
 }
 
-struct Role<'a> {
-    name: String,
+pub struct Role {
+    pub name: String,
     description: String,
     tags: Vec<String>,
-    body: &'a str,
+    body: String,
+    /// built-in, global (`<KITCHEN_HOME>/roles`) or kitchen (`roles` in the kitchen's wiki).
+    pub source: &'static str,
 }
 
-fn roles() -> Result<Vec<Role<'static>>> {
-    ROLE_SOURCES
+fn parse_role(source: &str) -> Result<(RoleMetadata, String)> {
+    let source = source
+        .strip_prefix("+++\n")
+        .context("role is missing its +++ frontmatter")?;
+    let (frontmatter, body) = source
+        .split_once("\n+++\n")
+        .context("role frontmatter is not closed with +++")?;
+    Ok((toml::from_str(frontmatter)?, body.into()))
+}
+
+/// The roles in `dir`, one per `<name>.md` file.
+fn custom_roles(dir: &Path, source: &'static str) -> Result<Vec<Role>> {
+    let entries = match fs::read_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut roles = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        let (Some(name), Some("md")) = (
+            path.file_stem().and_then(|n| n.to_str()),
+            path.extension().and_then(|e| e.to_str()),
+        ) else {
+            continue;
+        };
+        let file = path.display();
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+        {
+            bail!("role file {file}: name it with letters, digits, underscore or hyphen");
+        }
+        if ["eng", "reviewer", "qa", "_default", "bare", "sous", "cook"].contains(&name)
+            || name.starts_with("review-")
+        {
+            bail!("role file {file}: {name} is a kitchen role name; rename the file");
+        }
+        let (metadata, body) =
+            parse_role(&fs::read_to_string(&path)?).with_context(|| format!("role file {file}"))?;
+        if metadata.name.as_deref().is_some_and(|n| n != name) {
+            bail!("role file {file}: its name must match the file name or be left out");
+        }
+        roles.push(Role {
+            name: name.into(),
+            description: metadata.description,
+            tags: metadata.tags,
+            body,
+            source,
+        });
+    }
+    roles.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(roles)
+}
+
+/// The built-in roles, then, for a kitchen `home`, the custom ones: the kitchen's own replace
+/// global ones of the same name.
+pub fn roles(home: Option<&Path>) -> Result<Vec<Role>> {
+    let mut roles = ROLE_SOURCES
         .iter()
         .map(|source| {
-            let source = source
-                .strip_prefix("+++\n")
-                .context("role is missing frontmatter")?;
-            let (frontmatter, body) = source
-                .split_once("\n+++\n")
-                .context("role frontmatter is not closed")?;
-            let metadata: RoleMetadata = toml::from_str(frontmatter)?;
+            let (metadata, body) = parse_role(source)?;
             Ok(Role {
-                name: metadata.name,
+                name: metadata.name.context("built-in role has no name")?,
                 description: metadata.description,
                 tags: metadata.tags,
                 body,
+                source: "built-in",
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    if let Some(home) = home {
+        let root = crate::project::kitchen_root(home).context("invalid kitchen home")?;
+        let kitchen = custom_roles(&crate::project::wiki_folder(home)?.join("roles"), "kitchen")?;
+        let mut custom = custom_roles(&root.join("roles"), "global")?;
+        custom.retain(|g| !kitchen.iter().any(|k| k.name == g.name));
+        custom.extend(kitchen);
+        custom.sort_by(|a, b| a.name.cmp(&b.name));
+        roles.extend(custom);
+    }
+    Ok(roles)
 }
 
-pub fn role_names() -> Result<Vec<String>> {
-    Ok(roles()?.into_iter().map(|role| role.name).collect())
+/// Writes role `name`'s prompt, the core then the role's own text, where every backend reads it.
+pub fn write_role(home: &Path, name: &str) -> Result<()> {
+    let roles = roles(Some(home))?;
+    let Some(role) = roles.iter().find(|role| role.name == name) else {
+        let names = roles.iter().map(|r| r.name.as_str()).collect::<Vec<_>>();
+        bail!(
+            "unknown role: {name}; choose one of {} (kitchen roles)",
+            names.join(", ")
+        );
+    };
+    fs::write(
+        home.join(format!("plugin/roles/{name}.md")),
+        format!("{CORE}\n{}", role.body),
+    )?;
+    Ok(())
 }
 
-pub fn has_role(name: &str) -> Result<bool> {
-    Ok(roles()?.iter().any(|role| role.name == name))
-}
-
-fn role_lines() -> Result<String> {
+fn role_lines(home: Option<&Path>) -> Result<String> {
     Ok(format!(
         "## Available cook roles\n\n{}",
-        roles()?
+        roles(home)?
             .into_iter()
-            .map(|role| format!("- `{}`: {}", role.name, role.description))
+            .map(|role| match role.source {
+                "built-in" => format!("- `{}`: {}", role.name, role.description),
+                source => format!("- `{}` ({source}): {}", role.name, role.description),
+            })
             .collect::<Vec<_>>()
             .join("\n")
     ))
 }
 
-/// The sous's instructions, with the review guidance the global settings in `root` choose.
-fn sous_instructions(root: &Path) -> Result<String> {
+/// The sous's instructions, with the review guidance the global settings in `root` choose and the
+/// roles kitchen `home` offers.
+fn sous_instructions(root: &Path, home: Option<&Path>) -> Result<String> {
     let review = match crate::settings::review(root)? {
         crate::settings::Review::Cooks => include_str!("../plugin/roles/review-cooks.md"),
         crate::settings::Review::Knightwatch => {
@@ -798,11 +883,11 @@ fn sous_instructions(root: &Path) -> Result<String> {
         }
     };
     let sous = include_str!("../plugin/roles/sous.md").replace("{review}\n", review);
-    Ok(format!("{sous}\n\n{}", role_lines()?))
+    Ok(format!("{sous}\n\n{}", role_lines(home)?))
 }
 
-pub fn catalog() -> Result<Value> {
-    let entries = roles()?
+pub fn catalog(home: Option<&Path>) -> Result<Value> {
+    let entries = roles(home)?
         .into_iter()
         .map(|role| {
             json!({
@@ -829,21 +914,46 @@ mod tests {
     fn the_global_review_setting_chooses_the_sous_review_guidance() {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("config.toml");
-        let missing = sous_instructions(root.path()).unwrap();
+        let missing = sous_instructions(root.path(), None).unwrap();
         assert!(
             missing.contains("Review is one `reviewer` ticket") && !missing.contains("knightwatch")
         );
         assert!(!missing.contains("{review}") && missing.contains("## Available cook roles"));
 
         fs::write(&file, "review = \"cooks\"\n").unwrap();
-        assert_eq!(sous_instructions(root.path()).unwrap(), missing);
+        assert_eq!(sous_instructions(root.path(), None).unwrap(), missing);
 
         fs::write(&file, "review = \"reviewers\"\n").unwrap();
-        let error = format!("{:#}", sous_instructions(root.path()).unwrap_err());
+        let error = format!("{:#}", sous_instructions(root.path(), None).unwrap_err());
         assert!(
             error.contains(&file.display().to_string()) && error.contains("review"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn bare_is_the_core_alone_and_the_other_built_ins_keep_the_working_advice() {
+        let advice = [
+            "Investigate before fixing",
+            "keep each changed line traceable to the ticket",
+            "clean up only what you orphaned",
+            "The ticket is guidance, not ground truth",
+            "DONE_WITH_CONCERNS otherwise. Say what you deviated from and why.",
+            "Run visible behavior.",
+        ];
+        for role in roles(None).unwrap() {
+            if role.name == "bare" {
+                assert_eq!(role.body, "");
+            } else {
+                assert!(
+                    advice.iter().all(|line| role.body.contains(line)),
+                    "{}",
+                    role.name
+                );
+            }
+        }
+        assert!(advice.iter().all(|line| !CORE.contains(line)));
+        assert!(CORE.contains("Claim only tool-confirmed results."));
     }
 
     #[test]

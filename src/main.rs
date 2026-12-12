@@ -259,15 +259,32 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
     if cli.kitchen.is_some() && cli.kitchen_id.is_some() {
         bail!("Refused: pass --kitchen NAME or --kitchen-id ID, not both.");
     }
+    let root = home()?;
     if let Action::Roles { json: catalog } = &cli.command {
-        let roles = if *catalog {
-            claude::catalog()?
+        // The nearest kitchen adds its custom roles; with none, only the built-in ones are listed.
+        let found = match &cli.kitchen_id {
+            Some(id) => project::by_id(&root, id),
+            None => project::resolve(
+                &root,
+                cli.kitchen.as_deref(),
+                &env::current_dir()?,
+                project::Lookup::Find,
+            )
+            .map(|(home, _)| home),
+        };
+        let home = if cli.kitchen.is_some() || cli.kitchen_id.is_some() {
+            Some(found?)
         } else {
-            json!({"roles":claude::role_names()?})
+            found.ok()
+        };
+        let roles = if *catalog {
+            claude::catalog(home.as_deref())?
+        } else {
+            let roles = claude::roles(home.as_deref())?.into_iter();
+            json!({"roles": roles.map(|r| json!({"name": r.name, "source": r.source})).collect::<Vec<_>>()})
         };
         return output(&roles);
     }
-    let root = home()?;
     if matches!(cli.command, Action::Ls) {
         return output(&project::list(&root)?);
     }

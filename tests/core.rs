@@ -1472,10 +1472,6 @@ fn the_codex_daemon_does_not_inherit_the_opening_agents_identity() {
 fn clear_manual_reports_compact_status_and_project_memory() {
     let k = Kitchen::new();
     k.open();
-    assert_eq!(
-        k.call(&["roles"])["roles"],
-        json!(["eng", "reviewer", "qa", "_default"])
-    );
     k.call(&["hire", "worker", "--role", "qa"]);
     let state = k.wait(|s| agent(s, "worker")["ready"] == true);
     k.send(agent(&state, "worker"), "CLEAR");
@@ -1563,6 +1559,11 @@ fn role_catalog_is_installed_and_listed_for_the_sous() {
             "_default",
             "Use when work needs no engineering, review, or QA specialization; not for tasks covered by those roles.",
         ),
+        (
+            "urn:air:plow.co:kitchen.bare:role",
+            "bare",
+            "Use when a strong model needs only how to work with the sous, without working-style advice; not when a specialized role fits.",
+        ),
     ];
     assert_eq!(entries.len(), expected.len());
     for (entry, (identifier, name, description)) in entries.iter().zip(expected) {
@@ -1584,6 +1585,93 @@ fn role_catalog_is_installed_and_listed_for_the_sous() {
     }
     let qa = fs::read_to_string(plugin.join("roles/qa.md")).unwrap();
     assert!(qa.starts_with("You are a kitchen cook.") && !qa.contains("name: qa"));
+}
+
+#[test]
+fn custom_roles_are_the_core_plus_their_file_and_the_kitchen_wiki_wins() {
+    let k = Kitchen::new();
+    let builtin = json!([
+        {"name": "eng", "source": "built-in"},
+        {"name": "reviewer", "source": "built-in"},
+        {"name": "qa", "source": "built-in"},
+        {"name": "_default", "source": "built-in"},
+        {"name": "bare", "source": "built-in"},
+    ]);
+    assert_eq!(k.call(&["roles"])["roles"], builtin);
+    let role = |description: &str, body: &str| {
+        format!("+++\ndescription = \"{description}\"\n+++\n{body}")
+    };
+    // Global roles written before the open reach the sous's list; any role reaches a hire.
+    let global = k.home.path().join("roles");
+    fs::create_dir_all(&global).unwrap();
+    fs::write(
+        global.join("shared.md"),
+        role("Shared.", "Use the shared rules.\n"),
+    )
+    .unwrap();
+    fs::write(
+        global.join("mine.md"),
+        role("Global mine.", "Global body.\n"),
+    )
+    .unwrap();
+    k.open();
+    let wiki = PathBuf::from(k.call(&["status", "--full"])["wiki"].as_str().unwrap());
+    let kitchen = wiki.join("roles");
+    fs::create_dir_all(&kitchen).unwrap();
+    fs::write(
+        kitchen.join("mine.md"),
+        role("Kitchen mine.", "Kitchen body.\n"),
+    )
+    .unwrap();
+    let mut listed = builtin.as_array().unwrap().clone();
+    listed.push(json!({"name": "mine", "source": "kitchen"}));
+    listed.push(json!({"name": "shared", "source": "global"}));
+    assert_eq!(k.call(&["roles"])["roles"], json!(listed));
+
+    let roles = k.instance().join("plugin/roles");
+    let core = fs::read_to_string(roles.join("cook.md")).unwrap();
+    k.call(&["hire", "lean", "--role", "bare"]);
+    k.call(&["hire", "custom", "--role", "mine"]);
+    k.wait(|s| agent(s, "lean")["ready"] == true && agent(s, "custom")["ready"] == true);
+    assert_eq!(
+        fs::read_to_string(roles.join("bare.md")).unwrap(),
+        format!("{core}\n")
+    );
+    assert_eq!(
+        fs::read_to_string(roles.join("mine.md")).unwrap(),
+        format!("{core}\nKitchen body.\n")
+    );
+    let sous = fs::read_to_string(roles.join("sous.md")).unwrap();
+    assert!(sous.contains("- `shared` (global): Shared."), "{sous}");
+
+    let refused = |args: &[&str], expected: &str| {
+        let out = k.command().args(args).output().unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && error.contains(expected), "{error}");
+    };
+    refused(
+        &["hire", "x", "--role", "sous"],
+        "the sous role is the kitchen's own",
+    );
+    refused(
+        &["hire", "x", "--role", "nope"],
+        "choose one of eng, reviewer, qa, _default, bare, mine, shared",
+    );
+    fs::write(kitchen.join("review-x.md"), role("Taken.", "")).unwrap();
+    refused(
+        &["hire", "x", "--role", "mine"],
+        "review-x is a kitchen role name",
+    );
+    fs::remove_file(kitchen.join("review-x.md")).unwrap();
+    fs::write(
+        global.join("broken.md"),
+        "description = \"no frontmatter\"\n",
+    )
+    .unwrap();
+    refused(
+        &["hire", "x", "--role", "mine"],
+        "broken.md: role is missing its +++ frontmatter",
+    );
 }
 
 #[test]

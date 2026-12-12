@@ -483,6 +483,11 @@ fn wiki_path(home: &Path, id: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// The kitchen's wiki folder, without creating or moving it.
+pub fn wiki_folder(home: &Path) -> Result<PathBuf> {
+    wiki_path(home, &wiki_id(&read(home)?))
+}
+
 /// The kitchen's wiki folder, and whether this call created it.
 pub fn wiki(home: &Path) -> Result<(PathBuf, bool)> {
     let mut project = read(home)?;

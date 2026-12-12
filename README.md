@@ -157,6 +157,23 @@ A change applies to agents that start after it: a new kitchen's sous, newly hire
 `kitchen suspend`, then `kitchen open --resume`. `kitchen config` shows which file set it, and `kitchen status` shows
 any agent set to `yolo`.
 
+## Custom roles
+
+Every cook's prompt starts with how to work with the sous and report; the built-in `bare` role is that alone, for
+strong models. A custom role adds your own text to it. Put it in `$KITCHEN_WIKI/roles/NAME.md` for this repository's
+kitchens or `~/.kitchen/roles/NAME.md` for all of them (the wiki's wins on a name clash), then
+`kitchen hire cook --role NAME`:
+
+```markdown
++++
+description = "Use when the work touches the billing service."
++++
+Run `make check` before reporting. Never touch the migrations folder.
+```
+
+The file name is the role name, and may not be a built-in role's name, `sous`, `cook` or start with `review-`.
+`kitchen roles` lists custom roles beside the built-in ones; the sous's own list is read when it starts.
+
 ## What agents get
 
 Each agent gets what its CLI gives the folder it works in: your settings, the folder's project and local settings,
