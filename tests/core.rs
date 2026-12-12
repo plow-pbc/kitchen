@@ -1642,30 +1642,17 @@ fn custom_roles_are_the_core_plus_their_file_and_a_bad_file_refuses_only_its_rol
     assert_eq!(listed["errors"], errors);
     assert_eq!(k.call(&["roles", "--json"])["errors"], errors);
     // A kitchen id needs no working folder.
-    let id = k.call(&["ls"])["kitchens"][0]["id"].clone();
-    let gone = k.home.path().join("gone");
-    fs::create_dir(&gone).unwrap();
-    let mut by_id = k.command_with(Path::new("/bin/sh"));
-    let script = r#"cd "$1" && rmdir "$1" && exec "$2" roles --kitchen-id "$3""#;
-    let args = [
-        &gone,
-        Path::new(env!("CARGO_BIN_EXE_kitchen")),
-        Path::new(id.as_str().unwrap()),
-    ];
-    let out = by_id
-        .arg("-c")
-        .arg(script)
-        .arg("sh")
-        .args(args)
-        .output()
-        .unwrap();
-    let by_id: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(
-        by_id["custom"],
-        listed["custom"],
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let id = k.call(&["ls"])["kitchens"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    fs::create_dir(k.home.path().join("gone")).unwrap();
+    let script = format!("cd gone && rmdir ../gone && exec \"$0\" roles --kitchen-id {id}");
+    let mut sh = k.command_with(Path::new("/bin/sh"));
+    sh.current_dir(k.home.path())
+        .args(["-c", &script, env!("CARGO_BIN_EXE_kitchen")]);
+    let by_id: Value = serde_json::from_slice(&sh.output().unwrap().stdout).unwrap();
+    assert_eq!(by_id["custom"], listed["custom"]);
 
     let prompt = |role: &str| fs::read_to_string(roles.join(format!("{role}.md"))).unwrap();
     k.call(&["hire", "lean", "--role", "bare"]);
