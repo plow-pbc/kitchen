@@ -824,13 +824,7 @@ impl Adapter for Runtime {
     }
     fn deliver(&mut self, home: &Path, agent: &Agent, t: &Ticket) -> Result<Option<String>> {
         let dirs = session::shared_dirs(home)?;
-        let mut text = format!("Kitchen ticket {}\n{}", t.id, t.text);
-        if agent.role_outdated {
-            let role = std::fs::read_to_string(session::role_prompt_path(home, &agent.role))?;
-            text = format!(
-                "Your role's current text, which replaces its earlier text:\n{role}\n{text}"
-            );
-        }
+        let text = format!("Kitchen ticket {}\n{}", t.id, t.text);
         self.client()?.start_turn(agent, &text, &dirs).map(Some)
     }
     fn poll(&mut self, home: &Path, state: &State) -> Result<Events<'static>> {

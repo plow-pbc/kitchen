@@ -174,8 +174,9 @@ Run `make check` before reporting. Never touch the migrations folder.
 The file name is the role's only name, using only `a-z`, `0-9`, `_` or `-`; built-in role names, `sous`, `cook` and
 `review-*` are reserved. The frontmatter holds `description` and optional `tags`. `kitchen roles` lists custom roles
 for the kitchen it finds (or `--kitchen`), and each unusable file under `errors` with the reason; such a file blocks
-hiring or restoring only cooks with its role. The sous's prompt lists only the built-in roles; it reads custom ones
-from `kitchen roles --json`.
+hiring or restoring only cooks with its role. An edited role reaches Claude and agy cooks when they next launch, and
+Codex cooks only when they are hired again: a restored Codex cook keeps the role text it was hired with. The sous's
+prompt lists only the built-in roles; it reads custom ones from `kitchen roles --json`.
 
 ## What agents get
 

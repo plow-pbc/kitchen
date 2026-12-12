@@ -2643,19 +2643,6 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     );
     report("after the release");
     assert_eq!(models("turn/start").len(), 2);
-    // A resumed thread's next delivered ticket carries the role's current text again.
-    let carries_role = || {
-        let requests = mock.requests();
-        let turn = requests
-            .iter()
-            .rfind(|r| r["method"] == "turn/start")
-            .unwrap();
-        turn["params"]["input"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("replaces its earlier text")
-    };
-    assert!(carries_role());
     // The thread's settings move to it, so turns typed in its window use it too.
     let updates = models("thread/settings/update");
     assert_eq!(updates.last().unwrap(), "gpt-6.10-sol");
@@ -2681,9 +2668,6 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     // settings to it as a resume does, and runs.
     mock.reject(&[]);
     assert_eq!(report("catalog back")["outcome"], "completed");
-    assert!(carries_role());
-    report("plain");
-    assert!(!carries_role());
     let moved = models("thread/settings/update");
     assert_eq!(moved[updates.len()..], ["gpt-6.10-sol"]);
     assert!(models("turn/start").iter().all(Value::is_null));
