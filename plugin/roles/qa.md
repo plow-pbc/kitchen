@@ -1,5 +1,4 @@
 +++
-name = "qa"
 description = "Use when requirements need independent testing or reproduction; not for implementation or code review."
 +++
 Verify requirements with test output and manual repros. Report passed, failed and

@@ -505,6 +505,7 @@ impl Supervisor {
             context: None,
             transcript: None,
             imported: false,
+            role_outdated: false,
             reported_turns: None,
             overlay,
         };
@@ -562,7 +563,8 @@ impl Supervisor {
     fn resume_agent(&mut self, name: &str, terminal: Option<u32>) -> Result<Value> {
         self.drain_events()?;
         let saved = &self.state.agents[name];
-        if name != "sous" {
+        // A cook saved with the sous role by an older release has no cook prompt to write.
+        if saved.role != "sous" {
             claude::write_role(&self.home, &saved.role)?;
         }
         let backend = saved.backend;
@@ -585,6 +587,7 @@ impl Supervisor {
         a.ready = false;
         a.blocked = None;
         a.startup_deadline = Some(crate::pause::now() + 30);
+        a.role_outdated = backend == Backend::Codex;
         let adapter = adapter(&mut self.claude, &mut self.codex, &mut self.agy, backend);
         let launch = adapter.launch(&self.home, &a, true)?;
         if !adapter.turns_outlive_ui() {
@@ -1891,6 +1894,7 @@ impl Supervisor {
                 Ok(prompt) => {
                     if let Some(turn) = prompt {
                         let a = self.state.agents.get_mut(&name).unwrap();
+                        a.role_outdated = false;
                         a.prompt = Some(turn.clone());
                         a.ticket_prompt = Some(turn);
                     }

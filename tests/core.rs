@@ -1606,7 +1606,8 @@ fn custom_roles_are_the_core_plus_their_file_and_a_bad_file_refuses_only_its_rol
     // A role file written before roles had frontmatter is refused, but the sous still starts.
     let global = fs::canonicalize(k.home.path()).unwrap().join("roles");
     fs::create_dir_all(&global).unwrap();
-    fs::write(global.join("shared.md"), role("Shared.", "Shared.\n")).unwrap();
+    let crlf = role("Shared.", "Shared.\n").replace('\n', "\r\n");
+    fs::write(global.join("shared.md"), crlf).unwrap();
     fs::write(global.join("mine.md"), role("Mine.", "Global.\n")).unwrap();
     let expert = global.join("rust-expert.md");
     fs::write(&expert, "# Expert: Rust (kitchen)\n\nPrefer small diffs.\n").unwrap();
@@ -1615,10 +1616,10 @@ fn custom_roles_are_the_core_plus_their_file_and_a_bad_file_refuses_only_its_rol
     let missing = format!("role file {}: {reason}", expert.display());
     k.open();
     let roles = k.instance().join("plugin/roles");
+    // The sous's own prompt lists only the built-in roles.
     let sous = fs::read_to_string(roles.join("sous.md")).unwrap();
-    assert!(sous.contains("- `shared` (global): Shared."), "{sous}");
     assert!(
-        sous.contains(&format!("- `rust-expert` (global): unusable; {missing}")),
+        sous.contains("- `bare`: ") && !sous.contains("`shared`"),
         "{sous}"
     );
 
@@ -2629,6 +2630,19 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     );
     report("after the release");
     assert_eq!(models("turn/start").len(), 2);
+    // A resumed thread's next delivered ticket carries the role's current text again.
+    let carries_role = || {
+        let requests = mock.requests();
+        let turn = requests
+            .iter()
+            .rfind(|r| r["method"] == "turn/start")
+            .unwrap();
+        turn["params"]["input"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("replaces its earlier text")
+    };
+    assert!(carries_role());
     // The thread's settings move to it, so turns typed in its window use it too.
     let updates = models("thread/settings/update");
     assert_eq!(updates.last().unwrap(), "gpt-6.10-sol");
@@ -2654,6 +2668,9 @@ fn codex_model_tiers_follow_the_newest_listed_version_across_resumes() {
     // settings to it as a resume does, and runs.
     mock.reject(&[]);
     assert_eq!(report("catalog back")["outcome"], "completed");
+    assert!(carries_role());
+    report("plain");
+    assert!(!carries_role());
     let moved = models("thread/settings/update");
     assert_eq!(moved[updates.len()..], ["gpt-6.10-sol"]);
     assert!(models("turn/start").iter().all(Value::is_null));

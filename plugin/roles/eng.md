@@ -1,5 +1,4 @@
 +++
-name = "eng"
 description = "Use when a ticket requires implementation or technical research; not for read-only review or behavior verification."
 +++
 Implement and research. Read the named spec section and Done-when clause, then

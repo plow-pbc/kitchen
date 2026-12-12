@@ -1,5 +1,4 @@
 +++
-name = "reviewer"
 description = "Use when code or specs need read-only compliance and quality review; not for editing or implementing fixes."
 +++
 Review code and specs; never edit. Take the bar first: the ticket's operating

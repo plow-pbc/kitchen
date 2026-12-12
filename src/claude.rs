@@ -259,10 +259,7 @@ pub fn install(home: &Path, binary: &Path) -> Result<()> {
         fs::write(p, content)?;
     }
     for role in roles(None)?.usable {
-        fs::write(
-            root.join(format!("roles/{}.md", role.name)),
-            format!("{CORE}\n{}", role.body),
-        )?;
+        write_prompt(home, &role)?;
     }
     fs::write(
         root.join("ai-catalog.json"),
@@ -401,10 +398,7 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
     )?);
     if role == "sous" {
         let root = crate::project::kitchen_root(home).context("invalid kitchen home")?;
-        fs::write(
-            home.join("plugin/roles/sous.md"),
-            sous_instructions(root, Some(home))?,
-        )?;
+        fs::write(home.join("plugin/roles/sous.md"), sous_instructions(root)?)?;
     }
     let overlay = crate::kitchen_json::read(home)?;
     let overlay = overlay.claude(name == "sous");
@@ -730,12 +724,12 @@ pub fn hook() -> Result<()> {
     Ok(())
 }
 
-const ROLE_SOURCES: &[&str] = &[
-    include_str!("../plugin/roles/eng.md"),
-    include_str!("../plugin/roles/reviewer.md"),
-    include_str!("../plugin/roles/qa.md"),
-    include_str!("../plugin/roles/_default.md"),
-    include_str!("../plugin/roles/bare.md"),
+const ROLE_SOURCES: &[(&str, &str)] = &[
+    ("eng", include_str!("../plugin/roles/eng.md")),
+    ("reviewer", include_str!("../plugin/roles/reviewer.md")),
+    ("qa", include_str!("../plugin/roles/qa.md")),
+    ("_default", include_str!("../plugin/roles/_default.md")),
+    ("bare", include_str!("../plugin/roles/bare.md")),
 ];
 
 /// What every cook's prompt starts with: how to work with the sous and report.
@@ -746,7 +740,6 @@ const WORKING_STYLE: &str = include_str!("../plugin/roles/working-style.md");
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RoleMetadata {
-    name: Option<String>,
     description: String,
     #[serde(default)]
     tags: Vec<String>,
@@ -768,7 +761,6 @@ pub struct Refused {
     pub name: String,
     pub file: PathBuf,
     pub error: String,
-    source: &'static str,
 }
 
 pub struct Roles {
@@ -787,11 +779,14 @@ impl Roles {
 }
 
 fn parse_role(source: &str) -> Result<(RoleMetadata, String)> {
-    let source = source.strip_prefix("+++\n").context(
+    let source = (source
+        .strip_prefix("+++\n")
+        .or_else(|| source.strip_prefix("+++\r\n")))
+    .context(
         "it has no +++ frontmatter; start it with +++, a description = \"...\" line, and +++",
     )?;
-    let (frontmatter, body) = source
-        .split_once("\n+++\n")
+    let (frontmatter, body) = (source.split_once("\n+++\n"))
+        .or_else(|| source.split_once("\r\n+++\r\n"))
         .context("role frontmatter is not closed with +++")?;
     Ok((toml::from_str(frontmatter)?, body.into()))
 }
@@ -813,9 +808,6 @@ fn custom_role(path: &Path, name: &str, source: &'static str, taken: &[Role]) ->
         bail!("{name} is a kitchen role name; rename the file");
     }
     let (metadata, body) = parse_role(&fs::read_to_string(path)?)?;
-    if metadata.name.as_deref().is_some_and(|n| n != name) {
-        bail!("its name must match the file name or be left out");
-    }
     Ok(Role {
         name: name.into(),
         description: metadata.description,
@@ -850,14 +842,13 @@ fn role_files(dir: &Path, source: &'static str) -> Result<Vec<(String, (PathBuf,
 pub fn roles(home: Option<&Path>) -> Result<Roles> {
     let mut usable = ROLE_SOURCES
         .iter()
-        .map(|source| {
+        .map(|(name, source)| {
             let (metadata, mut body) = parse_role(source)?;
-            let name = metadata.name.context("built-in role has no name")?;
-            if name != "bare" {
+            if *name != "bare" {
                 body.insert_str(0, WORKING_STYLE);
             }
             Ok(Role {
-                name,
+                name: name.to_string(),
                 description: metadata.description,
                 tags: metadata.tags,
                 body,
@@ -881,7 +872,6 @@ pub fn roles(home: Option<&Path>) -> Result<Roles> {
                     name,
                     file,
                     error: format!("{e:#}"),
-                    source,
                 }),
             }
         }
@@ -889,7 +879,7 @@ pub fn roles(home: Option<&Path>) -> Result<Roles> {
     Ok(Roles { usable, refused })
 }
 
-/// Writes role `name`'s prompt, the core then the role's own text, where every backend reads it.
+/// Writes the prompt of role `name`, refused if its file is unusable.
 pub fn write_role(home: &Path, name: &str) -> Result<()> {
     let roles = roles(Some(home))?;
     let Some(role) = roles.usable.iter().find(|role| role.name == name) else {
@@ -903,35 +893,29 @@ pub fn write_role(home: &Path, name: &str) -> Result<()> {
             names.join(", ")
         );
     };
-    fs::write(
-        home.join(format!("plugin/roles/{name}.md")),
-        format!("{CORE}\n{}", role.body),
-    )?;
-    Ok(())
+    Ok(write_prompt(home, role)?)
 }
 
-fn role_lines(home: Option<&Path>) -> Result<String> {
-    let roles = roles(home)?;
-    let usable = roles.usable.iter().map(|role| match role.source {
-        "built-in" => format!("- `{}`: {}", role.name, role.description),
-        source => format!("- `{}` ({source}): {}", role.name, role.description),
-    });
-    let refused = roles.refused.iter().map(|r| {
-        let file = r.file.display();
-        format!(
-            "- `{}` ({}): unusable; role file {file}: {}",
-            r.name, r.source, r.error
-        )
-    });
+/// Writes `role`'s prompt, the core then the role's own text, where every backend reads it.
+fn write_prompt(home: &Path, role: &Role) -> std::io::Result<()> {
+    let path = home.join(format!("plugin/roles/{}.md", role.name));
+    fs::write(path, format!("{CORE}\n{}", role.body))
+}
+
+fn role_lines() -> Result<String> {
     Ok(format!(
         "## Available cook roles\n\n{}",
-        usable.chain(refused).collect::<Vec<_>>().join("\n")
+        roles(None)?
+            .usable
+            .into_iter()
+            .map(|role| format!("- `{}`: {}", role.name, role.description))
+            .collect::<Vec<_>>()
+            .join("\n")
     ))
 }
 
-/// The sous's instructions, with the review guidance the global settings in `root` choose and the
-/// roles kitchen `home` offers.
-fn sous_instructions(root: &Path, home: Option<&Path>) -> Result<String> {
+/// The sous's instructions, with the review guidance the global settings in `root` choose.
+fn sous_instructions(root: &Path) -> Result<String> {
     let review = match crate::settings::review(root)? {
         crate::settings::Review::Cooks => include_str!("../plugin/roles/review-cooks.md"),
         crate::settings::Review::Knightwatch => {
@@ -939,7 +923,7 @@ fn sous_instructions(root: &Path, home: Option<&Path>) -> Result<String> {
         }
     };
     let sous = include_str!("../plugin/roles/sous.md").replace("{review}\n", review);
-    Ok(format!("{sous}\n\n{}", role_lines(home)?))
+    Ok(format!("{sous}\n\n{}", role_lines()?))
 }
 
 pub fn catalog(home: Option<&Path>) -> Result<Value> {
@@ -972,17 +956,17 @@ mod tests {
     fn the_global_review_setting_chooses_the_sous_review_guidance() {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("config.toml");
-        let missing = sous_instructions(root.path(), None).unwrap();
+        let missing = sous_instructions(root.path()).unwrap();
         assert!(
             missing.contains("Review is one `reviewer` ticket") && !missing.contains("knightwatch")
         );
         assert!(!missing.contains("{review}") && missing.contains("## Available cook roles"));
 
         fs::write(&file, "review = \"cooks\"\n").unwrap();
-        assert_eq!(sous_instructions(root.path(), None).unwrap(), missing);
+        assert_eq!(sous_instructions(root.path()).unwrap(), missing);
 
         fs::write(&file, "review = \"reviewers\"\n").unwrap();
-        let error = format!("{:#}", sous_instructions(root.path(), None).unwrap_err());
+        let error = format!("{:#}", sous_instructions(root.path()).unwrap_err());
         assert!(
             error.contains(&file.display().to_string()) && error.contains("review"),
             "{error}"

@@ -254,40 +254,24 @@ fn ensure_supervisor(home: &std::path::Path, exe: &std::path::Path) -> Result<()
         home.display()
     )
 }
+/// The roles `kitchen roles` lists: the built-in ones, and kitchen `home`'s custom ones.
+fn roles(catalog: bool, home: Option<&std::path::Path>) -> Result<Value> {
+    if catalog {
+        return claude::catalog(home);
+    }
+    let roles = claude::roles(home)?;
+    let names = roles.usable.iter().map(|r| &r.name).collect::<Vec<_>>();
+    let custom = roles.usable.iter().filter_map(|r| {
+        (r.file.as_ref()).map(|file| json!({"name": r.name, "source": r.source, "file": file}))
+    });
+    Ok(json!({"roles": names, "custom": custom.collect::<Vec<_>>(), "errors": roles.errors()}))
+}
 fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
     // Global flags can sit on either side of the subcommand, where clap doesn't check conflicts.
     if cli.kitchen.is_some() && cli.kitchen_id.is_some() {
         bail!("Refused: pass --kitchen NAME or --kitchen-id ID, not both.");
     }
     let root = home()?;
-    if let Action::Roles { json: catalog } = &cli.command {
-        // The nearest kitchen adds its custom roles; with none, only the built-in ones are listed.
-        let home = match &cli.kitchen_id {
-            Some(id) => Some(project::by_id(&root, id)?),
-            None => {
-                let cwd = env::current_dir()?;
-                let found =
-                    project::resolve(&root, cli.kitchen.as_deref(), &cwd, project::Lookup::Find);
-                match found {
-                    Ok((home, _)) => Some(home),
-                    Err(error) if cli.kitchen.is_some() => return Err(error),
-                    Err(_) => None,
-                }
-            }
-        };
-        let roles = if *catalog {
-            claude::catalog(home.as_deref())?
-        } else {
-            let roles = claude::roles(home.as_deref())?;
-            let names = roles.usable.iter().map(|r| &r.name).collect::<Vec<_>>();
-            let custom = roles.usable.iter().filter_map(|r| {
-                (r.file.as_ref())
-                    .map(|file| json!({"name": r.name, "source": r.source, "file": file}))
-            });
-            json!({"roles": names, "custom": custom.collect::<Vec<_>>(), "errors": roles.errors()})
-        };
-        return output(&roles);
-    }
     if matches!(cli.command, Action::Ls) {
         return output(&project::list(&root)?);
     }
@@ -315,6 +299,11 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
             project::open_worktree(&root, &env::current_dir()?, name)?
         }
         _ if let Some(id) = &cli.kitchen_id => (project::by_id(&root, id)?, false),
+        // With no kitchen here, only the built-in roles are listed.
+        Action::Roles { json } if cli.kitchen.is_none() => {
+            let home = project::nearest(&root, &env::current_dir()?)?;
+            return output(&roles(*json, home.as_deref())?);
+        }
         command => project::resolve(
             &root,
             cli.kitchen.as_deref(),
@@ -326,6 +315,9 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
             },
         )?,
     };
+    if let Action::Roles { json } = &cli.command {
+        return output(&roles(*json, Some(&home))?);
+    }
     if matches!(cli.command, Action::Config) {
         return output(&serde_json::to_value(settings::for_kitchen(&home)?)?);
     }
