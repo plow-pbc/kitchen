@@ -822,25 +822,6 @@ fn custom_role(path: &Path, name: &str, source: &'static str, taken: &[Role]) ->
     })
 }
 
-/// Each `<name>.md` file in `dir`, by name.
-fn role_files(dir: &Path, source: &'static str) -> Result<Vec<(String, (PathBuf, &'static str))>> {
-    let mut files = Vec::new();
-    let entries = match fs::read_dir(dir) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(files),
-        entries => entries?,
-    };
-    for entry in entries {
-        let path = entry?.path();
-        if let (Some(name), Some("md")) = (
-            path.file_stem().and_then(|n| n.to_str()),
-            path.extension().and_then(|e| e.to_str()),
-        ) {
-            files.push((name.to_owned(), (path.clone(), source)));
-        }
-    }
-    Ok(files)
-}
-
 fn built_in_roles() -> Result<Vec<Role>> {
     ROLE_SOURCES
         .iter()
@@ -866,10 +847,27 @@ fn built_in_roles() -> Result<Vec<Role>> {
 fn custom_files(
     home: &Path,
 ) -> Result<std::collections::BTreeMap<String, (PathBuf, &'static str)>> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
     let root = crate::project::kitchen_root(home).context("invalid kitchen home")?;
     let wiki = crate::project::wiki_folder(home)?.join("roles");
-    let global = role_files(&root.join("roles"), "global")?.into_iter();
-    Ok(global.chain(role_files(&wiki, "kitchen")?).collect())
+    let mut files = std::collections::BTreeMap::new();
+    // A missing roles folder, or a path that isn't one, holds no roles.
+    for (dir, source) in [(root.join("roles"), "global"), (wiki, "kitchen")] {
+        let entries = match fs::read_dir(dir) {
+            Err(e) if matches!(e.kind(), NotFound | NotADirectory) => continue,
+            entries => entries?,
+        };
+        for entry in entries {
+            let path = entry?.path();
+            if let (Some(name), Some("md")) = (
+                path.file_stem().and_then(|n| n.to_str()),
+                path.extension().and_then(|e| e.to_str()),
+            ) {
+                files.insert(name.to_owned(), (path, source));
+            }
+        }
+    }
+    Ok(files)
 }
 
 /// The built-in roles, then, for a kitchen `home`, the custom ones.

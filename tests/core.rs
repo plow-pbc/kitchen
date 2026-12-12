@@ -1695,10 +1695,11 @@ fn custom_roles_are_the_core_plus_their_file_and_a_bad_file_refuses_only_its_rol
     fs::write(kitchen.join("Shared.md"), role("Upper.", "Upper.\n")).unwrap();
     k.call(&["hire", "both", "--role", "shared"]);
     assert!(!prompt("shared").contains("Upper."));
-    // A roles path that isn't a folder breaks no built-in role's hire.
+    // A roles path that isn't a folder breaks no other role's hire.
     fs::remove_dir_all(&kitchen).unwrap();
     fs::write(&kitchen, "not a folder").unwrap();
     k.call(&["hire", "plain", "--role", "eng"]);
+    k.call(&["hire", "global", "--role", "shared"]);
 }
 
 #[test]
