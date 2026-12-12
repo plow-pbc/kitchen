@@ -1663,15 +1663,18 @@ fn custom_roles_are_the_core_plus_their_file_and_the_kitchen_wiki_wins() {
         "review-x is a kitchen role name",
     );
     fs::remove_file(kitchen.join("review-x.md")).unwrap();
-    fs::write(
-        global.join("broken.md"),
-        "description = \"no frontmatter\"\n",
-    )
-    .unwrap();
-    refused(
-        &["hire", "x", "--role", "mine"],
-        "broken.md: role is missing its +++ frontmatter",
+    // A role file written before roles had frontmatter is refused by name, beside the usable roles.
+    let expert = kitchen.join("rust-expert.md");
+    fs::write(&expert, "# Expert: Rust (kitchen)\n\nPrefer small diffs.\n").unwrap();
+    let missing = format!(
+        "role file {}: it has no +++ frontmatter; start it with +++, a description = \"...\" line, and +++",
+        expert.display()
     );
+    let roles = k.call(&["roles"]);
+    assert_eq!(roles["roles"], json!(listed));
+    assert_eq!(roles["invalid"], json!([missing]));
+    assert_eq!(k.call(&["roles", "--json"])["invalid"], json!([missing]));
+    refused(&["hire", "x", "--role", "mine"], &missing);
 }
 
 #[test]

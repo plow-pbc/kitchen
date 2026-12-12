@@ -760,63 +760,68 @@ pub struct Role {
 }
 
 fn parse_role(source: &str) -> Result<(RoleMetadata, String)> {
-    let source = source
-        .strip_prefix("+++\n")
-        .context("role is missing its +++ frontmatter")?;
+    let source = source.strip_prefix("+++\n").context(
+        "it has no +++ frontmatter; start it with +++, a description = \"...\" line, and +++",
+    )?;
     let (frontmatter, body) = source
         .split_once("\n+++\n")
         .context("role frontmatter is not closed with +++")?;
     Ok((toml::from_str(frontmatter)?, body.into()))
 }
 
-/// The roles in `dir`, one per `<name>.md` file.
-fn custom_roles(dir: &Path, source: &'static str) -> Result<Vec<Role>> {
+/// Role `name` from its file `path`.
+fn custom_role(path: &Path, name: &str, source: &'static str) -> Result<Role> {
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+    {
+        bail!("name it with letters, digits, underscore or hyphen");
+    }
+    if ["eng", "reviewer", "qa", "_default", "bare", "sous", "cook"].contains(&name)
+        || name.starts_with("review-")
+    {
+        bail!("{name} is a kitchen role name; rename the file");
+    }
+    let (metadata, body) = parse_role(&fs::read_to_string(path)?)?;
+    if metadata.name.as_deref().is_some_and(|n| n != name) {
+        bail!("its name must match the file name or be left out");
+    }
+    Ok(Role {
+        name: name.into(),
+        description: metadata.description,
+        tags: metadata.tags,
+        body,
+        source,
+    })
+}
+
+/// The roles in `dir`, one per `<name>.md` file, and why each file that isn't one can't be used.
+fn custom_roles(dir: &Path, source: &'static str) -> Result<(Vec<Role>, Vec<String>)> {
+    let (mut roles, mut invalid) = (Vec::new(), Vec::new());
     let entries = match fs::read_dir(dir) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((roles, invalid)),
         entries => entries?,
     };
-    let mut roles = Vec::new();
     for entry in entries {
         let path = entry?.path();
-        let (Some(name), Some("md")) = (
+        if let (Some(name), Some("md")) = (
             path.file_stem().and_then(|n| n.to_str()),
             path.extension().and_then(|e| e.to_str()),
-        ) else {
-            continue;
-        };
-        let file = path.display();
-        if name.is_empty()
-            || !name
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
-        {
-            bail!("role file {file}: name it with letters, digits, underscore or hyphen");
+        ) {
+            match custom_role(&path, name, source) {
+                Ok(role) => roles.push(role),
+                Err(e) => invalid.push(format!("role file {}: {e:#}", path.display())),
+            }
         }
-        if ["eng", "reviewer", "qa", "_default", "bare", "sous", "cook"].contains(&name)
-            || name.starts_with("review-")
-        {
-            bail!("role file {file}: {name} is a kitchen role name; rename the file");
-        }
-        let (metadata, body) =
-            parse_role(&fs::read_to_string(&path)?).with_context(|| format!("role file {file}"))?;
-        if metadata.name.as_deref().is_some_and(|n| n != name) {
-            bail!("role file {file}: its name must match the file name or be left out");
-        }
-        roles.push(Role {
-            name: name.into(),
-            description: metadata.description,
-            tags: metadata.tags,
-            body,
-            source,
-        });
     }
-    roles.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(roles)
+    invalid.sort();
+    Ok((roles, invalid))
 }
 
 /// The built-in roles, then, for a kitchen `home`, the custom ones: the kitchen's own replace
-/// global ones of the same name.
-pub fn roles(home: Option<&Path>) -> Result<Vec<Role>> {
+/// global ones of the same name. Also why each role file that can't be used is refused.
+pub fn listed_roles(home: Option<&Path>) -> Result<(Vec<Role>, Vec<String>)> {
     let mut roles = ROLE_SOURCES
         .iter()
         .map(|source| {
@@ -830,14 +835,26 @@ pub fn roles(home: Option<&Path>) -> Result<Vec<Role>> {
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    if let Some(home) = home {
-        let root = crate::project::kitchen_root(home).context("invalid kitchen home")?;
-        let kitchen = custom_roles(&crate::project::wiki_folder(home)?.join("roles"), "kitchen")?;
-        let mut custom = custom_roles(&root.join("roles"), "global")?;
-        custom.retain(|g| !kitchen.iter().any(|k| k.name == g.name));
-        custom.extend(kitchen);
-        custom.sort_by(|a, b| a.name.cmp(&b.name));
-        roles.extend(custom);
+    let Some(home) = home else {
+        return Ok((roles, Vec::new()));
+    };
+    let root = crate::project::kitchen_root(home).context("invalid kitchen home")?;
+    let (kitchen, mut invalid) =
+        custom_roles(&crate::project::wiki_folder(home)?.join("roles"), "kitchen")?;
+    let (mut custom, global_invalid) = custom_roles(&root.join("roles"), "global")?;
+    invalid.extend(global_invalid);
+    custom.retain(|g| !kitchen.iter().any(|k| k.name == g.name));
+    custom.extend(kitchen);
+    custom.sort_by(|a, b| a.name.cmp(&b.name));
+    roles.extend(custom);
+    Ok((roles, invalid))
+}
+
+/// The roles `listed_roles` gives, refused while any role file can't be used.
+pub fn roles(home: Option<&Path>) -> Result<Vec<Role>> {
+    let (roles, invalid) = listed_roles(home)?;
+    if !invalid.is_empty() {
+        bail!("{}", invalid.join("; "));
     }
     Ok(roles)
 }
@@ -887,7 +904,8 @@ fn sous_instructions(root: &Path, home: Option<&Path>) -> Result<String> {
 }
 
 pub fn catalog(home: Option<&Path>) -> Result<Value> {
-    let entries = roles(home)?
+    let (roles, invalid) = listed_roles(home)?;
+    let entries = roles
         .into_iter()
         .map(|role| {
             json!({
@@ -900,7 +918,7 @@ pub fn catalog(home: Option<&Path>) -> Result<Value> {
             })
         })
         .collect::<Vec<_>>();
-    Ok(json!({"specVersion":"0.9","entries":entries}))
+    Ok(json!({"specVersion":"0.9","entries":entries,"invalid":invalid}))
 }
 
 pub fn can_resume(agent: &crate::state::Agent) -> bool {

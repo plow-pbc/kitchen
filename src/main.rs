@@ -280,8 +280,11 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
         let roles = if *catalog {
             claude::catalog(home.as_deref())?
         } else {
-            let roles = claude::roles(home.as_deref())?.into_iter();
-            json!({"roles": roles.map(|r| json!({"name": r.name, "source": r.source})).collect::<Vec<_>>()})
+            let (roles, invalid) = claude::listed_roles(home.as_deref())?;
+            let roles = roles
+                .into_iter()
+                .map(|r| json!({"name": r.name, "source": r.source}));
+            json!({"roles": roles.collect::<Vec<_>>(), "invalid": invalid})
         };
         return output(&roles);
     }
