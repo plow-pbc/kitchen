@@ -493,9 +493,14 @@ fn wiki_path(home: &Path, id: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// The kitchen's wiki folder, without creating or moving it.
+/// The kitchen's wiki folder as it is on disk now, without creating or moving it.
 pub fn wiki_folder(home: &Path) -> Result<PathBuf> {
-    wiki_path(home, &wiki_id(&read(home)?))
+    let shared = wiki_path(home, &wiki_id(&read(home)?))?;
+    let inside = home.join("wiki");
+    if !shared.exists() && inside.is_dir() {
+        return Ok(inside);
+    }
+    Ok(shared)
 }
 
 /// The kitchen's wiki folder, and whether this call created it.

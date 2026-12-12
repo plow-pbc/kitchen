@@ -1517,6 +1517,14 @@ fn clear_manual_reports_compact_status_and_project_memory() {
     )
     .unwrap();
     fs::rename(&wiki, &old_wiki).unwrap();
+    // Its roles are listed before the open moves the wiki.
+    fs::create_dir_all(old_wiki.join("roles")).unwrap();
+    fs::write(
+        old_wiki.join("roles/old.md"),
+        "+++\ndescription = \"Old.\"\n+++\n",
+    )
+    .unwrap();
+    assert_eq!(k.call(&["roles"])["custom"][0]["name"], "old");
     k.open();
     assert_eq!(
         fs::read_to_string(old_wiki.join("keep.md")).unwrap(),
@@ -1606,7 +1614,8 @@ fn custom_roles_are_the_core_plus_their_file_and_a_bad_file_refuses_only_its_rol
     // A role file written before roles had frontmatter is refused, but the sous still starts.
     let global = fs::canonicalize(k.home.path()).unwrap().join("roles");
     fs::create_dir_all(&global).unwrap();
-    let crlf = role("Shared.", "Shared.\n").replace('\n', "\r\n");
+    // CRLF frontmatter ends at its own +++ line, not at a later LF one in the body.
+    let crlf = role("Shared.", "Shared.\n").replace('\n', "\r\n") + "+++\n";
     fs::write(global.join("shared.md"), crlf).unwrap();
     fs::write(global.join("mine.md"), role("Mine.", "Global.\n")).unwrap();
     let expert = global.join("rust-expert.md");
@@ -1682,6 +1691,10 @@ fn custom_roles_are_the_core_plus_their_file_and_a_bad_file_refuses_only_its_rol
     );
     fs::write(kitchen.join("review-x.md"), role("Taken.", "")).unwrap();
     refused("review-x", "review-x is a kitchen role name");
+    // A roles path that isn't a folder breaks no built-in role's hire.
+    fs::remove_dir_all(&kitchen).unwrap();
+    fs::write(&kitchen, "not a folder").unwrap();
+    k.call(&["hire", "plain", "--role", "eng"]);
 }
 
 #[test]

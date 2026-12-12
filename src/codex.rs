@@ -826,8 +826,7 @@ impl Adapter for Runtime {
         let dirs = session::shared_dirs(home)?;
         let mut text = format!("Kitchen ticket {}\n{}", t.id, t.text);
         if agent.role_outdated {
-            let role =
-                std::fs::read_to_string(home.join(format!("plugin/roles/{}.md", agent.role)))?;
+            let role = std::fs::read_to_string(session::role_prompt_path(home, &agent.role))?;
             text = format!(
                 "Your role's current text, which replaces its earlier text:\n{role}\n{text}"
             );
@@ -846,7 +845,7 @@ fn tier(agent: &Agent) -> Option<&str> {
 }
 
 fn role(home: &Path, role: &str) -> Result<String> {
-    let role = std::fs::read_to_string(home.join(format!("plugin/roles/{role}.md")))?;
+    let role = std::fs::read_to_string(session::role_prompt_path(home, role))?;
     Ok(format!(
         "{role}\nWhen a sandbox restriction blocks work required by your ticket (network or writing outside the folder), request the native permission escalation with a concrete justification; do not report failure without requesting it. Acknowledge these standing instructions briefly, then wait for your first ticket. Do no work yet."
     ))

@@ -460,7 +460,7 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
             "--plugin-dir".into(),
             home.join("plugin-view").display().to_string(),
             "--append-system-prompt-file".into(),
-            home.join(format!("plugin/roles/{role}.md"))
+            crate::session::role_prompt_path(home, role)
                 .display()
                 .to_string(),
         ],
@@ -757,15 +757,14 @@ pub struct Role {
 }
 
 /// A custom role file that can't be used, and why.
-pub struct Refused {
-    pub name: String,
-    pub file: PathBuf,
-    pub error: String,
+struct Refused {
+    file: PathBuf,
+    error: String,
 }
 
 pub struct Roles {
     pub usable: Vec<Role>,
-    pub refused: Vec<Refused>,
+    refused: Vec<Refused>,
 }
 
 impl Roles {
@@ -778,17 +777,22 @@ impl Roles {
     }
 }
 
+/// Splits a role file at its first two `+++` lines, which may end in LF or CRLF.
 fn parse_role(source: &str) -> Result<(RoleMetadata, String)> {
-    let source = (source
-        .strip_prefix("+++\n")
-        .or_else(|| source.strip_prefix("+++\r\n")))
-    .context(
+    let delimiter = |line: &str| line.trim_end_matches(['\r', '\n']) == "+++";
+    let mut lines = source.split_inclusive('\n');
+    let open = lines.next().filter(|line| delimiter(line)).context(
         "it has no +++ frontmatter; start it with +++, a description = \"...\" line, and +++",
     )?;
-    let (frontmatter, body) = (source.split_once("\n+++\n"))
-        .or_else(|| source.split_once("\r\n+++\r\n"))
-        .context("role frontmatter is not closed with +++")?;
-    Ok((toml::from_str(frontmatter)?, body.into()))
+    let mut end = open.len();
+    for line in lines {
+        if delimiter(line) {
+            let frontmatter = toml::from_str(&source[open.len()..end])?;
+            return Ok((frontmatter, source[end + line.len()..].into()));
+        }
+        end += line.len();
+    }
+    bail!("role frontmatter is not closed with +++")
 }
 
 /// Role `name` from its file `path`, unless it takes the name of a role in `taken`.
@@ -837,10 +841,8 @@ fn role_files(dir: &Path, source: &'static str) -> Result<Vec<(String, (PathBuf,
     Ok(files)
 }
 
-/// The built-in roles, then, for a kitchen `home`, the custom ones: a kitchen file replaces a
-/// global one of the same name.
-pub fn roles(home: Option<&Path>) -> Result<Roles> {
-    let mut usable = ROLE_SOURCES
+fn built_in_roles() -> Result<Vec<Role>> {
+    ROLE_SOURCES
         .iter()
         .map(|(name, source)| {
             let (metadata, mut body) = parse_role(source)?;
@@ -856,7 +858,13 @@ pub fn roles(home: Option<&Path>) -> Result<Roles> {
                 file: None,
             })
         })
-        .collect::<Result<Vec<_>>>()?;
+        .collect()
+}
+
+/// The built-in roles, then, for a kitchen `home`, the custom ones: a kitchen file replaces a
+/// global one of the same name.
+pub fn roles(home: Option<&Path>) -> Result<Roles> {
+    let mut usable = built_in_roles()?;
     let mut refused = Vec::new();
     if let Some(home) = home {
         let root = crate::project::kitchen_root(home).context("invalid kitchen home")?;
@@ -869,7 +877,6 @@ pub fn roles(home: Option<&Path>) -> Result<Roles> {
             match custom_role(&file, &name, source, &usable) {
                 Ok(role) => usable.push(role),
                 Err(e) => refused.push(Refused {
-                    name,
                     file,
                     error: format!("{e:#}"),
                 }),
@@ -879,26 +886,37 @@ pub fn roles(home: Option<&Path>) -> Result<Roles> {
     Ok(Roles { usable, refused })
 }
 
-/// Writes the prompt of role `name`, refused if its file is unusable.
+/// Writes the prompt of role `name`: a built-in one, else its file in the kitchen's wiki or the
+/// global roles folder, refused if that file is unusable.
 pub fn write_role(home: &Path, name: &str) -> Result<()> {
-    let roles = roles(Some(home))?;
-    let Some(role) = roles.usable.iter().find(|role| role.name == name) else {
-        if let Some(r) = roles.refused.iter().find(|r| r.name == name) {
-            let file = r.file.display();
-            bail!("role {name} is unusable: role file {file}: {}", r.error);
-        }
-        let names: Vec<_> = roles.usable.iter().map(|r| r.name.as_str()).collect();
+    let built_in = built_in_roles()?;
+    if let Some(role) = built_in.iter().find(|role| role.name == name) {
+        return Ok(write_prompt(home, role)?);
+    }
+    let root = crate::project::kitchen_root(home).context("invalid kitchen home")?;
+    let file = format!("{name}.md");
+    let wiki = crate::project::wiki_folder(home)?.join("roles").join(&file);
+    let global = root.join("roles").join(&file);
+    let (path, source) = if wiki.is_file() {
+        (wiki, "kitchen")
+    } else if global.is_file() {
+        (global, "global")
+    } else {
+        let roles = roles(Some(home))?.usable;
+        let names: Vec<_> = roles.iter().map(|r| r.name.as_str()).collect();
         bail!(
             "unknown role: {name}; choose one of {} (kitchen roles)",
             names.join(", ")
         );
     };
-    Ok(write_prompt(home, role)?)
+    let role = custom_role(&path, name, source, &built_in)
+        .with_context(|| format!("role {name} is unusable: role file {}", path.display()))?;
+    Ok(write_prompt(home, &role)?)
 }
 
 /// Writes `role`'s prompt, the core then the role's own text, where every backend reads it.
 fn write_prompt(home: &Path, role: &Role) -> std::io::Result<()> {
-    let path = home.join(format!("plugin/roles/{}.md", role.name));
+    let path = crate::session::role_prompt_path(home, &role.name);
     fs::write(path, format!("{CORE}\n{}", role.body))
 }
 
