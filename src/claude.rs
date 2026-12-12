@@ -258,7 +258,7 @@ pub fn install(home: &Path, binary: &Path) -> Result<()> {
         fs::create_dir_all(p.parent().unwrap())?;
         fs::write(p, content)?;
     }
-    for role in roles(None)? {
+    for role in roles(None)?.usable {
         fs::write(
             root.join(format!("roles/{}.md", role.name)),
             format!("{CORE}\n{}", role.body),
@@ -757,6 +757,32 @@ pub struct Role {
     body: String,
     /// built-in, global (`<KITCHEN_HOME>/roles`) or kitchen (`roles` in the kitchen's wiki).
     pub source: &'static str,
+    /// The file a custom role comes from.
+    pub file: Option<PathBuf>,
+}
+
+/// A custom role file that can't be used, and why.
+pub struct Refused {
+    pub name: String,
+    pub file: PathBuf,
+    pub error: String,
+    source: &'static str,
+}
+
+pub struct Roles {
+    pub usable: Vec<Role>,
+    pub refused: Vec<Refused>,
+}
+
+impl Roles {
+    pub fn errors(&self) -> Value {
+        let errors = self.refused.iter();
+        json!(
+            errors
+                .map(|r| json!({"file": r.file, "error": r.error}))
+                .collect::<Vec<_>>()
+        )
+    }
 }
 
 fn parse_role(source: &str) -> Result<(RoleMetadata, String)> {
@@ -793,36 +819,39 @@ fn custom_role(path: &Path, name: &str, source: &'static str) -> Result<Role> {
         tags: metadata.tags,
         body,
         source,
+        file: Some(path.into()),
     })
 }
 
-/// The roles in `dir`, one per `<name>.md` file, and why each file that isn't one can't be used.
-fn custom_roles(dir: &Path, source: &'static str) -> Result<(Vec<Role>, Vec<String>)> {
-    let (mut roles, mut invalid) = (Vec::new(), Vec::new());
+/// The role in each `<name>.md` file in `dir`, or why it can't be used.
+fn custom_roles(dir: &Path, source: &'static str) -> Result<Vec<(String, Result<Role, Refused>)>> {
     let entries = match fs::read_dir(dir) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((roles, invalid)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         entries => entries?,
     };
+    let mut roles = Vec::new();
     for entry in entries {
         let path = entry?.path();
         if let (Some(name), Some("md")) = (
             path.file_stem().and_then(|n| n.to_str()),
             path.extension().and_then(|e| e.to_str()),
         ) {
-            match custom_role(&path, name, source) {
-                Ok(role) => roles.push(role),
-                Err(e) => invalid.push(format!("role file {}: {e:#}", path.display())),
-            }
+            let role = custom_role(&path, name, source).map_err(|e| Refused {
+                name: name.into(),
+                file: path.clone(),
+                error: format!("{e:#}"),
+                source,
+            });
+            roles.push((name.to_owned(), role));
         }
     }
-    invalid.sort();
-    Ok((roles, invalid))
+    Ok(roles)
 }
 
-/// The built-in roles, then, for a kitchen `home`, the custom ones: the kitchen's own replace
-/// global ones of the same name. Also why each role file that can't be used is refused.
-pub fn listed_roles(home: Option<&Path>) -> Result<(Vec<Role>, Vec<String>)> {
-    let mut roles = ROLE_SOURCES
+/// The built-in roles, then, for a kitchen `home`, the custom ones: a kitchen file replaces a
+/// global one of the same name.
+pub fn roles(home: Option<&Path>) -> Result<Roles> {
+    let mut usable = ROLE_SOURCES
         .iter()
         .map(|source| {
             let (metadata, body) = parse_role(source)?;
@@ -832,38 +861,44 @@ pub fn listed_roles(home: Option<&Path>) -> Result<(Vec<Role>, Vec<String>)> {
                 tags: metadata.tags,
                 body,
                 source: "built-in",
+                file: None,
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let Some(home) = home else {
-        return Ok((roles, Vec::new()));
-    };
-    let root = crate::project::kitchen_root(home).context("invalid kitchen home")?;
-    let (kitchen, mut invalid) =
-        custom_roles(&crate::project::wiki_folder(home)?.join("roles"), "kitchen")?;
-    let (mut custom, global_invalid) = custom_roles(&root.join("roles"), "global")?;
-    invalid.extend(global_invalid);
-    custom.retain(|g| !kitchen.iter().any(|k| k.name == g.name));
-    custom.extend(kitchen);
-    custom.sort_by(|a, b| a.name.cmp(&b.name));
-    roles.extend(custom);
-    Ok((roles, invalid))
-}
-
-/// The roles `listed_roles` gives, refused while any role file can't be used.
-pub fn roles(home: Option<&Path>) -> Result<Vec<Role>> {
-    let (roles, invalid) = listed_roles(home)?;
-    if !invalid.is_empty() {
-        bail!("{}", invalid.join("; "));
+    let mut refused = Vec::new();
+    if let Some(home) = home {
+        let root = crate::project::kitchen_root(home).context("invalid kitchen home")?;
+        let kitchen = custom_roles(&crate::project::wiki_folder(home)?.join("roles"), "kitchen")?;
+        let mut custom = custom_roles(&root.join("roles"), "global")?;
+        custom.retain(|(g, _)| !kitchen.iter().any(|(k, _)| k == g));
+        custom.extend(kitchen);
+        custom.sort_by(|a, b| a.0.cmp(&b.0));
+        for (_, role) in custom {
+            match role {
+                Ok(role) => usable.push(role),
+                Err(r) => refused.push(r),
+            }
+        }
     }
-    Ok(roles)
+    Ok(Roles { usable, refused })
 }
 
 /// Writes role `name`'s prompt, the core then the role's own text, where every backend reads it.
 pub fn write_role(home: &Path, name: &str) -> Result<()> {
     let roles = roles(Some(home))?;
-    let Some(role) = roles.iter().find(|role| role.name == name) else {
-        let names = roles.iter().map(|r| r.name.as_str()).collect::<Vec<_>>();
+    let Some(role) = roles.usable.iter().find(|role| role.name == name) else {
+        if let Some(r) = roles.refused.iter().find(|r| r.name == name) {
+            bail!(
+                "role {name} is unusable: role file {}: {}",
+                r.file.display(),
+                r.error
+            );
+        }
+        let names = roles
+            .usable
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>();
         bail!(
             "unknown role: {name}; choose one of {} (kitchen roles)",
             names.join(", ")
@@ -877,16 +912,21 @@ pub fn write_role(home: &Path, name: &str) -> Result<()> {
 }
 
 fn role_lines(home: Option<&Path>) -> Result<String> {
+    let roles = roles(home)?;
+    let usable = roles.usable.iter().map(|role| match role.source {
+        "built-in" => format!("- `{}`: {}", role.name, role.description),
+        source => format!("- `{}` ({source}): {}", role.name, role.description),
+    });
+    let refused = roles.refused.iter().map(|r| {
+        let file = r.file.display();
+        format!(
+            "- `{}` ({}): unusable; role file {file}: {}",
+            r.name, r.source, r.error
+        )
+    });
     Ok(format!(
         "## Available cook roles\n\n{}",
-        roles(home)?
-            .into_iter()
-            .map(|role| match role.source {
-                "built-in" => format!("- `{}`: {}", role.name, role.description),
-                source => format!("- `{}` ({source}): {}", role.name, role.description),
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        usable.chain(refused).collect::<Vec<_>>().join("\n")
     ))
 }
 
@@ -904,9 +944,10 @@ fn sous_instructions(root: &Path, home: Option<&Path>) -> Result<String> {
 }
 
 pub fn catalog(home: Option<&Path>) -> Result<Value> {
-    let (roles, invalid) = listed_roles(home)?;
+    let roles = roles(home)?;
     let entries = roles
-        .into_iter()
+        .usable
+        .iter()
         .map(|role| {
             json!({
                 "identifier": format!("urn:air:plow.co:kitchen.{}:role", role.name),
@@ -918,7 +959,7 @@ pub fn catalog(home: Option<&Path>) -> Result<Value> {
             })
         })
         .collect::<Vec<_>>();
-    Ok(json!({"specVersion":"0.9","entries":entries,"invalid":invalid}))
+    Ok(json!({"specVersion":"0.9","entries":entries,"errors":roles.errors()}))
 }
 
 pub fn can_resume(agent: &crate::state::Agent) -> bool {
@@ -959,7 +1000,7 @@ mod tests {
             "DONE_WITH_CONCERNS otherwise. Say what you deviated from and why.",
             "Run visible behavior.",
         ];
-        for role in roles(None).unwrap() {
+        for role in roles(None).unwrap().usable {
             if role.name == "bare" {
                 assert_eq!(role.body, "");
             } else {

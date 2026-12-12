@@ -172,7 +172,8 @@ Run `make check` before reporting. Never touch the migrations folder.
 ```
 
 The file name is the role name, and may not be a built-in role's name, `sous`, `cook` or start with `review-`.
-`kitchen roles` lists custom roles beside the built-in ones; the sous's own list is read when it starts.
+`kitchen roles` lists custom roles beside the built-in ones, and a file it can't use under `errors`, with the
+reason; only hiring that role fails. The sous's own list is read when it starts.
 
 ## What agents get
 

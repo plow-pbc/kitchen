@@ -1588,33 +1588,37 @@ fn role_catalog_is_installed_and_listed_for_the_sous() {
 }
 
 #[test]
-fn custom_roles_are_the_core_plus_their_file_and_the_kitchen_wiki_wins() {
+fn custom_roles_are_the_core_plus_their_file_and_a_bad_file_refuses_only_its_role() {
     let k = Kitchen::new();
-    let builtin = json!([
-        {"name": "eng", "source": "built-in"},
-        {"name": "reviewer", "source": "built-in"},
-        {"name": "qa", "source": "built-in"},
-        {"name": "_default", "source": "built-in"},
-        {"name": "bare", "source": "built-in"},
-    ]);
-    assert_eq!(k.call(&["roles"])["roles"], builtin);
+    let builtin = ["eng", "reviewer", "qa", "_default", "bare"];
+    assert_eq!(k.call(&["roles"])["roles"], json!(builtin));
     let role = |description: &str, body: &str| {
         format!("+++\ndescription = \"{description}\"\n+++\n{body}")
     };
-    // Global roles written before the open reach the sous's list; any role reaches a hire.
-    let global = k.home.path().join("roles");
+    // A role file written before roles had frontmatter is refused, but the sous still starts.
+    let global = fs::canonicalize(k.home.path()).unwrap().join("roles");
     fs::create_dir_all(&global).unwrap();
-    fs::write(
-        global.join("shared.md"),
-        role("Shared.", "Use the shared rules.\n"),
-    )
-    .unwrap();
+    fs::write(global.join("shared.md"), role("Shared.", "Shared body.\n")).unwrap();
     fs::write(
         global.join("mine.md"),
         role("Global mine.", "Global body.\n"),
     )
     .unwrap();
+    let expert = global.join("rust-expert.md");
+    fs::write(&expert, "# Expert: Rust (kitchen)\n\nPrefer small diffs.\n").unwrap();
+    let missing = format!(
+        "role file {}: it has no +++ frontmatter; start it with +++, a description = \"...\" line, and +++",
+        expert.display()
+    );
     k.open();
+    let roles = k.instance().join("plugin/roles");
+    let sous = fs::read_to_string(roles.join("sous.md")).unwrap();
+    assert!(sous.contains("- `shared` (global): Shared."), "{sous}");
+    assert!(
+        sous.contains(&format!("- `rust-expert` (global): unusable; {missing}")),
+        "{sous}"
+    );
+
     let wiki = PathBuf::from(k.call(&["status", "--full"])["wiki"].as_str().unwrap());
     let kitchen = wiki.join("roles");
     fs::create_dir_all(&kitchen).unwrap();
@@ -1623,12 +1627,22 @@ fn custom_roles_are_the_core_plus_their_file_and_the_kitchen_wiki_wins() {
         role("Kitchen mine.", "Kitchen body.\n"),
     )
     .unwrap();
-    let mut listed = builtin.as_array().unwrap().clone();
-    listed.push(json!({"name": "mine", "source": "kitchen"}));
-    listed.push(json!({"name": "shared", "source": "global"}));
-    assert_eq!(k.call(&["roles"])["roles"], json!(listed));
+    let listed = k.call(&["roles"]);
+    assert_eq!(
+        listed["roles"],
+        json!([&builtin[..], &["mine", "shared"]].concat())
+    );
+    assert_eq!(
+        listed["custom"],
+        json!([
+            {"name": "mine", "source": "kitchen", "file": kitchen.join("mine.md")},
+            {"name": "shared", "source": "global", "file": global.join("shared.md")},
+        ])
+    );
+    let errors = json!([{"file": expert, "error": "it has no +++ frontmatter; start it with +++, a description = \"...\" line, and +++"}]);
+    assert_eq!(listed["errors"], errors);
+    assert_eq!(k.call(&["roles", "--json"])["errors"], errors);
 
-    let roles = k.instance().join("plugin/roles");
     let core = fs::read_to_string(roles.join("cook.md")).unwrap();
     k.call(&["hire", "lean", "--role", "bare"]);
     k.call(&["hire", "custom", "--role", "mine"]);
@@ -1641,40 +1655,27 @@ fn custom_roles_are_the_core_plus_their_file_and_the_kitchen_wiki_wins() {
         fs::read_to_string(roles.join("mine.md")).unwrap(),
         format!("{core}\nKitchen body.\n")
     );
-    let sous = fs::read_to_string(roles.join("sous.md")).unwrap();
-    assert!(sous.contains("- `shared` (global): Shared."), "{sous}");
 
-    let refused = |args: &[&str], expected: &str| {
-        let out = k.command().args(args).output().unwrap();
+    let refused = |role: &str, expected: &str| {
+        let out = k
+            .command()
+            .args(["hire", "x", "--role", role])
+            .output()
+            .unwrap();
         let error = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && error.contains(expected), "{error}");
     };
+    refused("sous", "the sous role is the kitchen's own");
     refused(
-        &["hire", "x", "--role", "sous"],
-        "the sous role is the kitchen's own",
-    );
-    refused(
-        &["hire", "x", "--role", "nope"],
+        "nope",
         "choose one of eng, reviewer, qa, _default, bare, mine, shared",
     );
-    fs::write(kitchen.join("review-x.md"), role("Taken.", "")).unwrap();
     refused(
-        &["hire", "x", "--role", "mine"],
-        "review-x is a kitchen role name",
+        "rust-expert",
+        &format!("role rust-expert is unusable: {missing}"),
     );
-    fs::remove_file(kitchen.join("review-x.md")).unwrap();
-    // A role file written before roles had frontmatter is refused by name, beside the usable roles.
-    let expert = kitchen.join("rust-expert.md");
-    fs::write(&expert, "# Expert: Rust (kitchen)\n\nPrefer small diffs.\n").unwrap();
-    let missing = format!(
-        "role file {}: it has no +++ frontmatter; start it with +++, a description = \"...\" line, and +++",
-        expert.display()
-    );
-    let roles = k.call(&["roles"]);
-    assert_eq!(roles["roles"], json!(listed));
-    assert_eq!(roles["invalid"], json!([missing]));
-    assert_eq!(k.call(&["roles", "--json"])["invalid"], json!([missing]));
-    refused(&["hire", "x", "--role", "mine"], &missing);
+    fs::write(kitchen.join("review-x.md"), role("Taken.", "")).unwrap();
+    refused("review-x", "review-x is a kitchen role name");
 }
 
 #[test]
