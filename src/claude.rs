@@ -740,6 +740,8 @@ const ROLE_SOURCES: &[&str] = &[
 
 /// What every cook's prompt starts with: how to work with the sous and report.
 const CORE: &str = include_str!("../plugin/roles/cook.md");
+/// How the specialized built-in roles work, ahead of their own text.
+const WORKING_STYLE: &str = include_str!("../plugin/roles/working-style.md");
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -795,16 +797,18 @@ fn parse_role(source: &str) -> Result<(RoleMetadata, String)> {
     Ok((toml::from_str(frontmatter)?, body.into()))
 }
 
-/// Role `name` from its file `path`.
-fn custom_role(path: &Path, name: &str, source: &'static str) -> Result<Role> {
+/// Role `name` from its file `path`, unless it takes the name of a role in `taken`.
+fn custom_role(path: &Path, name: &str, source: &'static str, taken: &[Role]) -> Result<Role> {
+    // Lowercase only, so on a case-insensitive disk no two names share one prompt file.
     if name.is_empty()
         || !name
             .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_-".contains(&c))
     {
-        bail!("name it with letters, digits, underscore or hyphen");
+        bail!("name it with lowercase letters, digits, underscore or hyphen");
     }
-    if ["eng", "reviewer", "qa", "_default", "bare", "sous", "cook"].contains(&name)
+    if taken.iter().any(|r| r.name == name)
+        || ["sous", "cook"].contains(&name)
         || name.starts_with("review-")
     {
         bail!("{name} is a kitchen role name; rename the file");
@@ -823,29 +827,26 @@ fn custom_role(path: &Path, name: &str, source: &'static str) -> Result<Role> {
     })
 }
 
-/// The role in each `<name>.md` file in `dir`, or why it can't be used.
-fn custom_roles(dir: &Path, source: &'static str) -> Result<Vec<(String, Result<Role, Refused>)>> {
+/// Adds each `<name>.md` file in `dir` to `files`, over any earlier file of that name.
+fn role_files(
+    dir: &Path,
+    source: &'static str,
+    files: &mut std::collections::BTreeMap<String, (PathBuf, &'static str)>,
+) -> Result<()> {
     let entries = match fs::read_dir(dir) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         entries => entries?,
     };
-    let mut roles = Vec::new();
     for entry in entries {
         let path = entry?.path();
         if let (Some(name), Some("md")) = (
             path.file_stem().and_then(|n| n.to_str()),
             path.extension().and_then(|e| e.to_str()),
         ) {
-            let role = custom_role(&path, name, source).map_err(|e| Refused {
-                name: name.into(),
-                file: path.clone(),
-                error: format!("{e:#}"),
-                source,
-            });
-            roles.push((name.to_owned(), role));
+            files.insert(name.to_owned(), (path.clone(), source));
         }
     }
-    Ok(roles)
+    Ok(())
 }
 
 /// The built-in roles, then, for a kitchen `home`, the custom ones: a kitchen file replaces a
@@ -854,9 +855,13 @@ pub fn roles(home: Option<&Path>) -> Result<Roles> {
     let mut usable = ROLE_SOURCES
         .iter()
         .map(|source| {
-            let (metadata, body) = parse_role(source)?;
+            let (metadata, mut body) = parse_role(source)?;
+            let name = metadata.name.context("built-in role has no name")?;
+            if name != "bare" {
+                body.insert_str(0, WORKING_STYLE);
+            }
             Ok(Role {
-                name: metadata.name.context("built-in role has no name")?,
+                name,
                 description: metadata.description,
                 tags: metadata.tags,
                 body,
@@ -868,15 +873,22 @@ pub fn roles(home: Option<&Path>) -> Result<Roles> {
     let mut refused = Vec::new();
     if let Some(home) = home {
         let root = crate::project::kitchen_root(home).context("invalid kitchen home")?;
-        let kitchen = custom_roles(&crate::project::wiki_folder(home)?.join("roles"), "kitchen")?;
-        let mut custom = custom_roles(&root.join("roles"), "global")?;
-        custom.retain(|(g, _)| !kitchen.iter().any(|(k, _)| k == g));
-        custom.extend(kitchen);
-        custom.sort_by(|a, b| a.0.cmp(&b.0));
-        for (_, role) in custom {
-            match role {
+        let mut files = Default::default();
+        role_files(&root.join("roles"), "global", &mut files)?;
+        role_files(
+            &crate::project::wiki_folder(home)?.join("roles"),
+            "kitchen",
+            &mut files,
+        )?;
+        for (name, (file, source)) in files {
+            match custom_role(&file, &name, source, &usable) {
                 Ok(role) => usable.push(role),
-                Err(r) => refused.push(r),
+                Err(e) => refused.push(Refused {
+                    name,
+                    file,
+                    error: format!("{e:#}"),
+                    source,
+                }),
             }
         }
     }
@@ -988,31 +1000,6 @@ mod tests {
             error.contains(&file.display().to_string()) && error.contains("review"),
             "{error}"
         );
-    }
-
-    #[test]
-    fn bare_is_the_core_alone_and_the_other_built_ins_keep_the_working_advice() {
-        let advice = [
-            "Investigate before fixing",
-            "keep each changed line traceable to the ticket",
-            "clean up only what you orphaned",
-            "The ticket is guidance, not ground truth",
-            "DONE_WITH_CONCERNS otherwise. Say what you deviated from and why.",
-            "Run visible behavior.",
-        ];
-        for role in roles(None).unwrap().usable {
-            if role.name == "bare" {
-                assert_eq!(role.body, "");
-            } else {
-                assert!(
-                    advice.iter().all(|line| role.body.contains(line)),
-                    "{}",
-                    role.name
-                );
-            }
-        }
-        assert!(advice.iter().all(|line| !CORE.contains(line)));
-        assert!(CORE.contains("Claim only tool-confirmed results."));
     }
 
     #[test]

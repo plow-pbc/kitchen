@@ -1130,6 +1130,30 @@ fn a_codex_reconnect_looks_up_a_tier_cooks_model_again() {
     assert_eq!(models, ["gpt-6.2-sol", "gpt-6.10-sol"]);
 }
 #[test]
+fn a_codex_reconnect_leaves_a_stopped_cook_unready() {
+    let (home, mut s) = active();
+    let path = home.path().join("codex.sock");
+    let _mock = codex_mock::Server::start(&path);
+    s.codex = codex::Runtime::for_test(&path);
+    let mut a = s.state.agents["eng"].clone();
+    (a.backend, a.prompt, a.active, a.ready) = (Backend::Codex, None, None, false);
+    a.session = Some(
+        s.codex
+            .client()
+            .unwrap()
+            .start_thread(&a, json!({}))
+            .unwrap(),
+    );
+    // Its window is gone, as after a restore the supervisor refused.
+    a.handle = Handle::Hosted("gone".into());
+    s.state.agents.insert("eng".into(), a);
+    s.codex
+        .reconnect_for_test(&path, home.path(), &s.state)
+        .unwrap();
+    s.drain_events().unwrap();
+    assert!(!s.state.agents["eng"].ready);
+}
+#[test]
 fn codex_resume_sends_the_saved_permissions() {
     let (home, mut s) = active();
     let path = home.path().join("codex.sock");

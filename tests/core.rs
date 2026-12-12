@@ -1583,8 +1583,16 @@ fn role_catalog_is_installed_and_listed_for_the_sous() {
     for (_, name, description) in expected {
         assert!(sous.contains(&format!("- `{name}`: {description}")));
     }
-    let qa = fs::read_to_string(plugin.join("roles/qa.md")).unwrap();
-    assert!(qa.starts_with("You are a kitchen cook.") && !qa.contains("name: qa"));
+    let core = fs::read_to_string(plugin.join("roles/cook.md")).unwrap();
+    let advice = "Investigate before fixing";
+    assert!(!core.contains(advice));
+    for name in ["eng", "reviewer", "qa", "_default"] {
+        let prompt = fs::read_to_string(plugin.join(format!("roles/{name}.md"))).unwrap();
+        assert!(
+            prompt.starts_with(&core) && prompt.contains(advice),
+            "{name}"
+        );
+    }
 }
 
 #[test]

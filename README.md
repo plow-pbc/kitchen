@@ -161,8 +161,8 @@ any agent set to `yolo`.
 
 Every cook's prompt starts with how to work with the sous and report; the built-in `bare` role is that alone, for
 strong models. A custom role adds your own text to it. Put it in `$KITCHEN_WIKI/roles/NAME.md` for this repository's
-kitchens or `~/.kitchen/roles/NAME.md` for all of them (the wiki's wins on a name clash), then
-`kitchen hire cook --role NAME`:
+kitchens or `$KITCHEN_HOME/roles/NAME.md` (by default `~/.kitchen/roles`) for all of them (the wiki's wins on a name
+clash), then `kitchen hire cook --role NAME`:
 
 ```markdown
 +++
@@ -171,9 +171,10 @@ description = "Use when the work touches the billing service."
 Run `make check` before reporting. Never touch the migrations folder.
 ```
 
-The file name is the role name, and may not be a built-in role's name, `sous`, `cook` or start with `review-`.
-`kitchen roles` lists custom roles beside the built-in ones, and a file it can't use under `errors`, with the
-reason; only hiring that role fails. The sous's own list is read when it starts.
+The file name is the role name: lowercase letters, digits, `_` or `-`, and not a built-in role's name, `sous`, `cook`
+or `review-*`. `kitchen roles` lists custom roles only for a kitchen it finds (run it in the kitchen's folder or pass
+`--kitchen`), and a file it can't use under `errors`, with the reason. Such a file blocks hiring or restoring cooks with
+that role, and nothing else. The sous's own list is read when it starts.
 
 ## What agents get
 
