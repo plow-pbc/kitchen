@@ -61,12 +61,8 @@ impl Client {
                 );
             }
         }
-        Self::connect_at(&path).with_context(|| {
-            format!(
-                "cannot reach Codex's shared app-server daemon at {}; start it with `codex app-server daemon start`",
-                path.display()
-            )
-        })
+        Self::connect_at(&path)
+            .with_context(|| format!("could not connect to Codex at {}", path.display()))
     }
     fn connect_at(path: &Path) -> Result<Self> {
         loop {

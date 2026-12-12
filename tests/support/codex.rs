@@ -44,14 +44,19 @@ impl Server {
         let stopped = stop.clone();
         let dir = path.parent().unwrap().to_path_buf();
         let worker = thread::spawn(move || {
+            let mut connections = Vec::new();
             while !stopped.load(Ordering::Relaxed) {
                 if let Ok((stream, _)) = listener.accept() {
                     let s = s.clone();
                     let stop = stopped.clone();
                     let dir = dir.clone();
-                    thread::spawn(move || serve(stream, s, stop, dir));
+                    connections.push(thread::spawn(move || serve(stream, s, stop, dir)));
                 }
                 thread::sleep(Duration::from_millis(5));
+            }
+            // A stopped server has closed every connection, as a daemon that exits does.
+            for connection in connections {
+                let _ = connection.join();
             }
         });
         Self {

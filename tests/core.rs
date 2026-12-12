@@ -2263,8 +2263,7 @@ fn codex_hire_reconnects_after_the_daemon_restarts_with_no_codex_cooks() {
     drop(mock);
     fs::remove_file(&socket).unwrap();
     let mock = codex_mock::Server::start(&socket);
-    // Let the supervisor tick while the kitchen has no Codex cook.
-    thread::sleep(Duration::from_millis(300));
+    // The supervisor ticks after each command, so it polls the closed connection here.
     k.call(&["status"]);
     k.call(&["hire", "second", "--backend", "codex"]);
     k.wait(|s| agent(s, "second")["ready"] == true);
