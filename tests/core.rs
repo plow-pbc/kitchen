@@ -2264,8 +2264,14 @@ fn codex_hire_reconnects_after_the_daemon_restarts_with_no_codex_cooks() {
             let hire = k
                 .command()
                 .args(["hire", "first", "--backend", "codex"])
-                .output();
-            assert!(!hire.unwrap().status.success());
+                .output()
+                .unwrap();
+            let error = String::from_utf8_lossy(&hire.stderr);
+            assert!(!hire.status.success());
+            assert!(
+                error.contains("Codex thread/start") && error.contains("-32000"),
+                "{error}"
+            );
         } else {
             k.call(&["hire", "first", "--backend", "codex"]);
             k.call(&["clock-out", "first"]);

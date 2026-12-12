@@ -674,9 +674,7 @@ impl Runtime {
         {
             // An idle connection could outlive a daemon restart, so the next hire connects anew.
             self.client = None;
-            return Ok(self.take_pending(state));
-        }
-        if self.client.is_none()
+        } else if self.client.is_none()
             && self
                 .last_connect
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(3))
