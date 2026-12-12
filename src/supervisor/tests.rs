@@ -1137,13 +1137,8 @@ fn a_codex_reconnect_leaves_a_stopped_cook_unready() {
     s.codex = codex::Runtime::for_test(&path);
     let mut a = s.state.agents["eng"].clone();
     (a.backend, a.prompt, a.active, a.ready) = (Backend::Codex, None, None, false);
-    a.session = Some(
-        s.codex
-            .client()
-            .unwrap()
-            .start_thread(&a, json!({}))
-            .unwrap(),
-    );
+    let thread = s.codex.client().unwrap().start_thread(&a, json!({}));
+    a.session = Some(thread.unwrap());
     // Its window is gone, as after a restore the supervisor refused.
     a.handle = Handle::Hosted("gone".into());
     s.state.agents.insert("eng".into(), a);

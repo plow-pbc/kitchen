@@ -1606,18 +1606,13 @@ fn custom_roles_are_the_core_plus_their_file_and_a_bad_file_refuses_only_its_rol
     // A role file written before roles had frontmatter is refused, but the sous still starts.
     let global = fs::canonicalize(k.home.path()).unwrap().join("roles");
     fs::create_dir_all(&global).unwrap();
-    fs::write(global.join("shared.md"), role("Shared.", "Shared body.\n")).unwrap();
-    fs::write(
-        global.join("mine.md"),
-        role("Global mine.", "Global body.\n"),
-    )
-    .unwrap();
+    fs::write(global.join("shared.md"), role("Shared.", "Shared.\n")).unwrap();
+    fs::write(global.join("mine.md"), role("Mine.", "Global.\n")).unwrap();
     let expert = global.join("rust-expert.md");
     fs::write(&expert, "# Expert: Rust (kitchen)\n\nPrefer small diffs.\n").unwrap();
-    let missing = format!(
-        "role file {}: it has no +++ frontmatter; start it with +++, a description = \"...\" line, and +++",
-        expert.display()
-    );
+    let reason =
+        "it has no +++ frontmatter; start it with +++, a description = \"...\" line, and +++";
+    let missing = format!("role file {}: {reason}", expert.display());
     k.open();
     let roles = k.instance().join("plugin/roles");
     let sous = fs::read_to_string(roles.join("sous.md")).unwrap();
@@ -1630,11 +1625,7 @@ fn custom_roles_are_the_core_plus_their_file_and_a_bad_file_refuses_only_its_rol
     let wiki = PathBuf::from(k.call(&["status", "--full"])["wiki"].as_str().unwrap());
     let kitchen = wiki.join("roles");
     fs::create_dir_all(&kitchen).unwrap();
-    fs::write(
-        kitchen.join("mine.md"),
-        role("Kitchen mine.", "Kitchen body.\n"),
-    )
-    .unwrap();
+    fs::write(kitchen.join("mine.md"), role("Mine.", "Kitchen.\n")).unwrap();
     let listed = k.call(&["roles"]);
     assert_eq!(
         listed["roles"],
@@ -1647,22 +1638,16 @@ fn custom_roles_are_the_core_plus_their_file_and_a_bad_file_refuses_only_its_rol
             {"name": "shared", "source": "global", "file": global.join("shared.md")},
         ])
     );
-    let errors = json!([{"file": expert, "error": "it has no +++ frontmatter; start it with +++, a description = \"...\" line, and +++"}]);
+    let errors = json!([{"file": expert, "error": reason}]);
     assert_eq!(listed["errors"], errors);
     assert_eq!(k.call(&["roles", "--json"])["errors"], errors);
 
-    let core = fs::read_to_string(roles.join("cook.md")).unwrap();
+    let prompt = |role: &str| fs::read_to_string(roles.join(format!("{role}.md"))).unwrap();
     k.call(&["hire", "lean", "--role", "bare"]);
     k.call(&["hire", "custom", "--role", "mine"]);
     k.wait(|s| agent(s, "lean")["ready"] == true && agent(s, "custom")["ready"] == true);
-    assert_eq!(
-        fs::read_to_string(roles.join("bare.md")).unwrap(),
-        format!("{core}\n")
-    );
-    assert_eq!(
-        fs::read_to_string(roles.join("mine.md")).unwrap(),
-        format!("{core}\nKitchen body.\n")
-    );
+    assert_eq!(prompt("bare"), format!("{}\n", prompt("cook")));
+    assert_eq!(prompt("mine"), format!("{}\nKitchen.\n", prompt("cook")));
 
     let refused = |role: &str, expected: &str| {
         let out = k

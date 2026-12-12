@@ -778,12 +778,11 @@ pub struct Roles {
 
 impl Roles {
     pub fn errors(&self) -> Value {
-        let errors = self.refused.iter();
-        json!(
-            errors
-                .map(|r| json!({"file": r.file, "error": r.error}))
-                .collect::<Vec<_>>()
-        )
+        let errors = self
+            .refused
+            .iter()
+            .map(|r| json!({"file": r.file, "error": r.error}));
+        json!(errors.collect::<Vec<_>>())
     }
 }
 
@@ -827,14 +826,11 @@ fn custom_role(path: &Path, name: &str, source: &'static str, taken: &[Role]) ->
     })
 }
 
-/// Adds each `<name>.md` file in `dir` to `files`, over any earlier file of that name.
-fn role_files(
-    dir: &Path,
-    source: &'static str,
-    files: &mut std::collections::BTreeMap<String, (PathBuf, &'static str)>,
-) -> Result<()> {
+/// Each `<name>.md` file in `dir`, by name.
+fn role_files(dir: &Path, source: &'static str) -> Result<Vec<(String, (PathBuf, &'static str))>> {
+    let mut files = Vec::new();
     let entries = match fs::read_dir(dir) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(files),
         entries => entries?,
     };
     for entry in entries {
@@ -843,10 +839,10 @@ fn role_files(
             path.file_stem().and_then(|n| n.to_str()),
             path.extension().and_then(|e| e.to_str()),
         ) {
-            files.insert(name.to_owned(), (path.clone(), source));
+            files.push((name.to_owned(), (path.clone(), source)));
         }
     }
-    Ok(())
+    Ok(files)
 }
 
 /// The built-in roles, then, for a kitchen `home`, the custom ones: a kitchen file replaces a
@@ -873,13 +869,11 @@ pub fn roles(home: Option<&Path>) -> Result<Roles> {
     let mut refused = Vec::new();
     if let Some(home) = home {
         let root = crate::project::kitchen_root(home).context("invalid kitchen home")?;
-        let mut files = Default::default();
-        role_files(&root.join("roles"), "global", &mut files)?;
-        role_files(
-            &crate::project::wiki_folder(home)?.join("roles"),
-            "kitchen",
-            &mut files,
-        )?;
+        let wiki = crate::project::wiki_folder(home)?.join("roles");
+        let global = role_files(&root.join("roles"), "global")?.into_iter();
+        // A later entry replaces an earlier one, so a kitchen file wins over a global one.
+        let files: std::collections::BTreeMap<_, _> =
+            global.chain(role_files(&wiki, "kitchen")?).collect();
         for (name, (file, source)) in files {
             match custom_role(&file, &name, source, &usable) {
                 Ok(role) => usable.push(role),
@@ -900,17 +894,10 @@ pub fn write_role(home: &Path, name: &str) -> Result<()> {
     let roles = roles(Some(home))?;
     let Some(role) = roles.usable.iter().find(|role| role.name == name) else {
         if let Some(r) = roles.refused.iter().find(|r| r.name == name) {
-            bail!(
-                "role {name} is unusable: role file {}: {}",
-                r.file.display(),
-                r.error
-            );
+            let file = r.file.display();
+            bail!("role {name} is unusable: role file {file}: {}", r.error);
         }
-        let names = roles
-            .usable
-            .iter()
-            .map(|r| r.name.as_str())
-            .collect::<Vec<_>>();
+        let names: Vec<_> = roles.usable.iter().map(|r| r.name.as_str()).collect();
         bail!(
             "unknown role: {name}; choose one of {} (kitchen roles)",
             names.join(", ")
