@@ -248,7 +248,7 @@ pub fn install(home: &Path, binary: &Path) -> Result<()> {
             "hooks/delivery.ts",
             include_str!("../plugin/hooks/delivery.ts"),
         ),
-        ("roles/cook.md", include_str!("../plugin/roles/cook.md")),
+        ("roles/cook.md", CORE),
         (
             "skills/using-kitchen/SKILL.md",
             include_str!("../plugin/skills/using-kitchen/SKILL.md"),
@@ -258,15 +258,12 @@ pub fn install(home: &Path, binary: &Path) -> Result<()> {
         fs::create_dir_all(p.parent().unwrap())?;
         fs::write(p, content)?;
     }
-    for role in roles()? {
-        fs::write(
-            root.join(format!("roles/{}.md", role.name)),
-            format!("{}\n{}", include_str!("../plugin/roles/cook.md"), role.body),
-        )?;
+    for role in roles(None)?.usable {
+        write_prompt(home, &role)?;
     }
     fs::write(
         root.join("ai-catalog.json"),
-        serde_json::to_vec_pretty(&catalog()?)?,
+        serde_json::to_vec_pretty(&catalog(None)?)?,
     )?;
     for (path, content) in [
         (
@@ -463,7 +460,7 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
             "--plugin-dir".into(),
             home.join("plugin-view").display().to_string(),
             "--append-system-prompt-file".into(),
-            home.join(format!("plugin/roles/{role}.md"))
+            crate::session::role_prompt_path(home, role)
                 .display()
                 .to_string(),
         ],
@@ -727,61 +724,202 @@ pub fn hook() -> Result<()> {
     Ok(())
 }
 
-const ROLE_SOURCES: &[&str] = &[
-    include_str!("../plugin/roles/eng.md"),
-    include_str!("../plugin/roles/reviewer.md"),
-    include_str!("../plugin/roles/qa.md"),
-    include_str!("../plugin/roles/_default.md"),
+const ROLE_SOURCES: &[(&str, &str)] = &[
+    ("eng", include_str!("../plugin/roles/eng.md")),
+    ("reviewer", include_str!("../plugin/roles/reviewer.md")),
+    ("qa", include_str!("../plugin/roles/qa.md")),
+    ("_default", include_str!("../plugin/roles/_default.md")),
+    ("bare", include_str!("../plugin/roles/bare.md")),
 ];
 
+/// What every cook's prompt starts with: how to work with the sous and report.
+const CORE: &str = include_str!("../plugin/roles/cook.md");
+/// How the specialized built-in roles work, ahead of their own text.
+const WORKING_STYLE: &str = include_str!("../plugin/roles/working-style.md");
+
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RoleMetadata {
-    name: String,
     description: String,
     #[serde(default)]
     tags: Vec<String>,
 }
 
-struct Role<'a> {
-    name: String,
+pub struct Role {
+    pub name: String,
     description: String,
     tags: Vec<String>,
-    body: &'a str,
+    body: String,
+    /// built-in, global (`<KITCHEN_HOME>/roles`) or kitchen (`roles` in the kitchen's wiki).
+    pub source: &'static str,
+    /// The file a custom role comes from.
+    pub file: Option<PathBuf>,
 }
 
-fn roles() -> Result<Vec<Role<'static>>> {
+/// A custom role file that can't be used, and why.
+struct Refused {
+    file: PathBuf,
+    error: String,
+}
+
+pub struct Roles {
+    pub usable: Vec<Role>,
+    refused: Vec<Refused>,
+}
+
+impl Roles {
+    pub fn errors(&self) -> Value {
+        let errors = self
+            .refused
+            .iter()
+            .map(|r| json!({"file": r.file, "error": r.error}));
+        json!(errors.collect::<Vec<_>>())
+    }
+}
+
+/// Splits a role file at its first two `+++` lines, which may end in LF or CRLF.
+fn parse_role(source: &str) -> Result<(RoleMetadata, String)> {
+    let delimiter = |line: &str| line.trim_end_matches(['\r', '\n']) == "+++";
+    let mut lines = source.split_inclusive('\n');
+    let open = lines.next().filter(|line| delimiter(line)).context(
+        "it has no +++ frontmatter; start it with +++, a description = \"...\" line, and +++",
+    )?;
+    let mut end = open.len();
+    for line in lines {
+        if delimiter(line) {
+            let frontmatter = toml::from_str(&source[open.len()..end])?;
+            return Ok((frontmatter, source[end + line.len()..].into()));
+        }
+        end += line.len();
+    }
+    bail!("role frontmatter is not closed with +++")
+}
+
+/// Role `name` from its file `path`, unless it takes the name of a role in `taken`.
+fn custom_role(path: &Path, name: &str, source: &'static str, taken: &[Role]) -> Result<Role> {
+    // Lowercase only, so on a case-insensitive disk no two names share one prompt file.
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_-".contains(&c))
+    {
+        bail!("use only a-z, 0-9, _ or - before .md");
+    }
+    if taken.iter().any(|r| r.name == name)
+        || ["sous", "cook"].contains(&name)
+        || name.starts_with("review-")
+    {
+        bail!("{name} is a kitchen role name; rename the file");
+    }
+    let (metadata, body) = parse_role(&fs::read_to_string(path)?)?;
+    Ok(Role {
+        name: name.into(),
+        description: metadata.description,
+        tags: metadata.tags,
+        body,
+        source,
+        file: Some(path.into()),
+    })
+}
+
+fn built_in_roles() -> Result<Vec<Role>> {
     ROLE_SOURCES
         .iter()
-        .map(|source| {
-            let source = source
-                .strip_prefix("+++\n")
-                .context("role is missing frontmatter")?;
-            let (frontmatter, body) = source
-                .split_once("\n+++\n")
-                .context("role frontmatter is not closed")?;
-            let metadata: RoleMetadata = toml::from_str(frontmatter)?;
+        .map(|(name, source)| {
+            let (metadata, mut body) = parse_role(source)?;
+            if *name != "bare" {
+                body.insert_str(0, WORKING_STYLE);
+            }
             Ok(Role {
-                name: metadata.name,
+                name: name.to_string(),
                 description: metadata.description,
                 tags: metadata.tags,
                 body,
+                source: "built-in",
+                file: None,
             })
         })
         .collect()
 }
 
-pub fn role_names() -> Result<Vec<String>> {
-    Ok(roles()?.into_iter().map(|role| role.name).collect())
+/// Kitchen `home`'s custom role files by name: a kitchen file replaces a global one of the same
+/// name. Names are file names as listed, so a lookup never matches a file of another case. A
+/// roles path that isn't a folder holds no roles and goes to `refused`.
+fn custom_files(
+    home: &Path,
+    refused: &mut Vec<Refused>,
+) -> Result<std::collections::BTreeMap<String, (PathBuf, &'static str)>> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let root = crate::project::kitchen_root(home).context("invalid kitchen home")?;
+    let wiki = crate::project::wiki_folder(home)?.join("roles");
+    let mut files = std::collections::BTreeMap::new();
+    for (dir, source) in [(root.join("roles"), "global"), (wiki, "kitchen")] {
+        let entries = match fs::read_dir(&dir) {
+            Err(e) if e.kind() == NotFound => continue,
+            Err(e) if e.kind() == NotADirectory => {
+                let error = "not a folder".into();
+                refused.push(Refused { file: dir, error });
+                continue;
+            }
+            entries => entries?,
+        };
+        for entry in entries {
+            let path = entry?.path();
+            if let (Some(name), Some("md")) = (
+                path.file_stem().and_then(|n| n.to_str()),
+                path.extension().and_then(|e| e.to_str()),
+            ) {
+                files.insert(name.to_owned(), (path, source));
+            }
+        }
+    }
+    Ok(files)
 }
 
-pub fn has_role(name: &str) -> Result<bool> {
-    Ok(roles()?.iter().any(|role| role.name == name))
+/// The built-in roles, then, for a kitchen `home`, the custom ones.
+pub fn roles(home: Option<&Path>) -> Result<Roles> {
+    let mut usable = built_in_roles()?;
+    let mut refused = Vec::new();
+    if let Some(home) = home {
+        for (name, (file, source)) in custom_files(home, &mut refused)? {
+            match custom_role(&file, &name, source, &usable) {
+                Ok(role) => usable.push(role),
+                Err(e) => refused.push(Refused {
+                    file,
+                    error: format!("{e:#}"),
+                }),
+            }
+        }
+    }
+    Ok(Roles { usable, refused })
+}
+
+/// Writes the prompt of role `name`: a built-in one, else its file in the kitchen's wiki or the
+/// global roles folder, refused if that file is unusable.
+pub fn write_role(home: &Path, name: &str) -> Result<()> {
+    let built_in = built_in_roles()?;
+    if let Some(role) = built_in.iter().find(|role| role.name == name) {
+        return Ok(write_prompt(home, role)?);
+    }
+    let Some((path, source)) = custom_files(home, &mut Vec::new())?.remove(name) else {
+        bail!("unknown role: {name}; run kitchen roles to see available roles");
+    };
+    let role = custom_role(&path, name, source, &built_in)
+        .with_context(|| format!("role {name} is unusable: role file {}", path.display()))?;
+    Ok(write_prompt(home, &role)?)
+}
+
+/// Writes `role`'s prompt, the core then the role's own text, where every backend reads it.
+fn write_prompt(home: &Path, role: &Role) -> std::io::Result<()> {
+    let path = crate::session::role_prompt_path(home, &role.name);
+    fs::write(path, format!("{CORE}\n{}", role.body))
 }
 
 fn role_lines() -> Result<String> {
     Ok(format!(
         "## Available cook roles\n\n{}",
-        roles()?
+        roles(None)?
+            .usable
             .into_iter()
             .map(|role| format!("- `{}`: {}", role.name, role.description))
             .collect::<Vec<_>>()
@@ -801,9 +939,11 @@ fn sous_instructions(root: &Path) -> Result<String> {
     Ok(format!("{sous}\n\n{}", role_lines()?))
 }
 
-pub fn catalog() -> Result<Value> {
-    let entries = roles()?
-        .into_iter()
+pub fn catalog(home: Option<&Path>) -> Result<Value> {
+    let roles = roles(home)?;
+    let entries = roles
+        .usable
+        .iter()
         .map(|role| {
             json!({
                 "identifier": format!("urn:air:plow.co:kitchen.{}:role", role.name),
@@ -815,7 +955,7 @@ pub fn catalog() -> Result<Value> {
             })
         })
         .collect::<Vec<_>>();
-    Ok(json!({"specVersion":"0.9","entries":entries}))
+    Ok(json!({"specVersion":"0.9","entries":entries,"errors":roles.errors()}))
 }
 
 pub fn can_resume(agent: &crate::state::Agent) -> bool {

@@ -157,6 +157,28 @@ A change applies to agents that start after it: a new kitchen's sous, newly hire
 `kitchen suspend`, then `kitchen open --resume`. `kitchen config` shows which file set it, and `kitchen status` shows
 any agent set to `yolo`.
 
+## Custom roles
+
+Every cook's prompt starts with how to work with the sous and report; the built-in `bare` role is that alone, for
+strong models. A custom role adds your own text to it. Put it in `$KITCHEN_WIKI/roles/NAME.md` for this repository's
+kitchens or `$KITCHEN_HOME/roles/NAME.md` (by default `~/.kitchen/roles`) for all of them (the wiki's wins on a name
+clash), then `kitchen hire cook --role NAME`:
+
+```markdown
++++
+description = "Use when the work touches the billing service."
++++
+Run `make check` before reporting. Never touch the migrations folder.
+```
+
+The file name is the role's only name, using only `a-z`, `0-9`, `_` or `-`; built-in role names, `sous`, `cook` and
+`review-*` are reserved. The frontmatter holds `description` and optional `tags`. `kitchen roles` lists custom roles
+for the kitchen it finds (or `--kitchen`), and each unusable file under `errors` with the reason; such a file blocks
+hiring, and restoring Claude or agy cooks, only with its role. An edited role reaches Claude and agy cooks when they
+next launch, and Codex cooks only when they are hired again: a saved Codex thread resumes with the role text it was
+hired with, even if its file is now unusable. The sous's prompt lists only the built-in roles; it reads custom ones
+from `kitchen roles --json`.
+
 ## What agents get
 
 Each agent gets what its CLI gives the folder it works in: your settings, the folder's project and local settings,

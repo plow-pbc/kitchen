@@ -176,6 +176,11 @@ pub fn shared_dirs(home: &Path) -> Result<[PathBuf; 2]> {
     Ok([home.join("notes"), crate::project::wiki(home)?.0])
 }
 
+/// Where role `role`'s prompt is written for every backend to read.
+pub fn role_prompt_path(home: &Path, role: &str) -> PathBuf {
+    home.join("plugin/roles").join(format!("{role}.md"))
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Backend {

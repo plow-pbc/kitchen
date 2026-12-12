@@ -477,8 +477,8 @@ impl Supervisor {
             permissions,
             overlay,
         } = profile;
-        if role != "sous" && !claude::has_role(role)? {
-            bail!("unknown role: {role}; choose eng, reviewer, qa or _default (kitchen roles)");
+        if role != "sous" {
+            claude::write_role(&self.home, role)?;
         }
         let execution = uuid::Uuid::new_v4().to_string();
         let mut agent = Agent {
@@ -562,6 +562,11 @@ impl Supervisor {
     fn resume_agent(&mut self, name: &str, terminal: Option<u32>) -> Result<Value> {
         self.drain_events()?;
         let saved = &self.state.agents[name];
+        // A cook saved with the sous role by an older release has no cook prompt to write, and a
+        // Codex thread keeps the role text it was hired with.
+        if saved.role != "sous" && saved.backend != Backend::Codex {
+            claude::write_role(&self.home, &saved.role)?;
+        }
         let backend = saved.backend;
         let reopened = adapter(&mut self.claude, &mut self.codex, &mut self.agy, backend).reopen(
             &self.home,
@@ -815,6 +820,9 @@ impl Supervisor {
             } => {
                 if name == "sous" {
                     bail!("sous is reserved");
+                }
+                if role == "sous" {
+                    bail!("the sous role is the kitchen's own; choose a cook role (kitchen roles)");
                 }
                 if !self.state.agents.contains_key("sous") {
                     bail!("open the kitchen first");
@@ -1367,7 +1375,7 @@ impl Supervisor {
                 }
             }
             Lifecycle::Ready(true) => {
-                a.ready = !matches!(a.handle, Handle::Starting) && a.startup_deadline.is_none()
+                a.ready = a.startup_deadline.is_none() && a.handle.alive(&mut *self.host)
             }
             Lifecycle::Ready(false) | Lifecycle::Ended => a.ready = false,
             // A released turn stays released; only its end is reported.

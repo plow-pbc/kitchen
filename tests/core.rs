@@ -1472,10 +1472,6 @@ fn the_codex_daemon_does_not_inherit_the_opening_agents_identity() {
 fn clear_manual_reports_compact_status_and_project_memory() {
     let k = Kitchen::new();
     k.open();
-    assert_eq!(
-        k.call(&["roles"])["roles"],
-        json!(["eng", "reviewer", "qa", "_default"])
-    );
     k.call(&["hire", "worker", "--role", "qa"]);
     let state = k.wait(|s| agent(s, "worker")["ready"] == true);
     k.send(agent(&state, "worker"), "CLEAR");
@@ -1521,6 +1517,14 @@ fn clear_manual_reports_compact_status_and_project_memory() {
     )
     .unwrap();
     fs::rename(&wiki, &old_wiki).unwrap();
+    // Its roles are listed before the open moves the wiki.
+    fs::create_dir_all(old_wiki.join("roles")).unwrap();
+    fs::write(
+        old_wiki.join("roles/old.md"),
+        "+++\ndescription = \"Old.\"\n+++\n",
+    )
+    .unwrap();
+    assert_eq!(k.call(&["roles"])["custom"][0]["name"], "old");
     k.open();
     assert_eq!(
         fs::read_to_string(old_wiki.join("keep.md")).unwrap(),
@@ -1563,6 +1567,11 @@ fn role_catalog_is_installed_and_listed_for_the_sous() {
             "_default",
             "Use when work needs no engineering, review, or QA specialization; not for tasks covered by those roles.",
         ),
+        (
+            "urn:air:plow.co:kitchen.bare:role",
+            "bare",
+            "Use when a strong model needs only how to work with the sous, without working-style advice; not when a specialized role fits.",
+        ),
     ];
     assert_eq!(entries.len(), expected.len());
     for (entry, (identifier, name, description)) in entries.iter().zip(expected) {
@@ -1582,8 +1591,117 @@ fn role_catalog_is_installed_and_listed_for_the_sous() {
     for (_, name, description) in expected {
         assert!(sous.contains(&format!("- `{name}`: {description}")));
     }
-    let qa = fs::read_to_string(plugin.join("roles/qa.md")).unwrap();
-    assert!(qa.starts_with("You are a kitchen cook.") && !qa.contains("name: qa"));
+    let core = fs::read_to_string(plugin.join("roles/cook.md")).unwrap();
+    let advice = "Investigate before fixing";
+    assert!(!core.contains(advice));
+    for name in ["eng", "reviewer", "qa", "_default"] {
+        let prompt = fs::read_to_string(plugin.join(format!("roles/{name}.md"))).unwrap();
+        assert!(
+            prompt.starts_with(&core) && prompt.contains(advice),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn custom_roles_are_the_core_plus_their_file_and_a_bad_file_refuses_only_its_role() {
+    let k = Kitchen::new();
+    let builtin = ["eng", "reviewer", "qa", "_default", "bare"];
+    assert_eq!(k.call(&["roles"])["roles"], json!(builtin));
+    let role = |description: &str, body: &str| {
+        format!("+++\ndescription = \"{description}\"\n+++\n{body}")
+    };
+    // A role file written before roles had frontmatter is refused, but the sous still starts.
+    let global = fs::canonicalize(k.home.path()).unwrap().join("roles");
+    fs::create_dir_all(&global).unwrap();
+    // CRLF frontmatter ends at its own +++ line, not at a later LF one in the body.
+    let crlf = role("Shared.", "Shared.\n").replace('\n', "\r\n") + "+++\n";
+    fs::write(global.join("shared.md"), crlf).unwrap();
+    fs::write(global.join("mine.md"), role("Mine.", "Global.\n")).unwrap();
+    let expert = global.join("rust-expert.md");
+    fs::write(&expert, "# Expert: Rust (kitchen)\n\nPrefer small diffs.\n").unwrap();
+    let reason =
+        "it has no +++ frontmatter; start it with +++, a description = \"...\" line, and +++";
+    let missing = format!("role file {}: {reason}", expert.display());
+    k.open();
+    let roles = k.instance().join("plugin/roles");
+    // The sous's own prompt lists only the built-in roles.
+    let sous = fs::read_to_string(roles.join("sous.md")).unwrap();
+    assert!(
+        sous.contains("- `bare`: ") && !sous.contains("`shared`"),
+        "{sous}"
+    );
+
+    let wiki = PathBuf::from(k.call(&["status", "--full"])["wiki"].as_str().unwrap());
+    let kitchen = wiki.join("roles");
+    fs::create_dir_all(&kitchen).unwrap();
+    fs::write(kitchen.join("mine.md"), role("Mine.", "Kitchen.\n")).unwrap();
+    let listed = k.call(&["roles"]);
+    assert_eq!(
+        listed["roles"],
+        json!([&builtin[..], &["mine", "shared"]].concat())
+    );
+    assert_eq!(
+        listed["custom"],
+        json!([
+            {"name": "mine", "source": "kitchen", "file": kitchen.join("mine.md")},
+            {"name": "shared", "source": "global", "file": global.join("shared.md")},
+        ])
+    );
+    let errors = json!([{"file": expert, "error": reason}]);
+    assert_eq!(listed["errors"], errors);
+    assert_eq!(k.call(&["roles", "--json"])["errors"], errors);
+    // A kitchen id needs no working folder.
+    let id = k.call(&["ls"])["kitchens"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    fs::create_dir(k.home.path().join("gone")).unwrap();
+    let script = format!("cd gone && rmdir ../gone && exec \"$0\" roles --kitchen-id {id}");
+    let mut sh = k.command_with(Path::new("/bin/sh"));
+    sh.current_dir(k.home.path())
+        .args(["-c", &script, env!("CARGO_BIN_EXE_kitchen")]);
+    let by_id: Value = serde_json::from_slice(&sh.output().unwrap().stdout).unwrap();
+    assert_eq!(by_id["custom"], listed["custom"]);
+
+    let prompt = |role: &str| fs::read_to_string(roles.join(format!("{role}.md"))).unwrap();
+    k.call(&["hire", "lean", "--role", "bare"]);
+    k.call(&["hire", "custom", "--role", "mine"]);
+    k.wait(|s| agent(s, "lean")["ready"] == true && agent(s, "custom")["ready"] == true);
+    assert_eq!(prompt("bare"), format!("{}\n", prompt("cook")));
+    assert_eq!(prompt("mine"), format!("{}\nKitchen.\n", prompt("cook")));
+
+    let refused = |role: &str, expected: &str| {
+        let out = k
+            .command()
+            .args(["hire", "x", "--role", role])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && error.contains(expected), "{error}");
+    };
+    refused("sous", "the sous role is the kitchen's own");
+    refused(
+        "nope",
+        "unknown role: nope; run kitchen roles to see available roles",
+    );
+    refused(
+        "rust-expert",
+        &format!("role rust-expert is unusable: {missing}"),
+    );
+    fs::write(kitchen.join("review-x.md"), role("Taken.", "")).unwrap();
+    refused("review-x", "review-x is a kitchen role name");
+    // On a case-insensitive disk too, hiring uses the file that kitchen roles lists.
+    fs::write(kitchen.join("Shared.md"), role("Upper.", "Upper.\n")).unwrap();
+    k.call(&["hire", "both", "--role", "shared"]);
+    assert!(!prompt("shared").contains("Upper."));
+    // A roles path that isn't a folder breaks no other role's hire.
+    fs::remove_dir_all(&kitchen).unwrap();
+    fs::write(&kitchen, "not a folder").unwrap();
+    k.call(&["hire", "plain", "--role", "eng"]);
+    k.call(&["hire", "global", "--role", "shared"]);
+    let not_folder = json!({"file": kitchen, "error": "not a folder"});
+    assert_eq!(k.call(&["roles"])["errors"], json!([not_folder, errors[0]]));
 }
 
 #[test]

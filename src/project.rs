@@ -83,21 +83,10 @@ pub fn resolve(
         let source = cwd.clone();
         return Ok((add(&home, cwd, source, false)?, true));
     }
-    if let Some(instance) = agent_instance(root)? {
-        return Ok((instance, false));
+    if let Some(home) = nearest(root, &cwd)? {
+        return Ok((home, false));
     }
-    // Other commands use the nearest saved kitchen at or above the folder: inside git up to the
-    // checkout's top folder, outside git only this folder's own.
-    let top = git(&cwd, &["rev-parse", "--show-toplevel"]).map(PathBuf::from);
-    for parent in cwd.ancestors() {
-        if let Some(home) = saved_home(&kitchens, parent)? {
-            return Ok((home, false));
-        }
-        if top.as_deref().is_none_or(|top| top == parent) {
-            break;
-        }
-    }
-    if top.is_some() {
+    if git(&cwd, &["rev-parse", "--show-toplevel"]).is_some() {
         bail!(
             "No kitchen for this folder or any folder above it in this checkout. Run kitchen open in the folder whose kitchen you want, or pass --kitchen NAME."
         )
@@ -105,6 +94,27 @@ pub fn resolve(
     bail!(
         "No kitchen for this folder. Run kitchen open in the folder whose kitchen you want, or pass --kitchen NAME."
     )
+}
+
+/// The kitchen an agent runs in, else the nearest saved kitchen at or above `cwd`: inside git up
+/// to the checkout's top folder, outside git only this folder's own.
+pub fn nearest(root: &Path, cwd: &Path) -> Result<Option<PathBuf>> {
+    let kitchens = root.join("kitchens");
+    fs::create_dir_all(&kitchens)?;
+    if let Some(instance) = agent_instance(root)? {
+        return Ok(Some(instance));
+    }
+    let cwd = fs::canonicalize(cwd)?;
+    let top = git(&cwd, &["rev-parse", "--show-toplevel"]).map(PathBuf::from);
+    for parent in cwd.ancestors() {
+        if let Some(home) = saved_home(&kitchens, parent)? {
+            return Ok(Some(home));
+        }
+        if top.as_deref().is_none_or(|top| top == parent) {
+            break;
+        }
+    }
+    Ok(None)
 }
 
 /// Opens the kitchen of worktree `name` beside the current one, adding the worktree when it is missing.
@@ -481,6 +491,16 @@ fn wiki_path(home: &Path, id: &str) -> Result<PathBuf> {
         );
     }
     Ok(path)
+}
+
+/// The kitchen's wiki folder as it is on disk now, without creating or moving it.
+pub fn wiki_folder(home: &Path) -> Result<PathBuf> {
+    let shared = wiki_path(home, &wiki_id(&read(home)?))?;
+    let inside = home.join("wiki");
+    if !shared.exists() && inside.is_dir() {
+        return Ok(inside);
+    }
+    Ok(shared)
 }
 
 /// The kitchen's wiki folder, and whether this call created it.
