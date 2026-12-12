@@ -171,9 +171,9 @@ description = "Use when the work touches the billing service."
 Run `make check` before reporting. Never touch the migrations folder.
 ```
 
-The file name is the role name: lowercase letters, digits, `_` or `-`, and not a built-in role's name, `sous`, `cook`
-or `review-*`. `kitchen roles` lists custom roles for the kitchen it finds (or `--kitchen`), and each unusable file
-under `errors` with the reason; such a file blocks hiring or restoring only cooks with its role.
+The file name is the role name, using only `a-z`, `0-9`, `_` or `-`; built-in role names, `sous`, `cook` and
+`review-*` are reserved. `kitchen roles` lists custom roles for the kitchen it finds (or `--kitchen`), and each
+unusable file under `errors` with the reason; such a file blocks hiring or restoring only cooks with its role.
 
 ## What agents get
 

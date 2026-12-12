@@ -262,12 +262,18 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
     let root = home()?;
     if let Action::Roles { json: catalog } = &cli.command {
         // The nearest kitchen adds its custom roles; with none, only the built-in ones are listed.
-        let cwd = env::current_dir()?;
-        let found = project::resolve(&root, cli.kitchen.as_deref(), &cwd, project::Lookup::Find);
         let home = match &cli.kitchen_id {
             Some(id) => Some(project::by_id(&root, id)?),
-            None if cli.kitchen.is_some() => Some(found?.0),
-            None => found.ok().map(|(home, _)| home),
+            None => {
+                let cwd = env::current_dir()?;
+                let found =
+                    project::resolve(&root, cli.kitchen.as_deref(), &cwd, project::Lookup::Find);
+                match found {
+                    Ok((home, _)) => Some(home),
+                    Err(error) if cli.kitchen.is_some() => return Err(error),
+                    Err(_) => None,
+                }
+            }
         };
         let roles = if *catalog {
             claude::catalog(home.as_deref())?

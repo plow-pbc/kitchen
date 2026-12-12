@@ -804,7 +804,7 @@ fn custom_role(path: &Path, name: &str, source: &'static str, taken: &[Role]) ->
             .bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_-".contains(&c))
     {
-        bail!("name it with lowercase letters, digits, underscore or hyphen");
+        bail!("use only a-z, 0-9, _ or - before .md");
     }
     if taken.iter().any(|r| r.name == name)
         || ["sous", "cook"].contains(&name)
