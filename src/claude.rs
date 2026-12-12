@@ -861,19 +861,23 @@ fn built_in_roles() -> Result<Vec<Role>> {
         .collect()
 }
 
-/// The built-in roles, then, for a kitchen `home`, the custom ones: a kitchen file replaces a
-/// global one of the same name.
+/// Kitchen `home`'s custom role files by name: a kitchen file replaces a global one of the same
+/// name. Names are file names as listed, so a lookup never matches a file of another case.
+fn custom_files(
+    home: &Path,
+) -> Result<std::collections::BTreeMap<String, (PathBuf, &'static str)>> {
+    let root = crate::project::kitchen_root(home).context("invalid kitchen home")?;
+    let wiki = crate::project::wiki_folder(home)?.join("roles");
+    let global = role_files(&root.join("roles"), "global")?.into_iter();
+    Ok(global.chain(role_files(&wiki, "kitchen")?).collect())
+}
+
+/// The built-in roles, then, for a kitchen `home`, the custom ones.
 pub fn roles(home: Option<&Path>) -> Result<Roles> {
     let mut usable = built_in_roles()?;
     let mut refused = Vec::new();
     if let Some(home) = home {
-        let root = crate::project::kitchen_root(home).context("invalid kitchen home")?;
-        let wiki = crate::project::wiki_folder(home)?.join("roles");
-        let global = role_files(&root.join("roles"), "global")?.into_iter();
-        // A later entry replaces an earlier one, so a kitchen file wins over a global one.
-        let files: std::collections::BTreeMap<_, _> =
-            global.chain(role_files(&wiki, "kitchen")?).collect();
-        for (name, (file, source)) in files {
+        for (name, (file, source)) in custom_files(home)? {
             match custom_role(&file, &name, source, &usable) {
                 Ok(role) => usable.push(role),
                 Err(e) => refused.push(Refused {
@@ -893,21 +897,8 @@ pub fn write_role(home: &Path, name: &str) -> Result<()> {
     if let Some(role) = built_in.iter().find(|role| role.name == name) {
         return Ok(write_prompt(home, role)?);
     }
-    let root = crate::project::kitchen_root(home).context("invalid kitchen home")?;
-    let file = format!("{name}.md");
-    let wiki = crate::project::wiki_folder(home)?.join("roles").join(&file);
-    let global = root.join("roles").join(&file);
-    let (path, source) = if wiki.is_file() {
-        (wiki, "kitchen")
-    } else if global.is_file() {
-        (global, "global")
-    } else {
-        let roles = roles(Some(home))?.usable;
-        let names: Vec<_> = roles.iter().map(|r| r.name.as_str()).collect();
-        bail!(
-            "unknown role: {name}; choose one of {} (kitchen roles)",
-            names.join(", ")
-        );
+    let Some((path, source)) = custom_files(home)?.remove(name) else {
+        bail!("unknown role: {name}; run kitchen roles to see available roles");
     };
     let role = custom_role(&path, name, source, &built_in)
         .with_context(|| format!("role {name} is unusable: role file {}", path.display()))?;

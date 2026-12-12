@@ -562,8 +562,9 @@ impl Supervisor {
     fn resume_agent(&mut self, name: &str, terminal: Option<u32>) -> Result<Value> {
         self.drain_events()?;
         let saved = &self.state.agents[name];
-        // A cook saved with the sous role by an older release has no cook prompt to write.
-        if saved.role != "sous" {
+        // A cook saved with the sous role by an older release has no cook prompt to write, and a
+        // Codex thread keeps the role text it was hired with.
+        if saved.role != "sous" && saved.backend != Backend::Codex {
             claude::write_role(&self.home, &saved.role)?;
         }
         let backend = saved.backend;

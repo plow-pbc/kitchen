@@ -1683,7 +1683,7 @@ fn custom_roles_are_the_core_plus_their_file_and_a_bad_file_refuses_only_its_rol
     refused("sous", "the sous role is the kitchen's own");
     refused(
         "nope",
-        "choose one of eng, reviewer, qa, _default, bare, mine, shared",
+        "unknown role: nope; run kitchen roles to see available roles",
     );
     refused(
         "rust-expert",
@@ -1691,6 +1691,10 @@ fn custom_roles_are_the_core_plus_their_file_and_a_bad_file_refuses_only_its_rol
     );
     fs::write(kitchen.join("review-x.md"), role("Taken.", "")).unwrap();
     refused("review-x", "review-x is a kitchen role name");
+    // On a case-insensitive disk too, hiring uses the file that kitchen roles lists.
+    fs::write(kitchen.join("Shared.md"), role("Upper.", "Upper.\n")).unwrap();
+    k.call(&["hire", "both", "--role", "shared"]);
+    assert!(!prompt("shared").contains("Upper."));
     // A roles path that isn't a folder breaks no built-in role's hire.
     fs::remove_dir_all(&kitchen).unwrap();
     fs::write(&kitchen, "not a folder").unwrap();
