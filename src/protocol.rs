@@ -22,14 +22,18 @@ use std::path::PathBuf;
 /// Version 6 adds command schedules; a version 5 supervisor would add one as a ticket schedule.
 /// Version 7 adds a hire's MCP grants; a version 6 supervisor would hire the cook without them.
 /// This build refuses a hire that carries them.
-pub const VERSION: u64 = 7;
+/// Version 8 adds a hire's `account`; a version 7 supervisor would hire the cook without it.
+pub const VERSION: u64 = 8;
 /// The state format this build writes and the newest it reads. It counts on from `VERSION` 5,
 /// which state shared until then, so a new field in state alone needs no new request format.
 /// Version 6 adds `schedules`; a version 5 binary would drop them on save.
 /// Version 7 adds command schedules; a version 6 binary would load one as a ticket schedule.
 /// Version 8 adds each cook's MCP grants; a version 7 binary would drop them on save, as this
 /// build does.
-pub const STATE_VERSION: u64 = 8;
+/// Version 9 adds each cook's `account`; a version 8 binary would drop it on save and resume the
+/// cook under the default login.
+/// Version 10 permits a Codex account; version 9 would resume it on the default daemon.
+pub const STATE_VERSION: u64 = 10;
 /// One control-socket request. Variant and field names are the wire format; old clients send them
 /// without `version`, so fields they never sent need a default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -61,6 +65,9 @@ pub enum Request {
         model: Option<String>,
         #[serde(default)]
         effort: Option<String>,
+        /// The kitchen.json account the cook runs under; none is the user's own login.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
     },
     ClockOut {
         name: String,
@@ -327,6 +334,7 @@ mod tests {
                 cwd: "/w".into(),
                 model: None,
                 effort: None,
+                account: None,
             }
         );
         for request in [
@@ -474,6 +482,21 @@ mod tests {
             let reloaded = read_state(saved.clone(), "state file").unwrap();
             assert_eq!(stamp_state(&reloaded).unwrap(), saved);
         }
+    }
+
+    #[test]
+    fn version_9_claude_accounts_remain_readable() {
+        let mut input: Value = serde_json::from_str(&fixture("state.json")).unwrap();
+        input["version"] = json!(9);
+        input["agents"]["worker"]["account"] = json!("claude-work");
+        let state = read_state(input, "state file").unwrap();
+        assert_eq!(
+            state.agents["worker"].account.as_deref(),
+            Some("claude-work")
+        );
+        let saved = stamp_state(&state).unwrap();
+        assert_eq!(saved["version"], json!(10));
+        assert_eq!(saved["agents"]["worker"]["account"], "claude-work");
     }
 
     #[test]

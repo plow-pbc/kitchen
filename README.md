@@ -63,6 +63,7 @@ You rarely need these. Each prints indented JSON (`--pretty` is still accepted a
 | `kitchen status` | Shows every cook, what it's doing and its unread reports. |
 | `kitchen hire eng` | Adds a cook named eng. `kitchen roles` lists the roles it can take. |
 | `kitchen hire reviewer --backend codex` | Adds a Codex cook. |
+| `kitchen hire eng --account work` | Adds a Claude cook that runs under the account `work` from `kitchen.json`'s `accounts` (see [Accounts](#accounts)). |
 | `kitchen hire gem --backend agy` | Adds an `agy` (Google Antigravity) cook. Needs `agy` installed and signed in; pass `--model` to pick from `agy models`. |
 | `kitchen ticket eng "Write hello.txt"` | Gives eng a task; it waits until eng is free. |
 | `kitchen schedule add standup --at 09:00 --days mon-fri "Summarize yesterday's merged PRs."` | Sends a ticket on a recurring timer (`--every` or `--at`). Tickets the sous by default; pass `--to NAME` for a cook. With `--run CMD` it runs a command instead, ticketing only its failures; the command runs as an outside caller, so it can `kitchen ticket sous` itself. `ls`, `rm` and `resume` manage schedules. |
@@ -251,6 +252,61 @@ kitchen while an agent sits at that prompt can make Claude write `disabledMcpjso
 
 A kitchen that kept claude.ai connectors to the sous with the old `.mcp.kitchen.json` setting `"connectors": "sous"`
 should now set `"disableClaudeAiConnectors": true` in `cooks.claude.settings`.
+
+### Accounts
+
+To run some Claude cooks under another Claude account, name each account in `accounts` with a `launcher`: a command
+kitchen starts the cook through, with Claude's whole command line as its arguments. The launcher selects the account
+and then runs that command line, so no credential passes through kitchen:
+
+```json
+{"accounts": {
+  "work": {"launcher": ["/usr/bin/env", "CLAUDE_CONFIG_DIR=/Users/me/.claude-work"]},
+  "team": {"launcher": ["/Users/me/bin/claude-team"]}
+}}
+```
+
+Here `work` uses a configuration folder you logged in to once with `CLAUDE_CONFIG_DIR=/Users/me/.claude-work claude`,
+and `claude-team` is your own script that, for example, reads a `claude setup-token` token from a password manager,
+exports it as `CLAUDE_CODE_OAUTH_TOKEN` and runs `exec "$@"`. Claude can't open Remote Control with such a token.
+Kitchen starts a launcher without the supervisor's own Claude login: every `ANTHROPIC_*`, `CLAUDE_CODE_OAUTH_*`,
+`CLAUDE_CODE_USE_*` and `AWS_*` variable is cleared, and `CLAUDE_CONFIG_DIR` names a clean folder kitchen keeps for the
+account (`accounts/NAME` in the kitchen's instance folder), so the default account's `~/.claude` settings don't apply.
+A launcher may set its own `CLAUDE_CONFIG_DIR` instead.
+An account supports two kinds of login: a subscription login kept in its configuration folder, or credentials its
+launcher passes explicitly (a token, or a cloud provider's keys). Logins stored outside that folder are not supported:
+a keyless Claude Console sign-in, and the Google and Azure default credentials (gcloud's application default
+credentials, `GOOGLE_APPLICATION_CREDENTIALS`, Azure's default chain) that Vertex and Foundry would otherwise fall back
+to, so a Vertex or Foundry launcher must pass its credentials explicitly. A new account folder starts at Claude's
+first-run screens; run `kitchen attach <cook>` once to answer them.
+A launcher must `exec` its arguments: kitchen matches Claude's hooks to the cook by its process, so a launcher that
+stays running as Claude's parent loses the cook's reports. `kitchen hire eng --account work` hires the cook under
+`work`; the cook keeps its account when it is resumed or restarted, and `kitchen status` shows it. A launcher runs a
+command, so only the global `kitchen.json` may name accounts, and a folder's `.kitchen.json` that names any is refused.
+For a Codex account, name its existing login folder instead of a launcher:
+
+```json
+{"accounts": {
+  "codex-work": {"codex_home": "/Users/me/.codex-work"}
+}}
+```
+
+Sign in once with `CODEX_HOME=/Users/me/.codex-work codex login`, then use
+`kitchen hire eng --backend codex --account codex-work`. A relative `codex_home` is relative to the global
+`kitchen.json`; `~` is a literal path component, not a home-directory expansion. The folder must exist. Codex owns its authentication files and tokens; kitchen does not copy or inspect `auth.json`.
+The login check, app-server daemon, terminal UI and thread command environment all use this folder. Each canonical
+folder gets one client and Codex daemon; aliases of the same folder share it. Different folders have independent
+connections, event routing and reconnects, even when their daemons return the same thread IDs.
+A named profile cannot point at the default `CODEX_HOME`: use the default login without `--account`, or sign in
+in a separate folder. This prevents daemon authentication from depending on which cook was hired first. A disconnected account
+does not take another account's cooks offline. Named accounts do not inherit `OPENAI_*` or `CODEX_*` login variables
+from the supervisor; their own `CODEX_HOME` is set explicitly. Explicit account configuration still belongs to you.
+The account name stays on the cook across resume and supervisor restart; keep a name pointing at the same login
+folder rather than retargeting it to a different account. A cook without `--account` keeps the normal Codex login.
+
+Accounts support Claude and Codex cooks; agy still refuses `--account`. Only the private global `kitchen.json` may
+name accounts. This build writes state format 10 so an older build cannot resume a named Codex cook on its default
+daemon. Keep a full state backup before upgrading; reverting only the binary is insufficient.
 
 ## Code review
 
