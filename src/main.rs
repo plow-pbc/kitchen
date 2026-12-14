@@ -213,6 +213,12 @@ fn home() -> Result<PathBuf> {
     let p = env::var_os("KITCHEN_HOME")
         .map(PathBuf::from)
         .unwrap_or(PathBuf::from(env::var_os("HOME").context("HOME is not set")?).join(".kitchen"));
+    // An empty root would put kitchens in whatever folder a command runs in.
+    if p.as_os_str().is_empty() {
+        bail!(
+            "KITCHEN_HOME is set but empty; set it to the kitchen folder, or unset it for ~/.kitchen"
+        );
+    }
     if !p.exists() {
         return Ok(p);
     }

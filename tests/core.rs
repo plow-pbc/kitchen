@@ -63,7 +63,10 @@ impl Kitchen {
         c
     }
     fn call(&self, args: &[&str]) -> Value {
-        let out = self.command().args(args).output().unwrap();
+        self.checked_output(self.command().args(args).output().unwrap())
+    }
+    /// A successful command's JSON answer, whose wiki, if any, is inside this kitchen's folder.
+    fn checked_output(&self, out: Output) -> Value {
         assert!(
             out.status.success(),
             "{}",
@@ -402,8 +405,9 @@ fn plain_process_roundtrip_queue_replay_and_nested_hooks() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("UNSUPPORTED"));
 }
-/// open --detach --no-wait returns while the sous still sits on Claude's first-run screens; it
-/// becomes ready once it gets past them. --no-wait is refused without --detach.
+/// open --detach --no-wait returns while the sous still sits on Claude's first-run screens, but a
+/// detached resume waits for it; it becomes ready once it gets past them. --no-wait is refused
+/// without --detach.
 #[test]
 fn open_detach_no_wait_returns_before_the_sous_checks_in() {
     let k = Kitchen::new();
@@ -416,7 +420,23 @@ fn open_detach_no_wait_returns_before_the_sous_checks_in() {
     k.call(&["open", "--detach", "--no-wait"]);
     let state = k.call(&["status", "--full"]);
     assert_eq!(agent(&state, "sous")["ready"], false, "{state}");
+    // A detached resume finding the sous running still waits for its check-in.
+    let mut resume = k
+        .command()
+        .args(["open", "--resume", "--detach"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_secs(1));
+    assert!(
+        resume.try_wait().unwrap().is_none(),
+        "the resume did not wait"
+    );
     fs::remove_file(&first_run).unwrap();
+    assert_eq!(
+        k.checked_output(resume.wait_with_output().unwrap())["already_running"],
+        true
+    );
     k.wait(|s| agent(s, "sous")["ready"] == true);
 }
 #[test]
@@ -6224,6 +6244,14 @@ fn commands_without_a_kitchen_leave_no_kitchen_folders() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+    let out = k
+        .command()
+        .env("KITCHEN_HOME", "")
+        .args(["open", "--detach"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("KITCHEN_HOME is set but empty"));
+    assert_eq!(fs::read_dir(&k.cwd).unwrap().count(), 0);
     let out = run(&["--kitchen-id", "nope", "open", "--detach"]);
     assert!(String::from_utf8_lossy(&out.stderr).contains("unknown kitchen id: nope"));
     assert!(!root.exists());
@@ -6242,18 +6270,13 @@ fn the_first_open_adds_its_kitchen_under_the_canonical_new_root() {
     std::os::unix::fs::symlink(k.home.path().join("real"), k.home.path().join("link")).unwrap();
     let root = k.home.path().join("link/root");
     let call = |args: &[&str]| {
-        let out = k
-            .command()
-            .env("KITCHEN_HOME", &root)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+        k.checked_output(
+            k.command()
+                .env("KITCHEN_HOME", &root)
+                .args(args)
+                .output()
+                .unwrap(),
+        )
     };
     call(&["open", "--detach"]);
     let kitchens = fs::canonicalize(k.home.path().join("real/root/kitchens")).unwrap();
@@ -6268,34 +6291,6 @@ fn the_first_open_adds_its_kitchen_under_the_canonical_new_root() {
         "{notes}"
     );
     call(&["close"]);
-}
-
-/// A detached resume of a kitchen whose sous is already running still waits for the sous to
-/// check in, so a sous held at a startup screen isn't reported as up.
-#[test]
-fn a_detached_resume_of_a_running_kitchen_waits_for_the_sous() {
-    let k = Kitchen::new();
-    let first_run = k.home.path().join("first-run");
-    fs::write(&first_run, "").unwrap();
-    k.call(&["open", "--detach", "--no-wait"]);
-    let mut resume = k
-        .command()
-        .args(["open", "--resume", "--detach"])
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    thread::sleep(Duration::from_secs(1));
-    assert!(
-        resume.try_wait().unwrap().is_none(),
-        "the resume did not wait"
-    );
-    fs::remove_file(&first_run).unwrap();
-    let out = resume.wait_with_output().unwrap();
-    assert!(out.status.success());
-    assert_eq!(
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["already_running"],
-        true
-    );
 }
 
 /// Kills the supervisor and waits for it to exit, leaving its agents running.
