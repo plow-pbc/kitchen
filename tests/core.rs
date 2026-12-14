@@ -6192,6 +6192,45 @@ fn outside_git_the_missing_kitchen_error_names_no_checkout() {
     ));
 }
 
+#[test]
+fn commands_without_a_kitchen_leave_no_kitchen_folders() {
+    let k = Kitchen::new();
+    let root = k.home.path().join("kitchen root");
+    let run = |args: &[&str]| {
+        k.command()
+            .env("KITCHEN_HOME", &root)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for args in [
+        &["status"][..],
+        &["peek", "sous"],
+        &["open", "--resume", "--detach"],
+    ] {
+        let out = run(args);
+        assert!(!out.status.success(), "{args:?}");
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            error.contains("No ") && error.contains("kitchen"),
+            "{args:?}: {error}"
+        );
+    }
+    for args in [&["ls"][..], &["roles"]] {
+        let out = run(args);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    assert!(!root.exists());
+    fs::create_dir(&root).unwrap();
+    assert!(!run(&["status"]).status.success());
+    assert!(run(&["ls"]).status.success());
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+}
+
 /// Kills the supervisor and waits for it to exit, leaving its agents running.
 fn kill_supervisor(k: &Kitchen) -> Value {
     let state = k.call(&["status", "--full"]);

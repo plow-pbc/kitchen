@@ -208,11 +208,16 @@ enum ScheduleAction {
     /// Clear a schedule's pause and failure count, and work out its next run from now.
     Resume { name: String },
 }
-fn home() -> Result<PathBuf> {
+/// The kitchen root. Only `create` makes it: a command that finds no kitchen leaves no folder behind.
+fn home(create: bool) -> Result<PathBuf> {
     let p = env::var_os("KITCHEN_HOME")
         .map(PathBuf::from)
         .unwrap_or(PathBuf::from(env::var_os("HOME").context("HOME is not set")?).join(".kitchen"));
-    fs::create_dir_all(&p)?;
+    if create {
+        fs::create_dir_all(&p)?;
+    } else if !p.exists() {
+        return Ok(p);
+    }
     Ok(fs::canonicalize(p)?)
 }
 fn ensure_supervisor(home: &std::path::Path, exe: &std::path::Path) -> Result<()> {
@@ -271,7 +276,11 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
     if cli.kitchen.is_some() && cli.kitchen_id.is_some() {
         bail!("Refused: pass --kitchen NAME or --kitchen-id ID, not both.");
     }
-    let root = home()?;
+    // Only an open that may add a kitchen makes the root; a plain resume needs a saved one.
+    let root = home(matches!(
+        cli.command,
+        Action::Open { resume: false, .. } | Action::Open { name: Some(_), .. }
+    ))?;
     if matches!(cli.command, Action::Ls) {
         return output(&project::list(&root)?);
     }
