@@ -405,9 +405,8 @@ fn plain_process_roundtrip_queue_replay_and_nested_hooks() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("UNSUPPORTED"));
 }
-/// open --detach --no-wait returns while the sous still sits on Claude's first-run screens, but a
-/// detached resume waits for it; it becomes ready once it gets past them. --no-wait is refused
-/// without --detach.
+/// open --detach --no-wait returns while the sous still sits on Claude's first-run screens; it
+/// becomes ready once it gets past them. --no-wait is refused without --detach.
 #[test]
 fn open_detach_no_wait_returns_before_the_sous_checks_in() {
     let k = Kitchen::new();
@@ -420,23 +419,7 @@ fn open_detach_no_wait_returns_before_the_sous_checks_in() {
     k.call(&["open", "--detach", "--no-wait"]);
     let state = k.call(&["status", "--full"]);
     assert_eq!(agent(&state, "sous")["ready"], false, "{state}");
-    // A detached resume finding the sous running still waits for its check-in.
-    let mut resume = k
-        .command()
-        .args(["open", "--resume", "--detach"])
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    thread::sleep(Duration::from_secs(1));
-    assert!(
-        resume.try_wait().unwrap().is_none(),
-        "the resume did not wait"
-    );
     fs::remove_file(&first_run).unwrap();
-    assert_eq!(
-        k.checked_output(resume.wait_with_output().unwrap())["already_running"],
-        true
-    );
     k.wait(|s| agent(s, "sous")["ready"] == true);
 }
 #[test]
@@ -6250,7 +6233,9 @@ fn commands_without_a_kitchen_leave_no_kitchen_folders() {
         .args(["open", "--detach"])
         .output()
         .unwrap();
-    assert!(String::from_utf8_lossy(&out.stderr).contains("KITCHEN_HOME is set but empty"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains(
+        "KITCHEN_HOME is set but empty. Set it to the kitchen root or unset it to use ~/.kitchen."
+    ));
     assert_eq!(fs::read_dir(&k.cwd).unwrap().count(), 0);
     let out = run(&["--kitchen-id", "nope", "open", "--detach"]);
     assert!(String::from_utf8_lossy(&out.stderr).contains("unknown kitchen id: nope"));
@@ -6291,6 +6276,87 @@ fn the_first_open_adds_its_kitchen_under_the_canonical_new_root() {
         "{notes}"
     );
     call(&["close"]);
+}
+
+/// A root whose kitchens folder links into another root still adds its kitchens as its own, so
+/// they take this root's settings, not the other's.
+#[test]
+fn a_kitchen_added_through_a_linked_kitchens_folder_uses_its_own_roots_settings() {
+    let k = Kitchen::new();
+    let (root, other) = (k.home.path().join("root"), k.home.path().join("other"));
+    fs::create_dir_all(other.join("kitchens")).unwrap();
+    fs::write(other.join("config.toml"), "permissions = \"yolo\"\n").unwrap();
+    fs::create_dir(&root).unwrap();
+    std::os::unix::fs::symlink(other.join("kitchens"), root.join("kitchens")).unwrap();
+    let call = |args: &[&str]| {
+        k.checked_output(
+            k.command()
+                .env("KITCHEN_HOME", &root)
+                .args(args)
+                .output()
+                .unwrap(),
+        )
+    };
+    call(&["open", "--detach"]);
+    let state = call(&["status", "--full"]);
+    let root = fs::canonicalize(&root).unwrap();
+    assert!(
+        Path::new(state["notes"].as_str().unwrap()).starts_with(root.join("kitchens")),
+        "{state}"
+    );
+    assert_eq!(agent(&state, "sous")["permissions"], "auto", "{state}");
+    assert_eq!(call(&["config"])["permissions"], "auto");
+    // Close refuses a linked kitchens folder; the other root, which holds the folder, closes it.
+    let id = Path::new(state["notes"].as_str().unwrap())
+        .parent()
+        .unwrap()
+        .file_name()
+        .unwrap();
+    let out = k
+        .command()
+        .env("KITCHEN_HOME", &other)
+        .arg("--kitchen-id")
+        .arg(id)
+        .arg("close")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A kitchen root that exists but is not a folder is refused before any command acts, so
+/// open NAME adds no worktree.
+#[test]
+fn a_kitchen_root_that_is_a_file_is_refused() {
+    let k = Kitchen::new();
+    let file = k.home.path().join("root-file");
+    fs::write(&file, "").unwrap();
+    let repo = k.home.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    for args in [&["status"][..], &["open", "gui", "--detach"]] {
+        let out = k
+            .command()
+            .env("KITCHEN_HOME", &file)
+            .current_dir(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            error.contains(&format!(
+                "The kitchen root {} is not a folder.",
+                file.display()
+            )),
+            "{args:?}: {error}"
+        );
+    }
+    assert!(!k.home.path().join("repo-gui").exists());
+    assert_eq!(git(&repo, &["branch", "--list", "gui"]), "");
 }
 
 /// Kills the supervisor and waits for it to exit, leaving its agents running.

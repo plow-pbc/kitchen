@@ -216,11 +216,14 @@ fn home() -> Result<PathBuf> {
     // An empty root would put kitchens in whatever folder a command runs in.
     if p.as_os_str().is_empty() {
         bail!(
-            "KITCHEN_HOME is set but empty; set it to the kitchen folder, or unset it for ~/.kitchen"
+            "KITCHEN_HOME is set but empty. Set it to the kitchen root or unset it to use ~/.kitchen."
         );
     }
     if !p.exists() {
         return Ok(p);
+    }
+    if !p.is_dir() {
+        bail!("The kitchen root {} is not a folder.", p.display());
     }
     Ok(fs::canonicalize(p)?)
 }
@@ -554,6 +557,7 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
     if wait_for_check_in
         && response["launch"].is_null()
         && response.get("attach").is_none()
+        && response["already_running"] != true
         && let Some(name) = response["agent"].as_str()
     {
         wait_for_delivery(&home, name)?;

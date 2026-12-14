@@ -80,9 +80,8 @@ pub fn resolve(
                 "No saved kitchen in this folder to resume. Run kitchen open here to start a new one, or pass --kitchen NAME to resume another (kitchen ls lists them)."
             );
         }
-        let home = root.join("kitchens").join(key(&cwd));
         let source = cwd.clone();
-        return Ok((add(&home, cwd, source, false)?, true));
+        return Ok((add(root, cwd, source, false)?, true));
     }
     if let Some(home) = nearest(root, &cwd)? {
         return Ok((home, false));
@@ -173,8 +172,7 @@ pub fn open_worktree(root: &Path, cwd: &Path, name: &str) -> Result<(PathBuf, bo
         }
         return Ok((home, false));
     }
-    let home = root.join("kitchens").join(key(&target));
-    Ok((add(&home, target, source, created)?, true))
+    Ok((add(root, target, source, created)?, true))
 }
 
 /// The folder `kitchen open NAME` run in `dir` uses: NAME beside the checkout when the shared repo
@@ -213,7 +211,13 @@ pub fn lock_for_open(home: &Path) -> Result<Option<crate::platform::KitchenLock>
     crate::platform::lock_kitchen(home, std::time::Duration::from_secs(10)).map(Some)
 }
 
-fn add(home: &Path, cwd: PathBuf, source: PathBuf, created_worktree: bool) -> Result<PathBuf> {
+/// Adds the kitchen for `cwd` under `root`, creating the root if it is new. The kitchen's path is
+/// the canonical root's own `kitchens/<id>`, so its settings come from this root even when
+/// `kitchens` links elsewhere.
+fn add(root: &Path, cwd: PathBuf, source: PathBuf, created_worktree: bool) -> Result<PathBuf> {
+    fs::create_dir_all(root)?;
+    let root = fs::canonicalize(root)?;
+    let home = &root.join("kitchens").join(key(&cwd));
     let _lock = lock_for_open(home)?;
     fs::create_dir_all(home)?;
     let repo = repo(&cwd);
@@ -231,8 +235,8 @@ fn add(home: &Path, cwd: PathBuf, source: PathBuf, created_worktree: bool) -> Re
         .as_deref()
         .and_then(|top| Some((top, cwd.strip_prefix(top).ok()?)))
         .filter(|(_, inside)| !inside.as_os_str().is_empty());
-    let saved_top = match (inside, kitchen_root(home)) {
-        (Some((top, _)), Some(root)) => saved_home(root, top)?
+    let saved_top = match inside {
+        Some((top, _)) => saved_home(&root, top)?
             .map(|top_home| read(&top_home).map(|project| (wiki_id(&project), project.name)))
             .transpose()?,
         _ => None,
@@ -262,8 +266,7 @@ fn add(home: &Path, cwd: PathBuf, source: PathBuf, created_worktree: bool) -> Re
         created_worktree,
     };
     save(home, &project)?;
-    // The root may be new, so only now can the kitchen's path be made canonical.
-    Ok(fs::canonicalize(home)?)
+    Ok(home.to_owned())
 }
 
 fn save(home: &Path, project: &Project) -> Result<()> {
