@@ -99,8 +99,13 @@ pub fn resolve(
 /// The kitchen an agent runs in, else the nearest saved kitchen at or above `cwd`: inside git up
 /// to the checkout's top folder, outside git only this folder's own.
 pub fn nearest(root: &Path, cwd: &Path) -> Result<Option<PathBuf>> {
+    // By its path under this root, not the canonical one, which a linked kitchens folder would
+    // move to another root and its settings.
     if let Some(instance) = agent_instance(root)? {
-        return Ok(Some(instance));
+        let id = instance
+            .file_name()
+            .context("invalid kitchen instance path")?;
+        return Ok(Some(root.join("kitchens").join(id)));
     }
     let cwd = fs::canonicalize(cwd)?;
     let top = git(&cwd, &["rev-parse", "--show-toplevel"]).map(PathBuf::from);

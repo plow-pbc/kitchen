@@ -6279,44 +6279,38 @@ fn the_first_open_adds_its_kitchen_under_the_canonical_new_root() {
 }
 
 /// A root whose kitchens folder links into another root still adds its kitchens as its own, so
-/// they take this root's settings, not the other's.
+/// they and their agents take this root's settings, not the other's.
 #[test]
 fn a_kitchen_added_through_a_linked_kitchens_folder_uses_its_own_roots_settings() {
     let k = Kitchen::new();
-    let (root, other) = (k.home.path().join("root"), k.home.path().join("other"));
+    let other = k.home.path().join("other");
     fs::create_dir_all(other.join("kitchens")).unwrap();
     fs::write(other.join("config.toml"), "permissions = \"yolo\"\n").unwrap();
-    fs::create_dir(&root).unwrap();
-    std::os::unix::fs::symlink(other.join("kitchens"), root.join("kitchens")).unwrap();
-    let call = |args: &[&str]| {
-        k.checked_output(
-            k.command()
-                .env("KITCHEN_HOME", &root)
-                .args(args)
-                .output()
-                .unwrap(),
-        )
-    };
-    call(&["open", "--detach"]);
-    let state = call(&["status", "--full"]);
-    let root = fs::canonicalize(&root).unwrap();
-    assert!(
-        Path::new(state["notes"].as_str().unwrap()).starts_with(root.join("kitchens")),
-        "{state}"
-    );
+    std::os::unix::fs::symlink(other.join("kitchens"), k.home.path().join("kitchens")).unwrap();
+    k.call(&["open", "--detach"]);
+    let state = k.call(&["status", "--full"]);
+    let root = fs::canonicalize(k.home.path()).unwrap();
+    let notes = Path::new(state["notes"].as_str().unwrap());
+    assert!(notes.starts_with(root.join("kitchens")), "{state}");
     assert_eq!(agent(&state, "sous")["permissions"], "auto", "{state}");
-    assert_eq!(call(&["config"])["permissions"], "auto");
+    assert_eq!(k.call(&["config"])["permissions"], "auto");
+    // The sous's own kitchen commands use this root too.
+    let execution = agent(&state, "sous")["execution"].as_str().unwrap();
+    let path = notes.with_file_name(format!("agents/{execution}/launch-env.json"));
+    let vars: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(vars["KITCHEN_HOME"], root.to_str().unwrap());
+    let mut config = k.command();
+    for var in ["KITCHEN_HOME", "KITCHEN_INSTANCE"] {
+        config.env(var, vars[var].as_str().unwrap());
+    }
+    let out = config.arg("config").output().unwrap();
+    assert_eq!(k.checked_output(out)["permissions"], "auto");
     // Close refuses a linked kitchens folder; the other root, which holds the folder, closes it.
-    let id = Path::new(state["notes"].as_str().unwrap())
-        .parent()
-        .unwrap()
-        .file_name()
-        .unwrap();
     let out = k
         .command()
         .env("KITCHEN_HOME", &other)
         .arg("--kitchen-id")
-        .arg(id)
+        .arg(notes.parent().unwrap().file_name().unwrap())
         .arg("close")
         .output()
         .unwrap();
@@ -6327,8 +6321,8 @@ fn a_kitchen_added_through_a_linked_kitchens_folder_uses_its_own_roots_settings(
     );
 }
 
-/// A kitchen root that exists but is not a folder is refused before any command acts, so
-/// open NAME adds no worktree.
+/// A kitchen root that exists but is not a folder, or that lies below a file, is refused before
+/// any command acts, so open NAME adds no worktree.
 #[test]
 fn a_kitchen_root_that_is_a_file_is_refused() {
     let k = Kitchen::new();
@@ -6338,22 +6332,28 @@ fn a_kitchen_root_that_is_a_file_is_refused() {
     fs::create_dir(&repo).unwrap();
     git(&repo, &["init", "-q"]);
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
-    for args in [&["status"][..], &["open", "gui", "--detach"]] {
-        let out = k
-            .command()
-            .env("KITCHEN_HOME", &file)
-            .current_dir(&repo)
-            .args(args)
-            .output()
-            .unwrap();
-        let error = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            error.contains(&format!(
-                "The kitchen root {} is not a folder.",
-                file.display()
-            )),
-            "{args:?}: {error}"
-        );
+    let below = file.join("root");
+    for (root, said) in [
+        (
+            &file,
+            format!("The kitchen root {} is not a folder.", file.display()),
+        ),
+        (
+            &below,
+            format!("cannot read the kitchen root {}", below.display()),
+        ),
+    ] {
+        for args in [&["status"][..], &["open", "gui", "--detach"]] {
+            let out = k
+                .command()
+                .env("KITCHEN_HOME", root)
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert!(error.contains(&said), "{args:?}: {error}");
+        }
     }
     assert!(!k.home.path().join("repo-gui").exists());
     assert_eq!(git(&repo, &["branch", "--list", "gui"]), "");

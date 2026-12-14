@@ -219,7 +219,10 @@ fn home() -> Result<PathBuf> {
             "KITCHEN_HOME is set but empty. Set it to the kitchen root or unset it to use ~/.kitchen."
         );
     }
-    if !p.exists() {
+    if !p
+        .try_exists()
+        .with_context(|| format!("cannot read the kitchen root {}", p.display()))?
+    {
         return Ok(p);
     }
     if !p.is_dir() {

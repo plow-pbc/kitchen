@@ -154,7 +154,7 @@ pub fn environment(home: &Path, name: &str, execution: &str) -> Result<BTreeMap<
         .collect();
     vars.insert(
         "KITCHEN_HOME".into(),
-        crate::project::kitchen_root(&std::fs::canonicalize(home)?)
+        crate::project::kitchen_root(home)
             .context("invalid kitchen instance path")?
             .display()
             .to_string(),
