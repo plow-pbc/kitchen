@@ -149,6 +149,14 @@ pub fn open_worktree(root: &Path, cwd: &Path, name: &str) -> Result<(PathBuf, bo
         }
         false
     } else {
+        // The new checkout would supply the root's settings and saved kitchens.
+        if resolved(root)?.starts_with(resolved(&target)?) {
+            bail!(
+                "The kitchen root {} is inside {}, so the new worktree would hold the kitchen root; set KITCHEN_HOME outside it or pick another name",
+                root.display(),
+                target.display()
+            );
+        }
         let branch = format!("refs/heads/{name}");
         let exists = git(&source, &["rev-parse", "--verify", "--quiet", &branch]).is_some();
         let mut add = Command::new("git");
@@ -178,6 +186,30 @@ pub fn open_worktree(root: &Path, cwd: &Path, name: &str) -> Result<(PathBuf, bo
         return Ok((home, false));
     }
     Ok((add(root, target, source, created)?, true))
+}
+
+/// `path` made absolute with its longest existing prefix canonical and the rest's `..` applied,
+/// so a path that doesn't exist yet compares as it will once created.
+fn resolved(path: &Path) -> Result<PathBuf> {
+    let path = std::path::absolute(path)?;
+    let (mut real, rest) = path
+        .ancestors()
+        .find_map(|prefix| {
+            Some((
+                fs::canonicalize(prefix).ok()?,
+                path.strip_prefix(prefix).ok()?,
+            ))
+        })
+        .context("no folder of the path exists")?;
+    for part in rest.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                real.pop();
+            }
+            part => real.push(part),
+        }
+    }
+    Ok(real)
 }
 
 /// The folder `kitchen open NAME` run in `dir` uses: NAME beside the checkout when the shared repo
@@ -779,6 +811,16 @@ pub fn list(root: &Path) -> Result<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolved_compares_a_missing_path_as_it_will_be_created() {
+        let root = tempfile::tempdir().unwrap();
+        let real = fs::canonicalize(root.path()).unwrap();
+        assert_eq!(
+            resolved(&root.path().join("missing/../gui/root")).unwrap(),
+            real.join("gui/root")
+        );
+    }
 
     #[test]
     fn project_id_is_stable() {

@@ -40,6 +40,14 @@ impl Kitchen {
             .unwrap()
             .path()
     }
+    /// The variables test agent `name` recorded at its launch.
+    fn launch_env(&self, state: &Value, name: &str) -> Value {
+        let execution = agent(state, name)["execution"].as_str().unwrap();
+        let path = self
+            .instance()
+            .join(format!("agents/{execution}/launch-env.json"));
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    }
     fn command(&self) -> Command {
         self.command_with(Path::new(env!("CARGO_BIN_EXE_kitchen")))
     }
@@ -1334,12 +1342,7 @@ fn child_session_markers_do_not_reach_launched_agents() {
         .unwrap();
     assert!(output.status.success());
     let state = k.wait(|s| agent(s, "sous")["ready"] == true);
-    let path = k
-        .instance()
-        .join("agents")
-        .join(agent(&state, "sous")["execution"].as_str().unwrap())
-        .join("launch-env.json");
-    let vars: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let vars = k.launch_env(&state, "sous");
     assert!(vars["CLAUDE_CODE_CHILD_SESSION"].is_null());
     assert!(vars["CLAUDE_CODE_PARENT_SESSION_ID"].is_null());
     assert_eq!(vars["CLAUDE_CODE_MAX_OUTPUT_TOKENS"], "1234");
@@ -1356,14 +1359,7 @@ fn agents_do_not_inherit_the_opening_terminals_rex_variables() {
             .env("TERM_PROGRAM", "rex")
             .env("TERM_PROGRAM_VERSION", "1.0.1");
     };
-    let inherited = |state: &Value, name: &str| {
-        let execution = agent(state, name)["execution"].as_str().unwrap();
-        let path = k
-            .instance()
-            .join(format!("agents/{execution}/launch-env.json"));
-        let vars: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        vars["rex"].clone()
-    };
+    let inherited = |state: &Value, name: &str| k.launch_env(state, name)["rex"].clone();
     let mut open = k.command();
     from_rex(&mut open);
     assert!(
@@ -2956,16 +2952,7 @@ fn each_launch_reloads_shell_profile_and_still_clears_child_markers() {
             k.call(&["hire", name]);
         }
         let s = k.wait(|s| agent(s, name)["ready"] == true);
-        let vars: Value = serde_json::from_slice(
-            &fs::read(
-                k.instance()
-                    .join("agents")
-                    .join(agent(&s, name)["execution"].as_str().unwrap())
-                    .join("launch-env.json"),
-            )
-            .unwrap(),
-        )
-        .unwrap();
+        let vars = k.launch_env(&s, name);
         assert_eq!(vars["PROFILE_SENTINEL"], expected);
         assert!(vars["CLAUDE_CODE_CHILD_SESSION"].is_null());
     }
@@ -6295,9 +6282,7 @@ fn a_kitchen_added_through_a_linked_kitchens_folder_uses_its_own_roots_settings(
     assert_eq!(agent(&state, "sous")["permissions"], "auto", "{state}");
     assert_eq!(k.call(&["config"])["permissions"], "auto");
     // The sous's own kitchen commands use this root too.
-    let execution = agent(&state, "sous")["execution"].as_str().unwrap();
-    let path = notes.with_file_name(format!("agents/{execution}/launch-env.json"));
-    let vars: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let vars = k.launch_env(&state, "sous");
     assert_eq!(vars["KITCHEN_HOME"], root.to_str().unwrap());
     let mut config = k.command();
     for var in ["KITCHEN_HOME", "KITCHEN_INSTANCE"] {
@@ -6357,6 +6342,40 @@ fn a_kitchen_root_that_is_a_file_is_refused() {
     }
     assert!(!k.home.path().join("repo-gui").exists());
     assert_eq!(git(&repo, &["branch", "--list", "gui"]), "");
+}
+
+/// open NAME refuses to create a worktree that would hold the kitchen root, since the branch's
+/// checkout would then supply the root's settings and saved kitchens.
+#[test]
+fn open_name_refuses_a_worktree_that_would_hold_the_kitchen_root() {
+    let k = Kitchen::new();
+    let repo = k.home.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    git(&repo, &["checkout", "-q", "-b", "gui"]);
+    fs::create_dir(repo.join(".kroot")).unwrap();
+    fs::write(repo.join(".kroot/config.toml"), "permissions = \"yolo\"\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "kitchen root"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    let root = k.home.path().join("repo-gui/.kroot");
+    let run = |args: &[&str]| {
+        let mut c = k.command();
+        c.env("KITCHEN_HOME", &root).current_dir(&repo).args(args);
+        c.output().unwrap()
+    };
+    let out = run(&["open", "gui", "--detach"]);
+    if out.status.success() {
+        let status =
+            String::from_utf8_lossy(&run(&["--kitchen", "gui", "status", "--full"]).stdout)
+                .into_owned();
+        run(&["--kitchen", "gui", "close"]);
+        panic!("open gui used the checkout's kitchen root: {status}");
+    }
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("would hold the kitchen root"), "{error}");
+    assert!(!k.home.path().join("repo-gui").exists());
 }
 
 /// Kills the supervisor and waits for it to exit, leaving its agents running.
