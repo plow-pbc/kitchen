@@ -208,14 +208,12 @@ enum ScheduleAction {
     /// Clear a schedule's pause and failure count, and work out its next run from now.
     Resume { name: String },
 }
-/// The kitchen root. Only `create` makes it: a command that finds no kitchen leaves no folder behind.
-fn home(create: bool) -> Result<PathBuf> {
+/// The kitchen root, canonical once it exists. Only adding a kitchen creates it.
+fn home() -> Result<PathBuf> {
     let p = env::var_os("KITCHEN_HOME")
         .map(PathBuf::from)
         .unwrap_or(PathBuf::from(env::var_os("HOME").context("HOME is not set")?).join(".kitchen"));
-    if create {
-        fs::create_dir_all(&p)?;
-    } else if !p.exists() {
+    if !p.exists() {
         return Ok(p);
     }
     Ok(fs::canonicalize(p)?)
@@ -276,11 +274,7 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
     if cli.kitchen.is_some() && cli.kitchen_id.is_some() {
         bail!("Refused: pass --kitchen NAME or --kitchen-id ID, not both.");
     }
-    // Only an open that may add a kitchen makes the root; a plain resume needs a saved one.
-    let root = home(matches!(
-        cli.command,
-        Action::Open { resume: false, .. } | Action::Open { name: Some(_), .. }
-    ))?;
+    let root = home()?;
     if matches!(cli.command, Action::Ls) {
         return output(&project::list(&root)?);
     }
@@ -554,7 +548,6 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
     if wait_for_check_in
         && response["launch"].is_null()
         && response.get("attach").is_none()
-        && response["already_running"] != true
         && let Some(name) = response["agent"].as_str()
     {
         wait_for_delivery(&home, name)?;

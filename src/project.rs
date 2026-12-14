@@ -66,17 +66,13 @@ pub fn resolve(
     cwd: &Path,
     lookup: Lookup,
 ) -> Result<(PathBuf, bool)> {
-    let kitchens = root.join("kitchens");
-    if lookup == Lookup::Open {
-        fs::create_dir_all(&kitchens)?;
-    }
     if let Some(name) = name {
         return select(root, name, cwd).map(|home| (home, false));
     }
     let cwd = fs::canonicalize(cwd)?;
     // Opening uses exactly this folder, even inside an agent, so nested kitchens can exist.
     if lookup != Lookup::Find {
-        if let Some(home) = saved_home(&kitchens, &cwd)? {
+        if let Some(home) = saved_home(root, &cwd)? {
             return Ok((home, false));
         }
         if lookup == Lookup::Resume {
@@ -84,7 +80,7 @@ pub fn resolve(
                 "No saved kitchen in this folder to resume. Run kitchen open here to start a new one, or pass --kitchen NAME to resume another (kitchen ls lists them)."
             );
         }
-        let home = kitchens.join(key(&cwd));
+        let home = root.join("kitchens").join(key(&cwd));
         let source = cwd.clone();
         return Ok((add(&home, cwd, source, false)?, true));
     }
@@ -104,14 +100,13 @@ pub fn resolve(
 /// The kitchen an agent runs in, else the nearest saved kitchen at or above `cwd`: inside git up
 /// to the checkout's top folder, outside git only this folder's own.
 pub fn nearest(root: &Path, cwd: &Path) -> Result<Option<PathBuf>> {
-    let kitchens = root.join("kitchens");
     if let Some(instance) = agent_instance(root)? {
         return Ok(Some(instance));
     }
     let cwd = fs::canonicalize(cwd)?;
     let top = git(&cwd, &["rev-parse", "--show-toplevel"]).map(PathBuf::from);
     for parent in cwd.ancestors() {
-        if let Some(home) = saved_home(&kitchens, parent)? {
+        if let Some(home) = saved_home(root, parent)? {
             return Ok(Some(home));
         }
         if top.as_deref().is_none_or(|top| top == parent) {
@@ -169,9 +164,7 @@ pub fn open_worktree(root: &Path, cwd: &Path, name: &str) -> Result<(PathBuf, bo
         true
     };
     let target = fs::canonicalize(&target)?;
-    let kitchens = root.join("kitchens");
-    fs::create_dir_all(&kitchens)?;
-    if let Some(home) = saved_home(&kitchens, &target)? {
+    if let Some(home) = saved_home(root, &target)? {
         if created {
             let _lock = lock_for_open(&home)?;
             let mut project = read(&home)?;
@@ -180,7 +173,7 @@ pub fn open_worktree(root: &Path, cwd: &Path, name: &str) -> Result<(PathBuf, bo
         }
         return Ok((home, false));
     }
-    let home = kitchens.join(key(&target));
+    let home = root.join("kitchens").join(key(&target));
     Ok((add(&home, target, source, created)?, true))
 }
 
@@ -238,8 +231,8 @@ fn add(home: &Path, cwd: PathBuf, source: PathBuf, created_worktree: bool) -> Re
         .as_deref()
         .and_then(|top| Some((top, cwd.strip_prefix(top).ok()?)))
         .filter(|(_, inside)| !inside.as_os_str().is_empty());
-    let saved_top = match (inside, home.parent()) {
-        (Some((top, _)), Some(kitchens)) => saved_home(kitchens, top)?
+    let saved_top = match (inside, kitchen_root(home)) {
+        (Some((top, _)), Some(root)) => saved_home(root, top)?
             .map(|top_home| read(&top_home).map(|project| (wiki_id(&project), project.name)))
             .transpose()?,
         _ => None,
@@ -269,7 +262,8 @@ fn add(home: &Path, cwd: PathBuf, source: PathBuf, created_worktree: bool) -> Re
         created_worktree,
     };
     save(home, &project)?;
-    Ok(home.to_owned())
+    // The root may be new, so only now can the kitchen's path be made canonical.
+    Ok(fs::canonicalize(home)?)
 }
 
 fn save(home: &Path, project: &Project) -> Result<()> {
@@ -428,19 +422,14 @@ fn key(path: impl AsRef<Path>) -> String {
     crate::runtime::path_id(path.as_ref())
 }
 
-fn saved_home(kitchens: &Path, cwd: &Path) -> Result<Option<PathBuf>> {
-    let home = kitchens.join(key(cwd));
+fn saved_home(root: &Path, cwd: &Path) -> Result<Option<PathBuf>> {
+    let home = root.join("kitchens").join(key(cwd));
     if home.join("project.json").exists() {
         return Ok(Some(home));
     }
     // Saved project paths let older directory IDs keep their state and sockets.
-    let entries = match fs::read_dir(kitchens) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        entries => entries?,
-    };
-    for entry in entries {
-        let home = entry?.path();
-        if home.join("project.json").exists() && read(&home)?.cwd == cwd {
+    for home in homes(root)? {
+        if read(&home)?.cwd == cwd {
             return Ok(Some(home));
         }
     }
@@ -1023,6 +1012,8 @@ mod tests {
         let home = r.join("home");
         let (gui, _) = resolve(&home, None, &r.join("tool-cli/gui"), Lookup::Open).unwrap();
         resolve(&home, None, &r.join("tool-cli/main"), Lookup::Open).unwrap();
+        // Each later command sees the root that now exists by its canonical path.
+        let home = fs::canonicalize(&home).unwrap();
         for name in [
             "gui",
             "tool-cli-gui",

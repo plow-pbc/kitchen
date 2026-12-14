@@ -6224,11 +6224,78 @@ fn commands_without_a_kitchen_leave_no_kitchen_folders() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+    let out = run(&["--kitchen-id", "nope", "open", "--detach"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown kitchen id: nope"));
     assert!(!root.exists());
     fs::create_dir(&root).unwrap();
     assert!(!run(&["status"]).status.success());
     assert!(run(&["ls"]).status.success());
     assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+}
+
+/// The first open creates the root, and the kitchen it adds there has a canonical path even when
+/// the root is reached through a link, so later commands and the sous find it.
+#[test]
+fn the_first_open_adds_its_kitchen_under_the_canonical_new_root() {
+    let k = Kitchen::new();
+    fs::create_dir(k.home.path().join("real")).unwrap();
+    std::os::unix::fs::symlink(k.home.path().join("real"), k.home.path().join("link")).unwrap();
+    let root = k.home.path().join("link/root");
+    let call = |args: &[&str]| {
+        let out = k
+            .command()
+            .env("KITCHEN_HOME", &root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    call(&["open", "--detach"]);
+    let kitchens = fs::canonicalize(k.home.path().join("real/root/kitchens")).unwrap();
+    let id = call(&["ls"])["kitchens"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(agent(&call(&["status", "--full"]), "sous")["ready"], true);
+    let notes = call(&["status"])["notes"].as_str().unwrap().to_owned();
+    assert!(
+        notes.starts_with(kitchens.join(&id).to_str().unwrap()),
+        "{notes}"
+    );
+    call(&["close"]);
+}
+
+/// A detached resume of a kitchen whose sous is already running still waits for the sous to
+/// check in, so a sous held at a startup screen isn't reported as up.
+#[test]
+fn a_detached_resume_of_a_running_kitchen_waits_for_the_sous() {
+    let k = Kitchen::new();
+    let first_run = k.home.path().join("first-run");
+    fs::write(&first_run, "").unwrap();
+    k.call(&["open", "--detach", "--no-wait"]);
+    let mut resume = k
+        .command()
+        .args(["open", "--resume", "--detach"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_secs(1));
+    assert!(
+        resume.try_wait().unwrap().is_none(),
+        "the resume did not wait"
+    );
+    fs::remove_file(&first_run).unwrap();
+    let out = resume.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["already_running"],
+        true
+    );
 }
 
 /// Kills the supervisor and waits for it to exit, leaving its agents running.
