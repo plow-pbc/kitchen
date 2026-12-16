@@ -1,11 +1,6 @@
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
-use std::{
-    env, fs,
-    io::{Read, Write},
-    path::PathBuf,
-    process::{Command, Stdio},
-};
+use std::{env, fs, io::Read, path::PathBuf, process::Command};
 
 pub fn user_command() -> Option<String> {
     let path = PathBuf::from(env::var_os("CLAUDE_CONFIG_DIR").unwrap_or_else(|| {
@@ -86,19 +81,12 @@ pub fn run() -> Result<()> {
     }
     let mut prefix = String::new();
     if let Ok(command) = env::var("KITCHEN_USER_STATUSLINE") {
-        let mut child = Command::new("/bin/sh")
-            .args(["-c", &command])
-            .env("KITCHEN_STATUSLINE_RUNNING", "1")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        child
-            .stdin
-            .take()
-            .context("statusline stdin")?
-            .write_all(&input)?;
-        let output = child.wait_with_output()?;
+        let output = crate::platform::output_with_input(
+            Command::new("/bin/sh")
+                .args(["-c", &command])
+                .env("KITCHEN_STATUSLINE_RUNNING", "1"),
+            &input,
+        )?;
         // Some statuslines end with a false optional-segment test after printing a valid line.
         if !output.status.success() && output.stdout.is_empty() {
             return Ok(());

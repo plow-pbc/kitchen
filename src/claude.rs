@@ -777,28 +777,12 @@ fn skills_for(ticket: &str) -> Result<String> {
         claude.env_remove(var);
     }
     // The ticket goes in on stdin: other accounts can read a process's arguments.
-    let mut child = claude
-        .args([
-            "-p",
-            "--model",
-            "haiku",
-            "--setting-sources",
-            "",
-            "--strict-mcp-config",
-            "--no-session-persistence",
-            "--tools",
-            "",
-        ])
-        .current_dir(env::temp_dir())
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()?;
-    std::io::Write::write_all(
-        &mut child.stdin.take().context("claude -p has no stdin")?,
+    let out = platform::output_with_input(
+        claude
+            .args(["-p", "--model", "haiku", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--tools", ""])
+            .current_dir(env::temp_dir()),
         format!("Skills:\n{listing}\nTicket:\n{ticket}\n\nName the 3 to 5 skills whose descriptions best match what this ticket needs, one name per line, nothing else.").as_bytes(),
     )?;
-    let out = child.wait_with_output()?;
     if !out.status.success() {
         bail!("claude -p exited {}", out.status);
     }
