@@ -769,7 +769,7 @@ fn skills_for(ticket: &str) -> Result<String> {
     let listing: String = skills.iter().map(|(n, d)| format!("{n}: {d}\n")).collect();
     // The nested session loads no settings or plugins and carries none of this session's
     // identity, so none of kitchen's hooks fire in it.
-    let mut claude = Command::new("claude");
+    let mut claude = Command::new(platform::program("claude")?);
     for (key, _) in env::vars().filter(|(k, _)| k.starts_with("KITCHEN_")) {
         claude.env_remove(key);
     }
