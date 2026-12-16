@@ -458,18 +458,28 @@ fn hooks_are_silent_even_when_unmarked_or_broken() {
     }
     assert!(!k.home.path().join("state.json").exists());
 }
+/// Fixture state whose worker owns hooks run by this test process: the test host owns a hook
+/// whose parent is the handle's process.
+fn owned_hook_state() -> Value {
+    let mut state: Value = serde_json::from_str(include_str!("fixtures/v0/state.json")).unwrap();
+    state["agents"]["worker"]["handle"] = json!({"Hosted": std::process::id().to_string()});
+    state
+}
+fn run_hook(command: &mut Command, payload: Value) -> Output {
+    let mut child = command
+        .args(["hook", "--marker"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{payload}").unwrap();
+    child.wait_with_output().unwrap()
+}
 #[test]
 fn hook_ignores_state_from_a_newer_kitchen() {
     let k = Kitchen::new();
-    let mut state: Value = serde_json::from_str(
-        &fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v0/state.json"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    // The test host owns a hook whose parent is the handle's process, so this cook owns the hook.
-    state["agents"]["worker"]["handle"] = json!({"Hosted": std::process::id().to_string()});
+    let mut state = owned_hook_state();
     let execution = state["agents"]["worker"]["execution"].clone();
     for (version, recorded) in [
         (1, true),
@@ -492,24 +502,13 @@ fn hook_ignores_state_from_a_newer_kitchen() {
             serde_json::to_vec(&state).unwrap()
         };
         fs::write(home.join("state.json"), bytes).unwrap();
-        let mut child = k
-            .command()
-            .args(["hook", "--marker"])
-            .env("KITCHEN_EXECUTION", execution.as_str().unwrap())
-            .env("KITCHEN_INSTANCE", &home)
-            .env("CLAUDE_CODE_MESSAGING_SOCKET", "/inbox.sock")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        writeln!(
-            child.stdin.take().unwrap(),
-            "{}",
-            json!({"hook_event_name":"Stop","session_id":"s","last_assistant_message":"done"})
-        )
-        .unwrap();
-        let out = child.wait_with_output().unwrap();
+        let out = run_hook(
+            k.command()
+                .env("KITCHEN_EXECUTION", execution.as_str().unwrap())
+                .env("KITCHEN_INSTANCE", &home)
+                .env("CLAUDE_CODE_MESSAGING_SOCKET", "/inbox.sock"),
+            json!({"hook_event_name":"Stop","session_id":"s","last_assistant_message":"done"}),
+        );
         assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty());
         let events: Vec<_> = fs::read_dir(home.join("events")).unwrap().collect();
         assert_eq!(!events.is_empty(), recorded, "state version {version}");
@@ -527,14 +526,7 @@ fn hook_ignores_state_from_a_newer_kitchen() {
 fn tickets_start_with_matched_skills_and_done_asks_what_was_learned() {
     use std::os::unix::fs::PermissionsExt;
     let k = Kitchen::new();
-    let mut state: Value = serde_json::from_str(
-        &fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v0/state.json"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    state["agents"]["worker"]["handle"] = json!({"Hosted": std::process::id().to_string()});
+    let state = owned_hook_state();
     let home = k.home.path().join("kitchens/learn");
     fs::create_dir_all(home.join("events")).unwrap();
     fs::write(home.join("state.json"), serde_json::to_vec(&state).unwrap()).unwrap();
@@ -557,25 +549,20 @@ fn tickets_start_with_matched_skills_and_done_asks_what_was_learned() {
     .unwrap();
     fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
     let hook = |payload: Value| {
-        let mut child = k
-            .command()
-            .args(["hook", "--marker"])
-            .env(
-                "KITCHEN_EXECUTION",
-                state["agents"]["worker"]["execution"].as_str().unwrap(),
-            )
-            .env("KITCHEN_INSTANCE", &home)
-            .env("CLAUDE_PLUGIN_ROOT", &plugin)
-            .env(
-                "PATH",
-                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
-            )
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        writeln!(child.stdin.take().unwrap(), "{payload}").unwrap();
-        let out = child.wait_with_output().unwrap();
+        let out = run_hook(
+            k.command()
+                .env(
+                    "KITCHEN_EXECUTION",
+                    state["agents"]["worker"]["execution"].as_str().unwrap(),
+                )
+                .env("KITCHEN_INSTANCE", &home)
+                .env("CLAUDE_PLUGIN_ROOT", &plugin)
+                .env(
+                    "PATH",
+                    format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+                ),
+            payload,
+        );
         assert!(out.status.success());
         let events = fs::read_dir(home.join("events")).unwrap().count();
         (String::from_utf8(out.stdout).unwrap(), events)
