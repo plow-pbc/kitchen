@@ -521,6 +521,92 @@ fn hook_ignores_state_from_a_newer_kitchen() {
         }
     }
 }
+/// A cook's ticket starts with the skills a small model matched to it, and its first DONE is
+/// held back once for the learning question before the report is recorded.
+#[test]
+fn tickets_start_with_matched_skills_and_done_asks_what_was_learned() {
+    use std::os::unix::fs::PermissionsExt;
+    let k = Kitchen::new();
+    let mut state: Value = serde_json::from_str(
+        &fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v0/state.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    state["agents"]["worker"]["handle"] = json!({"Hosted": std::process::id().to_string()});
+    let home = k.home.path().join("kitchens/learn");
+    fs::create_dir_all(home.join("events")).unwrap();
+    fs::write(home.join("state.json"), serde_json::to_vec(&state).unwrap()).unwrap();
+    let plugin = k.home.path().join("learn-plugin");
+    for name in ["how-to-find-an-address", "how-to-merge-a-pr"] {
+        fs::create_dir_all(plugin.join("skills").join(name)).unwrap();
+        fs::write(
+            plugin.join("skills").join(name).join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: Use when {name}\n---\n"),
+        )
+        .unwrap();
+    }
+    // The model's reply names one real skill and one that doesn't exist.
+    let bin = k.home.path().join("learn-bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(
+        bin.join("claude"),
+        "#!/bin/sh\ncase \"$*\" in *how-to-find-an-address*\"Kitchen ticket\"*) printf 'how-to-find-an-address\\nhow-to-invented\\n';; esac\n",
+    )
+    .unwrap();
+    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    let hook = |payload: Value| {
+        let mut child = k
+            .command()
+            .args(["hook", "--marker"])
+            .env(
+                "KITCHEN_EXECUTION",
+                state["agents"]["worker"]["execution"].as_str().unwrap(),
+            )
+            .env("KITCHEN_INSTANCE", &home)
+            .env("CLAUDE_PLUGIN_ROOT", &plugin)
+            .env(
+                "PATH",
+                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{payload}").unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        let events = fs::read_dir(home.join("events")).unwrap().count();
+        (String::from_utf8(out.stdout).unwrap(), events)
+    };
+    let (out, _) = hook(
+        json!({"hook_event_name":"UserPromptSubmit","session_id":"s","prompt":"Kitchen ticket t1\nFrom: sous\nsend the gift"}),
+    );
+    let context: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        context["hookSpecificOutput"]["additionalContext"],
+        "Load these skills before acting on this ticket: how-to-find-an-address."
+    );
+    let before = fs::read_dir(home.join("events")).unwrap().count();
+    let done = "Sent.\nSTATUS: DONE";
+    let (out, events) =
+        hook(json!({"hook_event_name":"Stop","session_id":"s","last_assistant_message":done}));
+    let held: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(held["decision"], "block");
+    assert!(
+        held["reason"]
+            .as_str()
+            .unwrap()
+            .contains("did you learn something another agent would need")
+    );
+    assert_eq!(events, before, "a held DONE is not recorded as the report");
+    let (out, events) = hook(
+        json!({"hook_event_name":"Stop","session_id":"s","stop_hook_active":true,"last_assistant_message":done}),
+    );
+    assert!(out.is_empty());
+    assert_eq!(events, before + 1);
+}
 #[test]
 fn supervisor_outlives_opening_process_group() {
     use std::os::unix::process::CommandExt;

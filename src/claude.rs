@@ -710,6 +710,35 @@ pub fn hook() -> Result<()> {
             .open(path)?;
         writeln!(f, "export PATH={}", platform::quote(&env::var("PATH")?))?;
     }
+    let message = payload["last_assistant_message"].as_str().unwrap_or("");
+    match (
+        payload["hook_event_name"].as_str(),
+        payload["prompt"].as_str(),
+    ) {
+        (Some("UserPromptSubmit"), Some(prompt))
+            if prompt.lines().any(|l| l.starts_with("Kitchen ticket ")) =>
+        {
+            let context = skills_for(prompt).unwrap_or_else(|e| {
+                format!("kitchen could not match skills to this ticket: {e:#}")
+            });
+            println!(
+                "{}",
+                json!({"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":context}})
+            );
+        }
+        // Held back once, so the report the sous gets is the one written after answering.
+        (Some("Stop"), _)
+            if payload["stop_hook_active"] != true
+                && message
+                    .lines()
+                    .last()
+                    .is_some_and(|l| l.starts_with("STATUS: DONE")) =>
+        {
+            println!("{}", json!({"decision":"block","reason":LEARNED}));
+            return Ok(());
+        }
+        _ => {}
+    }
     // The socket lets a release-10 supervisor, still running while kitchen updates, take the event.
     let event = json!({"owned":true,"recorded_at":crate::pause::now(),"execution":execution,"payload":payload,"socket":env::var("CLAUDE_CODE_MESSAGING_SOCKET").ok()});
     let path = home.join("events").join(format!(
@@ -722,6 +751,48 @@ pub fn hook() -> Result<()> {
     platform::atomic(&path, &serde_json::to_vec(&event)?)?;
     let _ = platform::request(&home, &crate::protocol::Request::Wake);
     Ok(())
+}
+
+const LEARNED: &str = "Before reporting DONE: did you learn something another agent would need (where a fact lives, a gate and how past it, a step that failed)? If so, update the matching how-to skill, or create one, in this turn. Then give your report again, with a line naming the skill you changed, or `Learned: nothing new`.";
+
+/// Asks a small model which of kitchen's linked skills a ticket needs.
+fn skills_for(ticket: &str) -> Result<String> {
+    let mut skills = Vec::new();
+    for entry in fs::read_dir(PathBuf::from(env::var("CLAUDE_PLUGIN_ROOT")?).join("skills"))? {
+        let entry = entry?;
+        let text = fs::read_to_string(entry.path().join("SKILL.md")).unwrap_or_default();
+        let description = text.lines().find_map(|l| l.strip_prefix("description:"));
+        skills.push((
+            entry.file_name().to_string_lossy().into_owned(),
+            description.unwrap_or("").trim().to_owned(),
+        ));
+    }
+    let listing: String = skills.iter().map(|(n, d)| format!("{n}: {d}\n")).collect();
+    // The nested session loads no settings or plugins, so none of kitchen's hooks fire in it.
+    let out = Command::new("claude")
+        .args(["-p", "--model", "haiku", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence"])
+        .arg(format!("Skills:\n{listing}\nTicket:\n{ticket}\n\nName the 3 to 5 skills whose descriptions best match what this ticket needs, one name per line, nothing else."))
+        .env_remove("KITCHEN_EXECUTION")
+        .env_remove("KITCHEN_INSTANCE")
+        .current_dir(env::temp_dir())
+        .output()?;
+    if !out.status.success() {
+        bail!(
+            "claude -p exited {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let reply = String::from_utf8_lossy(&out.stdout);
+    let chosen: Vec<_> = reply
+        .lines()
+        .map(str::trim)
+        .filter(|l| skills.iter().any(|(n, _)| n == l))
+        .collect();
+    Ok(format!(
+        "Load these skills before acting on this ticket: {}.",
+        chosen.join(", ")
+    ))
 }
 
 const ROLE_SOURCES: &[(&str, &str)] = &[
