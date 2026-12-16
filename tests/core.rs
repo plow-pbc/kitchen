@@ -524,7 +524,6 @@ fn hook_ignores_state_from_a_newer_kitchen() {
 /// held back once for the learning question before the report is recorded.
 #[test]
 fn tickets_start_with_matched_skills_and_done_asks_what_was_learned() {
-    use std::os::unix::fs::PermissionsExt;
     let k = Kitchen::new();
     let state = owned_hook_state();
     let home = k.home.path().join("kitchens/learn");
@@ -542,12 +541,11 @@ fn tickets_start_with_matched_skills_and_done_asks_what_was_learned() {
     // The model's reply names one real skill and one that doesn't exist.
     let bin = k.home.path().join("learn-bin");
     fs::create_dir_all(&bin).unwrap();
-    fs::write(
-        bin.join("claude"),
-        "#!/bin/sh\ncase \"$*\" in *how-to-find-an-address*\"Kitchen ticket\"*) printf 'how-to-find-an-address\\nhow-to-invented\\n';; esac\n",
-    )
-    .unwrap();
-    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    release::write_executable(
+        &bin.join("claude"),
+        b"#!/bin/sh\ncase \"$(cat)\" in *how-to-find-an-address*\"Kitchen ticket\"*) printf 'how-to-find-an-address\\nhow-to-invented\\n';; esac\n",
+        "755",
+    );
     let hook = |payload: Value| {
         let out = run_hook(
             k.command()
@@ -567,7 +565,7 @@ fn tickets_start_with_matched_skills_and_done_asks_what_was_learned() {
         let events = fs::read_dir(home.join("events")).unwrap().count();
         (String::from_utf8(out.stdout).unwrap(), events)
     };
-    let (out, _) = hook(
+    let (out, before) = hook(
         json!({"hook_event_name":"UserPromptSubmit","session_id":"s","prompt":"Kitchen ticket t1\nFrom: sous\nsend the gift"}),
     );
     let context: Value = serde_json::from_str(&out).unwrap();
@@ -575,7 +573,6 @@ fn tickets_start_with_matched_skills_and_done_asks_what_was_learned() {
         context["hookSpecificOutput"]["additionalContext"],
         "Load these skills before acting on this ticket: how-to-find-an-address."
     );
-    let before = fs::read_dir(home.join("events")).unwrap().count();
     let done = "Sent.\nSTATUS: DONE";
     let (out, events) =
         hook(json!({"hook_event_name":"Stop","session_id":"s","last_assistant_message":done}));

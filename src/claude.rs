@@ -776,17 +776,31 @@ fn skills_for(ticket: &str) -> Result<String> {
     for var in crate::session::SESSION_VARS {
         claude.env_remove(var);
     }
-    let out = claude
-        .args(["-p", "--model", "haiku", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence"])
-        .arg(format!("Skills:\n{listing}\nTicket:\n{ticket}\n\nName the 3 to 5 skills whose descriptions best match what this ticket needs, one name per line, nothing else."))
+    // The ticket goes in on stdin: other accounts can read a process's arguments.
+    let mut child = claude
+        .args([
+            "-p",
+            "--model",
+            "haiku",
+            "--setting-sources",
+            "",
+            "--strict-mcp-config",
+            "--no-session-persistence",
+            "--tools",
+            "",
+        ])
         .current_dir(env::temp_dir())
-        .output()?;
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    std::io::Write::write_all(
+        &mut child.stdin.take().context("claude -p has no stdin")?,
+        format!("Skills:\n{listing}\nTicket:\n{ticket}\n\nName the 3 to 5 skills whose descriptions best match what this ticket needs, one name per line, nothing else.").as_bytes(),
+    )?;
+    let out = child.wait_with_output()?;
     if !out.status.success() {
-        bail!(
-            "claude -p exited {}: {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+        bail!("claude -p exited {}", out.status);
     }
     let reply = String::from_utf8_lossy(&out.stdout);
     let chosen: Vec<_> = reply
@@ -795,7 +809,7 @@ fn skills_for(ticket: &str) -> Result<String> {
         .filter(|l| skills.iter().any(|(n, _)| n == l))
         .collect();
     if chosen.is_empty() {
-        bail!("the model named no linked skill: {}", reply.trim());
+        bail!("the model named no linked skill");
     }
     Ok(format!(
         "Load these skills before acting on this ticket: {}.",
