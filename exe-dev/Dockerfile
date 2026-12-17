@@ -15,11 +15,17 @@ ENV PATH=/home/kitchen/.local/bin:$PATH
 # Claude Code updates itself; kitchen, plow and latch are their latest releases, from installers that check the
 # release's checksums. latch is client-only and holds no login: on the VM its first command signs in as the agent by itself.
 # Skipping Claude's first-run screens lets the sous start at once.
-# The plow and latch installers must match these checksums before they run; each changes only when its installer does.
+# The Claude, kitchen, plow and latch installers must match these checksums before they run; each changes only when its installer does.
+ARG CLAUDE_INSTALL_SHA256=2c5506d110560bf618bbe88f678f2c2a0047c86a9c6585fc84976120b1de0b44
+ARG KITCHEN_INSTALL_SHA256=8894d245538f28341f0cae4a239d9b5c078a7e6e0f5a22c447324ab645c7a283
 ARG PLOW_INSTALL_SHA256=a2407c4dd89364a261c3dd063b903028a43dbbaef53a48106a8e7c3b78706720
 ARG LATCH_INSTALL_SHA256=09d55abeb4546342c560c46032c9b6b8329247a99f9ad23c25a7c8e6ac247f72
-RUN curl -fsSL https://claude.ai/install.sh | bash \
-    && curl -fsSL https://github.com/plow-pbc/kitchen/releases/latest/download/install.sh | sh \
+RUN curl -fsSL https://claude.ai/install.sh -o /tmp/claude-install.sh \
+    && echo "$CLAUDE_INSTALL_SHA256  /tmp/claude-install.sh" | sha256sum -c - \
+    && bash /tmp/claude-install.sh && rm /tmp/claude-install.sh \
+    && curl -fsSL https://github.com/plow-pbc/kitchen/releases/latest/download/install.sh -o /tmp/kitchen-install.sh \
+    && echo "$KITCHEN_INSTALL_SHA256  /tmp/kitchen-install.sh" | sha256sum -c - \
+    && sh /tmp/kitchen-install.sh && rm /tmp/kitchen-install.sh \
     && test -x "$HOME/.local/bin/kitchen" \
     && curl -fsSL https://releases.plow.co/latch-cli/plow/install.sh -o /tmp/plow-install.sh \
     && echo "$PLOW_INSTALL_SHA256  /tmp/plow-install.sh" | sha256sum -c - \
