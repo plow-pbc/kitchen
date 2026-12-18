@@ -20,19 +20,16 @@ ARG CLAUDE_INSTALL_SHA256=2c5506d110560bf618bbe88f678f2c2a0047c86a9c6585fc849761
 ARG KITCHEN_INSTALL_SHA256=8894d245538f28341f0cae4a239d9b5c078a7e6e0f5a22c447324ab645c7a283
 ARG PLOW_INSTALL_SHA256=a2407c4dd89364a261c3dd063b903028a43dbbaef53a48106a8e7c3b78706720
 ARG LATCH_INSTALL_SHA256=09d55abeb4546342c560c46032c9b6b8329247a99f9ad23c25a7c8e6ac247f72
-RUN curl -fsSL https://claude.ai/install.sh -o /tmp/claude-install.sh \
-    && echo "$CLAUDE_INSTALL_SHA256  /tmp/claude-install.sh" | sha256sum -c - \
-    && bash /tmp/claude-install.sh && rm /tmp/claude-install.sh \
-    && curl -fsSL https://github.com/plow-pbc/kitchen/releases/latest/download/install.sh -o /tmp/kitchen-install.sh \
-    && echo "$KITCHEN_INSTALL_SHA256  /tmp/kitchen-install.sh" | sha256sum -c - \
-    && sh /tmp/kitchen-install.sh && rm /tmp/kitchen-install.sh \
+RUN install_checked() { \
+      f="/tmp/$1-install.sh"; url="$2"; sum="$3"; shell="$4"; shift 4; \
+      curl -fsSL "$url" -o "$f" && echo "$sum  $f" | sha256sum -c - && "$shell" "$f" "$@" && rm "$f"; \
+    } \
+    && install_checked claude https://claude.ai/install.sh "$CLAUDE_INSTALL_SHA256" bash \
+    && install_checked kitchen https://github.com/plow-pbc/kitchen/releases/latest/download/install.sh "$KITCHEN_INSTALL_SHA256" sh \
     && test -x "$HOME/.local/bin/kitchen" \
-    && curl -fsSL https://releases.plow.co/latch-cli/plow/install.sh -o /tmp/plow-install.sh \
-    && echo "$PLOW_INSTALL_SHA256  /tmp/plow-install.sh" | sha256sum -c - \
-    && sh /tmp/plow-install.sh && rm /tmp/plow-install.sh && test -x "$HOME/.local/bin/plow" \
-    && curl -fsSL https://releases.plow.co/latch-cli/install.sh -o /tmp/latch-install.sh \
-    && echo "$LATCH_INSTALL_SHA256  /tmp/latch-install.sh" | sha256sum -c - \
-    && sh /tmp/latch-install.sh --client-only --no-login && rm /tmp/latch-install.sh \
+    && install_checked plow https://releases.plow.co/latch-cli/plow/install.sh "$PLOW_INSTALL_SHA256" sh \
+    && test -x "$HOME/.local/bin/plow" \
+    && install_checked latch https://releases.plow.co/latch-cli/install.sh "$LATCH_INSTALL_SHA256" sh --client-only --no-login \
     && test -x "$HOME/.local/bin/latch" \
     && python3 -c "import json, pathlib; p = pathlib.Path.home() / '.claude.json'; \
 d = json.loads(p.read_text()) if p.exists() else {}; d['hasCompletedOnboarding'] = True; \
