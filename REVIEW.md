@@ -10,6 +10,12 @@ and Linux. Optimize for fast experiments and developer time over server cost.
 Prefer a maintained parser for structured data and a model for semantic work
 when that saves maintaining brittle rules.
 
+Our goal is product-market fit. Build simple, generalized solutions; never
+one-off solutions for a specific user's needs. A fix for one person's case
+should become the general rule that serves everyone in that case, or not ship.
+Flag a branch, flag or special case keyed to one user, account, agent or
+customer as blocking unless it is the general mechanism.
+
 Ask **does this fix more than one problem? Is there a more general seam?**
 For example, [latch-cli’s confirmation fix](https://github.com/plow-pbc/latch-cli/pull/676)
 scopes evidence to the region around the action. For recurring form failures,
