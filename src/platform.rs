@@ -11,7 +11,7 @@ use std::{
         process::CommandExt,
     },
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     time::Duration,
 };
 
@@ -129,6 +129,16 @@ extern "C" fn queue_signal(signal: libc::c_int) {
             1,
         )
     };
+}
+/// Runs `command` with `input` on its stdin and collects its stdout; its stderr is discarded.
+pub fn output_with_input(command: &mut Command, input: &[u8]) -> Result<std::process::Output> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    child.stdin.take().unwrap().write_all(input)?;
+    Ok(child.wait_with_output()?)
 }
 /// Runs `command` as a child on this terminal and ends this process the way the child ended.
 /// The child shares this process group, so the terminal's own signals (Ctrl-C, Ctrl-\, resizes)
