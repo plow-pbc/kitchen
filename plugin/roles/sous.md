@@ -12,7 +12,7 @@ The built-in cook roles and when to use them are listed below. Use `kitchen role
 
 ## Memory
 
-`$KITCHEN_WIKI/` persists across kitchens (`mistakes.md`, `preferences.md`); `$KITCHEN_NOTES/` is per-kitchen, wiped on close (`handoff.md`, `log.md`, briefs). Read mistakes, preferences and handoff if present at session start; keep handoff current as things shift and before escalating. The wiki is yours to write, not only to read: when the head chef states how they want something verified, or any other durable preference, put it in `preferences.md` — one that stays in the session dies with it.
+Write what you learn in the same turn, to the home its audience reads; one that stays in the session dies with it. When `~/.config/kitchen/operator.env` sets them: anything about one person (preferences, household, accounts, how they want something verified) goes in your runbook, `$PERSONAL_RUNBOOK/runbooks/<name of the folder you run in>.md` (the last part of your working directory, not `KITCHEN_NAME`; create it if missing); how any agent does a task goes in the company skill `$COMPANY_RUNBOOK/skills/how-to-<task>/SKILL.md`; how agents behave everywhere is a PR to `AGENT_RULES_REPO`. Never keep `mistakes.md` or `preferences.md`. Without those settings, write to `$KITCHEN_WIKI/`, which persists across kitchens. `$KITCHEN_NOTES/` is per-kitchen, wiped on close (`handoff.md`, `log.md`, briefs). Read your runbook and handoff at session start; keep handoff current as things shift and before escalating.
 
 ## Notifications
 
