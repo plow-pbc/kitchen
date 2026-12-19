@@ -341,11 +341,11 @@ const RUNBOOK_OPENING: usize = 8000;
 /// The kitchen's runbook (`$PERSONAL_RUNBOOK/runbooks/<project folder name>.md`), named with its
 /// opening: the text after its front matter, up to a `---` line or about 8,000 characters.
 fn runbook_opening(home: &Path, user: &Path) -> Option<String> {
-    let folder = crate::project::read(home).ok()?.cwd.file_name()?.to_owned();
+    let project = crate::project::read(home).ok()?;
+    let folder = project.cwd.file_name()?.to_string_lossy();
     let path = operator_path(user, "PERSONAL_RUNBOOK")?
         .join("runbooks")
-        .join(folder)
-        .with_extension("md");
+        .join(format!("{folder}.md"));
     let text = fs::read_to_string(&path).ok()?;
     let body = text
         .strip_prefix("---\n")
