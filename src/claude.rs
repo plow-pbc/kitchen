@@ -345,7 +345,7 @@ fn runbook_opening(home: &Path, user: &Path) -> Option<String> {
     let folder = project.cwd.file_name()?.to_string_lossy();
     // Only the agent-rules repo's folders are named for their runbooks; a `main` elsewhere isn't.
     let repo = operator_path(user, "AGENT_RULES_REPO")?;
-    if project.name != format!("{}-{folder}", repo.file_name()?.to_string_lossy()) {
+    if project.wiki.as_deref() != Some(&*repo.file_name()?.to_string_lossy()) {
         return None;
     }
     let path = operator_path(user, "PERSONAL_RUNBOOK")?
@@ -365,7 +365,7 @@ fn runbook_opening(home: &Path, user: &Path) -> Option<String> {
         opening.push('\n');
     }
     Some(format!(
-        "Your runbook is {}. Its opening section follows; read the rest of the file before acting.\n\n{}",
+        "Your runbook is {}. Its opening section follows.\n\n{}",
         path.display(),
         opening.trim()
     ))
@@ -1351,7 +1351,7 @@ mod tests {
         fs::create_dir_all(user.join(".config/kitchen")).unwrap();
         fs::create_dir_all(base.join("personal/runbooks")).unwrap();
         let project = |name: &str| {
-            let json = format!(r#"{{"name":"{name}","cwd":"/srv/kitchen-agents/boss"}}"#);
+            let json = format!(r#"{{"name":"boss","wiki":"{name}","cwd":"/srv/x/boss"}}"#);
             fs::write(home.join("project.json"), json).unwrap();
         };
         fs::write(
@@ -1360,7 +1360,7 @@ mod tests {
         )
         .unwrap();
         let runbook = base.join("personal/runbooks/boss.md");
-        project("kitchen-agents-boss");
+        project("kitchen-agents");
         assert_eq!(runbook_opening(&home, &user), None);
         let long = "a rule\n".repeat(2000);
         for (text, kept, dropped) in [
@@ -1382,7 +1382,7 @@ mod tests {
                 dropped.is_empty() || !opening.contains(dropped) && !opening.contains("title: x")
             );
         }
-        project("other-repo-boss"); // a same-named folder outside the agent-rules repo
+        project("other-repo"); // a same-named folder outside the agent-rules repo
         assert_eq!(runbook_opening(&home, &user), None);
     }
 }
