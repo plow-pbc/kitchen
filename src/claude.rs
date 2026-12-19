@@ -338,11 +338,16 @@ fn operator_path(user: &Path, key: &str) -> Option<PathBuf> {
 /// Longest runbook opening a session starts with; Claude drops hook output past 10,000 characters.
 const RUNBOOK_OPENING: usize = 8000;
 
-/// The kitchen's runbook (`$PERSONAL_RUNBOOK/runbooks/<project folder name>.md`), named with its
+/// A kitchen in the agent-rules repo's folder's runbook (`$PERSONAL_RUNBOOK/runbooks/<folder>.md`), with its
 /// opening: the text after its front matter, up to a `---` line or about 8,000 characters.
 fn runbook_opening(home: &Path, user: &Path) -> Option<String> {
     let project = crate::project::read(home).ok()?;
     let folder = project.cwd.file_name()?.to_string_lossy();
+    // Only the agent-rules repo's folders are named for their runbooks; a `main` elsewhere isn't.
+    let repo = operator_path(user, "AGENT_RULES_REPO")?;
+    if project.name != format!("{}-{folder}", repo.file_name()?.to_string_lossy()) {
+        return None;
+    }
     let path = operator_path(user, "PERSONAL_RUNBOOK")?
         .join("runbooks")
         .join(format!("{folder}.md"));
@@ -733,24 +738,23 @@ pub fn hook() -> Result<()> {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    if payload["hook_event_name"] == "SessionStart"
-        && let Ok(path) = env::var("CLAUDE_ENV_FILE")
-    {
-        use std::io::Write;
-        let mut f = fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(path)?;
-        writeln!(f, "export PATH={}", platform::quote(&env::var("PATH")?))?;
-    }
-    if payload["hook_event_name"] == "SessionStart"
-        && let Some(user) = env::var_os("HOME")
-        && let Some(opening) = runbook_opening(&home, Path::new(&user))
-    {
-        println!(
-            "{}",
-            json!({"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":opening}})
-        );
+    if payload["hook_event_name"] == "SessionStart" {
+        if let Ok(path) = env::var("CLAUDE_ENV_FILE") {
+            use std::io::Write;
+            let mut f = fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(path)?;
+            writeln!(f, "export PATH={}", platform::quote(&env::var("PATH")?))?;
+        }
+        if let Some(user) = env::var_os("HOME")
+            && let Some(opening) = runbook_opening(&home, Path::new(&user))
+        {
+            println!(
+                "{}",
+                json!({"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":opening}})
+            );
+        }
     }
     // The socket lets a release-10 supervisor, still running while kitchen updates, take the event.
     let event = json!({"owned":true,"recorded_at":crate::pause::now(),"execution":execution,"payload":payload,"socket":env::var("CLAUDE_CODE_MESSAGING_SOCKET").ok()});
@@ -1342,22 +1346,21 @@ mod tests {
 
     #[test]
     fn a_session_starts_with_its_runbooks_opening() {
-        let dir = tempfile::tempdir().unwrap();
-        let (home, user) = (dir.path().join("kitchen"), dir.path().join("user"));
+        let (_dir, base, home, user) = setup();
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(user.join(".config/kitchen")).unwrap();
-        fs::create_dir_all(dir.path().join("personal/runbooks")).unwrap();
-        fs::write(
-            home.join("project.json"),
-            r#"{"name":"k","cwd":"/srv/agents/boss"}"#,
-        )
-        .unwrap();
+        fs::create_dir_all(base.join("personal/runbooks")).unwrap();
+        let project = |name: &str| {
+            let json = format!(r#"{{"name":"{name}","cwd":"/srv/kitchen-agents/boss"}}"#);
+            fs::write(home.join("project.json"), json).unwrap();
+        };
         fs::write(
             user.join(".config/kitchen/operator.env"),
-            "PERSONAL_RUNBOOK_X=/elsewhere\nPERSONAL_RUNBOOK=~/../personal\n",
+            "PERSONAL_RUNBOOK_X=/elsewhere\nPERSONAL_RUNBOOK=~/../personal\nAGENT_RULES_REPO=plow-pbc/kitchen-agents\n",
         )
         .unwrap();
-        let runbook = dir.path().join("personal/runbooks/boss.md");
+        let runbook = base.join("personal/runbooks/boss.md");
+        project("kitchen-agents-boss");
         assert_eq!(runbook_opening(&home, &user), None);
         let long = "a rule\n".repeat(2000);
         for (text, kept, dropped) in [
@@ -1379,5 +1382,7 @@ mod tests {
                 dropped.is_empty() || !opening.contains(dropped) && !opening.contains("title: x")
             );
         }
+        project("other-repo-boss"); // a same-named folder outside the agent-rules repo
+        assert_eq!(runbook_opening(&home, &user), None);
     }
 }
