@@ -304,18 +304,8 @@ fn link_company_skills(home: &Path, user: &Path) -> Result<()> {
             fs::remove_file(path)?;
         }
     }
-    let settings =
-        fs::read_to_string(user.join(".config/kitchen/operator.env")).unwrap_or_default();
-    let Some(value) = settings
-        .lines()
-        .find_map(|l| l.strip_prefix("COMPANY_RUNBOOK_REVIEWED="))
-    else {
+    let Some(wiki) = operator_path(user, "COMPANY_RUNBOOK_REVIEWED") else {
         return Ok(());
-    };
-    let value = value.trim().trim_matches(['"', '\'']);
-    let wiki = match value.strip_prefix("~/") {
-        Some(rest) => user.join(rest),
-        None => PathBuf::from(value),
     };
     let Ok(dir) = fs::canonicalize(wiki.join("skills")) else {
         return Ok(());
@@ -331,6 +321,49 @@ fn link_company_skills(home: &Path, user: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+/// A path the install wrote to `~/.config/kitchen/operator.env` under `key`, `~/` expanded.
+fn operator_path(user: &Path, key: &str) -> Option<PathBuf> {
+    let settings = fs::read_to_string(user.join(".config/kitchen/operator.env")).ok()?;
+    let value = settings
+        .lines()
+        .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))?;
+    let value = value.trim().trim_matches(['"', '\'']);
+    Some(match value.strip_prefix("~/") {
+        Some(rest) => user.join(rest),
+        None => PathBuf::from(value),
+    })
+}
+
+/// Longest runbook opening a session starts with; Claude drops hook output past 10,000 characters.
+const RUNBOOK_OPENING: usize = 8000;
+
+/// The kitchen's runbook (`$PERSONAL_RUNBOOK/runbooks/<project folder name>.md`), named with its
+/// opening: the text after its front matter, up to a `---` line or about 8,000 characters.
+fn runbook_opening(home: &Path, user: &Path) -> Option<String> {
+    let folder = crate::project::read(home).ok()?.cwd.file_name()?.to_owned();
+    let path = operator_path(user, "PERSONAL_RUNBOOK")?
+        .join("runbooks")
+        .join(folder)
+        .with_extension("md");
+    let text = fs::read_to_string(&path).ok()?;
+    let body = text
+        .strip_prefix("---\n")
+        .and_then(|t| t.split_once("\n---\n"))
+        .map_or(text.as_str(), |(_, body)| body);
+    let mut opening = String::new();
+    for line in body.lines().take_while(|l| l.trim_end() != "---") {
+        if opening.len() + line.len() >= RUNBOOK_OPENING {
+            break;
+        }
+        opening.push_str(line);
+        opening.push('\n');
+    }
+    Some(format!(
+        "Your runbook is {}. Its opening section follows; read the rest of the file before acting.\n\n{}",
+        path.display(),
+        opening.trim()
+    ))
 }
 pub fn check_login() -> Result<()> {
     #[cfg(feature = "test-host")]
@@ -709,6 +742,15 @@ pub fn hook() -> Result<()> {
             .create(true)
             .open(path)?;
         writeln!(f, "export PATH={}", platform::quote(&env::var("PATH")?))?;
+    }
+    if payload["hook_event_name"] == "SessionStart"
+        && let Some(user) = env::var_os("HOME")
+        && let Some(opening) = runbook_opening(&home, Path::new(&user))
+    {
+        println!(
+            "{}",
+            json!({"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":opening}})
+        );
     }
     // The socket lets a release-10 supervisor, still running while kitchen updates, take the event.
     let event = json!({"owned":true,"recorded_at":crate::pause::now(),"execution":execution,"payload":payload,"socket":env::var("CLAUDE_CODE_MESSAGING_SOCKET").ok()});
@@ -1296,5 +1338,46 @@ mod tests {
         listed.sort();
         assert_eq!(listed, ["how-to-merge", "using-kitchen"]);
         assert!(!plugin.join("using-kitchen").is_symlink());
+    }
+
+    #[test]
+    fn a_session_starts_with_its_runbooks_opening() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, user) = (dir.path().join("kitchen"), dir.path().join("user"));
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(user.join(".config/kitchen")).unwrap();
+        fs::create_dir_all(dir.path().join("personal/runbooks")).unwrap();
+        fs::write(
+            home.join("project.json"),
+            r#"{"name":"k","cwd":"/srv/agents/boss"}"#,
+        )
+        .unwrap();
+        fs::write(
+            user.join(".config/kitchen/operator.env"),
+            "PERSONAL_RUNBOOK_X=/elsewhere\nPERSONAL_RUNBOOK=~/../personal\n",
+        )
+        .unwrap();
+        let runbook = dir.path().join("personal/runbooks/boss.md");
+        assert_eq!(runbook_opening(&home, &user), None);
+        let long = "a rule\n".repeat(2000);
+        for (text, kept, dropped) in [
+            (
+                "---\ntitle: x\n---\nMust know.\n---\nLater.\n",
+                "Must know.",
+                "Later.",
+            ),
+            (long.as_str(), "a rule", ""),
+        ] {
+            fs::write(&runbook, text).unwrap();
+            let opening = runbook_opening(&home, &user).unwrap();
+            assert!(opening.contains(&format!(
+                "Your runbook is {}",
+                user.join("../personal/runbooks/boss.md").display()
+            )));
+            assert!(opening.contains(kept) && opening.len() < RUNBOOK_OPENING + 200);
+            assert!(
+                dropped.is_empty() || !opening.contains(dropped) && !opening.contains("title: x")
+            );
+        }
     }
 }
