@@ -397,6 +397,7 @@ mod tests {
                 ("KITCHEN_EXECUTION".into(), execution.into()),
                 ("KITCHEN_AGENT".into(), "cook-name".into()),
             ]),
+            unset: Vec::new(),
             cwd: home.path().into(),
         };
         let mut host = Multiplexer::new(home.path()).unwrap();
@@ -501,7 +502,7 @@ mod tests {
     #[ignore = "live screen regression: uses a disposable host"]
     fn current_screen_excludes_old_popup_scrollback() {
         let home = disposable_home("screen-test-");
-        let launch=Launch{program:"/bin/sh".into(),args:vec!["-c".into(),"echo OLD_POPUP; read answer; i=0; while [ $i -lt 60 ]; do echo cleared-$i; i=$((i+1)); done; read answer".into()],env:BTreeMap::from([("KITCHEN_EXECUTION".into(),"test".into())]),cwd:home.path().into()};
+        let launch=Launch{program:"/bin/sh".into(),args:vec!["-c".into(),"echo OLD_POPUP; read answer; i=0; while [ $i -lt 60 ]; do echo cleared-$i; i=$((i+1)); done; read answer".into()],env:BTreeMap::from([("KITCHEN_EXECUTION".into(),"test".into())]),unset:Vec::new(),cwd:home.path().into()};
         let mut host = Multiplexer::new(home.path()).unwrap();
         let h = host.start(&launch).unwrap();
         for _ in 0..100 {
@@ -535,6 +536,7 @@ mod tests {
             program: "/bin/sh".into(),
             args: vec!["-c".into(), "read line; echo got:$line; read line".into()],
             env: BTreeMap::new(),
+            unset: Vec::new(),
             cwd: home.path().into(),
         };
         let mut host = Multiplexer::new(home.path()).unwrap();
@@ -559,6 +561,7 @@ mod tests {
             program: "/bin/sh".into(),
             args: args.map(String::from).into(),
             env: BTreeMap::new(),
+            unset: Vec::new(),
             cwd: cwd.into(),
         }
     }
@@ -641,6 +644,7 @@ mod tests {
             program: "/bin/sleep".into(),
             args: vec!["60".into()],
             env: BTreeMap::new(),
+            unset: Vec::new(),
             cwd: dir.clone(),
         })
         .unwrap();
