@@ -120,7 +120,7 @@ impl Host for Multiplexer {
             "unset TMUX TMUX_PANE; for v in $(compgen -e); do case $v in REX_*|OSC7577_*) unset \"$v\";; esac; done; {}",
             launch.shell()
         );
-        let command = format!("exec bash -lc {}", quote(&script));
+        let command = format!("exec {}bash -lc {}", memory_cap(), quote(&script));
         let cwd = launch.cwd.to_string_lossy();
         let name = launch
             .env
@@ -317,6 +317,37 @@ impl Host for Multiplexer {
 }
 
 /// A test that panics still takes its server down.
+/// The prefix that starts an agent in its own systemd scope under a memory limit, so a runaway
+/// command (an unbounded pipe buffer, say) is killed there instead of exhausting the host and
+/// taking every other agent with it. The kill takes only that command: a soft limit would
+/// throttle the agent along with it, and systemd's default policy would stop the whole scope.
+/// Empty where there is no systemd user manager to ask.
+#[cfg(target_os = "linux")]
+fn memory_cap() -> String {
+    const SCOPE: &[&str] = &["--user", "--scope", "--quiet", "--collect"];
+    let Ok(run) = crate::platform::program("systemd-run") else {
+        return String::new();
+    };
+    let probe = Command::new(&run)
+        .args(SCOPE)
+        .arg("true")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if !probe.is_ok_and(|s| s.success()) {
+        return String::new();
+    }
+    format!(
+        "{} {} -p MemoryMax=16G -p OOMPolicy=continue ",
+        quote(&run.to_string_lossy()),
+        SCOPE.join(" ")
+    )
+}
+#[cfg(not(target_os = "linux"))]
+fn memory_cap() -> String {
+    String::new()
+}
+
 #[cfg(test)]
 impl Drop for Multiplexer {
     fn drop(&mut self) {
@@ -375,6 +406,38 @@ mod tests {
         assert!(host.seen("%1:5").is_err());
         host.refresh();
         assert!(!host.seen("%1:5").unwrap());
+    }
+    /// A command that buffers without bound (`yes | script …`) once took 93 GB and the host's
+    /// OOM killer with it; each agent's processes run under their own memory limit instead.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "live host check: requires the installed session host and a systemd user manager"]
+    fn caps_each_agents_memory() {
+        let home = tempfile::tempdir().unwrap();
+        let launch = Launch {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "echo limit=$(cat /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.max)=; exec sleep 60"
+                    .into(),
+            ],
+            env: BTreeMap::from([("KITCHEN_AGENT".into(), "capped".into())]),
+            cwd: home.path().into(),
+        };
+        let mut host = Multiplexer::new(home.path()).unwrap();
+        let handle = host.start(&launch).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let screen = loop {
+            let screen = host.screen(&handle, false).unwrap();
+            if screen.contains("limit=") || std::time::Instant::now() > deadline {
+                break screen;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert!(
+            screen.contains(&format!("limit={}=", 16u64 << 30)),
+            "{screen}"
+        );
     }
     #[test]
     #[ignore = "live host check: requires the installed session host"]
