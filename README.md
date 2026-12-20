@@ -132,6 +132,10 @@ rex.set("resume.trust.kitchen", {
 })
 ```
 
+On Linux with a systemd user manager, each agent tmux starts runs in its own systemd scope capped at 16 GiB, so
+a runaway command is killed there without stopping the agent or the host. The cap covers the pane's processes:
+commands run by Codex's shared app-server daemon, a sous in your own terminal and Rex tabs are outside it.
+
 ## Running agents in Rex
 
 Agents run in tmux by default. To run a kitchen's agents as tabs of a [Rex](https://www.superlogical.com/rex/docs)

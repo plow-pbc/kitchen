@@ -120,7 +120,8 @@ impl Host for Multiplexer {
             "unset TMUX TMUX_PANE; for v in $(compgen -e); do case $v in REX_*|OSC7577_*) unset \"$v\";; esac; done; {}",
             launch.shell()
         );
-        let command = format!("exec {}bash -lc {}", memory_cap(), quote(&script));
+        let command = format!("{}bash -lc {}", memory_cap(), quote(&script));
+        let command = format!("exec bash -c {}", quote(&command));
         let cwd = launch.cwd.to_string_lossy();
         let name = launch
             .env
@@ -321,7 +322,8 @@ impl Host for Multiplexer {
 /// command (an unbounded pipe buffer, say) is killed there instead of exhausting the host and
 /// taking every other agent with it. The kill takes only that command: a soft limit would
 /// throttle the agent along with it, and systemd's default policy would stop the whole scope.
-/// Empty where there is no systemd user manager to ask.
+/// It covers the pane's processes only, not commands Codex's shared daemon runs for the agent.
+/// A plain `exec` where there is no systemd user manager to ask.
 #[cfg(target_os = "linux")]
 fn memory_cap() -> String {
     const SCOPE: &[&str] = &[
@@ -329,13 +331,14 @@ fn memory_cap() -> String {
         "--scope",
         "--quiet",
         "--collect",
+        "--description=kitchen-agent",
         "-p",
         "MemoryMax=16G",
         "-p",
         "OOMPolicy=continue",
     ];
     let Ok(run) = crate::platform::program("systemd-run") else {
-        return String::new();
+        return "exec ".into();
     };
     let probe = Command::new(&run)
         .args(SCOPE)
@@ -344,13 +347,20 @@ fn memory_cap() -> String {
         .stderr(Stdio::null())
         .status();
     if !probe.is_ok_and(|s| s.success()) {
-        return String::new();
+        return "exec ".into();
     }
-    format!("{} {} ", quote(&run.to_string_lossy()), SCOPE.join(" "))
+    // tmux built with systemd moves each new pane into a scope of its own without waiting for
+    // the move, so the agent waits for it (a second at most) rather than have it undo this one.
+    format!(
+        "for _ in {{1..100}}; do [[ $(</proc/self/cgroup) == *tmux-spawn-* ]] && break; \
+         sleep 0.01; done; exec {} {} ",
+        quote(&run.to_string_lossy()),
+        SCOPE.join(" ")
+    )
 }
 #[cfg(not(target_os = "linux"))]
 fn memory_cap() -> String {
-    String::new()
+    "exec ".into()
 }
 
 #[cfg(test)]
@@ -412,6 +422,19 @@ mod tests {
         host.refresh();
         assert!(!host.seen("%1:5").unwrap());
     }
+    /// The pane's screen once it shows `marker`, failing with the full screen after ten seconds.
+    fn wait_for_screen(host: &Multiplexer, handle: &str, marker: &str) -> String {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let screen = host.screen(handle, false).unwrap();
+            if screen.contains(marker) {
+                return screen;
+            }
+            let full = host.screen(handle, true).unwrap();
+            assert!(std::time::Instant::now() < deadline, "{full}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
     /// A command that buffers without bound (`yes | script …`) once took 93 GB and the host's
     /// OOM killer with it; each agent's processes run under their own memory limit instead.
     #[cfg(target_os = "linux")]
@@ -431,14 +454,7 @@ mod tests {
         };
         let mut host = Multiplexer::new(home.path()).unwrap();
         let handle = host.start(&launch).unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let screen = loop {
-            let screen = host.screen(&handle, false).unwrap();
-            if screen.contains("limit=") || std::time::Instant::now() > deadline {
-                break screen;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        };
+        let screen = wait_for_screen(&host, &handle, "limit=");
         assert!(
             screen.contains(&format!("limit={}=", 16u64 << 30)),
             "{screen}"
@@ -470,12 +486,7 @@ mod tests {
         let mut host = Multiplexer::new(home.path()).unwrap();
         let first = host.start(&launch).unwrap();
         // The whole output, however long the login shell takes to start.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !host.screen(&first, false).unwrap().contains("line-249") {
-            let screen = host.screen(&first, true).unwrap();
-            assert!(std::time::Instant::now() < deadline, "{screen}");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        wait_for_screen(&host, &first, "line-249");
         let short_screen = host.screen(&first, false).unwrap();
         let full_screen = host.screen(&first, true).unwrap();
         let pane = first.split(':').next().unwrap();
