@@ -498,7 +498,7 @@ pub fn launch(home: &Path, agent: &crate::state::Agent, resume: Option<&str>) ->
             "--plugin-dir".into(),
             home.join("plugin-view").display().to_string(),
             "--append-system-prompt-file".into(),
-            crate::session::role_prompt_path(home, role)
+            crate::session::prompt_path(home, agent)
                 .display()
                 .to_string(),
         ],
@@ -953,6 +953,22 @@ pub fn write_role(home: &Path, name: &str) -> Result<()> {
     let role = custom_role(&path, name, source, &built_in)
         .with_context(|| format!("role {name} is unusable: role file {}", path.display()))?;
     Ok(write_prompt(home, &role)?)
+}
+
+/// Writes the prompt cook `name` launches with: the core plus its own `instructions`, or else its
+/// role's, which [`write_role`] checks.
+pub fn write_cook_prompt(
+    home: &Path,
+    name: &str,
+    role: &str,
+    instructions: Option<&str>,
+) -> Result<()> {
+    let Some(text) = instructions else {
+        return write_role(home, role);
+    };
+    let path = crate::session::own_prompt_path(home, name);
+    fs::create_dir_all(path.parent().context("prompt path has no folder")?)?;
+    Ok(fs::write(path, format!("{CORE}\n{text}"))?)
 }
 
 /// Writes `role`'s prompt, the core then the role's own text, where every backend reads it.
