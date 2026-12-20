@@ -121,7 +121,6 @@ impl Host for Multiplexer {
             launch.shell()
         );
         let command = format!("{}bash -lc {}", memory_cap(), quote(&script));
-        let command = format!("exec bash -c {}", quote(&command));
         let cwd = launch.cwd.to_string_lossy();
         let name = launch
             .env
@@ -141,6 +140,8 @@ impl Host for Multiplexer {
                 name,
                 "-c",
                 &cwd,
+                "bash",
+                "-c",
                 &command,
             ])?
         } else {
@@ -170,6 +171,8 @@ impl Host for Multiplexer {
                         name,
                         "-c",
                         &cwd,
+                        "bash",
+                        "-c",
                         &command,
                     ],
                 ]
@@ -674,6 +677,9 @@ mod tests {
             let ran = home.path().join(format!("ran-{starts}"));
             let mut host = Multiplexer::new(home.path()).unwrap();
             let started = host.start(&touching(&ran, cwd)).map_err(|e| e.to_string());
+            if starts {
+                wait_for("the agent to run", || ran.exists());
+            }
             std::thread::sleep(std::time::Duration::from_millis(300));
             let panes = host.run(&["list-panes", "-a"]).unwrap_or_default();
             assert_eq!(
