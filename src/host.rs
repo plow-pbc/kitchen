@@ -350,9 +350,10 @@ fn memory_cap() -> String {
         return "exec ".into();
     }
     // tmux built with systemd moves each new pane into a scope of its own without waiting for
-    // the move, so the agent waits for it (a second at most) rather than have it undo this one.
+    // the move, so the agent waits to leave its tmux server's cgroup (a second at most) rather
+    // than have that move undo this one.
     format!(
-        "for _ in {{1..100}}; do [[ $(</proc/self/cgroup) == *tmux-spawn-* ]] && break; \
+        "for _ in {{1..100}}; do [[ $(</proc/self/cgroup) != $(</proc/$PPID/cgroup) ]] && break; \
          sleep 0.01; done; exec {} {} ",
         quote(&run.to_string_lossy()),
         SCOPE.join(" ")
