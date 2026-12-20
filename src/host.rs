@@ -324,7 +324,16 @@ impl Host for Multiplexer {
 /// Empty where there is no systemd user manager to ask.
 #[cfg(target_os = "linux")]
 fn memory_cap() -> String {
-    const SCOPE: &[&str] = &["--user", "--scope", "--quiet", "--collect"];
+    const SCOPE: &[&str] = &[
+        "--user",
+        "--scope",
+        "--quiet",
+        "--collect",
+        "-p",
+        "MemoryMax=16G",
+        "-p",
+        "OOMPolicy=continue",
+    ];
     let Ok(run) = crate::platform::program("systemd-run") else {
         return String::new();
     };
@@ -337,11 +346,7 @@ fn memory_cap() -> String {
     if !probe.is_ok_and(|s| s.success()) {
         return String::new();
     }
-    format!(
-        "{} {} -p MemoryMax=16G -p OOMPolicy=continue ",
-        quote(&run.to_string_lossy()),
-        SCOPE.join(" ")
-    )
+    format!("{} {} ", quote(&run.to_string_lossy()), SCOPE.join(" "))
 }
 #[cfg(not(target_os = "linux"))]
 fn memory_cap() -> String {
