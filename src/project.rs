@@ -588,22 +588,41 @@ pub fn remove_worktree(home: &Path, stopped: bool) -> Result<Option<serde_json::
     let status = Command::new("git")
         .arg("-C")
         .arg(&cwd)
-        .args(["status", "--porcelain", "--ignored"])
+        // Explicit, so the user's git settings can't hide untracked files or submodule changes.
+        .args([
+            "status",
+            "--porcelain",
+            "--ignored",
+            "--untracked-files=normal",
+        ])
+        .arg("--ignore-submodules=none")
+        .stdin(Stdio::null())
+        .output()?;
+    let marks = Command::new("git")
+        .arg("-C")
+        .arg(&cwd)
+        .args(["ls-files", "-v"])
         .stdin(Stdio::null())
         .output()?;
     let listing = String::from_utf8_lossy(&status.stdout);
+    let marked = String::from_utf8_lossy(&marks.stdout);
+    // Status shows no changes to files marked skip-worktree (S) or assume-unchanged (lowercase).
+    let hidden = marked
+        .lines()
+        .filter(|line| line.starts_with(|c: char| c == 'S' || c.is_ascii_lowercase()));
     let paths: Vec<_> = listing
         .lines()
         .map(|line| line.get(3..).unwrap_or(line))
+        .chain(hidden.map(|line| line.get(2..).unwrap_or(line)))
         .collect();
-    if !status.status.success() || !paths.is_empty() {
+    if !status.status.success() || !marks.status.success() || !paths.is_empty() {
         let more = if paths.len() > 3 {
             format!(" and {} more", paths.len() - 3)
         } else {
             String::new()
         };
         return kept(format!(
-            "kept: it has uncommitted, untracked or ignored files ({}{more}); commit or delete them, then run git worktree remove",
+            "kept: it has uncommitted, untracked, ignored, skip-worktree or assume-unchanged files ({}{more}); commit or delete them, then run git worktree remove",
             paths[..paths.len().min(3)].join(", ")
         ));
     }

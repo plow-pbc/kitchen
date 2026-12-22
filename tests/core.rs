@@ -6501,7 +6501,9 @@ fn close_on_a_stopped_worktree_kitchen_removes_its_clean_worktree() {
     let seed = k.home.path().join("seed");
     fs::create_dir(&seed).unwrap();
     git(&seed, &["init", "-q", "-b", "main"]);
-    git(&seed, &["commit", "-q", "--allow-empty", "-m", "seed"]);
+    fs::write(seed.join("tracked.txt"), "seed").unwrap();
+    git(&seed, &["add", "tracked.txt"]);
+    git(&seed, &["commit", "-q", "-m", "seed"]);
     fs::create_dir(&repo).unwrap();
     git(
         &repo,
@@ -6520,15 +6522,43 @@ fn close_on_a_stopped_worktree_kitchen_removes_its_clean_worktree() {
         );
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
-    for (name, dirty) in [("feat", false), ("gui", true)] {
+    // Rows: a clean worktree, an untracked file, and changes git's own settings hide from status.
+    // The last row's setting is the repository's, so it comes last.
+    for (name, hide) in [
+        ("feat", None),
+        ("gui", Some(None)),
+        (
+            "skip",
+            Some(Some(["update-index", "--skip-worktree", "tracked.txt"])),
+        ),
+        (
+            "assume",
+            Some(Some(["update-index", "--assume-unchanged", "tracked.txt"])),
+        ),
+        (
+            "hidden",
+            Some(Some(["config", "status.showUntrackedFiles", "no"])),
+        ),
+    ] {
+        let dirty = hide.is_some();
         call(&["open", name, "--detach"]);
         let state = call(&["--kitchen", name, "status", "--full"]);
         let pid = state["supervisor_pid"].as_i64().unwrap();
         assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
         wait_for_exit(pid);
         let worktree = repo.join(name);
-        if dirty {
-            fs::write(worktree.join("draft.txt"), "work").unwrap();
+        match hide {
+            None => {}
+            Some(None) => fs::write(worktree.join("draft.txt"), "work").unwrap(),
+            Some(Some(args)) => {
+                git(&worktree, &args);
+                let file = if name == "hidden" {
+                    "draft.txt"
+                } else {
+                    "tracked.txt"
+                };
+                fs::write(worktree.join(file), "work").unwrap();
+            }
         }
         let closed = call(&["--kitchen", name, "close"]);
         assert_eq!(closed["closed"], true, "{closed}");
