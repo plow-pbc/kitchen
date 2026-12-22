@@ -15,6 +15,8 @@ pub const GLOBAL: &str = "kitchen.json";
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct File {
+    #[serde(rename = "defaultCookBackend")]
+    pub default_cook_backend: Option<crate::session::Backend>,
     sous: Role,
     pub cooks: Role,
 }
@@ -186,6 +188,7 @@ fn dotted_server(key: &str) -> Option<&str> {
 impl File {
     /// Lays the blocks agents use, the sous's Claude block and the cooks' three, over this one's.
     fn layer(&mut self, top: File) {
+        self.default_cook_backend = top.default_cook_backend.or(self.default_cook_backend);
         self.sous.claude.layer(top.sous.claude);
         self.cooks.claude.layer(top.cooks.claude);
         // agy copies plugins into one workspace by folder name, so a folder plugin replaces a

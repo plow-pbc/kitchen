@@ -227,6 +227,10 @@ stops `kitchen open` and `kitchen hire` before any agent starts, and stops a lau
 Claude agent's Bash call may take an explicit timeout of up to an hour (the default stays 2 minutes); the file's
 `settings.env` can change it.
 
+Set the top-level `"defaultCookBackend": "codex"` in `.kitchen.json` to use Codex for new cooks.
+Each hire uses `--backend` if supplied, then the folder's setting, then the global `kitchen.json`
+setting, then `claude`. Valid values are `claude`, `codex` and `agy`. The sous always uses Claude.
+
 For something every kitchen's agents get, such as a plugin for every sous, put a file of the same format at
 `kitchen.json` in the kitchen root. Each agent gets the
 folder's `.kitchen.json` laid over it: settings and Codex `config` merge key by key with the folder's value winning
