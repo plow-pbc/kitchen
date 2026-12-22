@@ -890,6 +890,25 @@ fn write_global(k: &Kitchen, text: impl AsRef<[u8]>) -> PathBuf {
 }
 
 #[test]
+fn hire_uses_flag_then_folder_then_global_then_claude() {
+    let k = Kitchen::new();
+    let _mock = codex_mock::Server::start(&k.home.path().join("codex.sock"));
+    k.open();
+    k.call(&["hire", "builtin"]);
+    write_global(&k, r#"{"defaultCookBackend":"codex"}"#);
+    k.call(&["hire", "global"]);
+    k.call(&["hire", "explicit", "--backend", "claude"]);
+    let folder = k.cwd.join(".kitchen.json");
+    fs::write(&folder, r#"{"defaultCookBackend":"claude"}"#).unwrap();
+    k.call(&["hire", "local"]);
+    let status = k.call(&["status", "--full"]);
+    for name in ["sous", "builtin", "explicit", "local"] {
+        assert_eq!(agent(&status, name)["backend"], "claude", "{name}");
+    }
+    assert_eq!(agent(&status, "global")["backend"], "codex");
+}
+
+#[test]
 fn kitchen_json_layers_each_role_its_own_claude_overlay() {
     let k = Kitchen::new();
     let root = fs::canonicalize(k.home.path()).unwrap();
@@ -1133,6 +1152,12 @@ fn a_kitchen_json_that_isnt_json_of_its_shape_stops_a_launch_naming_it() {
     };
     for (path, text, mode, error) in [
         (&folder, &b"{not json"[..], 0o644, "key must be a string"),
+        (
+            &folder,
+            br#"{"defaultCookBackend":"typo"}"#,
+            0o644,
+            "invalid type or shape",
+        ),
         // The rejected value, here a misplaced secret, stays out of the error.
         (
             &folder,

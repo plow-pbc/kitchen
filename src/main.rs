@@ -81,9 +81,9 @@ enum Action {
     Suspend,
     /// Launch a cook; use kitchen roles to list roles.
     Hire {
-        /// Agent runtime; the sous uses Claude Code.
-        #[arg(long, value_enum, default_value = "claude")]
-        backend: session::Backend,
+        /// Override defaultCookBackend (defaults to claude). The sous uses Claude Code.
+        #[arg(long, value_enum)]
+        backend: Option<session::Backend>,
         name: String,
         /// Use kitchen roles to list roles.
         #[arg(long, default_value = "_default")]
@@ -435,7 +435,8 @@ fn run(cli: Cli, rex_token: Option<String>) -> Result<()> {
             model,
             effort,
         } => {
-            kitchen_json::read(&home)?;
+            let config = kitchen_json::read(&home)?;
+            let backend = backend.or(config.default_cook_backend).unwrap_or_default();
             if backend != session::Backend::Claude {
                 let capabilities = platform::request(&home, &Request::Wake)?;
                 if !capabilities["backends"]
