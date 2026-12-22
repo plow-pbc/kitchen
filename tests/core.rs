@@ -906,15 +906,6 @@ fn hire_uses_flag_then_folder_then_global_then_claude() {
         assert_eq!(agent(&status, name)["backend"], "claude", "{name}");
     }
     assert_eq!(agent(&status, "global")["backend"], "codex");
-    fs::write(folder, r#"{"defaultCookBackend":"typo"}"#).unwrap();
-    assert!(
-        !k.command()
-            .args(["hire", "bad"])
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
 }
 
 #[test]
@@ -1161,6 +1152,12 @@ fn a_kitchen_json_that_isnt_json_of_its_shape_stops_a_launch_naming_it() {
     };
     for (path, text, mode, error) in [
         (&folder, &b"{not json"[..], 0o644, "key must be a string"),
+        (
+            &folder,
+            br#"{"defaultCookBackend":"typo"}"#,
+            0o644,
+            "invalid type or shape",
+        ),
         // The rejected value, here a misplaced secret, stays out of the error.
         (
             &folder,
