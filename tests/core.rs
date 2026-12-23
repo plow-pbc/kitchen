@@ -6526,10 +6526,8 @@ fn close_on_a_stopped_worktree_kitchen_removes_its_clean_worktree() {
     // including an unedited flagged file. The last row's setting is the repository's, so it comes
     // last. Close runs with main's unflagged index in GIT_INDEX_FILE, which must not stand in for
     // the worktree's own.
-    let index = git(
-        &main,
-        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
-    );
+    let index_args = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
+    let index = git(&main, &index_args);
     // Opens a worktree kitchen and kills its supervisor, so close runs here; returns the worktree.
     let stopped = |name: &str| {
         call(k.command().args(["open", name, "--detach"]));
@@ -6572,18 +6570,19 @@ fn close_on_a_stopped_worktree_kitchen_removes_its_clean_worktree() {
         if let Some(file) = file {
             fs::write(worktree.join(file), "work").unwrap();
         }
-        let closed = call(k.command().env("GIT_INDEX_FILE", index.trim()).args([
-            "--kitchen",
-            name,
-            "close",
-        ]));
+        let closed =
+            call(
+                k.command()
+                    .env("GIT_INDEX_FILE", &index)
+                    .args(["--kitchen", name, "close"]),
+            );
         assert_eq!(closed["closed"], true, "{closed}");
         assert_eq!(closed["worktree"]["removed"], !dirty, "{closed}");
         if dirty {
             let reason = closed["worktree"]["reason"].as_str().unwrap();
             let path = fs::canonicalize(&worktree).unwrap();
             assert_eq!(closed["worktree"]["path"], json!(path), "{closed}");
-            let advice = "GIT_INDEX_FILE unset, run git ls-files -v inside it. Look for S or lowercase prefixes.";
+            let advice = "GIT_INDEX_FILE unset, run git status --ignored --untracked-files=normal --ignore-submodules=none in the worktree. For flagged files, check git ls-files -v for S or lowercase prefixes.";
             assert!(reason.contains(advice), "{reason}");
             let named = format!(". Worktree: {}", path.display());
             assert!(reason.ends_with(&named), "{reason}");
@@ -6593,11 +6592,7 @@ fn close_on_a_stopped_worktree_kitchen_removes_its_clean_worktree() {
     }
     // A worktree git can't inspect is kept, saying so.
     let worktree = stopped("broken");
-    let broken = git(
-        &worktree,
-        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
-    );
-    fs::write(broken.trim(), "corrupt").unwrap();
+    fs::write(git(&worktree, &index_args), "corrupt").unwrap();
     let closed = call(k.command().args(["--kitchen", "broken", "close"]));
     let reason = closed["worktree"]["reason"].as_str().unwrap();
     assert!(

@@ -627,7 +627,7 @@ pub fn remove_worktree(home: &Path, stopped: bool) -> Result<Option<serde_json::
             String::new()
         };
         return kept(format!(
-            "kept: it has uncommitted, untracked, ignored, skip-worktree or assume-unchanged files ({}{more}); in a shell with GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE unset, run git ls-files -v inside it. Look for S or lowercase prefixes. Back up changes before removing the worktree. Worktree: {}",
+            "kept: it has uncommitted, untracked, ignored, skip-worktree or assume-unchanged files ({}{more}); in a shell with GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE unset, run git status --ignored --untracked-files=normal --ignore-submodules=none in the worktree. For flagged files, check git ls-files -v for S or lowercase prefixes. Back up changes before removing the worktree. Worktree: {}",
             paths[..paths.len().min(3)].join(", "),
             cwd.display()
         ));
