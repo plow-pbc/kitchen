@@ -350,14 +350,10 @@ pub fn worktrees(cwd: &Path) -> Vec<PathBuf> {
     let Some(common) = common_dir(cwd) else {
         return Vec::new();
     };
-    let Ok(out) = Command::new("git")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
+    let Ok(out) = git_command(cwd)
         .arg("--git-dir")
         .arg(&common)
         .args(["worktree", "list", "--porcelain", "-z"])
-        .stdin(Stdio::null())
         .output()
     else {
         return Vec::new();
@@ -443,22 +439,26 @@ fn saved_home(kitchens: &Path, cwd: &Path) -> Result<Option<PathBuf>> {
     Ok(None)
 }
 
-/// Runs git in `cwd` ignoring any repository named by the environment, so the answer is about
-/// `cwd` itself.
-/// Runs git in `cwd`, with no repository override from the environment.
-fn git_output(cwd: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
-    Command::new("git")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
-        .arg("-C")
-        .arg(cwd)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
+/// Git in `cwd` ignoring any repository, index or object store named by the environment, so the
+/// answer is about `cwd` itself.
+fn git_command(cwd: &Path) -> Command {
+    let mut command = Command::new("git");
+    for var in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+    ] {
+        command.env_remove(var);
+    }
+    command.arg("-C").arg(cwd).stdin(Stdio::null());
+    command
 }
 fn git(cwd: &Path, args: &[&str]) -> Option<String> {
-    let out = git_output(cwd, args).ok()?;
+    let out = git_command(cwd).args(args).output().ok()?;
     let text = String::from_utf8(out.stdout).ok()?.trim().to_owned();
     (out.status.success() && !text.is_empty()).then_some(text)
 }
@@ -589,17 +589,16 @@ pub fn remove_worktree(home: &Path, stopped: bool) -> Result<Option<serde_json::
         }
     }
     // Explicit, so the user's git settings can't hide untracked files or submodule changes.
-    let status = git_output(
-        &cwd,
-        &[
+    let status = git_command(&cwd)
+        .args([
             "status",
             "--porcelain",
             "--ignored",
             "--untracked-files=normal",
-            "--ignore-submodules=none",
-        ],
-    )?;
-    let marks = git_output(&cwd, &["ls-files", "-v"])?;
+        ])
+        .arg("--ignore-submodules=none")
+        .output()?;
+    let marks = git_command(&cwd).args(["ls-files", "-v"]).output()?;
     let listing = String::from_utf8_lossy(&status.stdout);
     let marked = String::from_utf8_lossy(&marks.stdout);
     // Status shows no changes to files marked skip-worktree (S) or assume-unchanged (lowercase).
@@ -618,8 +617,9 @@ pub fn remove_worktree(home: &Path, stopped: bool) -> Result<Option<serde_json::
             String::new()
         };
         return kept(format!(
-            "kept: it has uncommitted, untracked, ignored, skip-worktree or assume-unchanged files ({}{more}); inspect index flags with git ls-files -v and back up hidden edits before removing the worktree",
-            paths[..paths.len().min(3)].join(", ")
+            "kept: it has uncommitted, untracked, ignored, skip-worktree or assume-unchanged files ({}{more}); run git -C {} ls-files -v to see its flagged files, and back up changes there before removing it",
+            paths[..paths.len().min(3)].join(", "),
+            cwd.display()
         ));
     }
     if git(&cwd, &["symbolic-ref", "-q", "HEAD"]).is_none()
@@ -642,12 +642,11 @@ pub fn remove_worktree(home: &Path, stopped: bool) -> Result<Option<serde_json::
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )
     .context("cannot find the worktree's repository")?;
-    let out = Command::new("git")
+    let out = git_command(&cwd)
         .arg("--git-dir")
         .arg(common)
         .args(["worktree", "remove"])
         .arg(&cwd)
-        .stdin(Stdio::null())
         .output()?;
     if !out.status.success() {
         return kept(format!(

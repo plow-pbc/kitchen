@@ -6522,8 +6522,14 @@ fn close_on_a_stopped_worktree_kitchen_removes_its_clean_worktree() {
         );
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
-    // Rows: a clean worktree, an untracked file, and changes git's own settings hide from status.
-    // The last row's setting is the repository's, so it comes last.
+    // Rows: a clean worktree, an untracked file, and changes git's own settings hide from status,
+    // including an unedited flagged file. The last row's setting is the repository's, so it comes
+    // last. Close runs with main's unflagged index in GIT_INDEX_FILE, which must not stand in for
+    // the worktree's own.
+    let index = git(
+        &main,
+        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+    );
     let (tracked, draft) = ("tracked.txt", "draft.txt");
     for (name, file, args) in [
         ("feat", None, None),
@@ -6539,12 +6545,17 @@ fn close_on_a_stopped_worktree_kitchen_removes_its_clean_worktree() {
             Some(["update-index", "--assume-unchanged", tracked]),
         ),
         (
+            "marked",
+            None,
+            Some(["update-index", "--assume-unchanged", tracked]),
+        ),
+        (
             "hidden",
             Some(draft),
             Some(["config", "status.showUntrackedFiles", "no"]),
         ),
     ] {
-        let dirty = file.is_some();
+        let dirty = name != "feat";
         call(&["open", name, "--detach"]);
         let state = call(&["--kitchen", name, "status", "--full"]);
         let pid = state["supervisor_pid"].as_i64().unwrap();
@@ -6557,12 +6568,21 @@ fn close_on_a_stopped_worktree_kitchen_removes_its_clean_worktree() {
         if let Some(file) = file {
             fs::write(worktree.join(file), "work").unwrap();
         }
-        let closed = call(&["--kitchen", name, "close"]);
+        let out = k
+            .command()
+            .current_dir(&main)
+            .env("GIT_INDEX_FILE", index.trim())
+            .args(["--kitchen", name, "close"])
+            .output()
+            .unwrap();
+        let closed: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(closed["closed"], true, "{closed}");
         assert_eq!(closed["worktree"]["removed"], !dirty, "{closed}");
         if dirty {
             let reason = closed["worktree"]["reason"].as_str().unwrap();
-            assert!(reason.contains("git ls-files -v"), "{reason}");
+            let path = fs::canonicalize(&worktree).unwrap();
+            let advice = format!("run git -C {} ls-files -v", path.display());
+            assert!(reason.contains(&advice), "{reason}");
         }
         assert_eq!(worktree.exists(), dirty);
         assert!(git(&main, &["branch", "--list", name]).contains(name));
