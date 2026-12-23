@@ -6513,11 +6513,11 @@ fn close_on_a_stopped_worktree_kitchen_removes_its_clean_worktree() {
     git(&repo, &["remote", "remove", "origin"]);
     git(&repo, &["worktree", "add", "-q", "main", "main"]);
     let main = repo.join("main");
-    let call = |args: &[&str]| {
-        let out = k.command().current_dir(&main).args(args).output().unwrap();
+    let call = |command: &mut Command| {
+        let out = command.current_dir(&main).output().unwrap();
         assert!(
             out.status.success(),
-            "{args:?}: {}",
+            "{command:?}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
@@ -6556,8 +6556,8 @@ fn close_on_a_stopped_worktree_kitchen_removes_its_clean_worktree() {
         ),
     ] {
         let dirty = name != "feat";
-        call(&["open", name, "--detach"]);
-        let state = call(&["--kitchen", name, "status", "--full"]);
+        call(k.command().args(["open", name, "--detach"]));
+        let state = call(k.command().args(["--kitchen", name, "status", "--full"]));
         let pid = state["supervisor_pid"].as_i64().unwrap();
         assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
         wait_for_exit(pid);
@@ -6568,21 +6568,20 @@ fn close_on_a_stopped_worktree_kitchen_removes_its_clean_worktree() {
         if let Some(file) = file {
             fs::write(worktree.join(file), "work").unwrap();
         }
-        let out = k
-            .command()
-            .current_dir(&main)
-            .env("GIT_INDEX_FILE", index.trim())
-            .args(["--kitchen", name, "close"])
-            .output()
-            .unwrap();
-        let closed: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let closed = call(k.command().env("GIT_INDEX_FILE", index.trim()).args([
+            "--kitchen",
+            name,
+            "close",
+        ]));
         assert_eq!(closed["closed"], true, "{closed}");
         assert_eq!(closed["worktree"]["removed"], !dirty, "{closed}");
         if dirty {
             let reason = closed["worktree"]["reason"].as_str().unwrap();
             let path = fs::canonicalize(&worktree).unwrap();
-            let advice = format!("run git -C {} ls-files -v", path.display());
-            assert!(reason.contains(&advice), "{reason}");
+            assert_eq!(closed["worktree"]["path"], json!(path), "{closed}");
+            assert!(reason.contains("GIT_INDEX_FILE unset, run git ls-files -v inside it"));
+            let named = format!(". Worktree: {}", path.display());
+            assert!(reason.ends_with(&named), "{reason}");
         }
         assert_eq!(worktree.exists(), dirty);
         assert!(git(&main, &["branch", "--list", name]).contains(name));

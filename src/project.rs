@@ -149,14 +149,14 @@ pub fn open_worktree(root: &Path, cwd: &Path, name: &str) -> Result<(PathBuf, bo
     } else {
         let branch = format!("refs/heads/{name}");
         let exists = git(&source, &["rev-parse", "--verify", "--quiet", &branch]).is_some();
-        let mut add = Command::new("git");
-        add.arg("-C").arg(&source).args(["worktree", "add"]);
+        let mut add = git_command(&source);
+        add.args(["worktree", "add"]);
         if exists {
             add.arg(&target).arg(name);
         } else {
             add.args(["-b", name]).arg(&target);
         }
-        let out = add.stdin(Stdio::null()).output()?;
+        let out = add.output()?;
         if !out.status.success() {
             bail!(
                 "git worktree add failed: {}",
@@ -617,7 +617,7 @@ pub fn remove_worktree(home: &Path, stopped: bool) -> Result<Option<serde_json::
             String::new()
         };
         return kept(format!(
-            "kept: it has uncommitted, untracked, ignored, skip-worktree or assume-unchanged files ({}{more}); run git -C {} ls-files -v to see its flagged files, and back up changes there before removing it",
+            "kept: it has uncommitted, untracked, ignored, skip-worktree or assume-unchanged files ({}{more}); in a shell with GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE unset, run git ls-files -v inside it to see its flagged files, and back up changes there before removing it. Worktree: {}",
             paths[..paths.len().min(3)].join(", "),
             cwd.display()
         ));
