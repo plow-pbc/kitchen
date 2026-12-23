@@ -26,12 +26,7 @@ pub fn decode<'a>(event: &'a Value, key: &'a str) -> Option<Event<'a>> {
         "SessionStart" => Lifecycle::Started { session },
         "UserPromptSubmit" => Lifecycle::Prompt {
             prompt,
-            tickets: p["prompt"]
-                .as_str()
-                .unwrap_or("")
-                .lines()
-                .filter_map(|line| line.strip_prefix("Kitchen ticket "))
-                .collect(),
+            tickets: ticket_ids(p["prompt"].as_str().unwrap_or("")).collect(),
         },
         "Stop" => {
             let mut text = p["last_assistant_message"]
@@ -756,8 +751,19 @@ pub fn hook() -> Result<()> {
             );
         }
     }
+    // Held back once, so the report the sous gets is the one written after answering.
+    if payload["hook_event_name"] == "Stop"
+        && payload["stop_hook_active"] != true
+        && payload["last_assistant_message"]
+            .as_str()
+            .and_then(|m| m.lines().last())
+            .is_some_and(|l| l.starts_with("STATUS: DONE"))
+    {
+        println!("{}", json!({"decision":"block","reason":LEARNED}));
+        return Ok(());
+    }
     // The socket lets a release-10 supervisor, still running while kitchen updates, take the event.
-    let event = json!({"owned":true,"recorded_at":crate::pause::now(),"execution":execution,"payload":payload,"socket":env::var("CLAUDE_CODE_MESSAGING_SOCKET").ok()});
+    let event = json!({"owned":true,"recorded_at":crate::pause::now(),"execution":execution,"payload":&payload,"socket":env::var("CLAUDE_CODE_MESSAGING_SOCKET").ok()});
     let path = home.join("events").join(format!(
         "{:020}-{}.json",
         std::time::SystemTime::now()
@@ -767,7 +773,78 @@ pub fn hook() -> Result<()> {
     ));
     platform::atomic(&path, &serde_json::to_vec(&event)?)?;
     let _ = platform::request(&home, &crate::protocol::Request::Wake);
+    // Matched after the prompt is recorded, so the lookup never delays kitchen seeing it.
+    if payload["hook_event_name"] == "UserPromptSubmit"
+        && let Some(prompt) = payload["prompt"].as_str()
+        && ticket_ids(prompt).next().is_some()
+    {
+        let context = skills_for(prompt)
+            .unwrap_or_else(|e| format!("kitchen could not match skills to this ticket: {e:#}"));
+        println!(
+            "{}",
+            json!({"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":context}})
+        );
+    }
     Ok(())
+}
+
+fn ticket_ids(prompt: &str) -> impl Iterator<Item = &str> {
+    prompt
+        .lines()
+        .filter_map(|line| line.strip_prefix("Kitchen ticket "))
+}
+
+const LEARNED: &str = "Before reporting DONE: did you learn something another agent would need (where a fact lives, a gate and how past it, a step that failed)? If so, change the matching skill, or add one, through its source's review (never the linked copy) in this turn; if you can't write there, put the proposed change in your report. Then give your report again, with a line naming the skill you changed, or `Learned: nothing new`.";
+
+/// Asks a small model which of kitchen's linked skills a ticket needs.
+fn skills_for(ticket: &str) -> Result<String> {
+    let mut skills = Vec::new();
+    for entry in fs::read_dir(PathBuf::from(env::var("CLAUDE_PLUGIN_ROOT")?).join("skills"))? {
+        let entry = entry?;
+        let text = fs::read_to_string(entry.path().join("SKILL.md")).unwrap_or_default();
+        let metadata: Vec<_> = text
+            .lines()
+            .skip(1)
+            .take_while(|l| l.trim() != "---")
+            .collect();
+        skills.push((
+            entry.file_name().to_string_lossy().into_owned(),
+            metadata.join(" "),
+        ));
+    }
+    let listing: String = skills.iter().map(|(n, d)| format!("{n}: {d}\n")).collect();
+    // The nested session loads no settings or plugins and carries none of this session's
+    // identity, so none of kitchen's hooks fire in it.
+    let mut claude = Command::new(platform::program("claude")?);
+    for (key, _) in env::vars().filter(|(k, _)| k.starts_with("KITCHEN_")) {
+        claude.env_remove(key);
+    }
+    for var in crate::session::SESSION_VARS {
+        claude.env_remove(var);
+    }
+    // The ticket goes in on stdin: other accounts can read a process's arguments.
+    let out = platform::output_with_input(
+        claude
+            .args(["-p", "--model", "haiku", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--tools", ""])
+            .current_dir(env::temp_dir()),
+        format!("Skills:\n{listing}\nTicket:\n{ticket}\n\nName the 3 to 5 skills whose descriptions best match what this ticket needs, one name per line, nothing else.").as_bytes(),
+    )?;
+    if !out.status.success() {
+        bail!("claude -p exited {}", out.status);
+    }
+    let reply = String::from_utf8_lossy(&out.stdout);
+    let chosen: Vec<_> = reply
+        .lines()
+        .map(str::trim)
+        .filter(|l| skills.iter().any(|(n, _)| n == l))
+        .collect();
+    if chosen.is_empty() {
+        bail!("the model named no linked skill");
+    }
+    Ok(format!(
+        "Load these skills before acting on this ticket: {}.",
+        chosen.join(", ")
+    ))
 }
 
 const ROLE_SOURCES: &[(&str, &str)] = &[
