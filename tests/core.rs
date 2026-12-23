@@ -6524,45 +6524,46 @@ fn close_on_a_stopped_worktree_kitchen_removes_its_clean_worktree() {
     };
     // Rows: a clean worktree, an untracked file, and changes git's own settings hide from status.
     // The last row's setting is the repository's, so it comes last.
-    for (name, hide) in [
-        ("feat", None),
-        ("gui", Some(None)),
+    let (tracked, draft) = ("tracked.txt", "draft.txt");
+    for (name, file, args) in [
+        ("feat", None, None),
+        ("gui", Some(draft), None),
         (
             "skip",
-            Some(Some(["update-index", "--skip-worktree", "tracked.txt"])),
+            Some(tracked),
+            Some(["update-index", "--skip-worktree", tracked]),
         ),
         (
             "assume",
-            Some(Some(["update-index", "--assume-unchanged", "tracked.txt"])),
+            Some(tracked),
+            Some(["update-index", "--assume-unchanged", tracked]),
         ),
         (
             "hidden",
-            Some(Some(["config", "status.showUntrackedFiles", "no"])),
+            Some(draft),
+            Some(["config", "status.showUntrackedFiles", "no"]),
         ),
     ] {
-        let dirty = hide.is_some();
+        let dirty = file.is_some();
         call(&["open", name, "--detach"]);
         let state = call(&["--kitchen", name, "status", "--full"]);
         let pid = state["supervisor_pid"].as_i64().unwrap();
         assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
         wait_for_exit(pid);
         let worktree = repo.join(name);
-        match hide {
-            None => {}
-            Some(None) => fs::write(worktree.join("draft.txt"), "work").unwrap(),
-            Some(Some(args)) => {
-                git(&worktree, &args);
-                let file = if name == "hidden" {
-                    "draft.txt"
-                } else {
-                    "tracked.txt"
-                };
-                fs::write(worktree.join(file), "work").unwrap();
-            }
+        if let Some(args) = args {
+            git(&worktree, &args);
+        }
+        if let Some(file) = file {
+            fs::write(worktree.join(file), "work").unwrap();
         }
         let closed = call(&["--kitchen", name, "close"]);
         assert_eq!(closed["closed"], true, "{closed}");
         assert_eq!(closed["worktree"]["removed"], !dirty, "{closed}");
+        if dirty {
+            let reason = closed["worktree"]["reason"].as_str().unwrap();
+            assert!(reason.contains("git ls-files -v"), "{reason}");
+        }
         assert_eq!(worktree.exists(), dirty);
         assert!(git(&main, &["branch", "--list", name]).contains(name));
     }

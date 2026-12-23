@@ -445,8 +445,9 @@ fn saved_home(kitchens: &Path, cwd: &Path) -> Result<Option<PathBuf>> {
 
 /// Runs git in `cwd` ignoring any repository named by the environment, so the answer is about
 /// `cwd` itself.
-fn git(cwd: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
+/// Runs git in `cwd`, with no repository override from the environment.
+fn git_output(cwd: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
+    Command::new("git")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR")
@@ -455,7 +456,9 @@ fn git(cwd: &Path, args: &[&str]) -> Option<String> {
         .args(args)
         .stdin(Stdio::null())
         .output()
-        .ok()?;
+}
+fn git(cwd: &Path, args: &[&str]) -> Option<String> {
+    let out = git_output(cwd, args).ok()?;
     let text = String::from_utf8(out.stdout).ok()?.trim().to_owned();
     (out.status.success() && !text.is_empty()).then_some(text)
 }
@@ -585,25 +588,18 @@ pub fn remove_worktree(home: &Path, stopped: bool) -> Result<Option<serde_json::
             ));
         }
     }
-    let status = Command::new("git")
-        .arg("-C")
-        .arg(&cwd)
-        // Explicit, so the user's git settings can't hide untracked files or submodule changes.
-        .args([
+    // Explicit, so the user's git settings can't hide untracked files or submodule changes.
+    let status = git_output(
+        &cwd,
+        &[
             "status",
             "--porcelain",
             "--ignored",
             "--untracked-files=normal",
-        ])
-        .arg("--ignore-submodules=none")
-        .stdin(Stdio::null())
-        .output()?;
-    let marks = Command::new("git")
-        .arg("-C")
-        .arg(&cwd)
-        .args(["ls-files", "-v"])
-        .stdin(Stdio::null())
-        .output()?;
+            "--ignore-submodules=none",
+        ],
+    )?;
+    let marks = git_output(&cwd, &["ls-files", "-v"])?;
     let listing = String::from_utf8_lossy(&status.stdout);
     let marked = String::from_utf8_lossy(&marks.stdout);
     // Status shows no changes to files marked skip-worktree (S) or assume-unchanged (lowercase).
@@ -622,7 +618,7 @@ pub fn remove_worktree(home: &Path, stopped: bool) -> Result<Option<serde_json::
             String::new()
         };
         return kept(format!(
-            "kept: it has uncommitted, untracked, ignored, skip-worktree or assume-unchanged files ({}{more}); commit or delete them, then run git worktree remove",
+            "kept: it has uncommitted, untracked, ignored, skip-worktree or assume-unchanged files ({}{more}); inspect index flags with git ls-files -v and back up hidden edits before removing the worktree",
             paths[..paths.len().min(3)].join(", ")
         ));
     }
