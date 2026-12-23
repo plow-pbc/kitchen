@@ -599,6 +599,16 @@ pub fn remove_worktree(home: &Path, stopped: bool) -> Result<Option<serde_json::
         .arg("--ignore-submodules=none")
         .output()?;
     let marks = git_command(&cwd).args(["ls-files", "-v"]).output()?;
+    if let Some(failed) = [&status, &marks]
+        .into_iter()
+        .find(|out| !out.status.success())
+    {
+        return kept(format!(
+            "kept: git could not inspect it: {}. Worktree: {}",
+            String::from_utf8_lossy(&failed.stderr).trim(),
+            cwd.display()
+        ));
+    }
     let listing = String::from_utf8_lossy(&status.stdout);
     let marked = String::from_utf8_lossy(&marks.stdout);
     // Status shows no changes to files marked skip-worktree (S) or assume-unchanged (lowercase).
@@ -610,14 +620,14 @@ pub fn remove_worktree(home: &Path, stopped: bool) -> Result<Option<serde_json::
         .map(|line| line.get(3..).unwrap_or(line))
         .chain(hidden.map(|line| line.get(2..).unwrap_or(line)))
         .collect();
-    if !status.status.success() || !marks.status.success() || !paths.is_empty() {
+    if !paths.is_empty() {
         let more = if paths.len() > 3 {
             format!(" and {} more", paths.len() - 3)
         } else {
             String::new()
         };
         return kept(format!(
-            "kept: it has uncommitted, untracked, ignored, skip-worktree or assume-unchanged files ({}{more}); in a shell with GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE unset, run git ls-files -v inside it to see its flagged files, and back up changes there before removing it. Worktree: {}",
+            "kept: it has uncommitted, untracked, ignored, skip-worktree or assume-unchanged files ({}{more}); in a shell with GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE unset, run git ls-files -v inside it. Look for S or lowercase prefixes. Back up changes before removing the worktree. Worktree: {}",
             paths[..paths.len().min(3)].join(", "),
             cwd.display()
         ));

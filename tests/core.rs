@@ -6530,6 +6530,15 @@ fn close_on_a_stopped_worktree_kitchen_removes_its_clean_worktree() {
         &main,
         &["rev-parse", "--path-format=absolute", "--git-path", "index"],
     );
+    // Opens a worktree kitchen and kills its supervisor, so close runs here; returns the worktree.
+    let stopped = |name: &str| {
+        call(k.command().args(["open", name, "--detach"]));
+        let state = call(k.command().args(["--kitchen", name, "status", "--full"]));
+        let pid = state["supervisor_pid"].as_i64().unwrap();
+        assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
+        wait_for_exit(pid);
+        repo.join(name)
+    };
     let (tracked, draft) = ("tracked.txt", "draft.txt");
     for (name, file, args) in [
         ("feat", None, None),
@@ -6556,12 +6565,7 @@ fn close_on_a_stopped_worktree_kitchen_removes_its_clean_worktree() {
         ),
     ] {
         let dirty = name != "feat";
-        call(k.command().args(["open", name, "--detach"]));
-        let state = call(k.command().args(["--kitchen", name, "status", "--full"]));
-        let pid = state["supervisor_pid"].as_i64().unwrap();
-        assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
-        wait_for_exit(pid);
-        let worktree = repo.join(name);
+        let worktree = stopped(name);
         if let Some(args) = args {
             git(&worktree, &args);
         }
@@ -6579,13 +6583,28 @@ fn close_on_a_stopped_worktree_kitchen_removes_its_clean_worktree() {
             let reason = closed["worktree"]["reason"].as_str().unwrap();
             let path = fs::canonicalize(&worktree).unwrap();
             assert_eq!(closed["worktree"]["path"], json!(path), "{closed}");
-            assert!(reason.contains("GIT_INDEX_FILE unset, run git ls-files -v inside it"));
+            let advice = "GIT_INDEX_FILE unset, run git ls-files -v inside it. Look for S or lowercase prefixes.";
+            assert!(reason.contains(advice), "{reason}");
             let named = format!(". Worktree: {}", path.display());
             assert!(reason.ends_with(&named), "{reason}");
         }
         assert_eq!(worktree.exists(), dirty);
         assert!(git(&main, &["branch", "--list", name]).contains(name));
     }
+    // A worktree git can't inspect is kept, saying so.
+    let worktree = stopped("broken");
+    let broken = git(
+        &worktree,
+        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+    );
+    fs::write(broken.trim(), "corrupt").unwrap();
+    let closed = call(k.command().args(["--kitchen", "broken", "close"]));
+    let reason = closed["worktree"]["reason"].as_str().unwrap();
+    assert!(
+        reason.starts_with("kept: git could not inspect it: "),
+        "{reason}"
+    );
+    assert!(worktree.exists());
 }
 
 #[test]
