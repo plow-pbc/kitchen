@@ -3932,6 +3932,28 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
+/// A repository kept in `repo/.bare`, as `git clone --bare` makes, with branch main checked out
+/// in `repo/main` and one tracked file, `tracked.txt`. Returns `repo` and `repo/main`.
+fn bare_worktree_repo(k: &Kitchen) -> (PathBuf, PathBuf) {
+    let repo = k.home.path().join("repo");
+    let seed = k.home.path().join("seed");
+    fs::create_dir(&seed).unwrap();
+    git(&seed, &["init", "-q", "-b", "main"]);
+    fs::write(seed.join("tracked.txt"), "seed").unwrap();
+    git(&seed, &["add", "tracked.txt"]);
+    git(&seed, &["commit", "-q", "-m", "seed"]);
+    fs::create_dir(&repo).unwrap();
+    git(
+        &repo,
+        &["clone", "-q", "--bare", seed.to_str().unwrap(), ".bare"],
+    );
+    fs::write(repo.join(".git"), "gitdir: ./.bare\n").unwrap();
+    git(&repo, &["remote", "remove", "origin"]);
+    git(&repo, &["worktree", "add", "-q", "main", "main"]);
+    let main = repo.join("main");
+    (repo, main)
+}
+
 #[test]
 fn cook_settings_grant_reads_to_all_notes_and_sibling_worktrees() {
     let mut k = Kitchen::new();
@@ -4196,20 +4218,7 @@ fn only_a_git_subfolder_finds_the_kitchen_above_it() {
 #[test]
 fn worktree_kitchens_open_resume_and_close() {
     let k = Kitchen::new();
-    let repo = k.home.path().join("repo");
-    let seed = k.home.path().join("seed");
-    fs::create_dir(&seed).unwrap();
-    git(&seed, &["init", "-q", "-b", "main"]);
-    git(&seed, &["commit", "-q", "--allow-empty", "-m", "seed"]);
-    fs::create_dir(&repo).unwrap();
-    git(
-        &repo,
-        &["clone", "-q", "--bare", seed.to_str().unwrap(), ".bare"],
-    );
-    fs::write(repo.join(".git"), "gitdir: ./.bare\n").unwrap();
-    git(&repo, &["remote", "remove", "origin"]);
-    git(&repo, &["worktree", "add", "-q", "main", "main"]);
-    let main = repo.join("main");
+    let (repo, main) = bare_worktree_repo(&k);
     let log = k.home.path().join("scripts.log");
     fs::create_dir(main.join(".kitchen")).unwrap();
     for script in ["on-open", "on-close"] {
@@ -6497,22 +6506,7 @@ fn close_on_a_stopped_kitchen_stops_leftover_agents_and_forgets_them() {
 #[test]
 fn close_on_a_stopped_worktree_kitchen_removes_its_clean_worktree() {
     let k = Kitchen::new();
-    let repo = k.home.path().join("repo");
-    let seed = k.home.path().join("seed");
-    fs::create_dir(&seed).unwrap();
-    git(&seed, &["init", "-q", "-b", "main"]);
-    fs::write(seed.join("tracked.txt"), "seed").unwrap();
-    git(&seed, &["add", "tracked.txt"]);
-    git(&seed, &["commit", "-q", "-m", "seed"]);
-    fs::create_dir(&repo).unwrap();
-    git(
-        &repo,
-        &["clone", "-q", "--bare", seed.to_str().unwrap(), ".bare"],
-    );
-    fs::write(repo.join(".git"), "gitdir: ./.bare\n").unwrap();
-    git(&repo, &["remote", "remove", "origin"]);
-    git(&repo, &["worktree", "add", "-q", "main", "main"]);
-    let main = repo.join("main");
+    let (repo, main) = bare_worktree_repo(&k);
     let call = |command: &mut Command| {
         let out = command.current_dir(&main).output().unwrap();
         assert!(
@@ -6596,10 +6590,26 @@ fn close_on_a_stopped_worktree_kitchen_removes_its_clean_worktree() {
     let closed = call(k.command().args(["--kitchen", "broken", "close"]));
     let reason = closed["worktree"]["reason"].as_str().unwrap();
     assert!(
-        reason.starts_with("kept: git could not inspect it: "),
+        reason.starts_with("kept: git status could not inspect it (exit status: "),
         "{reason}"
     );
     assert!(worktree.exists());
+    // On a case-sensitive file system a file named like a tracked one but for case is new work,
+    // whatever core.ignoreCase says.
+    fs::write(k.home.path().join("Case-probe"), "").unwrap();
+    if k.home.path().join("case-probe").exists() {
+        eprintln!(
+            "skipping the core.ignoreCase case: {} is case-insensitive",
+            k.home.path().display()
+        );
+    } else {
+        let worktree = stopped("case");
+        git(&worktree, &["config", "core.ignoreCase", "true"]);
+        fs::write(worktree.join("Tracked.txt"), "work").unwrap();
+        let closed = call(k.command().args(["--kitchen", "case", "close"]));
+        assert_eq!(closed["worktree"]["removed"], false, "{closed}");
+        assert!(worktree.exists());
+    }
 }
 
 #[test]

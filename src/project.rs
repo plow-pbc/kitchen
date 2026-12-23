@@ -588,26 +588,31 @@ pub fn remove_worktree(home: &Path, stopped: bool) -> Result<Option<serde_json::
             ));
         }
     }
-    // Explicit, so the user's git settings can't hide untracked files or submodule changes.
-    let status = git_command(&cwd)
-        .args([
-            "status",
-            "--porcelain",
-            "--ignored",
-            "--untracked-files=normal",
-        ])
-        .arg("--ignore-submodules=none")
-        .output()?;
-    let marks = git_command(&cwd).args(["ls-files", "-v"]).output()?;
-    if let Some(failed) = [&status, &marks]
-        .into_iter()
-        .find(|out| !out.status.success())
-    {
-        return kept(format!(
-            "kept: git could not inspect it: {}. Worktree: {}",
-            String::from_utf8_lossy(&failed.stderr).trim(),
-            cwd.display()
-        ));
+    // Explicit, so the user's git settings can't hide untracked files, submodule changes or a
+    // file whose name differs from a tracked one only in case.
+    let inspect = |args: &[&str]| {
+        git_command(&cwd)
+            .args(["-c", "core.ignoreCase=false"])
+            .args(args)
+            .output()
+    };
+    let status = inspect(&[
+        "status",
+        "--porcelain",
+        "--ignored",
+        "--untracked-files=normal",
+        "--ignore-submodules=none",
+    ])?;
+    let marks = inspect(&["ls-files", "-v"])?;
+    // Git's error can quote a filter command and its credentials, so only the exit status is told.
+    for (command, out) in [("status", &status), ("ls-files", &marks)] {
+        if !out.status.success() {
+            return kept(format!(
+                "kept: git {command} could not inspect it ({}). Worktree: {}",
+                out.status,
+                cwd.display()
+            ));
+        }
     }
     let listing = String::from_utf8_lossy(&status.stdout);
     let marked = String::from_utf8_lossy(&marks.stdout);
