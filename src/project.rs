@@ -552,6 +552,29 @@ pub fn script(home: &Path, script: &str) -> Option<String> {
     }
 }
 
+/// Git settings that could hide a working-tree change from close's check, pinned to the values
+/// that show it: mode changes, edits that keep size and mtime, names differing only in case, and
+/// files assumed unchanged or vouched for by a file-system monitor or the untracked cache. Status
+/// may rewrite the index copy it reads; with split index off it writes no shared index file.
+const INSPECT_CONFIG: [&str; 9] = [
+    "core.fileMode=true",
+    "core.trustctime=true",
+    "core.checkStat=default",
+    "core.ignoreCase=false",
+    "core.ignoreStat=false",
+    "core.fsmonitor=false",
+    "core.untrackedCache=false",
+    "core.splitIndex=false",
+    "status.showUntrackedFiles=normal",
+];
+/// What close's status lists besides its porcelain output: ignored and untracked files, and
+/// changes inside submodules.
+const STATUS_OPTIONS: [&str; 3] = [
+    "--ignored",
+    "--untracked-files=normal",
+    "--ignore-submodules=none",
+];
+
 /// Removes a worktree kitchen created, unless an agent is still running or it holds work found nowhere else.
 /// Never touches the branch.
 pub fn remove_worktree(home: &Path, stopped: bool) -> Result<Option<serde_json::Value>> {
@@ -588,22 +611,30 @@ pub fn remove_worktree(home: &Path, stopped: bool) -> Result<Option<serde_json::
             ));
         }
     }
-    // Explicit, so the user's git settings can't hide untracked files, submodule changes or a
-    // file whose name differs from a tracked one only in case.
+    // Status runs on a copy of the index dated just after 1970, so git counts every entry as
+    // possibly changed and compares contents, whatever stat data the index cached.
+    let index = git(
+        &cwd,
+        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+    )
+    .context("cannot find the worktree's index")?;
+    let copy = home.join("inspect.index");
+    fs::copy(&index, &copy)?;
+    let dated = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    fs::File::options()
+        .write(true)
+        .open(&copy)?
+        .set_modified(dated)?;
     let inspect = |args: &[&str]| {
-        git_command(&cwd)
-            .args(["-c", "core.ignoreCase=false"])
-            .args(args)
-            .output()
+        let mut command = git_command(&cwd);
+        for setting in INSPECT_CONFIG {
+            command.arg("-c").arg(setting);
+        }
+        command.env("GIT_INDEX_FILE", &copy).args(args).output()
     };
-    let status = inspect(&[
-        "status",
-        "--porcelain",
-        "--ignored",
-        "--untracked-files=normal",
-        "--ignore-submodules=none",
-    ])?;
+    let status = inspect(&[&["status", "--porcelain"][..], &STATUS_OPTIONS].concat())?;
     let marks = inspect(&["ls-files", "-v"])?;
+    fs::remove_file(&copy)?;
     // Git's error can quote a filter command and its credentials, so only the exit status is told.
     for (command, out) in [("status", &status), ("ls-files", &marks)] {
         if !out.status.success() {
@@ -632,8 +663,12 @@ pub fn remove_worktree(home: &Path, stopped: bool) -> Result<Option<serde_json::
             String::new()
         };
         return kept(format!(
-            "kept: it has uncommitted, untracked, ignored, skip-worktree or assume-unchanged files ({}{more}); in a shell with GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE unset, run git status --ignored --untracked-files=normal --ignore-submodules=none in the worktree. For flagged files, check git ls-files -v for S or lowercase prefixes. Back up changes before removing the worktree. Worktree: {}",
+            "kept: it has uncommitted, untracked, ignored, skip-worktree or assume-unchanged files ({}{more}); in a shell with GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE unset, run git {} status {} in the worktree. For flagged files, check git ls-files -v for S or lowercase prefixes. Back up changes before removing the worktree. Worktree: {}",
             paths[..paths.len().min(3)].join(", "),
+            INSPECT_CONFIG
+                .map(|setting| format!("-c {setting}"))
+                .join(" "),
+            STATUS_OPTIONS.join(" "),
             cwd.display()
         ));
     }

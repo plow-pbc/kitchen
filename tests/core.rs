@@ -6516,10 +6516,11 @@ fn close_on_a_stopped_worktree_kitchen_removes_its_clean_worktree() {
         );
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
-    // Rows: a clean worktree, an untracked file, and changes git's own settings hide from status,
-    // including an unedited flagged file. The last row's setting is the repository's, so it comes
-    // last. Close runs with main's unflagged index in GIT_INDEX_FILE, which must not stand in for
-    // the worktree's own.
+    // Rows: a clean worktree, an untracked file, and changes git's own settings hide from status:
+    // flags, a mode change, a same-size edit that keeps its mtime, and a name differing from a
+    // tracked one only in case (on case-sensitive file systems only). Settings are the
+    // repository's, so they stay set for later rows. Close runs with main's unflagged index in
+    // GIT_INDEX_FILE, which must not stand in for the worktree's own.
     let index_args = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
     let index = git(&main, &index_args);
     // Opens a worktree kitchen and kills its supervisor, so close runs here; returns the worktree.
@@ -6531,39 +6532,75 @@ fn close_on_a_stopped_worktree_kitchen_removes_its_clean_worktree() {
         wait_for_exit(pid);
         repo.join(name)
     };
-    let (tracked, draft) = ("tracked.txt", "draft.txt");
-    for (name, file, args) in [
-        ("feat", None, None),
-        ("gui", Some(draft), None),
+    // A same-size edit after the index recorded the file's mtime, with that mtime put back.
+    fn stale_edit(worktree: &Path) {
+        let file = worktree.join("tracked.txt");
+        let past = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let date = || {
+            fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(past)
+        };
+        date().unwrap();
+        git(worktree, &["status", "--porcelain"]);
+        fs::write(&file, "SEED").unwrap();
+        date().unwrap();
+    }
+    type Row = (&'static str, Option<[&'static str; 3]>, fn(&Path));
+    let rows: [Row; 9] = [
+        ("feat", None, |_| {}),
+        ("gui", None, |w| {
+            fs::write(w.join("draft.txt"), "work").unwrap()
+        }),
         (
             "skip",
-            Some(tracked),
-            Some(["update-index", "--skip-worktree", tracked]),
+            Some(["update-index", "--skip-worktree", "tracked.txt"]),
+            |w| fs::write(w.join("tracked.txt"), "work").unwrap(),
         ),
         (
             "assume",
-            Some(tracked),
-            Some(["update-index", "--assume-unchanged", tracked]),
+            Some(["update-index", "--assume-unchanged", "tracked.txt"]),
+            |w| fs::write(w.join("tracked.txt"), "work").unwrap(),
         ),
         (
             "marked",
-            None,
-            Some(["update-index", "--assume-unchanged", tracked]),
+            Some(["update-index", "--assume-unchanged", "tracked.txt"]),
+            |_| {},
         ),
+        ("mode", Some(["config", "core.fileMode", "false"]), |w| {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(w.join("tracked.txt"), fs::Permissions::from_mode(0o755)).unwrap()
+        }),
+        (
+            "stale",
+            Some(["config", "core.trustctime", "false"]),
+            stale_edit,
+        ),
+        ("case", Some(["config", "core.ignoreCase", "true"]), |w| {
+            fs::write(w.join("Tracked.txt"), "work").unwrap()
+        }),
         (
             "hidden",
-            Some(draft),
             Some(["config", "status.showUntrackedFiles", "no"]),
+            |w| fs::write(w.join("draft.txt"), "work").unwrap(),
         ),
-    ] {
+    ];
+    for (name, args, edit) in rows {
+        if name == "case" && main.join("Tracked.txt").exists() {
+            eprintln!(
+                "skipping the core.ignoreCase row: {} is case-insensitive",
+                main.display()
+            );
+            continue;
+        }
         let dirty = name != "feat";
         let worktree = stopped(name);
         if let Some(args) = args {
             git(&worktree, &args);
         }
-        if let Some(file) = file {
-            fs::write(worktree.join(file), "work").unwrap();
-        }
+        edit(&worktree);
         let closed =
             call(
                 k.command()
@@ -6576,8 +6613,12 @@ fn close_on_a_stopped_worktree_kitchen_removes_its_clean_worktree() {
             let reason = closed["worktree"]["reason"].as_str().unwrap();
             let path = fs::canonicalize(&worktree).unwrap();
             assert_eq!(closed["worktree"]["path"], json!(path), "{closed}");
-            let advice = "GIT_INDEX_FILE unset, run git status --ignored --untracked-files=normal --ignore-submodules=none in the worktree. For flagged files, check git ls-files -v for S or lowercase prefixes.";
-            assert!(reason.contains(advice), "{reason}");
+            for advice in [
+                "GIT_INDEX_FILE unset, run git -c core.fileMode=true -c core.trustctime=true",
+                " -c status.showUntrackedFiles=normal status --ignored --untracked-files=normal --ignore-submodules=none in the worktree. For flagged files, check git ls-files -v for S or lowercase prefixes.",
+            ] {
+                assert!(reason.contains(advice), "{reason}");
+            }
             let named = format!(". Worktree: {}", path.display());
             assert!(reason.ends_with(&named), "{reason}");
         }
@@ -6594,22 +6635,6 @@ fn close_on_a_stopped_worktree_kitchen_removes_its_clean_worktree() {
         "{reason}"
     );
     assert!(worktree.exists());
-    // On a case-sensitive file system a file named like a tracked one but for case is new work,
-    // whatever core.ignoreCase says.
-    fs::write(k.home.path().join("Case-probe"), "").unwrap();
-    if k.home.path().join("case-probe").exists() {
-        eprintln!(
-            "skipping the core.ignoreCase case: {} is case-insensitive",
-            k.home.path().display()
-        );
-    } else {
-        let worktree = stopped("case");
-        git(&worktree, &["config", "core.ignoreCase", "true"]);
-        fs::write(worktree.join("Tracked.txt"), "work").unwrap();
-        let closed = call(k.command().args(["--kitchen", "case", "close"]));
-        assert_eq!(closed["worktree"]["removed"], false, "{closed}");
-        assert!(worktree.exists());
-    }
 }
 
 #[test]
