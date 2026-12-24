@@ -103,7 +103,8 @@ reports the sous hasn't read. If a cook may still be running, close keeps the ki
 A close interrupted while deleting can leave the kitchen's folder in `deleting` under KITCHEN_HOME; remove it by hand.
 
 `kitchen close` also removes a worktree it added, unless a cook is still running there, it has files Git isn't tracking
-or hasn't committed, or its HEAD is a detached commit that no branch or tag contains. The branch is always kept.
+or hasn't committed, it has files marked skip-worktree or assume-unchanged (even unedited ones), or its HEAD is a
+detached commit that no branch or tag contains. The branch is always kept.
 
 The checkout you run `kitchen open gui` from can hold two scripts in its `.kitchen/` folder. Both run inside the new
 worktree, with `KITCHEN_NAME` and `KITCHEN_SOURCE` (that checkout) set. `on-open.sh` runs the first time the kitchen

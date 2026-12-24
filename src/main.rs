@@ -75,7 +75,7 @@ enum Action {
     },
     /// Stop the kitchen and delete its agents, their conversations, notes, tickets and reports. Your project files and the wiki are kept.
     ///
-    /// If kitchen open NAME added this kitchen's worktree, close also removes it, unless an agent is still running, it has uncommitted, untracked or ignored files, or its detached HEAD is on no branch or tag. The branch is never deleted.
+    /// If kitchen open NAME added this kitchen's worktree, close also removes it, unless an agent is still running, it has uncommitted, untracked, ignored, skip-worktree or assume-unchanged files, or its detached HEAD is on no branch or tag. The branch is never deleted.
     Close,
     /// Stop the kitchen and save its agents’ conversations, queued tickets, and notes for `kitchen open --resume`.
     Suspend,

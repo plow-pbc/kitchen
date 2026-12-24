@@ -4004,6 +4004,28 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
+/// A repository kept in `repo/.bare`, as `git clone --bare` makes, with branch main checked out
+/// in `repo/main` and one tracked file, `tracked.txt`. Returns `repo` and `repo/main`.
+fn bare_worktree_repo(k: &Kitchen) -> (PathBuf, PathBuf) {
+    let repo = k.home.path().join("repo");
+    let seed = k.home.path().join("seed");
+    fs::create_dir(&seed).unwrap();
+    git(&seed, &["init", "-q", "-b", "main"]);
+    fs::write(seed.join("tracked.txt"), "seed").unwrap();
+    git(&seed, &["add", "tracked.txt"]);
+    git(&seed, &["commit", "-q", "-m", "seed"]);
+    fs::create_dir(&repo).unwrap();
+    git(
+        &repo,
+        &["clone", "-q", "--bare", seed.to_str().unwrap(), ".bare"],
+    );
+    fs::write(repo.join(".git"), "gitdir: ./.bare\n").unwrap();
+    git(&repo, &["remote", "remove", "origin"]);
+    git(&repo, &["worktree", "add", "-q", "main", "main"]);
+    let main = repo.join("main");
+    (repo, main)
+}
+
 #[test]
 fn cook_settings_grant_reads_to_all_notes_and_sibling_worktrees() {
     let mut k = Kitchen::new();
@@ -4268,20 +4290,7 @@ fn only_a_git_subfolder_finds_the_kitchen_above_it() {
 #[test]
 fn worktree_kitchens_open_resume_and_close() {
     let k = Kitchen::new();
-    let repo = k.home.path().join("repo");
-    let seed = k.home.path().join("seed");
-    fs::create_dir(&seed).unwrap();
-    git(&seed, &["init", "-q", "-b", "main"]);
-    git(&seed, &["commit", "-q", "--allow-empty", "-m", "seed"]);
-    fs::create_dir(&repo).unwrap();
-    git(
-        &repo,
-        &["clone", "-q", "--bare", seed.to_str().unwrap(), ".bare"],
-    );
-    fs::write(repo.join(".git"), "gitdir: ./.bare\n").unwrap();
-    git(&repo, &["remote", "remove", "origin"]);
-    git(&repo, &["worktree", "add", "-q", "main", "main"]);
-    let main = repo.join("main");
+    let (repo, main) = bare_worktree_repo(&k);
     let log = k.home.path().join("scripts.log");
     fs::create_dir(main.join(".kitchen")).unwrap();
     for script in ["on-open", "on-close"] {
@@ -6569,45 +6578,135 @@ fn close_on_a_stopped_kitchen_stops_leftover_agents_and_forgets_them() {
 #[test]
 fn close_on_a_stopped_worktree_kitchen_removes_its_clean_worktree() {
     let k = Kitchen::new();
-    let repo = k.home.path().join("repo");
-    let seed = k.home.path().join("seed");
-    fs::create_dir(&seed).unwrap();
-    git(&seed, &["init", "-q", "-b", "main"]);
-    git(&seed, &["commit", "-q", "--allow-empty", "-m", "seed"]);
-    fs::create_dir(&repo).unwrap();
-    git(
-        &repo,
-        &["clone", "-q", "--bare", seed.to_str().unwrap(), ".bare"],
-    );
-    fs::write(repo.join(".git"), "gitdir: ./.bare\n").unwrap();
-    git(&repo, &["remote", "remove", "origin"]);
-    git(&repo, &["worktree", "add", "-q", "main", "main"]);
-    let main = repo.join("main");
-    let call = |args: &[&str]| {
-        let out = k.command().current_dir(&main).args(args).output().unwrap();
+    let (repo, main) = bare_worktree_repo(&k);
+    let call = |command: &mut Command| {
+        let out = command.current_dir(&main).output().unwrap();
         assert!(
             out.status.success(),
-            "{args:?}: {}",
+            "{command:?}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
-    for (name, dirty) in [("feat", false), ("gui", true)] {
-        call(&["open", name, "--detach"]);
-        let state = call(&["--kitchen", name, "status", "--full"]);
+    // Rows: a clean worktree, an untracked file, and changes git's own settings hide from status:
+    // flags, a mode change, a same-size edit that keeps its mtime, and a name differing from a
+    // tracked one only in case (on case-sensitive file systems only). Settings are the
+    // repository's, so they stay set for later rows. Close runs with main's unflagged index in
+    // GIT_INDEX_FILE, which must not stand in for the worktree's own.
+    let index_args = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
+    let index = git(&main, &index_args);
+    // Opens a worktree kitchen and kills its supervisor, so close runs here; returns the worktree.
+    let stopped = |name: &str| {
+        call(k.command().args(["open", name, "--detach"]));
+        let state = call(k.command().args(["--kitchen", name, "status", "--full"]));
         let pid = state["supervisor_pid"].as_i64().unwrap();
         assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
         wait_for_exit(pid);
-        let worktree = repo.join(name);
-        if dirty {
-            fs::write(worktree.join("draft.txt"), "work").unwrap();
+        repo.join(name)
+    };
+    // A same-size edit after the index recorded the file's mtime, with that mtime put back.
+    fn stale_edit(worktree: &Path) {
+        let file = worktree.join("tracked.txt");
+        let past = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let date = || {
+            fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(past)
+        };
+        date().unwrap();
+        git(worktree, &["status", "--porcelain"]);
+        fs::write(&file, "SEED").unwrap();
+        date().unwrap();
+    }
+    type Row = (&'static str, Option<[&'static str; 3]>, fn(&Path));
+    let rows: [Row; 9] = [
+        ("feat", None, |_| {}),
+        ("gui", None, |w| {
+            fs::write(w.join("draft.txt"), "work").unwrap()
+        }),
+        (
+            "skip",
+            Some(["update-index", "--skip-worktree", "tracked.txt"]),
+            |w| fs::write(w.join("tracked.txt"), "work").unwrap(),
+        ),
+        (
+            "assume",
+            Some(["update-index", "--assume-unchanged", "tracked.txt"]),
+            |w| fs::write(w.join("tracked.txt"), "work").unwrap(),
+        ),
+        (
+            "marked",
+            Some(["update-index", "--assume-unchanged", "tracked.txt"]),
+            |_| {},
+        ),
+        ("mode", Some(["config", "core.fileMode", "false"]), |w| {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(w.join("tracked.txt"), fs::Permissions::from_mode(0o755)).unwrap()
+        }),
+        (
+            "stale",
+            Some(["config", "core.trustctime", "false"]),
+            stale_edit,
+        ),
+        ("case", Some(["config", "core.ignoreCase", "true"]), |w| {
+            fs::write(w.join("Tracked.txt"), "work").unwrap()
+        }),
+        (
+            "hidden",
+            Some(["config", "status.showUntrackedFiles", "no"]),
+            |w| fs::write(w.join("draft.txt"), "work").unwrap(),
+        ),
+    ];
+    for (name, args, edit) in rows {
+        if name == "case" && main.join("Tracked.txt").exists() {
+            eprintln!(
+                "skipping the core.ignoreCase row: {} is case-insensitive",
+                main.display()
+            );
+            continue;
         }
-        let closed = call(&["--kitchen", name, "close"]);
+        let dirty = name != "feat";
+        let worktree = stopped(name);
+        if let Some(args) = args {
+            git(&worktree, &args);
+        }
+        edit(&worktree);
+        let closed =
+            call(
+                k.command()
+                    .env("GIT_INDEX_FILE", &index)
+                    .args(["--kitchen", name, "close"]),
+            );
         assert_eq!(closed["closed"], true, "{closed}");
         assert_eq!(closed["worktree"]["removed"], !dirty, "{closed}");
+        if dirty {
+            let reason = closed["worktree"]["reason"].as_str().unwrap();
+            let path = fs::canonicalize(&worktree).unwrap();
+            assert_eq!(closed["worktree"]["path"], json!(path), "{closed}");
+            for advice in [
+                "GIT_INDEX_FILE unset, run git -c core.fileMode=true -c core.trustctime=true",
+                " -c status.showUntrackedFiles=normal status --ignored --untracked-files=normal --ignore-submodules=none in the worktree. For flagged files, check git ls-files -v for S or lowercase prefixes.",
+            ] {
+                assert!(reason.contains(advice), "{reason}");
+            }
+            let named = format!(". Worktree: {}", path.display());
+            assert!(reason.ends_with(&named), "{reason}");
+        }
         assert_eq!(worktree.exists(), dirty);
         assert!(git(&main, &["branch", "--list", name]).contains(name));
     }
+    // A worktree git can't inspect is kept, saying so.
+    let worktree = stopped("broken");
+    fs::write(git(&worktree, &index_args), "corrupt").unwrap();
+    let closed = call(k.command().args(["--kitchen", "broken", "close"]));
+    let reason = closed["worktree"]["reason"].as_str().unwrap();
+    assert!(
+        reason.starts_with("kept: git status could not inspect it (exit status: "),
+        "{reason}"
+    );
+    assert!(worktree.exists());
 }
 
 #[test]
